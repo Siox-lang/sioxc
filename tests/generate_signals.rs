@@ -85,10 +85,11 @@ impl Tb {
 "#;
 
 const INITIALIZED: &str = r#"module gen3;
-entity E { o: unsigned[8][2] out }
+entity E { clk: Bit in, o: unsigned[8][2] out }
 impl E {
     for k in 0..1 {
         let r: unsigned[8] = k;
+        tick: process { if clk.rising() { r = r + 1; } }
         o[k] = r;
     }
 }
