@@ -1,7 +1,10 @@
 //! Signals declared in a generate `for` or `if` (VHDL's signals in a
-//! `generate` block): a `let` in a generate body is a signal of that scope,
-//! not a temporary. Before scoped blocks are flattened, this pass hoists each
-//! one to the implementation, so every later stage sees an ordinary signal:
+//! `generate` block): a `let` in a generate body that a process of the body
+//! uses is a signal of that scope, not a temporary (a process wrote the
+//! temporary to no effect). One the concurrent statements alone use stays
+//! an immediate block local. Before scoped blocks are flattened, this pass
+//! hoists each signal to the implementation, so every later stage sees an
+//! ordinary signal:
 //!
 //! - in a generate `for`, one signal per iteration: `let r: T` becomes an
 //!   array over the loop's range, `T[a..b]`, and `r` in the body reads
@@ -191,9 +194,17 @@ fn body_signals(
     let mut hoisted = Vec::new();
     let mut renames: HashMap<String, String> = HashMap::new();
     let mut kept = Vec::with_capacity(block.stmts.len());
+    // Only a `let` a process of this generate uses is state of the scope:
+    // one the concurrent statements alone use stays the immediate block
+    // local it was (it may even shadow a port), computed where it stands.
+    let mut in_processes = HashSet::new();
+    process_names(&mut block.clone(), &mut in_processes);
     for mut statement in std::mem::take(&mut block.stmts) {
         match &mut statement {
-            Stmt::Let(declaration) if is_signal(declaration, entities) => {
+            Stmt::Let(declaration)
+                if is_signal(declaration, entities)
+                    && in_processes.contains(&declaration.name.text) =>
+            {
                 if per_iteration && declaration.value.is_some() {
                     sink.emit(
                         Diagnostic::error(
@@ -242,6 +253,43 @@ fn body_signals(
         }
     }
     hoisted
+}
+
+/// Every plain name read or written inside a process of a generate body,
+/// nested generate bodies included.
+fn process_names(block: &mut Block, names: &mut HashSet<String>) {
+    for statement in &mut block.stmts {
+        match statement {
+            Stmt::Process(process) => {
+                crate::syntax::walk::walk_block(&mut process.body, &mut |e| {
+                    if let Expr::Path(path) = e {
+                        if let [only] = path.segments.as_slice() {
+                            names.insert(only.text.clone());
+                        }
+                    }
+                    true
+                });
+            }
+            Stmt::For { body, .. } => process_names(body, names),
+            Stmt::If(chain) => {
+                process_names(&mut chain.then, names);
+                let mut link = chain.else_.as_deref_mut();
+                while let Some(branch) = link {
+                    match branch {
+                        ElseBranch::Block(block) => {
+                            process_names(block, names);
+                            link = None;
+                        }
+                        ElseBranch::If(next) => {
+                            process_names(&mut next.then, names);
+                            link = next.else_.as_deref_mut();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `name` → `name[var]` for each hoisted signal read in a loop body. A read
