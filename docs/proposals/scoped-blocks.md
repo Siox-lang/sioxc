@@ -4,9 +4,10 @@ Status: **implemented outside generate loops** (2026-11-04). Blocks at an
 implementation's root and nested in other blocks work as below, flattened by
 `syntax::blocks` right after macro expansion, with the open questions taken
 as proposed (no shadowing, one-level `pub`, `E-P002` for unlabelled
-collisions, no scoped helpers). A block inside a generate `for`/`if` waits
-for generate-scope signals: a `let` there is still a per-activation
-temporary.
+collisions, no scoped helpers). Generate-scope signals landed 2026-11-28
+(`syntax::generate`): a `let` in a generate `for` is one signal per iteration
+(`stages.r[k]`), and in a generate `if` one signal. A block inside a generate
+body still does not parse; it needs a block statement in generate bodies.
 
 Related: [implicit receivers and static declarations](implicit-receivers-and-static.md)
 proposes explicit process-local `static let` state. The temporary-local rules

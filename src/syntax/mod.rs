@@ -8,6 +8,7 @@ pub mod ast;
 pub mod attributes;
 pub mod blocks;
 pub mod format;
+pub mod generate;
 pub mod imports;
 pub mod lexer;
 pub mod macros;
