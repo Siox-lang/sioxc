@@ -106,6 +106,7 @@ impl<'a> Lowering<'a> {
             lower_stack: Vec::new(),
             plain_out_ports: Vec::new(),
             undriven_lets: Vec::new(),
+            unbuilt: std::collections::HashSet::new(),
             unused_lets: Vec::new(),
             out: Design::default(),
             hardware: HardwareDraft::default(),
