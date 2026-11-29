@@ -170,6 +170,26 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The element type whose `Resolve` folds a packed vector element-wise.
+    fn element_resolve(&self, signal: u32) -> Option<String> {
+        self.out
+            .array_element_enums
+            .get(&signal)
+            .filter(|element| {
+                self.blanket_array_impls
+                    .get("Resolve")
+                    .is_some_and(|requirement| self.op_impls.contains(requirement, element))
+            })
+            .cloned()
+    }
+
+    /// Whether several drivers of a signal fold through a `Resolve` impl,
+    /// its own or its elements'.
+    pub(super) fn resolves(&self, signal: u32) -> bool {
+        let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
+        self.op_impls.contains("Resolve", &ty) || self.element_resolve(signal).is_some()
+    }
+
     pub(super) fn resolve_driver_contexts(&mut self) {
         use std::collections::BTreeMap;
         // target -> ctx -> ordered driver indices
@@ -195,18 +215,8 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let ty = self.sig_type.get(t).cloned().unwrap_or_default();
-            let direct_resolve = self.op_impls.contains("Resolve", &ty);
-            let element_resolve = self
-                .out
-                .array_element_enums
-                .get(t)
-                .filter(|element| {
-                    self.blanket_array_impls
-                        .get("Resolve")
-                        .is_some_and(|requirement| self.op_impls.contains(requirement, element))
-                })
-                .cloned();
-            let has_resolve = direct_resolve || element_resolve.is_some();
+            let element_resolve = self.element_resolve(*t);
+            let has_resolve = self.resolves(*t);
             let path = self.out.signals[*t as usize].path.clone();
             let declaration_span = self.out.signals[*t as usize].declaration_span;
             let mut labels: Vec<String> = ctxs

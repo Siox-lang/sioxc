@@ -187,7 +187,9 @@ impl<'a> Lowering<'a> {
         // `impl LogicEncoding`) packs as `Logic` does: the first two variants
         // are the value bit's 0 and 1, every other one is carried whole by
         // the companion plane (4 bits, so up to 16 variants). A plain enum
-        // has no metavalues, so nothing is unknown (#561).
+        // has no metavalues, so nothing is unknown (#561). One of a single
+        // variant or more than 16 is reported instead
+        // (`report_unpackable_enum_families`, #775).
         let families: Vec<String> = self.array_families.iter().cloned().collect();
         for family in families {
             let Some(element) = self.array_element_enum(&family) else {
@@ -214,6 +216,53 @@ impl<'a> Lowering<'a> {
             out.insert(element, encoding);
         }
         out
+    }
+
+    /// A packed vector over a plain enum carries each element whole in the
+    /// 4-bit companion plane, so its enum may have at most 16 variants; one
+    /// of a single variant carries nothing. Either had no encoding, and its
+    /// elements were silently truncated to their value bit, or a testbench
+    /// write aborted the run (#775).
+    pub(super) fn report_unpackable_enum_families(&mut self) {
+        let mut families: Vec<String> = self.array_families.iter().cloned().collect();
+        families.sort();
+        for family in families {
+            let Some(element) = self.array_element_enum(&family) else {
+                continue;
+            };
+            if self.logic_encodings.contains_key(&element) {
+                continue;
+            }
+            let Some(count) = self.enum_variants.get(&element).map(|v| v.len()) else {
+                continue;
+            };
+            let Some(declaration) = self.structs.get(&family) else {
+                continue;
+            };
+            if (2..=16).contains(&count) {
+                continue;
+            }
+            let short = |key: &str| key.rsplit("::").next().unwrap_or(key).to_string();
+            let variants = if count == 1 {
+                "one variant".to_string()
+            } else {
+                format!("{count} variants")
+            };
+            self.sink.emit(
+                crate::diag::Diagnostic::error(format!(
+                    "`{}` packs `{}`, which has {variants}; a packed vector holds an enum \
+                     of 2 to 16 variants",
+                    short(&family),
+                    short(&element)
+                ))
+                .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+                .at(declaration.span)
+                .help(format!(
+                    "use a plain array (`let ops: {}[2];`), or an enum of 2 to 16 variants",
+                    short(&element)
+                )),
+            );
+        }
     }
 
     /// Allocate the next driver context. Writes within one context override;
