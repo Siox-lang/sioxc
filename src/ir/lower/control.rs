@@ -151,6 +151,49 @@ impl<'a> Lowering<'a> {
                     ),
                 );
             }
+            // `s = States([a, b, c]);`: the elements, written one by one in
+            // this context, as `s[0] = a; ..` (#774).
+            ast::Stmt::Assign {
+                target,
+                value,
+                after: None,
+                span,
+                ..
+            } if self.family_literal(value).is_some() => {
+                let elements = self.family_literal(value).unwrap_or_default().to_vec();
+                let low = expr_path(target)
+                    .and_then(|path| self.persisted_range(&path))
+                    .map_or(0, |(left, right)| left.min(right));
+                for (k, element) in elements.iter().enumerate() {
+                    let at = ast::expr_span(element);
+                    let label = low + k as i64;
+                    let magnitude = ast::Expr::Int {
+                        text: label.unsigned_abs().to_string(),
+                        span: at,
+                    };
+                    let index = if label < 0 {
+                        ast::Expr::Unary {
+                            op: ast::UnOp::Neg,
+                            rhs: Box::new(magnitude),
+                            span: at,
+                        }
+                    } else {
+                        magnitude
+                    };
+                    let write = ast::Stmt::Assign {
+                        label: None,
+                        target: ast::Expr::Index {
+                            base: Box::new(target.clone()),
+                            index: Box::new(index),
+                            span: *span,
+                        },
+                        value: element.clone(),
+                        after: None,
+                        span: *span,
+                    };
+                    self.lower_stmt_at(&write, cond.clone());
+                }
+            }
             ast::Stmt::Assign {
                 target,
                 value,

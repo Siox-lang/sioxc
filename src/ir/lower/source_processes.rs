@@ -58,6 +58,10 @@ struct LoweringContext<'a> {
     functions: &'a crate::ir::FunctionIndex<'a>,
     constant_integers: &'a std::collections::HashMap<String, i64>,
     value_bindings: Vec<std::collections::HashMap<crate::resolve::DefId, ProcessValueId>>,
+    /// Family literals lifted out of an expression into a hidden local
+    /// (`hoist_family_literals`), by the literal's span: a read of one reads
+    /// its local.
+    family_locals: std::collections::HashMap<crate::diag::Span, ProcessLocalId>,
     /// A value carrying the format a family `From` impl is building, which
     /// its body reads as `Self'high` (`lower_process_family_from`).
     self_formats: Vec<ProcessValueId>,
@@ -1472,6 +1476,7 @@ pub fn lower(
                 functions: &functions,
                 constant_integers: &constant_integers,
                 value_bindings: Vec::new(),
+                family_locals: std::collections::HashMap::new(),
                 self_formats: Vec::new(),
 
                 widening: std::collections::HashSet::new(),
@@ -1541,6 +1546,7 @@ pub fn lower(
                             functions: &functions,
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
+                            family_locals: std::collections::HashMap::new(),
                             self_formats: Vec::new(),
 
                             widening: std::collections::HashSet::new(),
@@ -1603,6 +1609,7 @@ pub fn lower(
                             functions: &functions,
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
+                            family_locals: std::collections::HashMap::new(),
                             self_formats: Vec::new(),
 
                             widening: std::collections::HashSet::new(),
@@ -1683,6 +1690,7 @@ pub fn lower(
                     functions: &functions,
                     constant_integers: &constant_integers,
                     value_bindings: Vec::new(),
+                    family_locals: std::collections::HashMap::new(),
                     self_formats: Vec::new(),
 
                     widening: std::collections::HashSet::new(),
@@ -1781,6 +1789,7 @@ pub fn lower(
                 functions: &functions,
                 constant_integers: &instance_integers,
                 value_bindings: Vec::new(),
+                family_locals: std::collections::HashMap::new(),
                 self_formats: Vec::new(),
 
                 widening: std::collections::HashSet::new(),
@@ -2761,6 +2770,35 @@ fn lower_statement(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
+    // A family literal inside an expression (`s == States([..])`,
+    // `f(States([..]))`) is a hidden local, written element by element
+    // before the statement as the `let` form is; it had no packed form and
+    // lowered as a raw copy of the array's bits (#774).
+    let lifted = family_literals_in(statement, context);
+    if !lifted.is_empty() {
+        let mut block = block;
+        for (span, ty, literal) in &lifted {
+            let hidden = Stmt::Let(ast::LetDecl {
+                attrs: Vec::new(),
+                name: ast::Ident {
+                    text: format!("$family{}", process.locals.len()),
+                    span: *span,
+                },
+                ty: Some(ty.clone()),
+                value: Some(literal.clone()),
+                is_static: false,
+                span: *span,
+            });
+            block = lower_statement(&hidden, context, process, block)?;
+            let local = ProcessLocalId(process.locals.len().checked_sub(1)? as u32);
+            context.family_locals.insert(*span, local);
+        }
+        let block = lower_statement(statement, context, process, block);
+        for (span, ..) in &lifted {
+            context.family_locals.remove(span);
+        }
+        return block;
+    }
     match statement {
         Stmt::Use(_) => Some(block),
         // The checker rejects a generate-built process in a testbench.
@@ -2830,39 +2868,14 @@ fn lower_statement(
                 }) => range.left.min(range.right),
                 _ => 0,
             };
-            for (position, element) in elements.iter().enumerate() {
-                let span = ast::expr_span(element);
-                let element_type = context.typed.expr_type(span).cloned();
-                let base = cfg_calls::local_value(local, process, context);
-                let index = push_value(
-                    span,
-                    Some(crate::types::Ty::Integer),
-                    Some(64),
-                    ProcessValueKind::Number(ProcessNumber::Integer(vec![
-                        (low + position as i64) as u64,
-                    ])),
-                    context,
-                );
-                let value = value_ref_with_type(element, process, context, element_type.as_ref());
-                let width = context.process_ir.values[value.0 as usize].bit_width;
-                let place = push_value(
-                    span,
-                    element_type,
-                    width,
-                    ProcessValueKind::Index { base, index },
-                    context,
-                );
-                let semantics = process_place_assignment(place, context.process_ir)?;
-                process.blocks[block.0 as usize]
-                    .instructions
-                    .push(ProcessInstruction::Assign {
-                        semantics,
-                        driver_context: None,
-                        target: place,
-                        value,
-                        span,
-                    });
-            }
+            write_family_elements(
+                |process, context| Some(cfg_calls::local_value(local, process, context)),
+                low,
+                elements,
+                process,
+                block,
+                context,
+            )?;
             Some(block)
         }
         Stmt::Let(declaration) => {
@@ -3015,25 +3028,17 @@ fn lower_statement(
                 Some(crate::types::Ty::Array { low, .. }) => *low,
                 _ => 0,
             };
-            let mut block = block;
-            for (position, element) in elements.iter().enumerate() {
-                let at = ast::expr_span(element);
-                let write = Stmt::Assign {
-                    label: label.clone(),
-                    target: ast::Expr::Index {
-                        base: Box::new(target.clone()),
-                        index: Box::new(ast::Expr::Int {
-                            text: (low + position as i64).to_string(),
-                            span: at,
-                        }),
-                        span: *span,
-                    },
-                    value: element.clone(),
-                    after: None,
-                    span: *span,
-                };
-                block = lower_statement(&write, context, process, block)?;
-            }
+            // Each element's index is a number, not a literal: a negative
+            // label (`State[-2..-1]`) spelled as one read as 0 (#774).
+            let _ = (label, span);
+            write_family_elements(
+                |process, context| Some(value_ref(target, process, context)),
+                low,
+                elements,
+                process,
+                block,
+                context,
+            )?;
             Some(block)
         }
         Stmt::Assign {
@@ -4432,6 +4437,128 @@ fn function_writes_parameter(function: &ast::FnDecl, parameter: Option<&ast::FnP
 /// The elements of `let s: F = F([e0, e1, ..])` when `F` is a packed vector
 /// over an encoded enum, a plain one's encoding synthesized (#561); a
 /// bit-character array keeps its spelled-string path.
+/// The family literals inside a statement's own expressions that are not
+/// lifted yet: each one's span, family type and literal. A literal that is a
+/// whole `let` or assignment value is written in place already; a `while`
+/// condition is read on every iteration, so it is left alone, as are nested
+/// blocks, which lower their own statements.
+fn family_literals_in(
+    statement: &Stmt,
+    context: &LoweringContext<'_>,
+) -> Vec<(crate::diag::Span, ast::Type, ast::Expr)> {
+    let mut roots: Vec<&ast::Expr> = Vec::new();
+    match statement {
+        Stmt::Let(declaration) => {
+            if let Some(value) = &declaration.value {
+                match value {
+                    ast::Expr::Call { args, .. }
+                        if packed_enum_elements(value, context).is_some() =>
+                    {
+                        roots.extend(args.iter());
+                    }
+                    _ => roots.push(value),
+                }
+            }
+        }
+        Stmt::Assign { target, value, .. } => {
+            roots.push(target);
+            match value {
+                ast::Expr::Call { args, .. } if packed_enum_elements(value, context).is_some() => {
+                    roots.extend(args.iter());
+                }
+                _ => roots.push(value),
+            }
+        }
+        Stmt::Expr(value)
+        | Stmt::Return {
+            value: Some(value), ..
+        } => roots.push(value),
+        Stmt::If(chain) => roots.push(&chain.cond),
+        Stmt::Match(chain) => roots.push(&chain.scrutinee),
+        _ => {}
+    }
+    let mut found = Vec::new();
+    for root in roots {
+        crate::syntax::walk::walk_expr(&mut root.clone(), &mut |e| {
+            let ast::Expr::Call { callee, span, .. } = &*e else {
+                return true;
+            };
+            if context.family_locals.contains_key(span)
+                || packed_enum_elements(e, context).is_none()
+            {
+                return true;
+            }
+            let ty = match callee.as_ref() {
+                ast::Expr::Path(path) => ast::Type::Path(path.clone()),
+                ast::Expr::Index { base, index, span } => match base.as_ref() {
+                    ast::Expr::Path(path) => ast::Type::Indexed {
+                        base: Box::new(ast::Type::Path(path.clone())),
+                        index: Some(index.clone()),
+                        span: *span,
+                    },
+                    _ => return true,
+                },
+                _ => return true,
+            };
+            found.push((*span, ty, e.clone()));
+            false
+        });
+    }
+    found
+}
+
+/// Write a family literal's elements into the vector `base` names: element
+/// `k` at label `low + k`, each through its own `Index` place, as `s[k] = ..`
+/// lowers.
+fn write_family_elements(
+    base: impl Fn(&mut ProcessCfg, &mut LoweringContext<'_>) -> Option<ProcessValueId>,
+    low: i64,
+    elements: &[ast::Expr],
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+    context: &mut LoweringContext<'_>,
+) -> Option<()> {
+    for (position, element) in elements.iter().enumerate() {
+        let span = ast::expr_span(element);
+        let base = base(process, context)?;
+        // A literal the checker left untyped (`'1'` of `Bits(['1', ..])`)
+        // takes the vector's element type, not `Char`'s.
+        let element_type = context.typed.expr_type(span).cloned().or_else(|| {
+            match &context.process_ir.values.get(base.0 as usize)?.ty {
+                Some(crate::types::Ty::Array { elem, .. }) => Some(elem.as_ref().clone()),
+                _ => None,
+            }
+        });
+        let index = push_value(
+            span,
+            Some(crate::types::Ty::Integer),
+            Some(64),
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![(low + position as i64) as u64])),
+            context,
+        );
+        let value = value_ref_with_type(element, process, context, element_type.as_ref());
+        let width = context.process_ir.values[value.0 as usize].bit_width;
+        let place = push_value(
+            span,
+            element_type,
+            width,
+            ProcessValueKind::Index { base, index },
+            context,
+        );
+        let semantics = process_place_assignment(place, context.process_ir)?;
+        process.blocks[block.0 as usize]
+            .instructions
+            .push(ProcessInstruction::Assign {
+                semantics,
+                driver_context: None,
+                target: place,
+                value,
+                span,
+            });
+    }
+    Some(())
+}
+
 fn packed_enum_elements<'d>(
     value: &'d ast::Expr,
     context: &LoweringContext<'_>,
@@ -4439,13 +4566,19 @@ fn packed_enum_elements<'d>(
     let ast::Expr::Call { callee, args, .. } = value else {
         return None;
     };
-    let ast::Expr::Path(path) = callee.as_ref() else {
-        return None;
+    // `States([..])`, or an indexed unsized family `States[3]([..])` (#774).
+    let path = match callee.as_ref() {
+        ast::Expr::Path(path) => path,
+        ast::Expr::Index { base, .. } => match base.as_ref() {
+            ast::Expr::Path(path) => path,
+            _ => return None,
+        },
+        _ => return None,
     };
     let [ast::Expr::Array { elems, .. }] = args.as_slice() else {
         return None;
     };
-    if elems.is_empty() || elems.iter().any(|e| matches!(e, ast::Expr::CharLit { .. })) {
+    if elems.is_empty() {
         return None;
     }
     let definition = context.resolved.resolved(path.span)?;
@@ -11502,6 +11635,16 @@ fn expand_process_function(
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
     let body = function.body.as_ref()?;
+    // A family literal is written element by element, which takes a block:
+    // such a body is a CFG call, not a value expansion (#774).
+    let mut literal = false;
+    crate::syntax::walk::walk_block(&mut body.clone(), &mut |e| {
+        literal |= packed_enum_elements(e, context).is_some();
+        !literal
+    });
+    if literal {
+        return None;
+    }
     let first_expanded = context.process_ir.values.len();
     if function.ret.is_none()
         || function.params.iter().any(|parameter| parameter.is_self) != receiver.is_some()
@@ -13113,6 +13256,11 @@ fn value_ref_with_type(
     context: &mut LoweringContext<'_>,
     contextual_type: Option<&crate::types::Ty>,
 ) -> crate::ir::ProcessValueId {
+    if let ast::Expr::Call { span, .. } = expression {
+        if let Some(&local) = context.family_locals.get(span) {
+            return cfg_calls::local_value(local, process, context);
+        }
+    }
     if let Some(value) = process_converted_value(expression, process, context) {
         return value;
     }
