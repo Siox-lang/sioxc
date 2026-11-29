@@ -15891,6 +15891,7 @@ mod tests {
             functions: &crate::ir::FunctionIndex::new(&resolved),
             constant_integers: &Default::default(),
             value_bindings: vec![],
+            family_locals: std::collections::HashMap::new(),
             self_formats: vec![],
 
             widening: std::collections::HashSet::new(),
