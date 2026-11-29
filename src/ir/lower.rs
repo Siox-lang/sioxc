@@ -88,6 +88,7 @@ pub fn lower_in(
     l.array_families = array_families(modules, &l.free_fns);
     l.collect(modules);
     l.logic_encodings = l.compute_logic_encodings();
+    l.report_unpackable_enum_families();
     l.out.logic_encodings = l.logic_encodings.clone();
     l.new_defaults = l.enum_first_disc.clone();
     l.new_defaults.extend(l.compute_new_defaults());
@@ -481,6 +482,11 @@ struct Lowering<'a> {
     /// a signal of that branch (`tap.seen`, `syntax::generate`) exists but is
     /// never built, so it is not a forgotten assignment.
     unbuilt: std::collections::HashSet<u32>,
+    /// Top-level constant element writes to an unresolved vector, by signal:
+    /// the driver context they share and the bit ranges they cover. Each
+    /// drives only its elements (VHDL's longest static prefix), so disjoint
+    /// ones are one driver, not several conflicting ones (#775).
+    element_writes: HashMap<u32, (u32, Vec<(u32, u32)>)>,
     /// Internal component locals eligible for W-P003. Test/top locals are
     /// externally observed by the runner and deliberately excluded.
     unused_lets: Vec<SignalId>,
