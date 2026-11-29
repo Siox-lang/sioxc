@@ -516,7 +516,21 @@ impl<'a> Lowering<'a> {
                     // collides with a conditionally-instantiated block.
                     if k != 0 {
                         self.lower_combinational_block(&iff.then, cond.clone());
+                        let mut untaken = iff.else_.as_deref();
+                        while let Some(branch) = untaken {
+                            untaken = match branch {
+                                ast::ElseBranch::Block(block) => {
+                                    self.mark_unbuilt(block);
+                                    None
+                                }
+                                ast::ElseBranch::If(inner) => {
+                                    self.mark_unbuilt(&inner.then);
+                                    inner.else_.as_deref()
+                                }
+                            };
+                        }
                     } else {
+                        self.mark_unbuilt(&iff.then);
                         match iff.else_.as_deref() {
                             Some(ast::ElseBranch::Block(b)) => {
                                 self.lower_combinational_block(b, cond.clone());
@@ -624,6 +638,26 @@ impl<'a> Lowering<'a> {
             // Other statement forms (bare expr and return) are not hardware
             // statements; the frontend diagnoses them when applicable.
             _ => {}
+        }
+    }
+
+    /// Record the signals an untaken generate-`if` branch names, and every
+    /// leaf of them, as unbuilt.
+    fn mark_unbuilt(&mut self, block: &ast::Block) {
+        let mut paths = Vec::new();
+        crate::syntax::walk::walk_block(&mut block.clone(), &mut |e| {
+            if let Some(path) = expr_path(e) {
+                paths.push(path);
+            }
+            true
+        });
+        for path in paths {
+            let (dot, index) = (format!("{path}."), format!("{path}["));
+            for (name, id) in &self.locals {
+                if *name == path || name.starts_with(&dot) || name.starts_with(&index) {
+                    self.unbuilt.insert(id.0);
+                }
+            }
         }
     }
 
