@@ -3,10 +3,18 @@
 Status: **implemented outside generate loops** (2026-11-04). Blocks at an
 implementation's root and nested in other blocks work as below, flattened by
 `syntax::blocks` right after macro expansion, with the open questions taken
-as proposed (no shadowing, one-level `pub`, `E-P002` for unlabelled
-collisions, no scoped helpers). A block inside a generate `for`/`if` waits
-for generate-scope signals: a `let` there is still a per-activation
-temporary.
+as proposed (no shadowing, `E-P002` for unlabelled collisions, no scoped
+helpers). Generate-scope signals landed 2026-11-28 (`syntax::generate`): a
+`let` in a generate `for` that a process uses is one signal per iteration
+(`stages.r[k]`), and in a generate `if` one signal. A block inside a generate
+body still does not parse; it needs a block statement in generate bodies.
+
+**Revised 2026-11-29: no `pub`.** Every member of a block or generate is
+private to it, as a process's locals are to the process, so the three
+scopes follow one rule. `pub let` is an error; a value used outside is
+declared in the enclosing scope and driven from inside. The `pub let`
+section below is the original proposal, kept for a later decision on
+exporting members.
 
 Related: [implicit receivers and static declarations](implicit-receivers-and-static.md)
 proposes explicit process-local `static let` state. The temporary-local rules
@@ -36,9 +44,10 @@ The label is optional.
 
 ```siox
 impl Cpu {
+    let wrapped: Bit = '0';              // shared: declared outside, driven inside
+
     counter: {
         let n: unsigned[8] = 0;          // a register, private to the block
-        pub let wrapped: Bit = '0';      // visible to the whole implementation
 
         step: process {
             if clk.rising() {
@@ -50,7 +59,7 @@ impl Cpu {
         count = n;                       // outer names are visible inside
     }
 
-    overflow = counter.wrapped;          // a pub member, through the label
+    overflow = wrapped;
     // `n` is not in scope here; tools still see it as `counter.n`
 }
 ```
@@ -88,7 +97,7 @@ Referring to a private block member from outside is an error:
 - a path through the label (`counter.n`) is `E-P024`, the existing private
   member error.
 
-### `pub let`
+### `pub let` (original proposal, not implemented)
 
 `pub` on a `let` in a block exports it to the enclosing scope. Visibility
 follows the owning container (§3.1.1): a member's visibility cannot exceed its

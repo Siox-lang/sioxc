@@ -1,0 +1,726 @@
+//! Signals declared in a generate `for` or `if` (VHDL's signals in a
+//! `generate` block). A `let` in a generate body that a process of the body
+//! uses is a signal of that scope, not a temporary (a process wrote the
+//! temporary to no effect); one the concurrent statements alone use stays an
+//! immediate block local. Before scoped blocks are flattened, this pass
+//! hoists each signal to the implementation, so every later stage sees an
+//! ordinary signal, named the way the generate's instances are:
+//!
+//! - a labelled generate is a scope: its signals are the fields of a record
+//!   (a generated struct `Entity#label`), and the label is a signal of that
+//!   record, one per iteration for a loop: `stages: for k { let r .. }`
+//!   declares `stages: Entity#stages[range]`, read as `stages[k].r`, named
+//!   `stages[0].r` in the IR and waveforms, as an instance there is
+//!   `stages[0].s`. Labelled generates nest: `rows[i].cols[j].cell`.
+//! - an unlabelled loop opens no scope, so its index goes on the signal:
+//!   `let r: T` becomes `r: T[range]`, read as `r[k]`;
+//! - an unlabelled generate `if` declares its signal as is.
+//!
+//! A signal that is itself an array keeps its own index after the scope's:
+//! `stages[0].w[1]`. A generate's signals are private to it, as a process's
+//! locals are: naming one outside the generate is an error, and so is a
+//! second signal of the same name in the implementation. An instance
+//! (`let s: Stage = ..`) is left to the generate's instance handling. Only
+//! a signal declared as is (an unlabelled `if`'s) may have an initializer,
+//! and no signal's type may depend on a loop variable: every element of the
+//! array shares one type.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::diag::{codes, Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
+use crate::syntax::ast::*;
+
+/// A signal hoisted out of a generate body: a root `let`, or a field of a
+/// labelled generate's record.
+struct Hoisted {
+    name: String,
+    ty: Type,
+    value: Option<Expr>,
+    span: Span,
+}
+
+/// One step of the access a hoisted signal is read through: `stages`, `[k]`,
+/// `.r`.
+#[derive(Clone)]
+enum Step {
+    Name(String),
+    Index(String),
+}
+
+/// Spans for the nodes this pass adds. Later stages key names and types by
+/// span, so each must be distinct however deeply loops nest; and a use must
+/// stay in its own file, which names its module. Each takes a byte past the
+/// end of its file: no written node has one, and a diagnostic there is
+/// clamped to the file's end.
+struct Spans {
+    next: HashMap<FileId, u32>,
+    lengths: HashMap<FileId, u32>,
+}
+
+impl Spans {
+    fn after(&mut self, file: FileId) -> Span {
+        let end = self.lengths.get(&file).copied().unwrap_or(0);
+        let next = self.next.entry(file).or_insert(end + 1);
+        let span = Span {
+            file,
+            start: *next,
+            end: *next + 1,
+        };
+        *next += 1;
+        span
+    }
+
+    /// Whether this pass made the node: a read it already rewrote.
+    fn generated(&self, span: Span) -> bool {
+        self.lengths
+            .get(&span.file)
+            .is_some_and(|&end| span.start > end)
+    }
+
+    /// The expression an access reads, every node with a span of its own.
+    fn build(&mut self, access: &[Step], file: FileId) -> Expr {
+        let mut steps = access.iter();
+        let Some(Step::Name(first)) = steps.next() else {
+            unreachable!("an access starts with a name");
+        };
+        let span = self.after(file);
+        let mut e = Expr::Path(Path {
+            segments: vec![Ident {
+                text: first.clone(),
+                span,
+            }],
+            span,
+        });
+        for step in steps {
+            let span = self.after(file);
+            e = match step {
+                Step::Name(name) => Expr::Field {
+                    base: Box::new(e),
+                    field: Ident {
+                        text: name.clone(),
+                        span,
+                    },
+                    span,
+                },
+                Step::Index(var) => {
+                    let index = self.after(file);
+                    Expr::Index {
+                        base: Box::new(e),
+                        index: Box::new(Expr::Path(Path {
+                            segments: vec![Ident {
+                                text: var.clone(),
+                                span: index,
+                            }],
+                            span: index,
+                        })),
+                        span,
+                    }
+                }
+            };
+        }
+        e
+    }
+}
+
+/// Hoist the signals of every generate `for`/`if` in every implementation.
+pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticSink) {
+    let mut spans = Spans {
+        next: HashMap::new(),
+        lengths: modules
+            .iter()
+            .filter_map(|module| {
+                let file = module.span.file;
+                Some((file, u32::try_from(sources.get(file)?.text.len()).ok()?))
+            })
+            .collect(),
+    };
+    let entities: HashSet<String> = modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .filter_map(|item| match item {
+            Item::Entity(entity) => Some(entity.name.text.clone()),
+            _ => None,
+        })
+        .collect();
+    for module in modules.iter_mut() {
+        let mut structs = Vec::new();
+        for item in &mut module.items {
+            let Item::Impl(implementation) = item else {
+                continue;
+            };
+            if !implementation
+                .items
+                .iter()
+                .any(|member| matches!(member, ImplItem::Stmt(Stmt::For { .. } | Stmt::If(_))))
+            {
+                continue;
+            }
+            let entity = head(&implementation.target).unwrap_or("impl").to_string();
+            let mut pass = Hoist {
+                entities: &entities,
+                params: implementation.params.clone(),
+                spans: &mut spans,
+                sink,
+                structs: Vec::new(),
+            };
+            let mut taken: HashMap<String, Span> = implementation
+                .items
+                .iter()
+                .filter_map(|member| match member {
+                    ImplItem::Let(declaration) => {
+                        Some((declaration.name.text.clone(), declaration.name.span))
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Each hoisted name, with the index in `out` of its generate.
+            let mut owners: Vec<(String, Span, usize)> = Vec::new();
+            let mut out = Vec::with_capacity(implementation.items.len());
+            for mut member in std::mem::take(&mut implementation.items) {
+                if let ImplItem::Stmt(statement @ (Stmt::For { .. } | Stmt::If(_))) = &mut member {
+                    let mut block = Block {
+                        span: stmt_span(statement),
+                        stmts: vec![statement.clone()],
+                    };
+                    let mut hoisted = Vec::new();
+                    pass.body(&mut block, &[], &[], &HashSet::new(), &entity, &mut hoisted);
+                    *statement = block.stmts.pop().expect("the generate itself");
+                    for signal in hoisted {
+                        if let Some(first) = taken.get(&signal.name) {
+                            pass.sink.emit(
+                                Diagnostic::error(format!(
+                                    "two signals are both named `{}`",
+                                    signal.name
+                                ))
+                                .with_code(codes::DUPLICATE_ITEM)
+                                .at(signal.span)
+                                .label(*first, "the first is here")
+                                .help(
+                                    "a signal in an unlabelled generate is named in the \
+                                     implementation's namespace; rename one, or label the \
+                                     generate (`stages: for …`) to give it a scope of its own",
+                                ),
+                            );
+                            // Still its generate's own name, though not hoisted.
+                            owners.push((signal.name, signal.span, usize::MAX));
+                            continue;
+                        }
+                        taken.insert(signal.name.clone(), signal.span);
+                        owners.push((signal.name.clone(), signal.span, usize::MAX));
+                        out.push(ImplItem::Let(LetDecl {
+                            attrs: Vec::new(),
+                            name: Ident {
+                                text: signal.name,
+                                span: signal.span,
+                            },
+                            ty: Some(signal.ty),
+                            value: signal.value,
+                            is_static: false,
+                            span: signal.span,
+                        }));
+                    }
+                }
+                // The hoisted lets precede their generate: it lands here.
+                for owner in owners.iter_mut().filter(|owner| owner.2 == usize::MAX) {
+                    owner.2 = out.len();
+                }
+                out.push(member);
+            }
+            structs.append(&mut pass.structs);
+            private_reads(&mut out, &owners, &spans, sink);
+            implementation.items = out;
+        }
+        module.items.extend(structs.into_iter().map(Item::Struct));
+    }
+}
+
+struct Hoist<'a> {
+    entities: &'a HashSet<String>,
+    /// The implementation's generic parameters, which a record takes too:
+    /// its fields' types may name them.
+    params: Params,
+    spans: &'a mut Spans,
+    sink: &'a mut DiagnosticSink,
+    /// The records of labelled generates.
+    structs: Vec<StructDecl>,
+}
+
+impl Hoist<'_> {
+    /// Take the signals out of one generate body into `fields`: the
+    /// implementation's when `base` is empty, else a labelled generate's
+    /// record, read through `base`. `pending` are the unlabelled loops since
+    /// that scope, outermost first: each adds a dimension to a signal and an
+    /// index to its reads. `vars` are every enclosing loop variable.
+    fn body(
+        &mut self,
+        block: &mut Block,
+        base: &[Step],
+        pending: &[(Ident, Expr)],
+        vars: &HashSet<String>,
+        record: &str,
+        fields: &mut Vec<Hoisted>,
+    ) {
+        // Only a `let` a process of this generate uses is state of the scope:
+        // one the concurrent statements alone use stays the immediate block
+        // local it was (it may even shadow a port), computed where it stands.
+        let mut in_processes = HashSet::new();
+        process_names(&mut block.clone(), &mut in_processes);
+        let mut renames: HashMap<String, Vec<Step>> = HashMap::new();
+        let mut kept = Vec::with_capacity(block.stmts.len());
+        for mut statement in std::mem::take(&mut block.stmts) {
+            match &mut statement {
+                Stmt::Let(declaration)
+                    if is_signal(declaration, self.entities)
+                        && in_processes.contains(&declaration.name.text) =>
+                {
+                    let declared = declaration.ty.clone().expect("checked by is_signal");
+                    let ty = self.wrap(declared, pending, vars, declaration.span);
+                    let as_is = base.is_empty() && pending.is_empty();
+                    if declaration.value.is_some() && !as_is {
+                        self.sink.emit(
+                            Diagnostic::error(
+                                "a signal in a generate `for` or a labelled generate cannot \
+                                 have an initializer yet: it is one of many",
+                            )
+                            .with_code(codes::UNSUPPORTED_EXPR)
+                            .at(declaration.span)
+                            .help("declare it without one and drive it in the generate"),
+                        );
+                    }
+                    let mut access = base.to_vec();
+                    access.push(Step::Name(declaration.name.text.clone()));
+                    access.extend(pending.iter().map(|(var, _)| Step::Index(var.text.clone())));
+                    renames.insert(declaration.name.text.clone(), access);
+                    fields.push(Hoisted {
+                        name: declaration.name.text.clone(),
+                        ty,
+                        value: if as_is {
+                            declaration.value.take()
+                        } else {
+                            None
+                        },
+                        span: declaration.span,
+                    });
+                    continue;
+                }
+                Stmt::For {
+                    label,
+                    var,
+                    range,
+                    body,
+                    ..
+                } => {
+                    let mut inner_vars = vars.clone();
+                    inner_vars.insert(var.text.clone());
+                    match label {
+                        None => {
+                            let mut inner = pending.to_vec();
+                            inner.push((var.clone(), range.clone()));
+                            self.body(body, base, &inner, &inner_vars, record, fields);
+                        }
+                        Some(label) => {
+                            let each = Some((var.clone(), range.clone()));
+                            let label = label.clone();
+                            let scope = Scope {
+                                base,
+                                pending,
+                                vars,
+                                record,
+                            };
+                            self.record(vec![body], &label, each, &inner_vars, scope, fields);
+                        }
+                    }
+                }
+                Stmt::If(chain) => {
+                    let label = chain.label.clone();
+                    let mut blocks = vec![&mut chain.then];
+                    let mut link = chain.else_.as_deref_mut();
+                    while let Some(branch) = link {
+                        match branch {
+                            ElseBranch::Block(block) => {
+                                blocks.push(block);
+                                link = None;
+                            }
+                            ElseBranch::If(next) => {
+                                blocks.push(&mut next.then);
+                                link = next.else_.as_deref_mut();
+                            }
+                        }
+                    }
+                    match label {
+                        None => {
+                            let mut merged = Vec::new();
+                            for block in blocks {
+                                let mut found = Vec::new();
+                                self.body(block, base, pending, vars, record, &mut found);
+                                self.merge(&mut merged, found);
+                            }
+                            fields.append(&mut merged);
+                        }
+                        Some(label) => {
+                            let scope = Scope {
+                                base,
+                                pending,
+                                vars,
+                                record,
+                            };
+                            self.record(blocks, &label, None, vars, scope, fields);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            kept.push(statement);
+        }
+        block.stmts = kept;
+        if renames.is_empty() {
+            return;
+        }
+        let spans = &mut *self.spans;
+        for statement in &mut block.stmts {
+            crate::syntax::walk::walk_stmt(statement, &mut |e| {
+                let Expr::Path(path) = e else {
+                    return true;
+                };
+                let [only] = path.segments.as_slice() else {
+                    return true;
+                };
+                // A nested generate's read, already rewritten.
+                if spans.generated(path.span) {
+                    return true;
+                }
+                let Some(access) = renames.get(&only.text) else {
+                    return true;
+                };
+                *e = spans.build(access, path.span.file);
+                false
+            });
+        }
+    }
+
+    /// A labelled generate: its signals become the fields of a record, and
+    /// the label a signal of that record in `scope` (one per iteration when
+    /// `each` names the loop).
+    fn record(
+        &mut self,
+        blocks: Vec<&mut Block>,
+        label: &Ident,
+        each: Option<(Ident, Expr)>,
+        inner_vars: &HashSet<String>,
+        scope: Scope<'_>,
+        fields: &mut Vec<Hoisted>,
+    ) {
+        let name = format!("{}#{}", scope.record, label.text);
+        let mut access = scope.base.to_vec();
+        access.push(Step::Name(label.text.clone()));
+        access.extend(
+            scope
+                .pending
+                .iter()
+                .map(|(var, _)| Step::Index(var.text.clone())),
+        );
+        if let Some((var, _)) = &each {
+            access.push(Step::Index(var.text.clone()));
+        }
+        let mut members: Vec<Hoisted> = Vec::new();
+        for block in blocks {
+            let mut found = Vec::new();
+            self.body(block, &access, &[], inner_vars, &name, &mut found);
+            self.merge(&mut members, found);
+        }
+        if members.is_empty() {
+            return;
+        }
+        let file = label.span.file;
+        let span = self.spans.after(file);
+        self.structs.push(StructDecl {
+            is_pub: false,
+            name: Ident {
+                text: name.clone(),
+                span,
+            },
+            params: self.params.clone(),
+            base: None,
+            fields: members
+                .into_iter()
+                .map(|member| Field {
+                    is_pub: true,
+                    name: Ident {
+                        text: member.name,
+                        span: member.span,
+                    },
+                    ty: member.ty,
+                    span: member.span,
+                })
+                .collect(),
+            derives: Vec::new(),
+            span,
+        });
+        let mut ty = self.record_type(&name, file);
+        if let Some((_, range)) = each {
+            ty = Type::Indexed {
+                base: Box::new(ty),
+                index: Some(Box::new(range)),
+                span: self.spans.after(file),
+            };
+        }
+        let ty = self.wrap(ty, scope.pending, scope.vars, label.span);
+        fields.push(Hoisted {
+            name: label.text.clone(),
+            ty,
+            value: None,
+            span: label.span,
+        });
+    }
+
+    /// Add one branch's (or body's) signals to a scope's. The branches of a
+    /// generate `if` may each declare the same signal, alike: only one is
+    /// built. Anything else declaring a name twice is an error.
+    fn merge(&mut self, into: &mut Vec<Hoisted>, found: Vec<Hoisted>) {
+        let start = into.len();
+        for signal in found {
+            let Some(first) = into.iter().find(|other| other.name == signal.name) else {
+                into.push(signal);
+                continue;
+            };
+            let alike = crate::syntax::pretty::type_str(&first.ty)
+                == crate::syntax::pretty::type_str(&signal.ty)
+                && signal.value.is_none()
+                && first.value.is_none();
+            // A repeat within this branch is no other branch's declaration.
+            let same_branch = into[start..].iter().any(|other| other.name == signal.name);
+            if alike && !same_branch {
+                continue;
+            }
+            self.sink.emit(
+                Diagnostic::error(format!("two signals are both named `{}`", signal.name))
+                    .with_code(codes::DUPLICATE_ITEM)
+                    .at(signal.span)
+                    .label(first.span, "the first is here")
+                    .help(
+                        "the branches of a generate `if` may each declare a signal of one \
+                         name only with one type and no initializer; rename one",
+                    ),
+            );
+        }
+    }
+
+    /// A record's type, applied to the implementation's parameters.
+    fn record_type(&mut self, name: &str, file: FileId) -> Type {
+        let span = self.spans.after(file);
+        let path = Type::Path(Path {
+            segments: vec![Ident {
+                text: name.to_string(),
+                span,
+            }],
+            span,
+        });
+        if self.params.params.is_empty() {
+            return path;
+        }
+        let args = self
+            .params
+            .params
+            .clone()
+            .into_iter()
+            .map(|param| {
+                let span = self.spans.after(file);
+                GenericArg::Positional(Expr::Path(Path {
+                    segments: vec![Ident {
+                        text: param.name.text,
+                        span,
+                    }],
+                    span,
+                }))
+            })
+            .collect();
+        Type::Generic {
+            base: Box::new(path),
+            args,
+            span: self.spans.after(file),
+        }
+    }
+
+    /// `ty` with one dimension per unlabelled loop, outermost last (`T[2][3]`
+    /// is 3 of `T[2]`, read `x[i][j]`). Every element shares the type, so it
+    /// may not name a loop variable.
+    fn wrap(
+        &mut self,
+        mut ty: Type,
+        pending: &[(Ident, Expr)],
+        vars: &HashSet<String>,
+        at: Span,
+    ) -> Type {
+        for (_, range) in pending.iter().rev() {
+            ty = Type::Indexed {
+                base: Box::new(ty),
+                index: Some(Box::new(range.clone())),
+                span: at,
+            };
+        }
+        // Reported once; each use becomes `0`, so the hoisted type does not
+        // name a variable out of its scope.
+        let mut named = None;
+        crate::syntax::walk::walk_type(&mut ty, &mut |e| {
+            if let Expr::Path(path) = e {
+                if let [only] = path.segments.as_slice() {
+                    if vars.contains(&only.text) {
+                        named = Some(only.text.clone());
+                        let span = path.span;
+                        *e = Expr::Int {
+                            text: "0".to_string(),
+                            span,
+                        };
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        if let Some(var) = named {
+            self.sink.emit(
+                Diagnostic::error(format!(
+                    "a generate signal's type cannot depend on the loop variable `{var}`"
+                ))
+                .with_code(codes::UNSUPPORTED_EXPR)
+                .at(at)
+                .help(
+                    "every iteration's signal shares one type; declare the widest and use \
+                     part of it",
+                ),
+            );
+        }
+        ty
+    }
+}
+
+/// Where a labelled generate sits: the scope its record signal joins.
+struct Scope<'s> {
+    base: &'s [Step],
+    pending: &'s [(Ident, Expr)],
+    vars: &'s HashSet<String>,
+    record: &'s str,
+}
+
+/// Report a generate's signal or record named from outside the generate.
+fn private_reads(
+    items: &mut [ImplItem],
+    owners: &[(String, Span, usize)],
+    spans: &Spans,
+    sink: &mut DiagnosticSink,
+) {
+    if owners.is_empty() {
+        return;
+    }
+    for (index, member) in items.iter_mut().enumerate() {
+        if matches!(member, ImplItem::Let(declaration) if owners.iter().any(|o| o.0 == declaration.name.text))
+        {
+            continue;
+        }
+        let bound = crate::syntax::blocks::bound_names(member);
+        let foreign: Vec<&(String, Span, usize)> = owners
+            .iter()
+            .filter(|owner| {
+                !bound.contains(&owner.0)
+                    && !owners.iter().any(|own| own.0 == owner.0 && own.2 == index)
+            })
+            .collect();
+        if foreign.is_empty() {
+            continue;
+        }
+        crate::syntax::walk::walk_impl_item(member, &mut |e| {
+            // The whole access (`stages[0].r`, `r[1]`), seen from its
+            // outermost node: the walk is pre-order.
+            let mut root = &*e;
+            while let Expr::Field { base, .. } | Expr::Index { base, .. } = root {
+                root = base;
+            }
+            let Expr::Path(path) = root else {
+                return true;
+            };
+            let [only] = path.segments.as_slice() else {
+                return true;
+            };
+            if spans.generated(path.span) {
+                return true;
+            }
+            let Some(owner) = foreign.iter().find(|owner| owner.0 == only.text) else {
+                return true;
+            };
+            sink.emit(
+                Diagnostic::error(format!("`{}` is private to its generate", only.text))
+                    .with_code(codes::PRIVATE_MEMBER)
+                    .at(path.span)
+                    .label(owner.1, "declared here")
+                    .help(
+                        "a generate's signals are private to it; declare the signal outside \
+                         the generate and drive it from inside",
+                    ),
+            );
+            // Reported here: a placeholder, so the access does not draw
+            // errors about the record behind it.
+            let span = path.span;
+            *e = Expr::Int {
+                text: "0".to_string(),
+                span,
+            };
+            false
+        });
+    }
+}
+
+/// Every plain name read or written inside a process of a generate body,
+/// nested generate bodies included.
+fn process_names(block: &mut Block, names: &mut HashSet<String>) {
+    for statement in &mut block.stmts {
+        match statement {
+            Stmt::Process(process) => {
+                crate::syntax::walk::walk_block(&mut process.body, &mut |e| {
+                    if let Expr::Path(path) = e {
+                        if let [only] = path.segments.as_slice() {
+                            names.insert(only.text.clone());
+                        }
+                    }
+                    true
+                });
+            }
+            Stmt::For { body, .. } => process_names(body, names),
+            Stmt::If(chain) => {
+                process_names(&mut chain.then, names);
+                let mut link = chain.else_.as_deref_mut();
+                while let Some(branch) = link {
+                    match branch {
+                        ElseBranch::Block(block) => {
+                            process_names(block, names);
+                            link = None;
+                        }
+                        ElseBranch::If(next) => {
+                            process_names(&mut next.then, names);
+                            link = next.else_.as_deref_mut();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A `let` of a signal: typed, not an instance or an array of them, and not
+/// a `static`.
+fn is_signal(declaration: &LetDecl, entities: &HashSet<String>) -> bool {
+    let Some(ty) = &declaration.ty else {
+        return false;
+    };
+    !declaration.is_static && head(ty).is_none_or(|name| !entities.contains(name))
+}
+
+/// The named type at the head of a type, through arrays and arguments.
+fn head(ty: &Type) -> Option<&str> {
+    match ty {
+        Type::Path(path) => path.segments.last().map(|segment| segment.text.as_str()),
+        Type::Indexed { base, .. } | Type::Generic { base, .. } => head(base),
+        Type::View { target, .. } => head(target),
+        Type::Tuple { .. } => None,
+    }
+}

@@ -44,7 +44,6 @@ fn declare_let_pattern(pattern: LetPattern, whole: Option<&Type>, lets: &mut Vec
                     value: None,
                     span: name.span,
                     is_static: false,
-                    is_pub: false,
                 });
             }
             Expr::Path(Path {
@@ -87,7 +86,7 @@ fn impl_item_of(statement: Stmt) -> ImplItem {
 }
 
 /// Lightweight declaration pass used before the full Pratt parse. It finds
-/// `impl CustomOperator<"symbol", ...>` blocks with a precedence without parsing their
+/// `impl BinaryOperator<"symbol", ...>` blocks with a precedence without parsing their
 /// bodies, producing the operator table needed to group expressions.
 pub fn discover_custom_operators(src: &str, tokens: &[Token]) -> HashMap<String, u8> {
     let text = |t: &Token| &src[t.span.start as usize..t.span.end as usize];
@@ -125,7 +124,7 @@ pub fn discover_custom_operators(src: &str, tokens: &[Token]) -> HashMap<String,
         let pending = pending_precedence.take();
         if tokens[i].kind == TokenKind::Impl {
             // The header runs to the body's `{`: generic parameters with
-            // bounds pushed `CustomOperator<"^^", ..>` past a fixed 20-token
+            // bounds pushed `BinaryOperator<"^^", ..>` past a fixed 20-token
             // window, and the operator went undeclared (#583).
             let limit = tokens[i..]
                 .iter()
@@ -133,7 +132,10 @@ pub fn discover_custom_operators(src: &str, tokens: &[Token]) -> HashMap<String,
                 .map_or(tokens.len(), |offset| i + offset);
             let mut j = i + 1;
             while j < limit {
-                if tokens[j].kind == TokenKind::Ident && text(&tokens[j]) == "CustomOperator" {
+                let contract = (tokens[j].kind == TokenKind::Ident)
+                    .then(|| text(&tokens[j]))
+                    .filter(|name| matches!(*name, "BinaryOperator" | "UnaryOperator"));
+                if let Some(contract) = contract {
                     while j < limit && tokens[j].kind != TokenKind::StrLit {
                         j += 1;
                     }
@@ -148,7 +150,13 @@ pub fn discover_custom_operators(src: &str, tokens: &[Token]) -> HashMap<String,
                         // reports the impl as an error instead.
                         if let Some(precedence) = precedence {
                             if !crate::syntax::ast::is_reserved_operator(&symbol) {
-                                out.insert(symbol, precedence);
+                                // A prefix operator has a key of its own.
+                                let key = if contract == "UnaryOperator" {
+                                    crate::syntax::ast::unary_operator_key(&symbol)
+                                } else {
+                                    symbol
+                                };
+                                out.insert(key, precedence);
                             }
                         }
                     }
@@ -252,8 +260,6 @@ pub struct Parser<'a> {
     body_depth: u32,
     /// Set by `static` for the `let` it introduces.
     static_let: bool,
-    /// How many scoped blocks enclose the implementation member being parsed.
-    impl_block_depth: u32,
     /// Each token's text, for a parser over macro tokens: they come from
     /// several files, and hygiene may have renamed an identifier.
     texts: Option<Vec<String>>,
@@ -300,7 +306,6 @@ impl<'a> Parser<'a> {
             sequential: 0,
             body_depth: 0,
             static_let: false,
-            impl_block_depth: 0,
             texts: None,
             last: 0,
             macro_args: HashMap::new(),
@@ -630,6 +635,7 @@ impl<'a> Parser<'a> {
                 if self.eat(TokenKind::Fn) {
                     let fstart = self.span();
                     let name = self.parse_ident();
+                    self.reject_operator_word(&name);
                     let f = self.parse_fn_after_name(fstart, name, fn_is_pub);
                     if f.body.is_some() {
                         self.error_at(f.name.span, "extern functions have no body");
@@ -706,6 +712,7 @@ impl<'a> Parser<'a> {
                 let start = self.span();
                 self.bump();
                 let name = self.parse_ident();
+                self.reject_operator_word(&name);
                 let mut function = self.parse_fn_after_name(start, name, is_pub);
                 function.inline = inline;
                 Item::Fn(function)
@@ -1656,15 +1663,16 @@ impl<'a> Parser<'a> {
             self.error_here("attributes on impl items are only allowed on `let` declarations");
         }
         let is_pub = self.eat(TokenKind::Pub);
-        // `pub let` exports a scoped block's member; at the root, state is
-        // already visible to the whole implementation.
-        if is_pub && self.at(TokenKind::Let) && self.impl_block_depth == 0 {
+        // Signals are private to the scope that declares them: a scoped
+        // block's, a generate's or a process's. Exporting one is not part of
+        // the language (yet).
+        if is_pub && self.at(TokenKind::Let) {
             self.sink.emit(
-                Diagnostic::error("`pub let` belongs in a scoped block")
+                Diagnostic::error("a signal cannot be `pub`: it is private to its scope")
                     .at(self.prev_span())
                     .help(
-                        "a `let` at the implementation root is already visible to the whole \
-                         implementation; remove `pub`",
+                        "remove `pub`; to use a signal outside a scoped block, declare it \
+                         in the enclosing scope and drive it from inside",
                     ),
             );
         }
@@ -1721,8 +1729,7 @@ impl<'a> Parser<'a> {
                     return Some(impl_item_of(self.parse_let_tuple(start)));
                 }
                 let name = self.parse_ident();
-                let mut declaration = self.parse_let_rest(attrs, start, name);
-                declaration.is_pub = is_pub && self.impl_block_depth > 0;
+                let declaration = self.parse_let_rest(attrs, start, name);
                 let name = declaration.name.text.clone();
                 self.reject_metadata(&declaration.attrs, |binding| {
                     format!("write `{}`", binding(Some(&name)))
@@ -1778,7 +1785,6 @@ impl<'a> Parser<'a> {
     fn parse_impl_block(&mut self, label: Option<Ident>) -> ImplBlock {
         let start = label.as_ref().map_or(self.span(), |label| label.span);
         self.expect(TokenKind::LBrace, "to open a scoped block");
-        self.impl_block_depth += 1;
         let mut items = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
             let before = self.pos;
@@ -1789,7 +1795,6 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.impl_block_depth -= 1;
         self.expect(TokenKind::RBrace, "to close a scoped block");
         ImplBlock {
             label,
@@ -1944,9 +1949,12 @@ impl<'a> Parser<'a> {
     /// rest wait in `grouped_lets`. A tuple is extracted with parentheses,
     /// `let (q, r) = ..;`, so the two never share a spelling.
     fn parse_let_rest(&mut self, attrs: Vec<Attr>, start: Span, name: Ident) -> LetDecl {
+        self.reject_operator_word(&name);
         let mut others = Vec::new();
         while self.eat(TokenKind::Comma) {
-            others.push(self.parse_ident());
+            let other = self.parse_ident();
+            self.reject_operator_word(&other);
+            others.push(other);
         }
         let ty = if self.eat(TokenKind::Colon) {
             Some(self.parse_type())
@@ -1966,7 +1974,6 @@ impl<'a> Parser<'a> {
             value,
             span: start.to(self.prev_span()),
             is_static: std::mem::take(&mut self.static_let),
-            is_pub: false,
         };
         // Each further name's diagnostics point at it, not at the `let`.
         self.grouped_lets.extend(others.into_iter().map(|name| {
@@ -2087,13 +2094,13 @@ impl<'a> Parser<'a> {
     /// An implementation or trait member without `static` has a receiver,
     /// implicit as C++'s `this`: it is recorded as the leading `self`
     /// parameter later stages already understand, at a zero-width span of its
-    /// own. Writing `self` is the old spelling: it still means the receiver,
-    /// and warns with the migration, so code written before the change keeps
-    /// compiling while it moves over.
+    /// own. Writing `self` is the old spelling, retired now every source has
+    /// moved over: it is an error that says what to drop, and still means
+    /// the receiver so nothing after it cascades.
     fn implicit_receiver(&mut self, function: &mut FnDecl) {
         if let Some(receiver) = function.params.iter().find(|param| param.is_self) {
             self.sink.emit(
-                Diagnostic::warning("the receiver is implicit: remove the `self` parameter")
+                Diagnostic::error("the receiver is implicit: remove the `self` parameter")
                     .at(receiver.span)
                     .help(format!(
                         "write `fn {}(...)`; a member without a receiver is `static fn {}(...)`",
@@ -2222,6 +2229,7 @@ impl<'a> Parser<'a> {
                 });
             } else {
                 let name = self.parse_ident();
+                self.reject_operator_word(&name);
                 let ty = if self.eat(TokenKind::Colon) {
                     Some(self.parse_type())
                 } else {
@@ -2254,11 +2262,11 @@ impl<'a> Parser<'a> {
             self.error_at(
                 t.span,
                 format!(
-                    "quoted operator traits were removed; use the operator's named trait (`Add`, …) or `CustomOperator<\"{text}\", Rhs, Out>`"
+                    "quoted operator traits were removed; use the operator's named trait (`Add`, …) or `BinaryOperator<\"{text}\", Rhs, Out>`"
                 ),
             );
             Ident {
-                text: "CustomOperator".to_string(),
+                text: "BinaryOperator".to_string(),
                 span: t.span,
             }
         } else {
@@ -3106,7 +3114,7 @@ impl<'a> Parser<'a> {
         lhs
     }
 
-    /// Punctuation used as an operator that no `impl CustomOperator<..>` declares.
+    /// Punctuation used as an operator that no `impl BinaryOperator<..>` declares.
     /// The parser learns its operators from those impls, so an undeclared one
     /// is indistinguishable from the end of an expression — which is why the
     /// symbol itself has to be named here rather than left to the caller.
@@ -3117,7 +3125,7 @@ impl<'a> Parser<'a> {
                 .at(span)
                 .help(format!(
                     "operators come from the standard library, not the grammar: \
-                     declare one with `impl CustomOperator<\"{symbol}\", Rhs, Out> \
+                     declare one with `impl BinaryOperator<\"{symbol}\", Rhs, Out> \
                      for Lhs {{ attr precedence = N; … }}`"
                 )),
         );
@@ -3148,6 +3156,7 @@ impl<'a> Parser<'a> {
         let (symbol, &precedence) = self
             .custom_operators
             .iter()
+            .filter(|(symbol, _)| crate::syntax::ast::unary_operator_symbol(symbol).is_none())
             .filter(|(symbol, _)| tail.starts_with(symbol.as_str()))
             .max_by_key(|(symbol, _)| symbol.len())?;
         // The operator must end exactly where a token ends.
@@ -3161,6 +3170,99 @@ impl<'a> Parser<'a> {
             precedence.saturating_add(1),
             consumed,
         ))
+    }
+
+    /// A custom operator word acts as a reserved word wherever it is visible
+    /// (owner, 2026-11-27, as VHDL reserves `and`): a function, variable or
+    /// parameter of that name is an error. The operator stays callable by
+    /// its string name, `"flip"(x)`.
+    fn reject_operator_word(&mut self, name: &Ident) {
+        let reserved = self.custom_operators.keys().any(|key| {
+            let symbol = crate::syntax::ast::unary_operator_symbol(key).unwrap_or(key);
+            symbol == name.text
+        });
+        if reserved {
+            self.sink.emit(
+                Diagnostic::error(format!(
+                    "`{}` is a custom operator here, so it cannot also name a function, \
+                     variable or parameter",
+                    name.text
+                ))
+                .at(name.span)
+                .help(format!(
+                    "rename it; the operator itself is called by name as `\"{}\"(..)`",
+                    name.text
+                )),
+            );
+        }
+    }
+
+    /// `"flip"(x)`, `"clip"(a, b)`: a custom operator called by its string
+    /// name, as VHDL calls `"and"(a, b)`. One argument is the prefix
+    /// operator, two the infix one.
+    fn operator_call(&mut self, symbol: &str, mut args: Vec<Expr>, span: Span) -> Option<Expr> {
+        match args.len() {
+            1 => {
+                let key = crate::syntax::ast::unary_operator_key(symbol);
+                let precedence = *self.custom_operators.get(&key)?;
+                Some(Expr::Unary {
+                    op: UnOp::Custom {
+                        symbol: symbol.to_string(),
+                        precedence,
+                    },
+                    rhs: Box::new(args.pop()?),
+                    span,
+                })
+            }
+            2 => {
+                let precedence = *self.custom_operators.get(symbol)?;
+                let rhs = args.pop()?;
+                let lhs = args.pop()?;
+                Some(Expr::Binary {
+                    op: BinOp::Custom {
+                        symbol: symbol.to_string(),
+                        precedence,
+                    },
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A prefix custom operator starting at the current token: its symbol,
+    /// precedence and how many tokens it spans. A word must be a whole token;
+    /// punctuation may span touching tokens, the longest declared match.
+    fn custom_unary_at(&self) -> Option<(String, u8, usize)> {
+        let mut tail = String::new();
+        let mut ends = Vec::new();
+        let mut i = self.pos;
+        while i < self.tokens.len() && self.tokens[i].kind != TokenKind::Eof {
+            if i > self.pos {
+                let (prev, span) = (self.tokens[i - 1].span, self.tokens[i].span);
+                if span.file != prev.file || span.start != prev.end {
+                    break;
+                }
+            }
+            tail.push_str(self.token_text(i));
+            ends.push(tail.len());
+            i += 1;
+            if tail.len() > 16 {
+                break;
+            }
+        }
+        let (symbol, precedence) = self
+            .custom_operators
+            .iter()
+            .filter_map(|(key, &precedence)| {
+                crate::syntax::ast::unary_operator_symbol(key).map(|symbol| (symbol, precedence))
+            })
+            .filter(|(symbol, _)| tail.starts_with(symbol))
+            .max_by_key(|(symbol, _)| symbol.len())?;
+        let consumed = ends.iter().position(|&end| end == symbol.len())? + 1;
+        Some((symbol.to_string(), precedence, consumed))
     }
 
     /// The text of the token at index `i`.
@@ -3201,6 +3303,20 @@ impl<'a> Parser<'a> {
             let rhs = self.parse_unary(no_struct);
             return Expr::Unary {
                 op: UnOp::Not,
+                rhs: Box::new(rhs),
+                span: start.to(self.prev_span()),
+            };
+        }
+        // `flip x`: a prefix custom operator. Its operand takes every
+        // operator binding tighter than it, so `flip a * b` is `(flip a) * b`
+        // at precedence 100 and `flip (a * b)` at 85.
+        if let Some((symbol, precedence, consumed)) = self.custom_unary_at() {
+            for _ in 0..consumed {
+                self.bump();
+            }
+            let rhs = self.parse_bin(precedence.saturating_add(1), no_struct);
+            return Expr::Unary {
+                op: UnOp::Custom { symbol, precedence },
                 rhs: Box::new(rhs),
                 span: start.to(self.prev_span()),
             };
@@ -3321,13 +3437,36 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::LParen => {
                     let args = self.parse_call_args();
+                    let span = start.to(self.prev_span());
+                    if let Expr::StrLit { text, .. } = &e {
+                        let text = text.clone();
+                        let count = args.len();
+                        let known = match count {
+                            1 => self
+                                .custom_operators
+                                .contains_key(&crate::syntax::ast::unary_operator_key(&text)),
+                            2 => self.custom_operators.contains_key(&text),
+                            _ => false,
+                        };
+                        if known {
+                            if let Some(operator) = self.operator_call(&text, args, span) {
+                                e = operator;
+                                continue;
+                            }
+                            break;
+                        }
+                        self.error_at(
+                            span,
+                            format!("no custom operator `{text}` takes {count} operand(s)"),
+                        );
+                    }
                     e = Expr::Call {
                         callee: Box::new(e),
                         type_args: Vec::new(),
                         qualifier: None,
                         args,
                         bang: false,
-                        span: start.to(self.prev_span()),
+                        span,
                     };
                 }
                 // `ufixed<6, 2>::resize(x)`: an associated function of an
@@ -4968,7 +5107,7 @@ mod tests {
         assert_eq!(names, ["a", "y"]);
     }
 
-    /// The parser learns its operators from `impl CustomOperator<..>`, so an
+    /// The parser learns its operators from `impl BinaryOperator<..>`, so an
     /// undeclared one looked exactly like the end of an expression: `a % b`
     /// reported "expected `;` after a `let`" and left the reader hunting a
     /// punctuation error. Eleven diagnostics for one unknown symbol.
@@ -4980,7 +5119,7 @@ mod tests {
         assert!(diags[0]
             .help
             .as_ref()
-            .is_some_and(|h| h.contains("impl CustomOperator<\"^\", ")));
+            .is_some_and(|h| h.contains("impl BinaryOperator<\"^\", ")));
     }
 
     /// A stray statement in an entity body used to be retried as a fresh port
@@ -5795,7 +5934,7 @@ mod tests {
     /// precedence bound inside the impl body, not only `#[precedence = N]`.
     #[test]
     fn precedence_is_discovered_from_a_body_binding() {
-        let src = "module m;\nimpl CustomOperator<\"^^\", Bit, Bit> for Bit {\n  fn apply(rhs: Bit) -> Bit { return self; }\n  attr precedence = 45;\n}\nimpl CustomOperator<\"~~\", Bit, Bit> for Bit {}\n";
+        let src = "module m;\nimpl BinaryOperator<\"^^\", Bit, Bit> for Bit {\n  fn apply(rhs: Bit) -> Bit { return self; }\n  attr precedence = 45;\n}\nimpl BinaryOperator<\"~~\", Bit, Bit> for Bit {}\n";
         let mut sink = DiagnosticSink::new();
         let tokens = crate::syntax::lexer::Lexer::new(FileId(0), src).tokenize(&mut sink);
         let operators = discover_custom_operators(src, &tokens);
@@ -5808,7 +5947,7 @@ mod tests {
     /// and stays in the tree so later stages still see it.
     #[test]
     fn metadata_in_brackets_names_its_binding() {
-        let src = "module m;\n#[test]\nentity T {}\n#[top]\nentity Chip {}\n#[precedence = 40]\nimpl CustomOperator<\"^^\", Bit, Bit> for Bit {}\nimpl Chip {\n  #[vendor::keep = false]\n  let probe: Bit;\n}\n";
+        let src = "module m;\n#[test]\nentity T {}\n#[top]\nentity Chip {}\n#[precedence = 40]\nimpl BinaryOperator<\"^^\", Bit, Bit> for Bit {}\nimpl Chip {\n  #[vendor::keep = false]\n  let probe: Bit;\n}\n";
         let diags = diagnostics(src);
         let helps: Vec<_> = diags
             .iter()

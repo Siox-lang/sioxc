@@ -9,9 +9,9 @@
 //!   waveforms and the debugger; an unlabelled block adds no level;
 //! - names inside a block are renamed to those paths, so a block sees its
 //!   own members and every enclosing scope's;
-//! - `pub let` exports a member one level: through the label
-//!   (`counter.wrapped`) for a labelled block, by its bare name for an
-//!   unlabelled one. Anything else is private to the block.
+//! - every member is private to its block, as a process's locals are to
+//!   the process: to use a value outside, declare it in the enclosing scope
+//!   and drive it from inside.
 //!
 //! Errors: a member repeating a name visible from an enclosing scope, or
 //! colliding with another in the flattened namespace (E-P002); a private
@@ -125,24 +125,15 @@ struct Scope {
     visible: HashSet<String>,
     /// Visible names whose flattened spelling differs: `n` -> `counter.n`.
     renames: HashMap<String, String>,
-    /// Visible block labels: each one's exports and private names.
-    labels: HashMap<String, Label>,
-}
-
-/// A labelled block, as the scopes that can see its label see it.
-#[derive(Clone)]
-struct Label {
-    exports: HashMap<String, String>,
-    private: HashSet<String>,
+    /// Visible block labels: each one's private names.
+    labels: HashMap<String, HashSet<String>>,
 }
 
 /// A child block, as its parent sees it.
 struct Child {
     label: Option<String>,
     span: Span,
-    /// Its `pub let` members, by name, to their flattened names.
-    exports: HashMap<String, String>,
-    /// Its other members, for the private-access errors.
+    /// Its members, for the private-access errors.
     private: HashSet<String>,
 }
 
@@ -165,7 +156,7 @@ impl Flat<'_> {
         root: bool,
         out: &mut Vec<ImplItem>,
     ) {
-        // This scope's own members, then what its children export into it.
+        // This scope's own members.
         let mut renames = outer.renames.clone();
         let mut names = HashSet::new();
         for item in &items {
@@ -187,40 +178,18 @@ impl Flat<'_> {
                 names.insert(name.clone());
             }
         }
-        let children: Vec<Child> = blocks
-            .iter()
-            .map(|block| self.child(block, &outer.prefix))
-            .collect();
+        let children: Vec<Child> = blocks.iter().map(|block| self.child(block)).collect();
         let mut labels = outer.labels.clone();
         let mut own_labels = HashSet::new();
         for child in &children {
-            match &child.label {
-                Some(label) => {
-                    if names.contains(label) || !own_labels.insert(label.clone()) {
-                        self.collision(label, child.span);
-                    }
-                    labels.insert(
-                        label.clone(),
-                        Label {
-                            exports: child.exports.clone(),
-                            private: child.private.clone(),
-                        },
-                    );
+            if let Some(label) = &child.label {
+                if names.contains(label) || !own_labels.insert(label.clone()) {
+                    self.collision(label, child.span);
                 }
-                // An unlabelled block's `pub` members join this scope.
-                None => {
-                    for (name, flat) in &child.exports {
-                        if outer.visible.contains(name) || names.contains(name) {
-                            self.collision(name, child.span);
-                        }
-                        names.insert(name.clone());
-                        renames.insert(name.clone(), flat.clone());
-                    }
-                }
+                labels.insert(label.clone(), child.private.clone());
             }
         }
-        // Children see every enclosing name, this scope's included, except
-        // the ones a child exports into it itself.
+        // Children see every enclosing name, this scope's included.
         let mut inner_visible = outer.visible.clone();
         inner_visible.extend(names.iter().cloned());
         inner_visible.extend(own_labels.iter().cloned());
@@ -229,15 +198,9 @@ impl Flat<'_> {
                 Some(label) => format!("{}{label}.", outer.prefix),
                 None => outer.prefix.clone(),
             };
-            let mut visible = inner_visible.clone();
-            if child.label.is_none() {
-                for name in child.exports.keys() {
-                    visible.remove(name);
-                }
-            }
             let scope = Scope {
                 prefix,
-                visible,
+                visible: inner_visible.clone(),
                 renames: renames.clone(),
                 labels: labels.clone(),
             };
@@ -278,7 +241,6 @@ impl Flat<'_> {
                     continue;
                 }
                 ImplItem::Let(declaration) => {
-                    declaration.is_pub = false;
                     if let Some(flat) = renames.get(&declaration.name.text) {
                         if !root {
                             declaration.name.text = flat.clone();
@@ -315,29 +277,20 @@ impl Flat<'_> {
         }
     }
 
-    /// What a child block exposes to its parent, from its declarations.
-    fn child(&mut self, block: &ImplBlock, prefix: &str) -> Child {
+    /// A child block as its parent sees it: its label and private members.
+    fn child(&mut self, block: &ImplBlock) -> Child {
         let label = block.label.as_ref().map(|l| l.text.clone());
-        let own_prefix = match &label {
-            Some(label) => format!("{prefix}{label}."),
-            None => prefix.to_string(),
-        };
-        let mut exports = HashMap::new();
-        let mut private = HashSet::new();
-        for item in &block.items {
-            if let ImplItem::Let(declaration) = item {
-                let name = declaration.name.text.clone();
-                if declaration.is_pub {
-                    exports.insert(name.clone(), format!("{own_prefix}{name}"));
-                } else {
-                    private.insert(name);
-                }
-            }
-        }
+        let private = block
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ImplItem::Let(declaration) => Some(declaration.name.text.clone()),
+                _ => None,
+            })
+            .collect();
         Child {
             label,
             span: block.span,
-            exports,
             private,
         }
     }
@@ -409,7 +362,7 @@ impl Flat<'_> {
 /// Renames one scope's own members' expressions.
 struct Rewrite<'r> {
     renames: &'r HashMap<String, String>,
-    labels: &'r HashMap<String, Label>,
+    labels: &'r HashMap<String, HashSet<String>>,
     children: &'r [Child],
     names: &'r HashSet<String>,
     generics: &'r HashSet<String>,
@@ -453,7 +406,10 @@ impl Rewrite<'_> {
                                 .with_code(codes::UNKNOWN_NAME)
                                 .at(path.span)
                                 .label(child.span, "declared in this block")
-                                .help(format!("declare it `pub let {name}` to use it here")),
+                                .help(format!(
+                                    "a block's members are private to it; declare `{name}` \
+                                     outside the block and drive it from inside"
+                                )),
                         );
                     }
                 }
@@ -469,45 +425,34 @@ impl Rewrite<'_> {
                 let Some(child) = self.labels.get(&label.text) else {
                     return true;
                 };
-                match child.exports.get(&field.text) {
-                    Some(flat) => {
-                        *e = Expr::Path(Path {
-                            segments: vec![Ident {
-                                text: flat.clone(),
-                                span: field.span,
-                            }],
-                            span: *span,
-                        });
-                        false
-                    }
-                    None => {
-                        let private = child.private.contains(&field.text);
-                        let message = if private {
-                            format!("`{}.{}` is private to its block", label.text, field.text)
-                        } else {
-                            format!("block `{}` has no member `{}`", label.text, field.text)
-                        };
-                        sink.emit(
-                            Diagnostic::error(message)
-                                .with_code(codes::PRIVATE_MEMBER)
-                                .at(*span)
-                                .help(format!(
-                                    "declare it `pub let {}` in `{}` to use it here",
-                                    field.text, label.text
-                                )),
-                        );
-                        if private {
-                            *e = Expr::Path(Path {
-                                segments: vec![Ident {
-                                    text: format!("{}.{}", label.text, field.text),
-                                    span: field.span,
-                                }],
-                                span: *span,
-                            });
-                        }
-                        false
-                    }
+                let private = child.contains(&field.text);
+                let message = if private {
+                    format!("`{}.{}` is private to its block", label.text, field.text)
+                } else {
+                    format!("block `{}` has no member `{}`", label.text, field.text)
+                };
+                sink.emit(
+                    Diagnostic::error(message)
+                        .with_code(codes::PRIVATE_MEMBER)
+                        .at(*span)
+                        .help(format!(
+                            "a block's members are private to it; declare `{}` outside `{}` \
+                             and drive it from inside",
+                            field.text, label.text
+                        )),
+                );
+                // Reported here; name the member so resolution does not
+                // report it again.
+                if private {
+                    *e = Expr::Path(Path {
+                        segments: vec![Ident {
+                            text: format!("{}.{}", label.text, field.text),
+                            span: field.span,
+                        }],
+                        span: *span,
+                    });
                 }
+                false
             }
             _ => true,
         }
@@ -519,7 +464,7 @@ impl Rewrite<'_> {
 // ponytail: one set per item, not per lexical scope, so a name bound late in
 // a body is also left alone before its binding; a block member it would hide
 // is an error anyway.
-fn bound_names(item: &ImplItem) -> HashSet<String> {
+pub(super) fn bound_names(item: &ImplItem) -> HashSet<String> {
     let mut names = HashSet::new();
     let statement_block;
     let body = match item {

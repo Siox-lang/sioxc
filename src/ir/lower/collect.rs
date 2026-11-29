@@ -106,6 +106,7 @@ impl<'a> Lowering<'a> {
             lower_stack: Vec::new(),
             plain_out_ports: Vec::new(),
             undriven_lets: Vec::new(),
+            unbuilt: std::collections::HashSet::new(),
             unused_lets: Vec::new(),
             out: Design::default(),
             hardware: HardwareDraft::default(),
@@ -241,12 +242,15 @@ impl<'a> Lowering<'a> {
                             } else {
                                 // An operator keys by its symbol: a named trait
                                 // (`impl Add<integer, _> for T`) by its own, a
-                                // `CustomOperator<"xor", _, _>` by its first
+                                // `BinaryOperator<"xor", _, _>` by its first
                                 // argument, and the next argument names the rhs
                                 // operand type. A non-operator trait
                                 // (Resolve/New/From) keys by its own name and
                                 // reads its first type arg.
-                                let custom = tr == "CustomOperator";
+                                // A prefix `UnaryOperator<"flip", Out>` files
+                                // under its symbol too, with no rhs operand.
+                                let unary_custom = tr == "UnaryOperator";
+                                let custom = tr == "BinaryOperator" || unary_custom;
                                 let op_symbol = if custom {
                                     im.trait_args.first().and_then(|a| match a {
                                         ast::GenericArg::Positional(ast::Expr::StrLit {
@@ -260,8 +264,10 @@ impl<'a> Lowering<'a> {
                                         .map(str::to_string)
                                 };
                                 let input_index = usize::from(custom);
-                                let rhs_arg =
-                                    im.trait_args.get(input_index).and_then(|a| match a {
+                                let rhs_arg = (!unary_custom)
+                                    .then(|| im.trait_args.get(input_index))
+                                    .flatten()
+                                    .and_then(|a| match a {
                                         ast::GenericArg::Positional(ast::Expr::Path(p))
                                             if crate::ir::functions::impl_type_parameter(im, p) =>
                                         {

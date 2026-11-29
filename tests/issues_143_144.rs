@@ -35,17 +35,17 @@ fn run(name: &str, source: &str, flags: &[&str]) -> String {
 const NESTED: &str = r#"module nested_custom_operators_test;
 use std::bits::unsigned;
 
-impl CustomOperator<"choose", unsigned, Bool> for unsigned {
+impl BinaryOperator<"choose", unsigned, Bool> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> Bool { return self > rhs; }
 }
-impl CustomOperator<"combine", Bool, unsigned[8]> for Bool {
+impl BinaryOperator<"combine", Bool, unsigned[8]> for Bool {
     attr precedence = 35;
     fn apply(rhs: Bool) -> unsigned[8] {
         return if self and rhs { 192 } else { 3 };
     }
 }
-impl CustomOperator<"clip", unsigned, unsigned[3]> for unsigned {
+impl BinaryOperator<"clip", unsigned, unsigned[3]> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> unsigned[3] {
         let clipped: unsigned[3] = unsigned[3](self + rhs);
@@ -53,23 +53,23 @@ impl CustomOperator<"clip", unsigned, unsigned[3]> for unsigned {
     }
 }
 struct Packet { pub value: unsigned[8] }
-impl CustomOperator<"bundle", unsigned, Packet> for unsigned {
+impl BinaryOperator<"bundle", unsigned, Packet> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> Packet { return { .value = self or rhs }; }
 }
-impl CustomOperator<"merge", unsigned, unsigned[8]> for Packet {
+impl BinaryOperator<"merge", unsigned, unsigned[8]> for Packet {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> unsigned[8] { return self.value or rhs; }
 }
-impl CustomOperator<"total", unsigned, integer> for unsigned {
+impl BinaryOperator<"total", unsigned, integer> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> integer { return integer(self) + integer(rhs); }
 }
-impl CustomOperator<"plus", integer, integer> for integer {
+impl BinaryOperator<"plus", integer, integer> for integer {
     attr precedence = 35;
     fn apply(rhs: integer) -> integer { return self + rhs; }
 }
-impl CustomOperator<"extent", unsigned, integer> for unsigned {
+impl BinaryOperator<"extent", unsigned, integer> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> integer {
         return self'length * 100 + self'left * 10 + self'right;
@@ -102,12 +102,14 @@ impl NestedCustomOperatorsTest {
     let c: unsigned[8] = 49;
     let chained: unsigned[8]; let right: unsigned[8];
     let complemented: unsigned[8]; let changed_type: unsigned[8];
-    let short: unsigned[3]; let packet: unsigned[8]; let total: integer;
-    let extent: integer; let inherited: integer;
+    // `total` and `extent` are operators here, so their results need other
+    // names: an operator word is reserved where it is visible.
+    let short: unsigned[3]; let packet: unsigned[8]; let summed: integer;
+    let measured: integer; let inherited: integer;
     let probe: Probe = { .a = a, .b = b, .c = c, .chained = chained,
         .right = right, .complemented = complemented, .changed_type = changed_type,
-        .short = short, .packet = packet, .total = total,
-        .extent = extent, .inherited = inherited };
+        .short = short, .packet = packet, .total = summed,
+        .extent = measured, .inherited = inherited };
     process {
         await 1ns;
         assert!(chained == 151 and right == 151, "nested xor preserves its family");
@@ -115,13 +117,13 @@ impl NestedCustomOperatorsTest {
         assert!(changed_type == 192, "custom result types drive subsequent dispatch");
         assert!(short == 0, "custom output widths override the input width");
         assert!(packet == 183, "aggregate custom results retain their layout");
-        assert!(total == 215, "kernel custom results retain their full width");
-        assert!(extent == 302, "constrained result length and direction follow its declaration");
+        assert!(summed == 215, "kernel custom results retain their full width");
+        assert!(measured == 302, "constrained result length and direction follow its declaration");
         assert!(inherited == 807, "unconstrained results retain the operand direction");
         c = 0; await 1ns;
         assert!(chained == 166 and right == 166 and complemented == 89);
         assert!(changed_type == 3);
-        assert!(short == 1 and packet == 166 and total == 166);
+        assert!(short == 1 and packet == 166 and summed == 166);
         a = "1010X000"; await 1ns;
         assert!(chained[3] == 'X' and right[3] == 'X' and complemented[3] == 'X');
         assert!(chained[7] == '1' and complemented[7] == '0', "metavalues stay per element");
@@ -131,7 +133,7 @@ impl NestedCustomOperatorsTest {
 
 const ALIAS: &str = r#"module operator_alias_result_test;
 
-impl CustomOperator<"clip_alias", unsigned, Small> for unsigned {
+impl BinaryOperator<"clip_alias", unsigned, Small> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> Small {
         return unsigned[6..4](self + rhs);
@@ -208,7 +210,7 @@ fn a_declared_result_still_mismatches_a_wider_target() {
         "mismatch",
         r#"module mismatch;
 use std::bits::unsigned;
-impl CustomOperator<"clip", unsigned, unsigned[3]> for unsigned {
+impl BinaryOperator<"clip", unsigned, unsigned[3]> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> unsigned[3] { return unsigned[3](self + rhs); }
 }

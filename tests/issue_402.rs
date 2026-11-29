@@ -74,9 +74,9 @@ impl Tb {
     }
 
     counter: {
-        pub let wrapped: Bit = '0';
+        let wrapped: Bit = '0';
+        attr keep for wrapped = true;
     }
-    attr keep for counter.wrapped = true;
 
     process {
         let temp: unsigned[8] = 42;

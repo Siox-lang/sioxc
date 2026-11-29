@@ -1048,9 +1048,6 @@ fn let_decl(l: &LetDecl) -> String {
         s.push_str(&attr(a));
         s.push(' ');
     }
-    if l.is_pub {
-        s.push_str("pub ");
-    }
     if l.is_static {
         s.push_str("static ");
     }
@@ -1153,12 +1150,19 @@ fn indexed_view(t: &Type) -> Option<(String, String)> {
     }
 }
 
-/// The source spelling of a prefix operator. `not` keeps its trailing space
-/// because it is a word rather than punctuation.
-fn un_op(op: UnOp) -> &'static str {
+/// The source spelling of a prefix operator. A word (`not`, a custom
+/// `flip`) keeps a trailing space; punctuation does not.
+fn un_op(op: &UnOp) -> String {
     match op {
-        UnOp::Neg => "-",
-        UnOp::Not => "not ",
+        UnOp::Neg => "-".to_string(),
+        UnOp::Not => "not ".to_string(),
+        UnOp::Custom { symbol, .. } => {
+            if symbol.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                format!("{symbol} ")
+            } else {
+                symbol.clone()
+            }
+        }
     }
 }
 
@@ -1303,7 +1307,7 @@ fn expr_inner(e: &Expr) -> (String, u8) {
             (format!("match {} {{ {} }}", expr(scrutinee), arms_str), 0)
         }
         Expr::Unary { op, rhs, .. } => (
-            format!("{}{}", un_op(*op), expr_prec(rhs, UNARY_PREC)),
+            format!("{}{}", un_op(op), expr_prec(rhs, UNARY_PREC)),
             UNARY_PREC,
         ),
         Expr::Binary { op, lhs, rhs, .. } => {
@@ -1591,10 +1595,10 @@ mod tests {
     }
 
     #[test]
-    /// Scoped blocks, labelled and not, keep their members and `pub`.
+    /// Scoped blocks, labelled and not, keep their members.
     fn roundtrips_scoped_blocks() {
         roundtrip(
-            "module m;\nentity E {\n    y: Bit out,\n}\nimpl E {\n    counter: {\n        let n: Bit;\n        pub let w: Bit;\n        w = n;\n    }\n    {\n        let k: Bit;\n    }\n    y = counter.w;\n}\n",
+            "module m;\nentity E {\n    y: Bit out,\n}\nimpl E {\n    counter: {\n        let n: Bit;\n        y = n;\n    }\n    {\n        let k: Bit;\n    }\n}\n",
         );
     }
 
@@ -1716,10 +1720,10 @@ mod tests {
         // Custom precedence composes with core and/or; `not` is prefix.
         roundtrip(
             "module m;\n\
-             trait CustomOperator<op, I, O> { fn apply(rhs: I) -> O; }\n\
-             impl CustomOperator<\"xor\", M, M> for M { attr precedence = 35; fn apply(rhs: M) -> M { return self; } }\n\
-             impl CustomOperator<\"nand\", M, M> for M { attr precedence = 40; fn apply(rhs: M) -> M { return self; } }\n\
-             impl CustomOperator<\"nor\", M, M> for M { attr precedence = 30; fn apply(rhs: M) -> M { return self; } }\n\
+             trait BinaryOperator<op, I, O> { fn apply(rhs: I) -> O; }\n\
+             impl BinaryOperator<\"xor\", M, M> for M { attr precedence = 35; fn apply(rhs: M) -> M { return self; } }\n\
+             impl BinaryOperator<\"nand\", M, M> for M { attr precedence = 40; fn apply(rhs: M) -> M { return self; } }\n\
+             impl BinaryOperator<\"nor\", M, M> for M { attr precedence = 30; fn apply(rhs: M) -> M { return self; } }\n\
              impl M {\n  y = a and b or c;\n  z = a xor b and not c;\n  w = a nand b nor c;\n}\n",
         );
     }

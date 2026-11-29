@@ -107,7 +107,9 @@ impl<'a> Lowering<'a> {
             // An entity method's default holder (`m#none#x`) is never driven
             // by design: it carries the type's default. `#` cannot be written
             // in source, so no user signal is exempted.
-            if self.out.signals[sig.0 as usize].path.contains("#none#") {
+            if self.out.signals[sig.0 as usize].path.contains("#none#")
+                || self.unbuilt.contains(&sig.0)
+            {
                 continue;
             }
             let signal = &self.out.signals[sig.0 as usize];

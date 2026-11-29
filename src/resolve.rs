@@ -34,7 +34,7 @@ use crate::syntax::Module;
 
 /// Trait names the compiler itself provides: the hooks expression syntax
 /// dispatches to, including the named operator traits (`Add`, … `Not`, spec
-/// 3.25) and `CustomOperator` for user symbols. They stay reachable as
+/// 3.25) and `BinaryOperator` for user symbols. They stay reachable as
 /// builtins even when std declares a trait with the same spelling, so a
 /// user module never has to import them to write an `impl`.
 const COMPILER_TRAITS: &[&str] = &[
@@ -49,7 +49,8 @@ const COMPILER_TRAITS: &[&str] = &[
     "Or",
     "Not",
     "Neg",
-    "CustomOperator",
+    "BinaryOperator",
+    "UnaryOperator",
     "Prefix",
     "Suffix",
     "Index",
@@ -78,7 +79,8 @@ fn trait_role(name: &str) -> Option<&'static str> {
         "Or" => "or",
         "Not" => "not",
         "Neg" => "neg",
-        "CustomOperator" => "custom_operator",
+        "BinaryOperator" => "binary_operator",
+        "UnaryOperator" => "unary_operator",
         "Prefix" => "prefix",
         "Suffix" => "suffix",
         "Index" => "index",
@@ -510,6 +512,11 @@ fn generate_process_labels<'s>(
 /// `None` for members that introduce no name.
 fn impl_member(item: &ImplItem) -> Option<(&String, Span, &'static str)> {
     Some(match item {
+        // A labelled generate's record (`syntax::generate`) shares its
+        // label's name: the generate is the member.
+        ImplItem::Let(declaration) if declaration.ty.as_ref().is_some_and(generate_record) => {
+            return None
+        }
         ImplItem::Let(declaration) => (&declaration.name.text, declaration.name.span, "state"),
         ImplItem::Const(constant) => (&constant.name.text, constant.name.span, "constant"),
         ImplItem::Fn(function) => (&function.name.text, function.name.span, "method"),
@@ -530,6 +537,19 @@ fn impl_member(item: &ImplItem) -> Option<(&String, Span, &'static str)> {
         }) => (&label.text, label.span, "assignment"),
         ImplItem::Stmt(_) => return None,
     })
+}
+
+/// Whether a type is a labelled generate's record (`Entity#label`, a name no
+/// source can spell), or an array of them.
+fn generate_record(ty: &Type) -> bool {
+    match ty {
+        Type::Path(path) => path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.text.contains('#')),
+        Type::Indexed { base, .. } | Type::Generic { base, .. } => generate_record(base),
+        _ => false,
+    }
 }
 
 /// Every assignment label in `block`, nested blocks included, in source order.
@@ -2443,12 +2463,15 @@ impl<'a> Resolver<'a> {
                     _ if name == "Operator" => "`Operator` was split: a standard operator \
                         implements its named trait (`Add<Rhs, Out>`, `Sub`, `Mul`, `Div`, \
                         `Shl`, `Shr`, `And`, `Or`, `Not<Out>`) and a user symbol \
-                        `CustomOperator<\"sym\", Rhs, Out>`"
+                        `BinaryOperator<\"sym\", Rhs, Out>`"
                         .to_string(),
                     // The retired text type (alloc proposal).
                     _ if name == "string" => "`string` was split: fixed text is `Char[N]` \
                         (a literal `\"abc\"` is a `Char[3]`), and growable testbench text \
                         is `String`"
+                        .to_string(),
+                    _ if name == "CustomOperator" => "`CustomOperator` was renamed \
+                        `BinaryOperator<\"op\", Rhs, Out>`"
                         .to_string(),
                     Some(s) => format!("did you mean `{s}`?"),
                     None => "declare it, or import it with `use`".to_string(),
