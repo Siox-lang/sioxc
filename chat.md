@@ -216,3 +216,16 @@ No inclusion reference to that proposal exists in src/scripts/tests/Cargo.
 Then fast-forward push SAME PR798 and require new combined CI,not old049 CI.
 No force-push/admin bypass; no unfinished foundations work. All-five goal stays
 active,with only completed sections1–2 authorized for this first merge.
+
+### 2026-11-29 — Codex — include documentation-only main update
+
+Completed tested d53 integration as f827fde7,then normal no-commit merge of main
+1a3d7ba6. Its only incoming path is docs/proposals/rust-core-std.md (130-line
+survey,already main PR791),read/reviewed as noncompiled proposal prose. No
+src/scripts/tests/Cargo inclusion reference exists and compiled-input hash
+a1d75d8f1c55733b3e0840614f16d82300fc53167ec932607a4b7c68b54252ea stays identical.
+Preserve upstream author/history via an ordinary merge,not a manual copy or
+rewrite of pushed049. Commit this prose-only integration with estimate/trailers,
+then one fast-forward push and fresh PR798 CI. Source feature delta against main
+must remain diagnostics-only. All-five goal remains active; nothing from the
+unfinished constant/registry/hook branch is included.
