@@ -44,7 +44,6 @@ fn declare_let_pattern(pattern: LetPattern, whole: Option<&Type>, lets: &mut Vec
                     value: None,
                     span: name.span,
                     is_static: false,
-                    is_pub: false,
                 });
             }
             Expr::Path(Path {
@@ -261,8 +260,6 @@ pub struct Parser<'a> {
     body_depth: u32,
     /// Set by `static` for the `let` it introduces.
     static_let: bool,
-    /// How many scoped blocks enclose the implementation member being parsed.
-    impl_block_depth: u32,
     /// Each token's text, for a parser over macro tokens: they come from
     /// several files, and hygiene may have renamed an identifier.
     texts: Option<Vec<String>>,
@@ -309,7 +306,6 @@ impl<'a> Parser<'a> {
             sequential: 0,
             body_depth: 0,
             static_let: false,
-            impl_block_depth: 0,
             texts: None,
             last: 0,
             macro_args: HashMap::new(),
@@ -1667,15 +1663,16 @@ impl<'a> Parser<'a> {
             self.error_here("attributes on impl items are only allowed on `let` declarations");
         }
         let is_pub = self.eat(TokenKind::Pub);
-        // `pub let` exports a scoped block's member; at the root, state is
-        // already visible to the whole implementation.
-        if is_pub && self.at(TokenKind::Let) && self.impl_block_depth == 0 {
+        // Signals are private to the scope that declares them: a scoped
+        // block's, a generate's or a process's. Exporting one is not part of
+        // the language (yet).
+        if is_pub && self.at(TokenKind::Let) {
             self.sink.emit(
-                Diagnostic::error("`pub let` belongs in a scoped block")
+                Diagnostic::error("a signal cannot be `pub`: it is private to its scope")
                     .at(self.prev_span())
                     .help(
-                        "a `let` at the implementation root is already visible to the whole \
-                         implementation; remove `pub`",
+                        "remove `pub`; to use a signal outside a scoped block, declare it \
+                         in the enclosing scope and drive it from inside",
                     ),
             );
         }
@@ -1732,8 +1729,7 @@ impl<'a> Parser<'a> {
                     return Some(impl_item_of(self.parse_let_tuple(start)));
                 }
                 let name = self.parse_ident();
-                let mut declaration = self.parse_let_rest(attrs, start, name);
-                declaration.is_pub = is_pub && self.impl_block_depth > 0;
+                let declaration = self.parse_let_rest(attrs, start, name);
                 let name = declaration.name.text.clone();
                 self.reject_metadata(&declaration.attrs, |binding| {
                     format!("write `{}`", binding(Some(&name)))
@@ -1789,7 +1785,6 @@ impl<'a> Parser<'a> {
     fn parse_impl_block(&mut self, label: Option<Ident>) -> ImplBlock {
         let start = label.as_ref().map_or(self.span(), |label| label.span);
         self.expect(TokenKind::LBrace, "to open a scoped block");
-        self.impl_block_depth += 1;
         let mut items = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
             let before = self.pos;
@@ -1800,7 +1795,6 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.impl_block_depth -= 1;
         self.expect(TokenKind::RBrace, "to close a scoped block");
         ImplBlock {
             label,
@@ -1980,7 +1974,6 @@ impl<'a> Parser<'a> {
             value,
             span: start.to(self.prev_span()),
             is_static: std::mem::take(&mut self.static_let),
-            is_pub: false,
         };
         // Each further name's diagnostics point at it, not at the `let`.
         self.grouped_lets.extend(others.into_iter().map(|name| {

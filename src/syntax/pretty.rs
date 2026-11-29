@@ -1048,9 +1048,6 @@ fn let_decl(l: &LetDecl) -> String {
         s.push_str(&attr(a));
         s.push(' ');
     }
-    if l.is_pub {
-        s.push_str("pub ");
-    }
     if l.is_static {
         s.push_str("static ");
     }
@@ -1598,10 +1595,10 @@ mod tests {
     }
 
     #[test]
-    /// Scoped blocks, labelled and not, keep their members and `pub`.
+    /// Scoped blocks, labelled and not, keep their members.
     fn roundtrips_scoped_blocks() {
         roundtrip(
-            "module m;\nentity E {\n    y: Bit out,\n}\nimpl E {\n    counter: {\n        let n: Bit;\n        pub let w: Bit;\n        w = n;\n    }\n    {\n        let k: Bit;\n    }\n    y = counter.w;\n}\n",
+            "module m;\nentity E {\n    y: Bit out,\n}\nimpl E {\n    counter: {\n        let n: Bit;\n        y = n;\n    }\n    {\n        let k: Bit;\n    }\n}\n",
         );
     }
 

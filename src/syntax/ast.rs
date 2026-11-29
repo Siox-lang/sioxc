@@ -548,7 +548,7 @@ pub enum ImplItem {
 }
 
 /// A scoped block in an implementation: its members' names are private to
-/// it unless `pub let`, and a labelled block is a hierarchy scope.
+/// it, and a labelled block is a hierarchy scope.
 #[derive(Clone, Debug)]
 pub struct ImplBlock {
     /// `counter: { .. }` names the scope; `None` adds no hierarchy level.
@@ -715,8 +715,6 @@ pub struct LetDecl {
     /// `static let`: a process or function local that keeps its value
     /// between activations and calls, initialized once.
     pub is_static: bool,
-    /// `pub let` in a scoped block: visible to the enclosing scope.
-    pub is_pub: bool,
 }
 
 /// A brace-delimited statement sequence.
