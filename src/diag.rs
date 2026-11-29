@@ -9,6 +9,7 @@
 
 use std::ops::Range;
 
+mod json;
 pub mod lints;
 
 /// Identifies a single loaded source file within a [`SourceMap`].
@@ -178,6 +179,49 @@ pub enum Severity {
     Help,
 }
 
+impl Severity {
+    /// Stable spelling shared by text and JSON diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Note => "note",
+            Self::Help => "help",
+        }
+    }
+}
+
+/// Whether a tool can apply an edit without asking the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applicability {
+    /// Preserves the intended meaning and contains no placeholders.
+    MachineApplicable,
+    /// Plausible, but needs human review.
+    MaybeIncorrect,
+    /// The user must fill in part of the replacement.
+    HasPlaceholders,
+    /// The producer cannot classify its confidence.
+    Unspecified,
+}
+
+/// One replacement against the original source, using half-open byte offsets.
+#[derive(Clone, Debug)]
+pub struct SuggestionEdit {
+    /// Source to replace; an empty span inserts at that offset.
+    pub span: Span,
+    /// Replacement text; an empty string deletes the range.
+    pub replacement: String,
+}
+
+/// An atomic fix: every edit applies together, never just a subset.
+#[derive(Clone, Debug)]
+pub struct Suggestion {
+    /// Confidence in the entire fix.
+    pub applicability: Applicability,
+    /// Non-overlapping replacements against one unchanged source snapshot.
+    pub edits: Vec<SuggestionEdit>,
+}
+
 /// A secondary span attached to a diagnostic ("declared here", etc.).
 #[derive(Clone, Debug)]
 pub struct Label {
@@ -210,6 +254,8 @@ pub struct Diagnostic {
     /// Supporting facts, rendered as `= note:` lines before the help, such
     /// as where a lint's level was set.
     pub notes: Vec<String>,
+    /// Structured fixes for tools; `help` retains their human-readable advice.
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl Diagnostic {
@@ -224,6 +270,7 @@ impl Diagnostic {
             labels: Vec::new(),
             help: None,
             notes: Vec::new(),
+            suggestions: Vec::new(),
         }
     }
 
@@ -265,6 +312,37 @@ impl Diagnostic {
     /// Attach a supporting note.
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
+        self
+    }
+
+    /// Suggest one replacement. This never modifies source files.
+    pub fn suggest(
+        self,
+        span: Span,
+        replacement: impl Into<String>,
+        applicability: Applicability,
+    ) -> Self {
+        self.suggest_edits(
+            vec![SuggestionEdit {
+                span,
+                replacement: replacement.into(),
+            }],
+            applicability,
+        )
+    }
+
+    /// Suggest an atomic multipart fix, such as moving metadata inside an impl.
+    pub fn suggest_edits(
+        mut self,
+        edits: Vec<SuggestionEdit>,
+        applicability: Applicability,
+    ) -> Self {
+        if !edits.is_empty() {
+            self.suggestions.push(Suggestion {
+                applicability,
+                edits,
+            });
+        }
         self
     }
 }
@@ -381,11 +459,30 @@ impl DiagnosticSink {
     }
 }
 
+// Keep code identities and embedded explanations in one catalogue.
+macro_rules! diagnostic_codes {
+    ($( $(#[$doc:meta])* pub const $name:ident: &str = $code:literal; )*) => {
+        $( $(#[$doc])* pub const $name: &str = $code; )*
+
+        /// Every declared diagnostic code, including reserved retired codes.
+        pub const ALL: &[&str] = &[$($code),*];
+
+        /// The self-contained reference page for a stable diagnostic code.
+        pub fn explanation(code: &str) -> Option<&'static str> {
+            match code {
+                $($code => Some(include_str!(concat!("../docs/diagnostics/", $code, ".md"))),)*
+                _ => None,
+            }
+        }
+    };
+}
+
 /// Stable diagnostic codes. Filled in as each stage lands its checks.
 ///
 /// Spec Stage 10 requires every diagnostic to carry a code, a main span, a
 /// clear message, optional help, and related spans.
 pub mod codes {
+    diagnostic_codes! {
     // Errors
     /// A name that resolution could not find in any scope in view.
     pub const UNKNOWN_NAME: &str = "E-P001";
@@ -455,9 +552,9 @@ pub mod codes {
     /// signal cannot be folded and was dropped, leaving the signal at its
     /// type's default with no word said.
     pub const NON_CONSTANT_INITIALIZER: &str = "E-P021";
-    /// An in-range element of an instance array was omitted by concrete
-    /// generate elaboration, but its ports are referenced as though the child
-    /// existed. This differs from E-P003: the index is inside the declaration.
+    /// Retired: instance-array declarations now create every declared slot.
+    /// Unwired slots use defaults (W-P021); invalid indices remain E-P003.
+    /// Keep the diagnostic code reserved rather than reusing its meaning.
     pub const INSTANCE_NOT_ELABORATED: &str = "E-P022";
     /// A file requested by a compile-time `read<T>` initializer
     /// could not be opened, or its contents do not fit the declared target.
@@ -583,11 +680,29 @@ pub mod codes {
     /// construction and no port write reaches: it is built, and simulates on
     /// its default inputs.
     pub const UNWIRED_INSTANCE: &str = "W-P021";
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_code_has_a_unique_self_contained_explanation() {
+        let mut seen = std::collections::HashSet::new();
+        for code in codes::ALL {
+            assert!(seen.insert(code), "duplicate diagnostic code {code}");
+            let page = codes::explanation(code).expect("every code has an explanation");
+            assert!(
+                page.starts_with(&format!("# {code}:")),
+                "wrong page for {code}"
+            );
+            assert!(page.contains("## Example"), "missing example for {code}");
+            assert!(page.contains("## How to fix"), "missing fix for {code}");
+        }
+        assert!(codes::explanation("E-P000").is_none());
+        assert!(codes::explanation("").is_none());
+    }
 
     /// The caret row must line up with the text row, including the gutter that
     /// carries the line number. Both the compiler's diagnostics and a runtime
