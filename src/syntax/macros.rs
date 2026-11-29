@@ -1780,7 +1780,6 @@ fn process_registers(
             value: declaration.value.take(),
             span: declaration.span,
             is_static: false,
-            is_pub: false,
         });
         declaration.is_static = false;
         declaration.value = Some(Expr::Path(Path {

@@ -50,6 +50,50 @@ fn a_loop_signal_with_an_initializer_is_reported() {
     );
 }
 
+/// A generate's signals are private to it, and an unlabelled generate's
+/// share the implementation's namespace.
+#[test]
+fn generate_signals_are_private_and_unique() {
+    let path = std::env::temp_dir().join("siox_generate_signals_private.siox");
+    let text = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std"))
+        .compile(CompileRequest::new(
+            SourceInput::memory(path, PRIVATE),
+            Emit::Metadata,
+        ))
+        .render_diagnostics();
+    for message in [
+        "`stages.r` is private to its generate",
+        "`r` is private to its generate",
+        "two signals are both named `r`",
+    ] {
+        assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
+    }
+    assert!(!text.contains("unknown value"), "reported twice:\n{text}");
+}
+
+const PRIVATE: &str = r#"module private;
+entity V { clk: Bit in, d: unsigned[8] in, q: unsigned[8][2] out, x: unsigned[8] out,
+           y: unsigned[8] out }
+impl V {
+    stages: for k in 0..1 {
+        let r: unsigned[8];
+        tick: process { if clk.rising() { r = d + k; } }
+        q[k] = r;
+    }
+    x = stages.r[0];
+    for k in 0..1 {
+        let r: unsigned[8];
+        tock: process { if clk.rising() { r = d; } }
+    }
+    for k in 0..1 {
+        let r: unsigned[8];
+        tack: process { if clk.rising() { r = d; } }
+    }
+    y = r[0];
+    other: process { let r: unsigned[8] = 3; }
+}
+"#;
+
 const SOURCE: &str = r#"module gen2;
 entity Grid { clk: Bit in, d: unsigned[8] in, o: unsigned[8][2][2] out, t: unsigned[8] out }
 impl Grid {

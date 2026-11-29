@@ -14,9 +14,13 @@
 //!   scoped block does: `stages: for k in 0..1 { let r .. }` declares
 //!   `stages.r`, its element `stages.r[k]`.
 //!
-//! An instance (`let s: Stage = ..`) is left to the generate's instance
-//! handling, and an initializer in a loop is reported: each element would
-//! need its own initial value.
+//! A generate's signals are private to it, as a process's locals are to the
+//! process: naming one outside the generate is an error, and so is a second
+//! signal of the same name in the implementation (an unlabelled generate
+//! adds no level to its names, as with its instances). An instance
+//! (`let s: Stage = ..`) is left to the generate's instance handling, and an
+//! initializer in a loop is reported: each element would need its own
+//! initial value.
 
 use std::collections::{HashMap, HashSet};
 
@@ -87,10 +91,43 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
             {
                 continue;
             }
+            let mut taken: HashMap<String, Span> = implementation
+                .items
+                .iter()
+                .filter_map(|member| match member {
+                    ImplItem::Let(declaration) => {
+                        Some((declaration.name.text.clone(), declaration.name.span))
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Each hoisted signal, with the index in `out` of its generate.
+            let mut owners: Vec<(String, Span, usize)> = Vec::new();
             let mut out = Vec::with_capacity(implementation.items.len());
             for mut member in std::mem::take(&mut implementation.items) {
                 if let ImplItem::Stmt(statement) = &mut member {
                     for hoisted in generate(statement, "", &entities, &mut spans, sink) {
+                        if let Some(first) = taken.get(&hoisted.name) {
+                            sink.emit(
+                                Diagnostic::error(format!(
+                                    "two signals are both named `{}`",
+                                    hoisted.name
+                                ))
+                                .with_code(codes::DUPLICATE_ITEM)
+                                .at(hoisted.span)
+                                .label(*first, "the first is here")
+                                .help(
+                                    "a signal in an unlabelled generate is named in the \
+                                     implementation's namespace; rename one, or label the \
+                                     generate (`stages: for …`) to give it a scope of its own",
+                                ),
+                            );
+                            // Still its generate's own name, though not hoisted.
+                            owners.push((hoisted.name.clone(), hoisted.span, usize::MAX));
+                            continue;
+                        }
+                        taken.insert(hoisted.name.clone(), hoisted.span);
+                        owners.push((hoisted.name.clone(), hoisted.span, usize::MAX));
                         let name = Ident {
                             text: hoisted.name,
                             span: hoisted.span,
@@ -101,15 +138,84 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
                             ty: Some(hoisted.ty),
                             value: hoisted.value,
                             is_static: false,
-                            is_pub: false,
                             span: hoisted.span,
                         }));
                     }
                 }
+                // The hoisted lets precede their generate: it lands here.
+                for owner in owners.iter_mut().filter(|owner| owner.2 == usize::MAX) {
+                    owner.2 = out.len();
+                }
                 out.push(member);
             }
+            private_reads(&mut out, &owners, sink);
             implementation.items = out;
         }
+    }
+}
+
+/// Report a generate's signal named from outside the generate: bare
+/// (`r`, an unlabelled generate's) or through its label (`stages.r`).
+fn private_reads(
+    items: &mut [ImplItem],
+    owners: &[(String, Span, usize)],
+    sink: &mut DiagnosticSink,
+) {
+    if owners.is_empty() {
+        return;
+    }
+    for (index, member) in items.iter_mut().enumerate() {
+        if matches!(member, ImplItem::Let(declaration) if owners.iter().any(|o| o.0 == declaration.name.text))
+        {
+            continue;
+        }
+        let bound = crate::syntax::blocks::bound_names(member);
+        let foreign: Vec<&(String, Span, usize)> = owners
+            .iter()
+            .filter(|owner| {
+                !bound.contains(&owner.0)
+                    && !owners.iter().any(|own| own.0 == owner.0 && own.2 == index)
+            })
+            .collect();
+        if foreign.is_empty() {
+            continue;
+        }
+        crate::syntax::walk::walk_impl_item(member, &mut |e| {
+            let (named, span) = match e {
+                Expr::Path(path) => match path.segments.as_slice() {
+                    [only] => (only.text.clone(), path.span),
+                    _ => return true,
+                },
+                Expr::Field { base, field, span } => match base.as_ref() {
+                    Expr::Path(path) => match path.segments.as_slice() {
+                        [label] => (format!("{}.{}", label.text, field.text), *span),
+                        _ => return true,
+                    },
+                    _ => return true,
+                },
+                _ => return true,
+            };
+            let Some(owner) = foreign.iter().find(|owner| owner.0 == named) else {
+                return true;
+            };
+            sink.emit(
+                Diagnostic::error(format!("`{named}` is private to its generate"))
+                    .with_code(codes::PRIVATE_MEMBER)
+                    .at(span)
+                    .label(owner.1, "declared here")
+                    .help(
+                        "a generate's signals are private to it; declare the signal outside \
+                         the generate and drive it from inside",
+                    ),
+            );
+            // Reported here; name the signal so resolution does not report
+            // the label again.
+            *e = Expr::Path(Path {
+                segments: vec![Ident { text: named, span }],
+                span,
+            });
+            false
+        });
     }
 }
 
