@@ -1,10 +1,26 @@
 # Compiler foundations borrowed from rustc
 
-Status: **partially implemented; remaining work only**. Core loading, lang-item
-registration and library-declared built-in macros have landed. UI snapshots,
-structured diagnostics, shared constant evaluation, declaration-ID registries
-and residual name-based hook cleanup remain; as of 2026-10-30 none of the five
-has landed. Each part lands independently.
+Status: **sections 1–2 implemented and validated; sections 3–5 in progress**.
+Core loading, lang-item registration and library-declared built-in macros have
+landed. This diagnostic slice contains only sections1–2: diagnostic UI snapshots,
+embedded explanations, JSON output and atomic migration suggestions. Sections3–5
+(shared evaluation, declaration-ID registries and hook cleanup) remain separate
+and are NOT included, even where the long-running foundations branch has local
+checkpoints. The standalone --fix command remains a later proposal, not a
+shipped part of this slice.
+
+**Current-main acceptance (2026-11-29).** The diagnostic integration passed
+519 frontend tests, both complete Cargo suites (575/554 library tests and
+277 integration targets per backend), all 23 real DWARF cases per backend and
+the four original GDB smokes, strict Clippy, both 247-program runnable corpora,
+24 diagnostic-runner tests and the twelve required Phase 1 artifacts. Each
+backend also passed 64 UI snapshots and 64 JSON cases covering all 56 active
+codes, including two actual apply/recompile migrations; all 58 declared codes
+have embedded explanations. JSON-mode native artifacts were executed and
+produced VCD files. Frozen compiler/corpus fingerprints and the libfst pin
+matched before and after the full run, followed by an independent evidence
+and source-boundary audit. This is acceptance of the diagnostic slice, not of
+the remaining foundations sections or the broader unmerged feature branch.
 
 siox is deliberately aligned with Rust at the language level. This proposal
 applies the same habit to the compiler: when sioxc has a structural problem,
@@ -32,7 +48,7 @@ produce. `compiletest` compiles it, normalizes paths, and diffs; `--bless`
 rewrites the snapshot after an intended change. Inline `//~ ERROR` annotations
 pin the important lines so a snapshot cannot drift silently.
 
-**Proposal.**
+**Implementation (2026-10-22).**
 
 - A `ui/` directory in `siox-tests`. Each `name.siox` is compiled with
   `sioxc --emit ir` (or `--test` when it names `// test`), and its rendered
@@ -44,13 +60,83 @@ pin the important lines so a snapshot cannot drift silently.
   snapshot matches.
 - `scripts/test-ui.sh <corpus>` runs them; `--bless` rewrites snapshots. CI and
   `ci-local.sh` run it after the corpus step.
-- Seed it with the negative probes this year's bug hunts produced, which today
-  live only in commit messages and scratch directories.
+- The original 59 cases covered all 54 then-active error/warning codes, plus codeless
+  parser errors, warnings promoted to errors, primary/related spans, notes,
+  help and native test compilation. Auxiliary modules live in `ui/auxiliary/`
+  and are imported by cases rather than treated as independent tests.
 
-**Acceptance.** Every error and warning code has at least one UI test; a
-deliberately reworded message fails CI until blessed.
+The current-main integration adds fixtures for newer catalogue entries while
+leaving unfinished constant/layout/trait-analysis regressions on their feature
+branch. Snapshot refreshes must still satisfy exact code/line annotations and
+exit status; they cannot bless a crash, timeout or unexpected diagnostic.
+E-P022 is reserved/retired to match main's existing rule that every declared
+instance-array slot exists; that scenario now checks W-P021 instead. The legacy
+lowering guard is unchanged, and no elaboration behavior changes in this slice.
+
+The Bash entry point delegates to a dependency-free Python runner, following
+the existing artifact/VCD checkers. It builds the selected compiler before
+running cases and honors `SIOXC_FEATURES=bitpack`. Cases run the executable
+reported by Cargo, including custom target directories; Cargo is not rerun
+from fixture directories. `--compiler /path/to/sioxc`
+selects an already-built binary explicitly; the caller owns its freshness.
+Only stage-progress lines and checkout/temporary paths are normalized; messages,
+severity, line/column, snippets, labels, notes, help and exit status are retained.
+
+An annotation may omit its code for a codeless parser error. Multiple carets in
+`//~^^ ERROR E-P003` point two lines upward. Use an additional annotation line
+when one source line produces several diagnostics. Every error/warning must
+match an annotation exactly once. `--bless` validates annotations and the
+expected exit status first; a crash, timeout, extra diagnostic or wrong primary
+line cannot be blessed. A missing snapshot or empty suite fails normally.
+
+```bash
+bash scripts/test-ui.sh /path/to/siox-tests
+SIOXC_FEATURES=bitpack bash scripts/test-ui.sh /path/to/siox-tests
+bash scripts/test-ui.sh /path/to/siox-tests --bless
+python3 -m unittest discover -s scripts -p test_ui_test.py -v
+```
+
+On the shared development host, run builds and compiler tests through
+`bash scripts/guarded-run.sh COMMAND ...` as required by HOUSERULES.md. Review
+snapshot diffs after blessing; passing annotations do not approve a wording
+change automatically. UI tests complement runnable simulations, not replace them.
+
+**Coverage gate.** The runner reads `diag::codes` and requires every active
+error/warning code to appear in a passing UI case. Declarations documented as
+`Retired:` (the reserved scheduler and omitted-instance codes) are excluded,
+not silently reused. A new code therefore needs a new fixture. A deliberately reworded
+message fails comparison until blessed; a runner self-test verifies this.
 
 ## 2. Diagnostics: `--explain`, JSON, structured suggestions
+
+**Explanations, JSON and initial structured suggestions implemented (2026-10-22).**
+`sioxc --explain CODE` prints an embedded page without a source file, std tree
+or network. All declared codes, including the reserved retired scheduler code,
+have [reference pages](../diagnostics/README.md). Their lookup and the public
+`diag::codes::ALL` list come from the existing code declarations; a missing page
+fails compilation. Library tests check page identity and required sections, and
+CLI tests check every page, unknown codes, and source/explanation exclusivity.
+This does not change diagnostic rendering or language semantics.
+
+`--error-format=json` now exposes the existing sink through newline-delimited
+JSON on stderr, including labels, notes/help, source byte ranges and Unicode
+scalar columns. It suppresses plain progress/status messages without changing
+the pipeline or artifact production. Input/selection/backend failures and
+early compiler-option errors are structured too; Clap usage/help remain text.
+See the [wire format and consumer contract](../diagnostics/JSON.md).
+
+`Diagnostic::suggest` and `suggest_edits` carry applicability-tagged, atomic
+fixes. Label and metadata migrations are the first producers; moving metadata
+inside an impl is one multipart group, not independently applicable deletion
+and insertion suggestions. Human help is unchanged. Dedicated corpus fixtures
+apply the emitted fixes and recompile; recovered/comment-bearing metadata is
+not automatically applicable. JSON/schema tests exercise every active code.
+
+The catalogue follows rustc's documented
+[error-code registration model](https://rustc-dev-guide.rust-lang.org/diagnostics/error-codes.html):
+one registered identity requires its Markdown explanation. Siox retains its
+existing named constants and generates the lookup from those declarations,
+instead of maintaining a second list that can drift.
 
 **Problem.** Codes are stable but explain nothing beyond the one-line message.
 Output is human text only, so the language server and editors re-parse it.
@@ -66,14 +152,12 @@ which `cargo fix` applies.
 
 **Proposal.**
 
-- `docs/diagnostics/E-P014.md` etc., one page per code: what it means, a
-  failing example, the fix. `sioxc --explain E-P014` prints it (the pages are
-  `include_str!`-ed, so the binary is self-contained). A test fails when a code
-  in `diag::codes` has no page.
-- `--error-format=json`: one object per diagnostic with `code`, `severity`,
+- Implemented: `docs/diagnostics/E-P014.md` etc., one embedded page per code:
+  what it means, an example and the fix. The binary is self-contained.
+- Implemented: `--error-format=json`, one object per diagnostic with `code`, `severity`,
   `message`, primary and labelled spans (file, byte range, line/column),
   `notes`, `help`, and suggestions.
-- `Diagnostic::suggest(span, replacement, Applicability)` beside `.help()`.
+- Implemented: `Diagnostic::suggest(span, replacement, Applicability)` beside `.help()`.
   Migration diagnostics are the first users, since their help text is already
   a replacement.
 - Later, `sioxc --fix file.siox` applies the machine-applicable suggestions in
