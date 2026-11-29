@@ -2,6 +2,7 @@
 //! `label: { … }` and `{ … }` group members under a scope of their own,
 //! flattened right after macro expansion. A labelled block's members are
 //! named by its path (`counter.n`), which is also their waveform scope.
+//! Every member is private to its block, as a process's locals are.
 
 use std::process::Command;
 
@@ -23,8 +24,8 @@ fn sioxc(name: &str, source: &str, args: &[&str]) -> (bool, String, std::path::P
     (output.status.success(), text, dir)
 }
 
-/// The proposal's example: a register private to its block, a `pub` member
-/// through the label, a nested block, and an unlabelled block's export.
+/// The proposal's example: a register private to its block, a nested block,
+/// an unlabelled block, and shared values declared outside and driven inside.
 #[cfg(feature = "llvm")]
 #[test]
 fn scoped_blocks_flatten_into_their_implementation() {
@@ -63,22 +64,23 @@ fn block_scoping_is_checked() {
         assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
     }
     assert!(!text.contains("unknown value"), "reported twice:\n{text}");
-    assert!(
-        !text.contains("counter.uart"),
-        "a pub instance's port is fine:\n{text}"
-    );
 }
 
+/// A signal is private to its scope: `pub let` is rejected at the root and
+/// in a block alike.
 #[test]
-fn pub_let_at_the_root_is_redundant() {
+fn pub_let_is_rejected() {
     let (ok, text, _) = sioxc(
         "root",
-        "module m;\nentity R { y: Bit out }\nimpl R {\n    pub let top: Bit;\n    y = top;\n}\n",
+        "module m;\nentity R { y: Bit out }\nimpl R {\n    pub let top: Bit;\n    \
+         blk: { pub let inner: Bit; }\n    y = top;\n}\n",
         &["--emit", "metadata"],
     );
     assert!(!ok, "{text}");
-    assert!(
-        text.contains("`pub let` belongs in a scoped block"),
+    assert_eq!(
+        text.matches("a signal cannot be `pub`: it is private to its scope")
+            .count(),
+        2,
         "{text}"
     );
 }
@@ -89,9 +91,11 @@ entity Cpu { clk: Bit in, count: unsigned[8] out, overflow: Bit out, deep: unsig
              flag: Bit out }
 
 impl Cpu {
+    let wrapped: Bit = '0';                // shared: declared outside, driven inside
+    let twice: unsigned[8];
+
     counter: {
         let n: unsigned[8] = 250;          // a register, private to the block
-        pub let wrapped: Bit = '0';        // visible to the whole implementation
 
         step: process {
             if clk.rising() {
@@ -103,21 +107,20 @@ impl Cpu {
         count = n;                         // outer names are visible inside
 
         inner: {
-            pub let twice: unsigned[8];
-            twice = n + n;                 // the enclosing block's n
+            let doubled: unsigned[8];
+            doubled = n + n;               // the enclosing block's n
+            twice = doubled;
         }
-        deep = inner.twice;
+        deep = twice;
     }
 
     {
-        pub let seen: Bit;                 // an unlabelled block's pub member joins the root
-        let hold: Bit;
-        hold = counter.wrapped;
-        seen = hold;
+        let hold: Bit;                     // private to an unlabelled block
+        hold = wrapped;
+        flag = hold;
     }
 
-    overflow = counter.wrapped;
-    flag = seen;
+    overflow = wrapped;
 }
 
 #[test]
@@ -136,10 +139,10 @@ impl T {
         await 1ns;
         print!("count={} overflow={} deep={} flag={}", count, overflow, deep, flag);
         assert!(count == 255, "the block's register counted 250 -> 255");
-        assert!(deep == 254, "inner.twice is 255 + 255, wrapped to 8 bits");
+        assert!(deep == 254, "inner.doubled is 255 + 255, wrapped to 8 bits");
         await clk.rising(); await 1ns;
-        assert!(overflow == '1', "counter.wrapped through the label");
-        assert!(flag == '1', "an unlabelled block's pub member, by its bare name");
+        assert!(overflow == '1', "wrapped, driven inside counter");
+        assert!(flag == '1', "through an unlabelled block's private hold");
         print!("scoped blocks done");
     }
 }
@@ -158,7 +161,7 @@ impl Bad {
     counter: {
         let n: Bit;
         let shared: Bit;                   // shadows the root's `shared`
-        pub let uart: Leaf = { .a = clk, .y = r };
+        let uart: Leaf = { .a = clk, .y = r };
         fn helper() -> Bit { return '0'; } // type-level member in a block
         p: process { let n: Bit = '0'; }   // a process local hides `n`
     }
@@ -168,7 +171,7 @@ impl Bad {
 
     o = n;                                 // private to `counter`
     p = counter.n;                         // private through the label
-    q = counter.uart.y;                    // a pub instance's port: fine
+    q = '0';
 }
 
 "#;

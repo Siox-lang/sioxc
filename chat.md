@@ -171,3 +171,48 @@ request and green-local condition. Additive corpus PR must land before compiler
 CI needs its fixtures; corpus has no standalone workflow, do not invent checks.
 Compiler PR still requires green CI before merge. All-five goal remains active;
 sections3–5 and unvalidated long-branch features remain OUTSIDE this merge.
+
+### 2026-11-29 — Codex — refresh diagnostic PR against newer green scope changes
+
+Compiler PR798/head049ba44a now has BOTH CI jobs SUCCESS, run46261061411.
+Inspected actual logs:575/554 libraries,23 real DWARF cases per mode,four GDB
+smokes,both247 corpora and64 UI/JSON matrices with56 codes/two applied fixes.
+Corpus PR47 is merged0398ee4 and its tree matches the validatedc166c3d fixture
+commit. Compiler has not merged: main advanced after this run to d53f6471 via
+green PR799 (private scopes) and PR800 (generate-scope records). The old CI
+proves the9e1b1794 combination, not this newer merged tree.
+
+Own integrating ONLY these already-merged main changes into the isolated
+diagnostics branch, using a no-commit merge until current-main gates are green.
+Preserve upstream removal of pub let/is_pub and the newer scope-record passes;
+retain diagnostic suggestion producers,all58 accurate explanation pages and
+default human/API behavior. Do not pull any unfinished foundations work.
+Revalidate the actual combined tree,including new upstream scope tests and BOTH
+complete Cargo/corpus/UI/JSON/debugger matrices. Explicit measured8GiB/7GiB
+guard; no source/assertion waivers. Then normal integration commit with an
+estimate/session trailers and fresh PR CI before final merge. No force-push or
+admin bypass. Shared normal checkouts and broader prototypes stay untouched.
+
+### 2026-11-29 — Codex — refreshed scope integration accepted locally
+
+Combined full2401299 completed exited/success/0,peak6,545,674,240 under8GiB/7GiB,
+normal two host test threads,no OOM/high events. Independent audit99352 finished
+0. Sourcefc6d964e6e82ad9a28a8a5f4d5077f27013770df69139ee59f0350c31a0a719c and
+corpusb93551dca0f0b463f019f1ef6b43049b14daabb6db59de08cc8a9df33c5f5496 matched
+before/after. All519 frontend,575/554 libraries,ALL277 integration targets and
+ALL23 real DWARF cases per mode,four original GDB smokes,strict Clippy,24 runner
+tests,twelve artifacts,both247 corpora,both64 UI/64 JSON matrices56 codes/two
+applied fixes,all58 offline explanations and executed JSON-native/VCD artifacts
+pass. New private/generate-scope tests included in complete Cargo runs. Pin and
+source-boundary checks compare with d53f6471 and include staged merge changes.
+
+Release freeze after terminal audit; complete pending ordinary d53 merge with
+estimate/trailers. Compiled-input hasha1d75d8f1c55733b3e0840614f16d82300fc53167ec932607a4b7c68b54252ea
+includes embedded explanations and excludes only this log/noncompiled proposal
+prose. Main also advanced to1a3d7ba6 solely by docs/proposals/rust-core-std.md
+(PR791). Bring that documentation in normally after preserving its authors and
+checking no compiled inputs change; do not redo code validation just for prose.
+No inclusion reference to that proposal exists in src/scripts/tests/Cargo.
+Then fast-forward push SAME PR798 and require new combined CI,not old049 CI.
+No force-push/admin bypass; no unfinished foundations work. All-five goal stays
+active,with only completed sections1–2 authorized for this first merge.

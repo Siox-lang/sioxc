@@ -22,6 +22,11 @@ matched before and after the full run, followed by an independent evidence
 and source-boundary audit. This is acceptance of the diagnostic slice, not of
 the remaining foundations sections or the broader unmerged feature branch.
 
+The same complete matrix was repeated after integrating main's private scopes
+and generate-scope records (`d53f6471`); it passed with unchanged compiler/corpus
+fingerprints and an independent scope/evidence audit. These upstream language
+changes are preserved, not part of the diagnostic feature delta.
+
 siox is deliberately aligned with Rust at the language level. This proposal
 applies the same habit to the compiler: when sioxc has a structural problem,
 check how rustc is built before inventing a new shape. It stops where hardware

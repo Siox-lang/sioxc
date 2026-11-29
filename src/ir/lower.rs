@@ -477,6 +477,10 @@ struct Lowering<'a> {
     /// Internal `let` signals with no initializer, in a non-`#[test]` entity —
     /// they must be driven, so an undriven one is a forgotten assignment.
     undriven_lets: Vec<SignalId>,
+    /// Signals named only in a generate `if` branch lowering did not take:
+    /// a signal of that branch (`tap.seen`, `syntax::generate`) exists but is
+    /// never built, so it is not a forgotten assignment.
+    unbuilt: std::collections::HashSet<u32>,
     /// Internal component locals eligible for W-P003. Test/top locals are
     /// externally observed by the runner and deliberately excluded.
     unused_lets: Vec<SignalId>,

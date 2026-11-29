@@ -512,6 +512,11 @@ fn generate_process_labels<'s>(
 /// `None` for members that introduce no name.
 fn impl_member(item: &ImplItem) -> Option<(&String, Span, &'static str)> {
     Some(match item {
+        // A labelled generate's record (`syntax::generate`) shares its
+        // label's name: the generate is the member.
+        ImplItem::Let(declaration) if declaration.ty.as_ref().is_some_and(generate_record) => {
+            return None
+        }
         ImplItem::Let(declaration) => (&declaration.name.text, declaration.name.span, "state"),
         ImplItem::Const(constant) => (&constant.name.text, constant.name.span, "constant"),
         ImplItem::Fn(function) => (&function.name.text, function.name.span, "method"),
@@ -532,6 +537,19 @@ fn impl_member(item: &ImplItem) -> Option<(&String, Span, &'static str)> {
         }) => (&label.text, label.span, "assignment"),
         ImplItem::Stmt(_) => return None,
     })
+}
+
+/// Whether a type is a labelled generate's record (`Entity#label`, a name no
+/// source can spell), or an array of them.
+fn generate_record(ty: &Type) -> bool {
+    match ty {
+        Type::Path(path) => path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.text.contains('#')),
+        Type::Indexed { base, .. } | Type::Generic { base, .. } => generate_record(base),
+        _ => false,
+    }
 }
 
 /// Every assignment label in `block`, nested blocks included, in source order.
