@@ -120,9 +120,11 @@ atomics), async (`future`, `task`), `Iterator` (ruling), hashing, `simd`,
 `arch`, `net`, `os`, unwinding. Rust needs them to manage memory and threads;
 siox copies values and runs processes.
 
-## Decisions
+## Decisions (2026-11-29)
 
-1. Unblock payload enums for `Option`/`Result` only, or keep them on hold?
-2. `assert_eq!`/`now()`/`fs::write` first, as proposed?
-3. Eager array methods in std (`xs.sum()`), keeping the no-`Iterator` ruling?
-4. A testbench channel now, or with the multiprocess proposal?
+1. Payload enums stay on hold; `Option`/`Result` and what depends on them
+   (`TryFrom`, fallible parsing) wait for them.
+2. First: `assert_eq!`/`assert_ne!`, `now()`, `fs::write`/`append`.
+3. Eager array methods in std (`xs.sum()`, `xs.contains(v)`, …) over `for`;
+   the no-`Iterator` ruling stands.
+4. The testbench channel is designed with the multiprocess proposal.
