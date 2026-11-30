@@ -636,6 +636,9 @@ impl<'a> Checker<'a> {
                     let target = self.type_key(&im.target);
                     if let (Some(mut t), Some(ty)) = (trait_name, target) {
                         if t == "Into" {
+                            // `Into<Swapped<B, A>>` parses as a call (two
+                            // arguments), which neither form below read: the
+                            // impl was dropped (#779).
                             let target =
                                 im.trait_args.first().and_then(|argument| match argument {
                                     GenericArg::Positional(Expr::Path(path)) => Some(Ty::Named(
@@ -643,7 +646,7 @@ impl<'a> Checker<'a> {
                                         Vec::new(),
                                     )),
                                     GenericArg::PositionalType(ty) => Some(self.ast_ty(ty)),
-                                    _ => None,
+                                    other => other.as_type().map(|ty| self.ast_ty(&ty)),
                                 });
                             let source = self.ast_ty(&im.target);
                             if let (Some(target_ty), Some(target), Some(source_key)) = (

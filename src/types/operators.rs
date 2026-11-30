@@ -678,14 +678,20 @@ impl<'a> Checker<'a> {
             Ty::Named(_, arguments) => arguments.clone(),
             _ => Vec::new(),
         };
+        let parameter = |id: crate::resolve::DefId| {
+            self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Param)
+        };
         let fits = |(target, source, generic): &(Ty, Ty, bool)| {
             if *generic {
-                let (left, right) = (arguments(lhs), arguments(&rhs));
-                arguments(target) != arguments(source)
-                    || left.is_empty()
-                    || right.is_empty()
-                    || left.len() == right.len()
-                        && left.iter().zip(&right).all(|(a, b)| compatible(a, b))
+                // The impl's parameters bind from the source, and the target
+                // must be what they then spell: `Into<Swapped<B, A>> for
+                // Pair<A, B>` takes `Pair<integer, real>` to `Swapped<real,
+                // integer>` only, and `Into<Target<integer>> for Source<T>`
+                // to `Target<integer>` only. Arguments that differed on the
+                // two sides let any target through (#779).
+                let mut bindings = HashMap::new();
+                unify(source, &rhs, true, &mut bindings, &parameter)
+                    && unify(target, lhs, false, &mut bindings, &parameter)
             } else {
                 // Only the type arguments are held: the keys already match,
                 // and an array's declared length (`Into<Logic[]>`) is open.
@@ -993,6 +999,41 @@ impl Checker<'_> {
             }
             other => Some(other.clone()),
         }
+    }
+}
+
+/// Whether `actual` is what `pattern` spells, a bare impl type parameter in
+/// it standing for whatever it binds: from `actual` while `binding`, else
+/// what it bound already (an unbound one takes anything). Erased arguments
+/// (none recorded) match.
+fn unify(
+    pattern: &Ty,
+    actual: &Ty,
+    binding: bool,
+    bindings: &mut HashMap<crate::resolve::DefId, Ty>,
+    parameter: &dyn Fn(crate::resolve::DefId) -> bool,
+) -> bool {
+    match (pattern, actual) {
+        (Ty::Named(id, arguments), _) if arguments.is_empty() && parameter(*id) => {
+            match bindings.get(id) {
+                Some(bound) => compatible(bound, actual),
+                None => {
+                    if binding {
+                        bindings.insert(*id, actual.clone());
+                    }
+                    true
+                }
+            }
+        }
+        (Ty::Named(a, patterns), Ty::Named(b, actuals)) if a == b => {
+            patterns.is_empty()
+                || actuals.is_empty()
+                || patterns.len() == actuals.len()
+                    && patterns.iter().zip(actuals).all(|(pattern, actual)| {
+                        unify(pattern, actual, binding, bindings, parameter)
+                    })
+        }
+        _ => compatible(pattern, actual),
     }
 }
 
