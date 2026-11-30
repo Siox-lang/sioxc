@@ -624,9 +624,70 @@ impl<'a> Checker<'a> {
     /// A signal, port or local holds bits: a struct with no fields has none,
     /// and storing one reached lowering with no width (#210). Such a struct
     /// is still a type (`Unicode::code(c)`, a `Formatter` parameter).
+    /// The growable type (`Vec` or `String`) a named type holds through an
+    /// alias or its struct fields, and the name it is held through.
+    fn growable_through(
+        &self,
+        key: &str,
+        seen: &mut std::collections::HashSet<String>,
+    ) -> Option<(&'static str, String)> {
+        if !seen.insert(key.to_string()) {
+            return None;
+        }
+        let short = key.rsplit("::").next().unwrap_or(key).to_string();
+        if let Some(alias) = self.aliases.get(key).cloned() {
+            return self.growable_in(&alias, seen).map(|what| (what, short));
+        }
+        let fields = self.struct_field_types.get(key)?.clone();
+        fields
+            .iter()
+            .find_map(|(_, head, _)| self.growable_key(head, seen))
+            .map(|what| (what, short))
+    }
+
+    /// The growable type a type expression holds, through arrays, tuples,
+    /// aliases and struct fields.
+    fn growable_in(
+        &self,
+        ty: &Type,
+        seen: &mut std::collections::HashSet<String>,
+    ) -> Option<&'static str> {
+        match ty {
+            Type::Indexed { base, .. } => self.growable_in(base, seen),
+            Type::Tuple { elems, .. } => elems.iter().find_map(|elem| self.growable_in(elem, seen)),
+            Type::Path(_) | Type::Generic { .. } => self.growable_key(&self.type_key(ty)?, seen),
+            _ => None,
+        }
+    }
+
+    fn growable_key(
+        &self,
+        key: &str,
+        seen: &mut std::collections::HashSet<String>,
+    ) -> Option<&'static str> {
+        let is = |lang: &str| {
+            self.resolved
+                .lang(lang)
+                .and_then(|id| self.definition_key(id))
+                .is_some_and(|found| found == key)
+        };
+        if is("String") {
+            return Some("String");
+        }
+        if is("vec") {
+            return Some("Vec");
+        }
+        self.growable_through(key, seen).map(|(what, _)| what)
+    }
+
     pub(super) fn check_storable(&mut self, ty: &Type) {
         match ty {
             Type::Indexed { base, .. } => self.check_storable(base),
+            Type::Tuple { elems, .. } => {
+                for elem in elems {
+                    self.check_storable(elem);
+                }
+            }
             Type::Path(_) | Type::Generic { .. } => {
                 let Some(key) = self.type_key(ty) else { return };
                 // `Vec<T>` and `String` are stored by the simulator, not field
@@ -660,6 +721,24 @@ impl<'a> Checker<'a> {
                         );
                     }
                     return;
+                }
+                // Behind an alias or in a struct field, a `Vec` or `String`
+                // is still one (#773).
+                if !self.in_testbench.get() {
+                    if let Some((what, through)) =
+                        self.growable_through(&key, &mut std::collections::HashSet::new())
+                    {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            crate::syntax::ast::type_span(ty),
+                            format!("a `{what}` grows at run time, so it has no hardware form"),
+                            format!(
+                                "`{through}` holds one; use it in a `#[test]` entity, or \
+                                 fixed-length storage (`T[N]`, `Char[N]`)"
+                            ),
+                        );
+                        return;
+                    }
                 }
                 if self
                     .structs

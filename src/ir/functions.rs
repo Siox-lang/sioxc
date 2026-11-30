@@ -479,6 +479,22 @@ impl<'a> FunctionIndex<'a> {
         if let Some(function) = self.associated.get(owner).and_then(|f| f.get(name)) {
             return Some(function);
         }
+        // A runtime `Char` store is a `String` or a `Vec<Char>`, one type once
+        // checked: a method `String` does not declare is `Vec`'s (`pop`,
+        // `last`, #773).
+        let lang = |item: &str| {
+            self.resolved
+                .lang(item)
+                .and_then(|id| self.nominal_type_key(id))
+        };
+        if lang("String").as_deref() == Some(owner) {
+            if let Some(function) = lang("vec")
+                .and_then(|vec| self.associated.get(&vec))
+                .and_then(|functions| functions.get(name))
+            {
+                return Some(function);
+            }
+        }
         // A testbench local through a view (`let bus: Stream StreamSource`)
         // names its view or its struct, while the view's methods are
         // indexed under `StreamSource@Stream` (#565). The checker allows the

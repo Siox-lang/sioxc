@@ -252,10 +252,16 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn method_head(&self, t: &Ty) -> Option<String> {
-        // A runtime store of elements (`Vec<T>`, `T[]`) takes `Vec`'s methods.
-        if matches!(t, Ty::Array { elem, len: 0, family: None, .. }
-            if !matches!(elem.as_ref(), Ty::Char))
-        {
+        // A runtime store of elements (`Vec<T>`, `T[]`) takes `Vec`'s methods,
+        // `Vec<Char>` too: a `String` is its own type while checking (#773).
+        if matches!(
+            t,
+            Ty::Array {
+                len: 0,
+                family: None,
+                ..
+            }
+        ) {
             if let Some(key) = self.vec_key() {
                 return Some(key);
             }

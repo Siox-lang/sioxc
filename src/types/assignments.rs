@@ -77,6 +77,24 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A runtime store of `Char`s: a `Vec<Char>` (a `String` is its own type
+    /// while checking).
+    pub(super) fn char_store(ty: &Ty) -> bool {
+        matches!(ty, Ty::Array { elem, len: 0, family: None, .. } if matches!(elem.as_ref(), Ty::Char))
+    }
+
+    /// A `Vec<Char>` is stored as text, which has no element write: writing
+    /// one was dropped, and `insert`/`remove` (which shift by writing)
+    /// failed to generate (#773).
+    pub(super) fn vec_char_unsupported(&mut self, span: crate::diag::Span, what: &str) {
+        self.error_with_help(
+            codes::TYPE_MISMATCH,
+            span,
+            format!("{what} is not supported yet: a `Vec<Char>` is stored as text"),
+            "build it with `push`/`pop`, or keep character codes in a `Vec<integer>`".to_string(),
+        );
+    }
+
     /// Check a custom indexed write. Returns true when `target` is a
     /// non-intrinsic index operation, so ordinary lvalue assignment checking
     /// must not treat the `Index` read result as storage.
@@ -90,6 +108,16 @@ impl<'a> Checker<'a> {
             return false;
         };
         let base_ty = self.type_of(base, sym);
+        // std's own `insert`/`remove` write elements of every `Vec<T>` they
+        // are checked for; calling them on a `Vec<Char>` is reported instead.
+        let library = self
+            .file_modules
+            .get(&span.file)
+            .is_some_and(|module| crate::resolve::is_library_module(module));
+        if Self::char_store(&base_ty) && !library {
+            self.vec_char_unsupported(*span, "writing an element of a `Vec<Char>`");
+            return true;
+        }
         if matches!(base_ty, Ty::Array { .. }) {
             return false;
         }

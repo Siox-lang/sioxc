@@ -241,11 +241,22 @@ impl<'a> Checker<'a> {
         let recv = self.type_of(base, sym);
         // A method `std::vec::Vec` declares (`v.len()`) is checked as any
         // method is, through `method_head` (proposal `vec`).
-        let vec_method = matches!(&recv, Ty::Array { elem, len: 0, family: None, .. }
-            if !matches!(elem.as_ref(), Ty::Char))
-            && self
-                .vec_key()
-                .is_some_and(|key| self.methods.contains_key(&(key, field.text.clone())));
+        let vec_method = matches!(
+            &recv,
+            Ty::Array {
+                len: 0,
+                family: None,
+                ..
+            }
+        ) && self
+            .vec_key()
+            .is_some_and(|key| self.methods.contains_key(&(key, field.text.clone())));
+        if vec_method
+            && Self::char_store(&recv)
+            && matches!(field.text.as_str(), "insert" | "remove")
+        {
+            self.vec_char_unsupported(field.span, &format!("`Vec<Char>::{}`", field.text));
+        }
         // A runtime array (`T[]`) grows by `push`, as a Rust `Vec` does.
         if let Ty::Array {
             elem,
@@ -254,7 +265,7 @@ impl<'a> Checker<'a> {
             ..
         } = &recv
         {
-            if !vec_method && !matches!(elem.as_ref(), Ty::Char) {
+            if !vec_method {
                 match (field.text.as_str(), args) {
                     ("push", [value]) => {
                         if !self.assignable(elem, value, sym) {
