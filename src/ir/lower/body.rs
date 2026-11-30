@@ -655,7 +655,11 @@ impl<'a> Lowering<'a> {
                     }
                     // A constant initializer is the signal's reset value.
                     if let (Some(v), Some(&id)) = (&l.value, self.locals.get(&l.name.text)) {
-                        if !self.seed_constant_leaf(id, v) {
+                        let seeded = match self.family_literal(v).map(<[ast::Expr]>::to_vec) {
+                            Some(elements) => self.seed_family_literal(id, &l.name.text, &elements),
+                            None => self.seed_constant_leaf(id, v),
+                        };
+                        if !seeded {
                             self.report_non_constant_init(&l.name.text, l.span);
                         }
                     }

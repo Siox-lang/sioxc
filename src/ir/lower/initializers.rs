@@ -425,6 +425,84 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The elements of a family literal: a constructor of a newtype over an
+    /// array given an array literal, `States([a, b, c])` or an indexed
+    /// unsized family's `States[3]([..])`. It is that array, element `k` at
+    /// the vector's lowest label plus `k` (#774).
+    pub(super) fn family_literal<'e>(&self, e: &'e ast::Expr) -> Option<&'e [ast::Expr]> {
+        let ast::Expr::Call { callee, args, .. } = e else {
+            return None;
+        };
+        let [ast::Expr::Array { elems, .. }] = args.as_slice() else {
+            return None;
+        };
+        let path = match callee.as_ref() {
+            ast::Expr::Path(path) => path,
+            ast::Expr::Index { base, .. } => match base.as_ref() {
+                ast::Expr::Path(path) => path,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let family = self.structs.get(&self.free_fns.struct_path_key(path)?)?;
+        (family.fields.is_empty() && matches!(family.base, Some(ast::Type::Indexed { .. })))
+            .then_some(elems.as_slice())
+    }
+
+    /// Seed a packed vector's power-on value from a family literal: each
+    /// element's value bit at its position, and its discriminant in the
+    /// companion where its encoding is not binary (`State::Done`). `false`
+    /// when an element is not constant.
+    pub(super) fn seed_family_literal(
+        &mut self,
+        id: SignalId,
+        name: &str,
+        elements: &[ast::Expr],
+    ) -> bool {
+        let Some(positions) = self.packed_positions(name) else {
+            return false;
+        };
+        let Some(low) = positions.iter().map(|(label, _)| *label).min() else {
+            return false;
+        };
+        let element = self.out.array_element_enums.get(&id.0).cloned();
+        let encoding = element
+            .as_deref()
+            .and_then(|element| self.logic_encoding(element))
+            .cloned();
+        let width = self.out.signals[id.0 as usize].width as usize;
+        let mut words = vec![0u64; width.div_ceil(64).max(1)];
+        let mut discs = vec![0u64; (width * 4).div_ceil(64).max(1)];
+        for (k, value) in elements.iter().enumerate() {
+            let label = low + k as i64;
+            let Some(&(_, position)) = positions.iter().find(|(at, _)| *at == label) else {
+                return false;
+            };
+            let Some(disc) = self.const_init_value(value, element.as_deref(), false) else {
+                return false;
+            };
+            let (bit, meta) = match &encoding {
+                Some(encoding) => (
+                    encoding.value_bit(disc).unwrap_or(0),
+                    if encoding.binary.contains(&disc) {
+                        0
+                    } else {
+                        disc
+                    },
+                ),
+                None => (disc & 1, 0),
+            };
+            let position = position as usize;
+            words[position / 64] |= bit << (position % 64);
+            discs[position * 4 / 64] |= (meta & 0xF) << (position * 4 % 64);
+        }
+        self.out.signals[id.0 as usize].init = words;
+        if discs.iter().any(|&word| word != 0) {
+            self.ensure_meta_companion(id, discs);
+        }
+        true
+    }
+
     /// Every constant storage leaf owns both its value bits and literal
     /// metadata. Array elements and struct fields must not silently use a
     /// value-only initializer while an equivalent scalar retains X/Z.
