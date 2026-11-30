@@ -420,6 +420,27 @@ impl<'a> Checker<'a> {
             );
             return true;
         }
+        // A plain array (`integer[2]`, `Bit[4]`) compares only for equality,
+        // element by element (a struct element field by field, #290): it has
+        // no ordering, as a vector family such as `unsigned[4]` does. `<`
+        // passed, and failed to lower (#772).
+        if let Ty::Array { family: None, .. } = self.type_of(lhs, sym) {
+            if !matches!(op, BinOp::Eq | BinOp::Ne) {
+                self.error_with_help(
+                    codes::TYPE_MISMATCH,
+                    span,
+                    format!(
+                        "{} has no `{}`: a plain array has no ordering",
+                        self.ty_display(&self.type_of(lhs, sym)),
+                        crate::syntax::pretty::bin_op(op)
+                    ),
+                    "compare its elements, or use a vector family with an order \
+                     (`unsigned[N]`, `signed[N]`)"
+                        .to_string(),
+                );
+                return true;
+            }
+        }
         if self.comparison_domains_compatible(lhs, rhs, sym) {
             return false;
         }
@@ -954,10 +975,14 @@ impl Checker<'_> {
             Ty::Tuple(elems) => elems
                 .iter()
                 .find_map(|elem| self.first_without_equality(elem)),
-            Ty::Integer | Ty::Real | Ty::Char | Ty::Error => None,
+            Ty::Integer | Ty::Natural | Ty::Real | Ty::Char | Ty::Error => None,
             Ty::Array {
                 family: Some(_), ..
             } => None,
+            // A plain array compares element by element (#772).
+            Ty::Array {
+                elem, family: None, ..
+            } => self.first_without_equality(elem),
             Ty::Named(..) if self.enum_operand_name(ty).is_some() => None,
             Ty::Named(..)
                 if self
