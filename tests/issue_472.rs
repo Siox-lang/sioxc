@@ -18,7 +18,8 @@ fn unknown_string_methods_are_reported() {
         "{text}"
     );
     assert!(
-        text.contains("`Char[]` has no method `completely_fake_method`"),
+        // A runtime `Char` store takes `Vec`'s methods (#773).
+        text.contains("a runtime array has no method `completely_fake_method`"),
         "{text}"
     );
 }
