@@ -20,7 +20,12 @@ fn a_generic_into_converts_only_to_what_its_parameters_spell() {
         1,
         "{text}"
     );
-    assert_eq!(text.matches("error[").count(), 1, "{text}");
+    // The issue's hardware `p8 = p16` is a mismatch of value arguments.
+    assert!(
+        text.contains("cannot assign SrcPkt<16> to SrcPkt<8>"),
+        "{text}"
+    );
+    assert_eq!(text.matches("error[").count(), 2, "{text}");
 }
 
 #[test]
