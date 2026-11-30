@@ -62,11 +62,18 @@ pub enum EType {
     Other(String),
 }
 
-/// Whether two array element types differ in shape: nesting depth, or a
-/// known length (`unsigned[16]` elements against `unsigned[8]` ones, or
-/// against a scalar element).
-fn elements_differ(port: &EType, signal: &EType) -> bool {
+/// Whether two array element types differ: in shape (nesting depth, or a
+/// known length: `unsigned[16]` elements against `unsigned[8]` ones, or
+/// against a scalar element), or at the leaves, by name, where either is
+/// `definite` (a struct, a user enum, a kernel type): `Pt[8]` or
+/// `integer[8]` wired to `unsigned[8]`, `State[2]` to `Color[2]` (#776).
+/// What `bit` accepts (the logic elements and the vector families) is one
+/// kind of bit and interconnects: `Logic[8]` to `unsigned[8]`.
+fn elements_differ(port: &EType, signal: &EType, bit: &dyn Fn(&EType) -> bool) -> bool {
     match (port, signal) {
+        (EType::Named(port_name), EType::Named(signal_name)) => {
+            port_name != signal_name && !(bit(port) && bit(signal))
+        }
         (
             EType::Array {
                 elem: port_elem,
@@ -78,7 +85,7 @@ fn elements_differ(port: &EType, signal: &EType) -> bool {
             },
         ) => {
             matches!((port_len, signal_len), (Some(a), Some(b)) if a != b)
-                || elements_differ(port_elem, signal_elem)
+                || elements_differ(port_elem, signal_elem, bit)
         }
         (EType::Array { .. }, EType::Named(_)) | (EType::Named(_), EType::Array { .. }) => true,
         _ => false,
@@ -523,6 +530,32 @@ fn elaborate_roots(
                 _ => None,
             })
             .collect(),
+        struct_modules: modules
+            .iter()
+            .flat_map(|m| {
+                let path = m
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                m.items.iter().filter_map(move |item| match item {
+                    Item::Struct(s) => Some((s.name.text.clone(), path.clone())),
+                    _ => None,
+                })
+            })
+            .collect(),
+        vector_families: modules
+            .iter()
+            .flat_map(|m| &m.items)
+            .filter_map(|item| match item {
+                Item::Struct(s) if matches!(s.base, Some(Type::Indexed { .. })) => {
+                    Some(s.name.text.clone())
+                }
+                _ => None,
+            })
+            .collect(),
         struct_fields: modules
             .iter()
             .flat_map(|m| &m.items)
@@ -613,11 +646,17 @@ struct Elaborator<'a> {
     impls: HashMap<DefId, Vec<&'a ImplDecl>>,
     /// Names of structs with fields, which are connected field by field.
     record_structs: HashSet<String>,
+    /// Newtypes over an array (`unsigned`, `struct Byte(Bit[8])`): vector
+    /// families, whose elements are bits like `Logic`'s (#776).
+    vector_families: HashSet<String>,
     /// Names of user enums and newtypes: types as definite as a record
     /// (#719).
     enums: HashSet<String>,
     /// Each struct's declared fields, to project `pkt.a` in a connection.
     struct_fields: HashMap<String, Vec<(String, Type)>>,
+    /// Each struct's module path, whose constants its field types name by
+    /// bare name (`unsigned[W]`, #776).
+    struct_modules: HashMap<String, String>,
     /// Module-level integer and `Bool` constants, folded once and keyed by
     /// qualified name (`m1::N`): the base of every entity's constant
     /// environment, which its parameters shadow, with its own module's by
@@ -1647,7 +1686,22 @@ impl<'a> Elaborator<'a> {
                     let field = |owner: &str, name: &str| {
                         let fields = self.struct_fields.get(owner)?;
                         let (_, ty) = fields.iter().find(|(field, _)| field == name)?;
-                        Some(concrete_ty(ty, &HashMap::new()))
+                        // A field's width may name its module's constant
+                        // (`unsigned[W]`): unfolded, it checked as no
+                        // width at all (#776).
+                        let mut env = self.module_consts.clone();
+                        if let Some(module) = self.struct_modules.get(owner) {
+                            let prefix = format!("{module}::");
+                            for (qualified, value) in &self.module_consts {
+                                if let Some(leaf) = qualified
+                                    .strip_prefix(&prefix)
+                                    .filter(|leaf| !leaf.contains("::"))
+                                {
+                                    env.insert(leaf.to_string(), *value);
+                                }
+                            }
+                        }
+                        Some(concrete_ty(ty, &env))
                     };
                     let Some(found) = project_signal(&c.signal, parent_signals, &nominal, &field)
                     else {
@@ -1693,7 +1747,12 @@ impl<'a> Elaborator<'a> {
                 // wired to `unsigned[16][4]` matched on the outer length
                 // alone (#719).
                 (EType::Array { elem: port, .. }, EType::Array { elem: signal, .. }) => {
-                    elements_differ(port, signal)
+                    let bit = |ty: &EType| {
+                        matches!(ty, EType::Named(name)
+                            if logic(name) || self.vector_families.contains(name))
+                            || !definite(ty)
+                    };
+                    elements_differ(port, signal, &bit)
                 }
                 _ => false,
             };
