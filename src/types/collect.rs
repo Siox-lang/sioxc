@@ -4,6 +4,39 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// A type in an impl's head as a pattern over the impl's type
+    /// parameters: each one a bare `Named` of its definition, the rest as
+    /// `ast_ty` types them.
+    fn impl_pattern(&self, ty: &Type, im: &crate::syntax::ast::ImplDecl) -> Ty {
+        let parameter = |path: &crate::syntax::ast::Path| {
+            matches!(path.segments.as_slice(), [only] if im
+                .params
+                .params
+                .iter()
+                .any(|p| p.name.text == only.text && !p.is_value()))
+        };
+        match ty {
+            Type::Path(path) if parameter(path) => self
+                .resolved
+                .resolved(path.span)
+                .map_or(Ty::Error, |id| Ty::Named(id, Vec::new())),
+            Type::Generic { base, args, .. } => match self.ast_ty(base) {
+                Ty::Named(id, _) if self.resolved.lang("vec") != Some(id) => Ty::Named(
+                    id,
+                    args.iter()
+                        .map(|argument| {
+                            argument
+                                .as_type()
+                                .map_or(Ty::Error, |ty| self.impl_pattern(&ty, im))
+                        })
+                        .collect(),
+                ),
+                _ => self.ast_ty(ty),
+            },
+            _ => self.ast_ty(ty),
+        }
+    }
+
     /// A checker over `modules`, seeded with the standard attribute targets so
     /// `std::attrs` validates like any other declaration.
     pub(super) fn new(
@@ -636,16 +669,24 @@ impl<'a> Checker<'a> {
                     let target = self.type_key(&im.target);
                     if let (Some(mut t), Some(ty)) = (trait_name, target) {
                         if t == "Into" {
+                            // `Into<Swapped<B, A>>` parses as a call (two
+                            // arguments), which neither form below read: the
+                            // impl was dropped (#779).
+                            // Kept as patterns, each of the impl's type
+                            // parameters an argument of its own, which a
+                            // conversion binds (#779); `ast_ty` erased every
+                            // argument for one it could not type. And
+                            // `Into<Swapped<B, A>>` parses as a call (two
+                            // arguments), which the two forms did not read.
                             let target =
                                 im.trait_args.first().and_then(|argument| match argument {
                                     GenericArg::Positional(Expr::Path(path)) => Some(Ty::Named(
                                         self.resolved.resolved(path.span)?,
                                         Vec::new(),
                                     )),
-                                    GenericArg::PositionalType(ty) => Some(self.ast_ty(ty)),
-                                    _ => None,
+                                    other => other.as_type().map(|ty| self.impl_pattern(&ty, im)),
                                 });
-                            let source = self.ast_ty(&im.target);
+                            let source = self.impl_pattern(&im.target, im);
                             if let (Some(target_ty), Some(target), Some(source_key)) = (
                                 target.clone(),
                                 target.and_then(|t| self.conversion_key(&t)),

@@ -62,6 +62,32 @@ pub enum EType {
     Other(String),
 }
 
+/// Whether two instantiations of one generic type differ in their value
+/// arguments, folded: `SrcPkt<8>` wired to a `SrcPkt<16>` port connected
+/// (#779). Only when every argument is a number on both sides, so a type
+/// argument or an unfolded one never reads as a mismatch.
+fn value_arguments_differ(port: &str, signal: &str) -> bool {
+    let split = |rendered: &str| -> Option<(String, Vec<String>)> {
+        let (base, rest) = rendered.split_once('<')?;
+        let arguments = rest.strip_suffix('>')?;
+        Some((
+            base.trim().to_string(),
+            arguments.split(',').map(|a| a.trim().to_string()).collect(),
+        ))
+    };
+    let (Some((port_base, ports)), Some((signal_base, signals))) = (split(port), split(signal))
+    else {
+        return false;
+    };
+    port_base == signal_base
+        && ports.len() == signals.len()
+        && ports
+            .iter()
+            .chain(&signals)
+            .all(|argument| argument.parse::<i128>().is_ok())
+        && ports != signals
+}
+
 /// Whether two array element types differ: in shape (nesting depth, or a
 /// known length: `unsigned[16]` elements against `unsigned[8]` ones, or
 /// against a scalar element), or at the leaves, by name, where either is
@@ -1754,6 +1780,7 @@ impl<'a> Elaborator<'a> {
                     };
                     elements_differ(port, signal, &bit)
                 }
+                (EType::Other(port), EType::Other(signal)) => value_arguments_differ(port, signal),
                 _ => false,
             };
             if mismatched {
