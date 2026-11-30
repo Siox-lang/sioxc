@@ -91,7 +91,7 @@ impl ufixed {
 // `real(x)`: the number a fixed-point value holds.
 impl From<ufixed> for real {
     static fn from(value: ufixed) -> real {
-        return real(word(value)) / real(1 << (0 - value'low));
+        return unsigned_real(word(value)) / pow2(0 - value'low);
     }
 }
 
@@ -187,7 +187,7 @@ impl sfixed {
 
 impl From<sfixed> for real {
     static fn from(value: sfixed) -> real {
-        return real(sext_word(word(value), value'length)) / real(1 << (0 - value'low));
+        return real(sext_word(word(value), value'length)) / pow2(0 - value'low);
     }
 }
 
@@ -240,7 +240,7 @@ impl From<ufixed> for ufixed {
         if Self'low <= value'low and Self'high >= value'high {
             return word(value) << (value'low - Self'low);
         }
-        return rescale(word(value), 0 - value'low, Self'high, Self'low, false);
+        return rescale(unsigned_word(value), 0 - value'low, Self'high, Self'low, false);
     }
 }
 
@@ -259,7 +259,7 @@ impl From<ufixed> for sfixed {
         if Self'low <= value'low and Self'high > value'high {
             return word(value) << (value'low - Self'low);
         }
-        return rescale(word(value), 0 - value'low, Self'high, Self'low, true);
+        return rescale(unsigned_word(value), 0 - value'low, Self'high, Self'low, true);
     }
 }
 
@@ -321,7 +321,7 @@ impl From<unsigned> for ufixed {
         if Self'low <= 0 and Self'high >= value'length - 1 {
             return word(value) << (0 - Self'low);
         }
-        return rescale(word(value), 0, Self'high, Self'low, false);
+        return rescale(unsigned_word(value), 0, Self'high, Self'low, false);
     }
 }
 
@@ -330,7 +330,7 @@ impl From<unsigned> for sfixed {
         if Self'low <= 0 and Self'high >= value'length {
             return word(value) << (0 - Self'low);
         }
-        return rescale(word(value), 0, Self'high, Self'low, true);
+        return rescale(unsigned_word(value), 0, Self'high, Self'low, true);
     }
 }
 
@@ -393,11 +393,17 @@ fn floor_scale(n: integer, fraction: integer, right: integer) -> integer {
 // The number `n`, with `fraction` fraction bits, in the format
 // `[left..right]`.
 fn rescale(n: integer, fraction: integer, left: integer, right: integer, is_signed: Bool) -> integer {
-    return clamp(
-        scale(n, fraction, right),
-        smallest(left, right, is_signed),
-        largest(left, right, is_signed)
-    );
+    let most: integer = largest(left, right, is_signed);
+    let least: integer = smallest(left, right, is_signed);
+    // A left shift past the kernel word saturates before it wraps: the
+    // largest `unsigned[64]` into `sfixed<64, 4>` came out -1 (#780).
+    let shift: integer = 0 - right - fraction;
+    if shift >= 63 and n != 0 {
+        return if n > 0 { most } else { least };
+    }
+    if shift > 0 and n > (most >> shift) { return most; }
+    if shift > 0 and n < (least >> shift) { return least; }
+    return clamp(scale(n, fraction, right), least, most);
 }
 
 // `n` with `fraction` fraction bits, as steps of `2^right`.
@@ -467,11 +473,37 @@ fn wide_isqrt<T>(r: unsigned[128], format: T) -> integer {
     return integer(root);
 }
 
-// The low `width` bits of a wide result, as the word a store keeps; a
-// 64-bit word keeps 63, what an `integer` holds.
+// The low `width` bits of a wide result, as the word a store keeps. A
+// 64-bit word keeps all 64, bit 63 its sign: masked to 63, every negative
+// `sfixed<64, F>` product came back positive (#780).
 fn low_word(value: unsigned[128], width: integer) -> integer {
-    let bits: integer = if width >= 63 { 63 } else { width };
-    return integer(value - ((value >> bits) << bits));
+    if width < 64 { return integer(value - ((value >> width) << width)); }
+    let low: unsigned[128] = value - ((value >> 64) << 64);
+    let half: unsigned[128] = unsigned[128](1) << 63;
+    if low < half { return integer(low); }
+    return integer(low - half) - 9223372036854775807 - 1;
+}
+
+// `2^bits` as a `real`: `1 << 63` is past an `integer` and came out
+// negative, flipping every `F = 63` format's sign (#780).
+fn pow2(bits: integer) -> real {
+    if bits < 62 { return real(1 << bits); }
+    return real(1 << 62) * real(1 << (bits - 62));
+}
+
+// The number an unsigned word holds: a 64-bit one at or above 2^63 reads
+// negative as an `integer` (#780).
+fn unsigned_real(word: integer) -> real {
+    if word < 0 { return real(word) + pow2(64); }
+    return real(word);
+}
+
+// An unsigned value's word for a conversion that saturates: one of 64 bits
+// at or above 2^63 has no `integer` form, so it is the largest (#780).
+fn unsigned_word<T>(value: T) -> integer {
+    let w: integer = word(value);
+    if w < 0 { return 9223372036854775807; }
+    return w;
 }
 
 // `n / 2^k` rounded to the nearest integer, ties away from zero.
@@ -489,27 +521,47 @@ fn floor_div(n: integer, d: integer) -> integer {
 
 // A value's raw word, narrowed to its own width: a computed value may carry
 // bits above it until it is stored.
+// A 64-bit value is its own word (a shift by 64 is no shift: it read 0).
 fn word<T>(value: T) -> integer {
+    if value'length >= 64 { return integer(value); }
     return integer(value) - ((integer(value) >> value'length) << value'length);
 }
 
-// The number a two's-complement word of `width` bits holds.
+// The number a two's-complement word of `width` bits holds. A 64-bit word
+// read as a testbench `integer` has its sign in place already; read in
+// hardware it is the unsigned value, bit 63 one to subtract 2^64 for, a
+// shift `1 << 64` cannot spell (#780).
 fn sext_word(word: integer, width: integer) -> integer {
+    if width >= 64 {
+        if (word >> 63) == 1 {
+            return word - 9223372036854775807 - 1 - 9223372036854775807 - 1;
+        }
+        return word;
+    }
     if (word >> (width - 1)) == 1 { return word - (1 << width); }
     return word;
 }
 
 // The words of `value` in the format `[left..right]`.
 fn ufixed_word(value: real, left: integer, right: integer) -> integer {
-    let steps: real = value * real(1 << (0 - right));
-    let most: integer = largest(left, right, false);
+    let steps: real = value * pow2(0 - right);
     if steps <= 0.0 { return 0; }
+    // A 64-bit word at or above 2^63 is its two's-complement `integer`, as
+    // the stored bits are: `ufixed<64, 63>(1.5)` was 1 (#780).
+    if left - right + 1 >= 64 {
+        if steps + 0.5 >= pow2(64) { return 0 - 1; }
+        if steps + 0.5 >= pow2(63) {
+            return integer(steps + 0.5 - pow2(63)) - 9223372036854775807 - 1;
+        }
+        return integer(steps + 0.5);
+    }
+    let most: integer = largest(left, right, false);
     if steps >= real(most) { return most; }
     return integer(steps + 0.5);
 }
 
 fn sfixed_word(value: real, left: integer, right: integer) -> integer {
-    let steps: real = value * real(1 << (0 - right));
+    let steps: real = value * pow2(0 - right);
     let most: integer = largest(left, right, true);
     let least: integer = smallest(left, right, true);
     if steps >= real(most) { return most; }
