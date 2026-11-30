@@ -713,6 +713,18 @@ impl<'a> Checker<'a> {
             self.into_sigs
                 .get(keys)
                 .is_some_and(|signatures| signatures.iter().any(fits))
+        })
+        // An `Into` to the impl's own parameter (`impl<T> Into<T> for
+        // Box<T>`) converts to whatever its parameter binds (#777).
+        .or_else(|| {
+            let source = self.conversion_key(&rhs)?;
+            self.into_sigs
+                .get(&("*".to_string(), source.clone()))
+                .is_some_and(|signatures| signatures.iter().any(fits))
+                .then(|| {
+                    let target = self.conversion_key(lhs).unwrap_or_else(|| "*".to_string());
+                    (target, source)
+                })
         });
         let Some((target_key, source_key)) = keys else {
             return false;

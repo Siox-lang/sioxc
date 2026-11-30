@@ -134,6 +134,12 @@ impl<'a> FunctionIndex<'a> {
             .trait_args
             .first()
             .and_then(|argument| match argument {
+                // `impl<T> Into<T> for Box<T>`: to whatever `T` binds (#777).
+                ast::GenericArg::Positional(ast::Expr::Path(path))
+                    if impl_type_parameter(implementation, path) =>
+                {
+                    Some("*".to_string())
+                }
                 ast::GenericArg::Positional(ast::Expr::Path(path)) => {
                     self.type_path_key(path).map(short)
                 }
@@ -155,6 +161,7 @@ impl<'a> FunctionIndex<'a> {
     pub fn get_into(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
         self.intos
             .get(&(target.to_string(), source.to_string()))
+            .or_else(|| self.intos.get(&("*".to_string(), source.to_string())))
             .copied()
     }
 

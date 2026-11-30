@@ -1,7 +1,8 @@
 //! #777: generic trait impls on generic structs. `impl<T> Eq<T> for Box<T>`
 //! and `Ord<T>` matched no operand in hardware ("no value named `b`") and
-//! compared raw bits in a testbench; a `From` for a type parameter and an
-//! `Into` to one were dropped in silence.
+//! compared raw bits in a testbench; a `From` for a type parameter was
+//! dropped in silence, and an `Into` to one (`impl<T> Into<T> for Box<T>`)
+//! had no conversion.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
@@ -47,11 +48,43 @@ fn comparisons_through_a_type_parameter_call_the_impl() {
     assert!(out.contains("tb_peq=true eq=false lt=true"), "{out}");
 }
 
+#[cfg(feature = "llvm")]
 #[test]
-fn conversions_through_a_bare_type_parameter_are_reported() {
+fn into_the_impls_own_parameter_converts() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("siox_issue_777_into_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("into.siox");
+    std::fs::write(&file, CONVERT).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args([
+            "--std",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/std"),
+            "--test",
+        ])
+        .arg(&file)
+        .arg("-o")
+        .arg(dir.join("t.bin"))
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(dir.join("t.bin")).output().unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{out}");
+    // Hardware `into_out = b` (`b.val = a`, 5) and a testbench `Box` of 42.
+    assert!(out.contains("tb_u=42 into_out=5"), "{out}");
+}
+
+#[test]
+fn conversions_through_a_bare_type_parameter_are_checked() {
     let into = metadata("into", INTO);
     assert!(
-        into.contains("an `Into` to the impl's own type parameter is not supported yet"),
+        into.contains("cannot initialize Bool with Box without an explicit conversion"),
         "{into}"
     );
     let from = metadata("from", FROM);
@@ -127,7 +160,7 @@ impl Tb {
 }
 "#;
 
-const INTO: &str = r#"module test_generic_impl_bugs;
+const CONVERT: &str = r#"module test_generic_impl_bugs;
 
 use std::bits::unsigned;
 
@@ -186,11 +219,31 @@ impl Top {
 #[test]
 entity Tb {}
 impl Tb {
+    let ha: unsigned[8] = 5; let hn: unsigned[8] = 9;
+    let eq: Bool; let lt: Bool; let into_out: unsigned[8];
+    let top: Top = { .a = ha, .n = hn, .eq_out = eq, .lt_out = lt, .into_out = into_out };
     process {
         let a: unsigned[8] = 7;
         let tb_p: Pair<unsigned[8]> = Pair<unsigned[8]> { .hi = 1, .lo = a };
         let tb_peq: Bool = (tb_p == a); // Bug 2: evaluates to false (0x0107 == 0x07) instead of calling Pair::eq (true)!
         assert!(tb_peq, "expected Pair::eq to return true");
+        let tb_b: Box<unsigned[8]> = Box<unsigned[8]> { .val = 42 };
+        let tb_u: unsigned[8] = tb_b;
+        await 1ns;
+        print!("tb_u={} into_out={}\n", tb_u, into_out);
+    }
+}
+"#;
+
+const INTO: &str = r#"module i777e;
+use std::bits::unsigned;
+struct Box<T> { pub val: T }
+impl<T> Into<T> for Box<T> { fn into() -> T { return self.val; } }
+#[test] entity Tb {}
+impl Tb {
+    process {
+        let b: Box<unsigned[8]> = Box<unsigned[8]> { .val = 1 };
+        let x: Bool = b;
     }
 }
 "#;
