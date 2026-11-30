@@ -1127,10 +1127,13 @@ impl<'a> Lowering<'a> {
             .find(|(f, rhs)| {
                 // An integer literal argument adopts the owner type, as an
                 // operator's right operand does (`x < 0` on `signed`).
+                // `*` is an impl's own type parameter (`impl<T> Eq<T> for
+                // Box<T>`), which takes any operand, as operators do (#777).
                 f.name.text == name
                     && input.is_none_or(|input| {
-                        rhs.as_deref()
-                            .is_none_or(|rhs| rhs == input || (input == "integer" && rhs == ty))
+                        rhs.as_deref().is_none_or(|rhs| {
+                            rhs == input || rhs == "*" || (input == "integer" && rhs == ty)
+                        })
                     })
             })
             .map(|(f, _)| *f)

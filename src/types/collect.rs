@@ -592,6 +592,47 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(tr) = &im.trait_ {
                     let trait_name = self.trait_key(tr);
+                    // A conversion to or from a bare type parameter was
+                    // dropped in silence, and every use of it then had no
+                    // conversion (#777).
+                    let parameter = |ty: &Type| {
+                        matches!(ty, Type::Path(path) if matches!(
+                            path.segments.as_slice(),
+                            [only] if im.params.params.iter().any(|p| p.name.text == only.text && !p.is_value())
+                        ))
+                    };
+                    let trait_leaf = tr.segments.last().map(|s| s.text.as_str());
+                    if trait_leaf == Some("From") && parameter(&im.target) {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            crate::syntax::ast::type_span(&im.target),
+                            "cannot implement `From` for a type parameter: the impl is for \
+                             every type"
+                                .to_string(),
+                            "implement `Into<T>` on the source type instead".to_string(),
+                        );
+                    }
+                    let into_parameter =
+                        im.trait_args
+                            .first()
+                            .is_some_and(|argument| match argument {
+                                GenericArg::Positional(Expr::Path(path)) => {
+                                    parameter(&Type::Path(path.clone()))
+                                }
+                                GenericArg::PositionalType(ty) => parameter(ty),
+                                _ => false,
+                            });
+                    if trait_leaf == Some("Into") && into_parameter {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            tr.span,
+                            "an `Into` to the impl's own type parameter is not supported yet"
+                                .to_string(),
+                            "read the value it holds (`b.val`), or implement `Into` for each \
+                             concrete type (`impl Into<unsigned[8]> for Box<unsigned[8]>`)"
+                                .to_string(),
+                        );
+                    }
                     let target = self.type_key(&im.target);
                     if let (Some(mut t), Some(ty)) = (trait_name, target) {
                         if t == "Into" {

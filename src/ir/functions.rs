@@ -371,7 +371,20 @@ impl<'a> FunctionIndex<'a> {
             .trait_args
             .first()
             .and_then(|argument| match argument {
+                // The impl's own type parameter (`Eq<T>` of `impl<T: Eq<T>>`)
+                // takes any operand, as `insert_operator_impl` records it: as
+                // `T` it matched none, and `p == 7` compared raw bits (#777).
+                ast::GenericArg::Positional(ast::Expr::Path(path))
+                    if impl_type_parameter(implementation, path) =>
+                {
+                    Some("*".to_string())
+                }
                 ast::GenericArg::Positional(ast::Expr::Path(path)) => self.type_path_key(path),
+                ast::GenericArg::PositionalType(ast::Type::Path(path))
+                    if impl_type_parameter(implementation, path) =>
+                {
+                    Some("*".to_string())
+                }
                 ast::GenericArg::PositionalType(ty) => self.type_head_key(ty),
                 _ => None,
             })
