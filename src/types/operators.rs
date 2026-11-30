@@ -420,14 +420,11 @@ impl<'a> Checker<'a> {
             );
             return true;
         }
-        // A plain array (`integer[2]`, `Bit[4]`, `NoEq[2]`) compares only
-        // for equality, element by element: it has no ordering (a vector
-        // family such as `unsigned[4]` does), and elements without `==` have
-        // none to compare by. Both passed, and failed to lower (#772).
-        if let Ty::Array {
-            elem, family: None, ..
-        } = self.type_of(lhs, sym)
-        {
+        // A plain array (`integer[2]`, `Bit[4]`) compares only for equality,
+        // element by element (a struct element field by field, #290): it has
+        // no ordering, as a vector family such as `unsigned[4]` does. `<`
+        // passed, and failed to lower (#772).
+        if let Ty::Array { family: None, .. } = self.type_of(lhs, sym) {
             if !matches!(op, BinOp::Eq | BinOp::Ne) {
                 self.error_with_help(
                     codes::TYPE_MISMATCH,
@@ -440,23 +437,6 @@ impl<'a> Checker<'a> {
                     "compare its elements, or use a vector family with an order \
                      (`unsigned[N]`, `signed[N]`)"
                         .to_string(),
-                );
-                return true;
-            }
-            if let Some(position) = self.first_without_equality(&elem) {
-                self.error_with_help(
-                    codes::TYPE_MISMATCH,
-                    span,
-                    format!(
-                        "{} has no `{}`: its elements of type {} cannot be compared",
-                        self.ty_display(&self.type_of(lhs, sym)),
-                        crate::syntax::pretty::bin_op(op),
-                        self.ty_display(&position)
-                    ),
-                    format!(
-                        "give {} an `Eq` implementation (`#[derive(Eq)]`)",
-                        self.ty_display(&position)
-                    ),
                 );
                 return true;
             }

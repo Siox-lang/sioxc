@@ -1,6 +1,6 @@
-//! #772: comparisons of plain arrays and tuples. `<` on a plain array and
-//! `==` on an array of elements without `Eq` passed the checker and failed
-//! to lower; a tuple with a `natural` position was refused `==`.
+//! #772: comparisons of plain arrays and tuples. `<` on a plain array passed
+//! the checker and failed to lower; a tuple with a `natural` position was
+//! refused `==`. `==` on an array of structs compares field by field (#290).
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
@@ -16,12 +16,11 @@ fn plain_array_comparisons_are_checked() {
     for message in [
         "integer[2] has no `<`: a plain array has no ordering",
         "Bit[4] has no `<`: a plain array has no ordering",
-        "NoEq[2] has no `==`: its elements of type NoEq cannot be compared",
     ] {
         assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
     }
     assert!(!text.contains("position of type natural"), "{text}");
-    assert_eq!(text.matches("error[").count(), 3, "{text}");
+    assert_eq!(text.matches("error[").count(), 2, "{text}");
 }
 
 #[cfg(feature = "llvm")]
