@@ -645,33 +645,9 @@ impl<'a> Checker<'a> {
                             "implement `Into<T>` on the source type instead".to_string(),
                         );
                     }
-                    let into_parameter =
-                        im.trait_args
-                            .first()
-                            .is_some_and(|argument| match argument {
-                                GenericArg::Positional(Expr::Path(path)) => {
-                                    parameter(&Type::Path(path.clone()))
-                                }
-                                GenericArg::PositionalType(ty) => parameter(ty),
-                                _ => false,
-                            });
-                    if trait_leaf == Some("Into") && into_parameter {
-                        self.error_with_help(
-                            codes::TYPE_MISMATCH,
-                            tr.span,
-                            "an `Into` to the impl's own type parameter is not supported yet"
-                                .to_string(),
-                            "read the value it holds (`b.val`), or implement `Into` for each \
-                             concrete type (`impl Into<unsigned[8]> for Box<unsigned[8]>`)"
-                                .to_string(),
-                        );
-                    }
                     let target = self.type_key(&im.target);
                     if let (Some(mut t), Some(ty)) = (trait_name, target) {
                         if t == "Into" {
-                            // `Into<Swapped<B, A>>` parses as a call (two
-                            // arguments), which neither form below read: the
-                            // impl was dropped (#779).
                             // Kept as patterns, each of the impl's type
                             // parameters an argument of its own, which a
                             // conversion binds (#779); `ast_ty` erased every
@@ -687,11 +663,22 @@ impl<'a> Checker<'a> {
                                     other => other.as_type().map(|ty| self.impl_pattern(&ty, im)),
                                 });
                             let source = self.impl_pattern(&im.target, im);
-                            if let (Some(target_ty), Some(target), Some(source_key)) = (
-                                target.clone(),
-                                target.and_then(|t| self.conversion_key(&t)),
-                                self.conversion_key(&source),
-                            ) {
+                            // `impl<T> Into<T> for Box<T>`: its target is
+                            // whatever `T` binds, keyed `*` (#777).
+                            let parameter_target = target.as_ref().is_some_and(|t| {
+                                matches!(t, Ty::Named(id, arguments)
+                                    if arguments.is_empty()
+                                        && self.resolved.kind_of(*id)
+                                            == Some(crate::resolve::DefKind::Param))
+                            });
+                            let target_key = if parameter_target {
+                                Some("*".to_string())
+                            } else {
+                                target.as_ref().and_then(|t| self.conversion_key(t))
+                            };
+                            if let (Some(target_ty), Some(target), Some(source_key)) =
+                                (target.clone(), target_key, self.conversion_key(&source))
+                            {
                                 self.into_sigs
                                     .entry((target, source_key))
                                     .or_default()
