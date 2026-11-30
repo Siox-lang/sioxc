@@ -464,6 +464,17 @@ impl<'a> Checker<'a> {
     /// only say "a named type" — never show that to a user.
     pub(super) fn ty_display(&self, t: &Ty) -> String {
         match t {
+            // A value argument tells two instances apart, so it is shown:
+            // `SrcPkt<8>`, not a bare `SrcPkt` for both (#779).
+            Ty::Named(id, arguments) if arguments.iter().any(|a| matches!(a, Ty::Value(_))) => {
+                let name = self
+                    .resolved
+                    .def(*id)
+                    .map_or_else(|| ty_name(t), |d| d.name.clone());
+                let arguments: Vec<String> = arguments.iter().map(|a| self.ty_display(a)).collect();
+                format!("{name}<{}>", arguments.join(", "))
+            }
+            Ty::Value(value) => value.to_string(),
             Ty::Named(id, ..) => self
                 .resolved
                 .def(*id)

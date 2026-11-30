@@ -68,9 +68,10 @@ impl<'a> Checker<'a> {
                     },
                 }
             }
-            // `Box<integer>` keeps its type arguments; a value argument
-            // (`Packet<8>`) is not a type, and an application with one is
-            // left bare, as before.
+            // `Box<integer>` keeps its type arguments, and `Packet<8>` its
+            // folded value argument, which tells it from `Packet<16>` (#779).
+            // An argument that folds to neither (a parameter `W` in a generic
+            // body) leaves the application bare, as before.
             Type::Generic { base, args, .. } => match self.ast_ty(base) {
                 // `Vec<T>` (std's `vec` lang item) is the simulator's
                 // growable store of `T`: the runtime array representation,
@@ -87,14 +88,21 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Ty::Named(id, _) => {
-                    let types: Option<Vec<Ty>> = args
-                        .iter()
-                        .map(|arg| {
-                            arg.as_type()
-                                .map(|ty| self.ast_ty(&ty))
-                                .filter(|ty| !matches!(ty, Ty::Error))
-                        })
-                        .collect();
+                    let types: Option<Vec<Ty>> =
+                        args.iter()
+                            .map(|arg| {
+                                let value = match arg {
+                                    GenericArg::Positional(e)
+                                    | GenericArg::Named { value: e, .. } => self.const_int(e),
+                                    _ => None,
+                                };
+                                value.map(Ty::Value).or_else(|| {
+                                    arg.as_type()
+                                        .map(|ty| self.ast_ty(&ty))
+                                        .filter(|ty| !matches!(ty, Ty::Error))
+                                })
+                            })
+                            .collect();
                     Ty::Named(id, types.unwrap_or_default())
                 }
                 other => other,

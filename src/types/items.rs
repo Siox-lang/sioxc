@@ -452,6 +452,7 @@ impl<'a> Checker<'a> {
             }
             Ty::Char => "Char has no declared C character ABI".to_string(),
             Ty::Void => "void is not a value ABI type".to_string(),
+            Ty::Value(_) => "a value argument is not a type".to_string(),
             Ty::Integer | Ty::Natural | Ty::Real | Ty::Error => unreachable!(),
         };
         self.error_with_help(

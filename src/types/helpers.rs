@@ -254,6 +254,8 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
         (Tuple(a), Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| compatible(a, b))
         }
+        // A value argument (`8` of `Packet<8>`) agrees only with itself.
+        (Value(a), Value(b)) => a == b,
         // All indexed collections use the same shape. Nominal families do not
         // gate assignment; their behavior lives in trait implementations.
         // A binary point does: a fixed or float format keeps its fraction at
@@ -337,6 +339,7 @@ pub(super) fn ty_name(t: &Ty) -> String {
             elems.iter().map(ty_name).collect::<Vec<_>>().join(", ")
         ),
         Ty::Void => "no value".to_string(),
+        Ty::Value(value) => value.to_string(),
         Ty::Error => "<unknown>".to_string(),
     }
 }
