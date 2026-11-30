@@ -1131,7 +1131,19 @@ impl<'a> Checker<'a> {
                         };
                         let packed = match inner.as_ref() {
                             Type::Path(path) => match self.path_key(path) {
-                                Some(key) => {
+                                Some(mut key) => {
+                                    // An alias of an enum (`type MyBit = Bit`)
+                                    // is that enum (#771).
+                                    for _ in 0..8 {
+                                        let Some(Type::Path(target)) = self.aliases.get(&key)
+                                        else {
+                                            break;
+                                        };
+                                        let Some(next) = self.path_key(target) else {
+                                            break;
+                                        };
+                                        key = next;
+                                    }
                                     self.enum_variants.contains_key(&key)
                                         || self.array_families.contains(&key)
                                         || path.segments.len() == 1
