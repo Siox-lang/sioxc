@@ -6145,6 +6145,12 @@ fn assign_process_value(
         }
         (declared, _) => declared,
     };
+    // The text a source value spells, by its own checked type: lowered, a
+    // literal takes the place's length.
+    let written = match &value {
+        AssignedValue::Source(value) => context.typed.expr_type(ast::expr_span(value)).cloned(),
+        AssignedValue::Lowered(_) => None,
+    };
     let semantics =
         process_place_assignment(target, context.process_ir).unwrap_or(source_semantics);
     let settle = after.is_none()
@@ -6169,6 +6175,32 @@ fn assign_process_value(
         }
         AssignedValue::Lowered(value) => value,
     };
+    // A `Char[]` parameter is its argument, length and all: `s = "hi"` into
+    // a 5-character argument wrote 2 into 5 and stopped the run (#778).
+    if let (Some(crate::types::Ty::Array { len: place, .. }), Some(written)) =
+        (target_type.as_ref(), written)
+    {
+        if let crate::types::Ty::Array { len, .. } = &written {
+            if target_type.as_ref().is_some_and(fixed_string)
+                && fixed_string(&written)
+                && len != place
+            {
+                context.rejected.borrow_mut().push(
+                    crate::diag::Diagnostic::error(format!(
+                        "`{}` holds {place} characters here, but this writes {len}",
+                        crate::syntax::pretty::expr_string(source_target)
+                    ))
+                    .with_code(crate::diag::codes::TYPE_MISMATCH)
+                    .at(span)
+                    .help(
+                        "a `Char[]` parameter is its argument, with its length; write text \
+                         of that length, or return a new value instead",
+                    ),
+                );
+                return None;
+            }
+        }
+    }
     // `xs[i] = v` on a runtime array writes the element in place; a write
     // into part of one (`xs[i][j] = v`) updates a copy of the element first.
     if let Some((element, rest)) = runtime_element_place(target, context) {
@@ -13573,7 +13605,20 @@ fn value_ref_with_type_inner(
     // argument context may coerce that value at its use site, but must not
     // rewrite a loop cursor/local from `integer` into the destination type.
     // Literals and constructors still prefer their surrounding context.
-    let mut ty = if matches!(expression, ast::Expr::Path(_)) {
+    // An unsized text context (`-> Char[]`) says less than a literal's own
+    // `Char[3]`: preferred, `return "pos";` lost its length and layout, and
+    // the call's result could not be stored or printed (#778).
+    let unsized_text = |ty: &crate::types::Ty| {
+        matches!(ty, crate::types::Ty::Array { elem, len: 0, family: None, .. }
+            if matches!(elem.as_ref(), crate::types::Ty::Char))
+    };
+    let sized_text = inferred.as_ref().is_some_and(|ty| {
+        matches!(ty, crate::types::Ty::Array { elem, len, family: None, .. }
+            if *len > 0 && matches!(elem.as_ref(), crate::types::Ty::Char))
+    });
+    let mut ty = if matches!(expression, ast::Expr::Path(_))
+        || (sized_text && contextual.as_ref().is_some_and(unsized_text))
+    {
         inferred.or(contextual)
     } else {
         contextual.or(inferred)
@@ -14947,6 +14992,21 @@ fn push_value(
         | ProcessValueKind::String(_) => ty
             .as_ref()
             .and_then(|ty| process_aggregate_layout_for_type(ty, span, context)),
+        // A match of aggregates (`"one"`/`"two"`, `Char[3]`) has its arms'
+        // layout when they share one, as a `Select` does (#778).
+        ProcessValueKind::Match { arms, .. } => {
+            let mut layouts = arms
+                .iter()
+                .map(|arm| process_value_source_layout(arm.value, context.process_ir));
+            let first = layouts.next().flatten();
+            first
+                .filter(|first| {
+                    layouts.all(|layout| {
+                        layout.is_some_and(|layout| process_layout_same_shape(first, layout))
+                    })
+                })
+                .cloned()
+        }
         // An element of `string[]` or `integer[][]` is a runtime handle the
         // backend recognizes by its layout (printing it, reading its text).
         ProcessValueKind::HostCall {
@@ -15285,10 +15345,15 @@ fn source_value_width(
         | ProcessValueKind::Default
         | ProcessValueKind::Attribute { .. }
         | ProcessValueKind::Range { .. }
-        | ProcessValueKind::Match { .. }
         | ProcessValueKind::Call { .. }
         | ProcessValueKind::Construct { .. }
         | ProcessValueKind::Invalid => None,
+        // As a `Select` is: its widest arm. A `Char[3]` match had no width,
+        // and nothing could store or print it (#778).
+        ProcessValueKind::Match { arms, .. } => arms
+            .iter()
+            .map(|arm| value_width(&arm.value))
+            .try_fold(0u32, |widest, width| Some(widest.max(width?))),
     };
     width.filter(|width| *width != 0)
 }
