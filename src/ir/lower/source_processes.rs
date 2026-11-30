@@ -1023,7 +1023,9 @@ fn process_layout_for_type(
                 })
                 .collect::<Option<Vec<_>>>()?,
         },
-        crate::types::Ty::Void | crate::types::Ty::Error => return None,
+        crate::types::Ty::Void | crate::types::Ty::Value(_) | crate::types::Ty::Error => {
+            return None
+        }
     };
     Some(crate::ir::SourceLayout { span, kind })
 }
@@ -5671,7 +5673,10 @@ fn process_display_kind_for_type(
                 })?;
             Some(ProcessDisplayKind::Enum(key))
         }
-        crate::types::Ty::Tuple(_) | crate::types::Ty::Void | crate::types::Ty::Error => None,
+        crate::types::Ty::Tuple(_)
+        | crate::types::Ty::Void
+        | crate::types::Ty::Value(_)
+        | crate::types::Ty::Error => None,
     }
 }
 
@@ -8399,6 +8404,7 @@ fn process_type_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Opt
         crate::types::Ty::Array { family: None, .. }
         | crate::types::Ty::Tuple(_)
         | crate::types::Ty::Void
+        | crate::types::Ty::Value(_)
         | crate::types::Ty::Error => None,
     }
 }

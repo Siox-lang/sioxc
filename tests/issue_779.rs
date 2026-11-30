@@ -1,7 +1,7 @@
 //! #779: generic arguments. A generic `Into` converted to any target when
 //! its two sides' arguments differed, `Into<Swapped<B, A>>` (a nested generic
-//! of two arguments) was never collected, and a `SrcPkt<8>` connected to a
-//! `SrcPkt<16>` port.
+//! of two arguments) was never collected, and value arguments were erased:
+//! a `SrcPkt<16>` assigned, converted and connected as a `SrcPkt<8>`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
@@ -20,7 +20,32 @@ fn a_generic_into_converts_only_to_what_its_parameters_spell() {
         1,
         "{text}"
     );
-    assert_eq!(text.matches("error[").count(), 1, "{text}");
+    // The issue's hardware `p8 = p16` is a mismatch of value arguments.
+    assert!(
+        text.contains("cannot assign SrcPkt<16> to SrcPkt<8>"),
+        "{text}"
+    );
+    assert_eq!(text.matches("error[").count(), 2, "{text}");
+}
+
+#[test]
+fn value_arguments_tell_instances_apart() {
+    let path = std::env::temp_dir().join("siox_issue_779_values.siox");
+    let text = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std"))
+        .compile(CompileRequest::new(
+            SourceInput::memory(path, VALUES),
+            Emit::Metadata,
+        ))
+        .render_diagnostics();
+    for message in [
+        "cannot assign SrcPkt<16> to SrcPkt<8>",
+        "cannot initialize SrcPkt<8> with SrcPkt<16>",
+        "cannot initialize DstPkt<8> with SrcPkt<16>",
+    ] {
+        assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
+    }
+    // `SrcPkt<N>` of `N = 16` is `SrcPkt<16>`, and `DstPkt<16>` converts.
+    assert_eq!(text.matches("error[").count(), 3, "{text}");
 }
 
 #[cfg(feature = "llvm")]
@@ -182,5 +207,30 @@ impl Tb {
     let bad: Hw = { .p16 = p8, .o = o };
     let good: Ok<16> = { .p = p16, .o = o2 };
     process { await 1ns; }
+}
+"#;
+
+const VALUES: &str = r#"module i779d;
+use std::bits::unsigned;
+const N: integer = 16;
+struct SrcPkt<W: integer> { pub val: unsigned[W] }
+struct DstPkt<W: integer> { pub val: unsigned[W] }
+impl<W: integer> Into<DstPkt<W>> for SrcPkt<W> {
+    fn into() -> DstPkt<W> { return DstPkt<W> { .val = self.val }; }
+}
+entity Hw { p16: SrcPkt<16> in, p8: SrcPkt<8> out, pn: SrcPkt<N> out }
+impl Hw {
+    p8 = p16;
+    pn = p16;
+}
+#[test] entity Tb {}
+impl Tb {
+    process {
+        let p16: SrcPkt<16> = SrcPkt<16> { .val = 1000 };
+        let sp8: SrcPkt<8> = p16;
+        let dp8: DstPkt<8> = p16;
+        let dp16: DstPkt<16> = p16;
+        let spn: SrcPkt<N> = p16;
+    }
 }
 "#;

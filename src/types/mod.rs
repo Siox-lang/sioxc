@@ -86,6 +86,9 @@ pub enum Ty {
     /// A declared function or method with no return type. Unlike `Error`, this
     /// is known and must be rejected anywhere a value is required.
     Void,
+    /// A value argument of a generic type (`8` of `Packet<8>`), folded: it
+    /// tells `Packet<8>` from `Packet<16>` (#779). Never the type of a value.
+    Value(i128),
     /// Placeholder for an as-yet-unresolved/error type.
     Error,
 }
@@ -123,7 +126,7 @@ impl Ty {
             Ty::Tuple(elems) => elems
                 .iter()
                 .try_fold(0u32, |total, elem| total.checked_add(elem.bit_width()?)),
-            Ty::Named(..) | Ty::Void | Ty::Error => None,
+            Ty::Named(..) | Ty::Void | Ty::Value(_) | Ty::Error => None,
         }
     }
 }

@@ -990,7 +990,7 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 family: Some(name), ..
             } => Some(name.clone()),
-            Ty::Array { .. } | Ty::Tuple(_) | Ty::Void | Ty::Error => None,
+            Ty::Array { .. } | Ty::Tuple(_) | Ty::Void | Ty::Value(_) | Ty::Error => None,
         }
     }
 }

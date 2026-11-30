@@ -4,16 +4,16 @@
 use super::*;
 
 impl<'a> Checker<'a> {
-    /// A type in an impl's head as a pattern over the impl's type
-    /// parameters: each one a bare `Named` of its definition, the rest as
-    /// `ast_ty` types them.
+    /// A type in an impl's head as a pattern over the impl's parameters,
+    /// type or value (`W` of `SrcPkt<W>`): each one a bare `Named` of its
+    /// definition, the rest as `ast_ty` types them.
     fn impl_pattern(&self, ty: &Type, im: &crate::syntax::ast::ImplDecl) -> Ty {
         let parameter = |path: &crate::syntax::ast::Path| {
             matches!(path.segments.as_slice(), [only] if im
                 .params
                 .params
                 .iter()
-                .any(|p| p.name.text == only.text && !p.is_value()))
+                .any(|p| p.name.text == only.text))
         };
         match ty {
             Type::Path(path) if parameter(path) => self
