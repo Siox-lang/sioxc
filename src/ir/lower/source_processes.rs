@@ -11739,7 +11739,15 @@ fn expand_process_function(
     let caller_type = return_type
         .filter(|ty| is_concrete_type(ty, context))
         .cloned();
+    // A `-> Char[]` return is whatever fixed text a branch returns: as the
+    // branches' context it overrode each literal's own length, so they had
+    // no layout and the call could not be stored or printed (#778). (A
+    // `-> String` is runtime text and keeps its context.)
+    let unsized_text = matches!(&function.ret, Some(ast::Type::Indexed { base, index: None, .. })
+        if matches!(base.as_ref(), ast::Type::Path(path)
+            if path.segments.last().is_some_and(|segment| segment.text == "Char")));
     let return_type = match declared {
+        _ if unsized_text => None,
         Some(
             declared @ (crate::types::Ty::Integer
             | crate::types::Ty::Natural
@@ -13605,20 +13613,7 @@ fn value_ref_with_type_inner(
     // argument context may coerce that value at its use site, but must not
     // rewrite a loop cursor/local from `integer` into the destination type.
     // Literals and constructors still prefer their surrounding context.
-    // An unsized text context (`-> Char[]`) says less than a literal's own
-    // `Char[3]`: preferred, `return "pos";` lost its length and layout, and
-    // the call's result could not be stored or printed (#778).
-    let unsized_text = |ty: &crate::types::Ty| {
-        matches!(ty, crate::types::Ty::Array { elem, len: 0, family: None, .. }
-            if matches!(elem.as_ref(), crate::types::Ty::Char))
-    };
-    let sized_text = inferred.as_ref().is_some_and(|ty| {
-        matches!(ty, crate::types::Ty::Array { elem, len, family: None, .. }
-            if *len > 0 && matches!(elem.as_ref(), crate::types::Ty::Char))
-    });
-    let mut ty = if matches!(expression, ast::Expr::Path(_))
-        || (sized_text && contextual.as_ref().is_some_and(unsized_text))
-    {
+    let mut ty = if matches!(expression, ast::Expr::Path(_)) {
         inferred.or(contextual)
     } else {
         contextual.or(inferred)
