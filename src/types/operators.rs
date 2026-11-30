@@ -1005,7 +1005,9 @@ impl Checker<'_> {
 /// Whether `actual` is what `pattern` spells, a bare impl type parameter in
 /// it standing for whatever it binds: from `actual` while `binding`, else
 /// what it bound already (an unbound one takes anything). Erased arguments
-/// (none recorded) match.
+/// (none recorded) match. Assignability is directional: binding (the
+/// source), the impl's declared type receives `actual`; checking (the
+/// target), `actual` receives the impl's.
 fn unify(
     pattern: &Ty,
     actual: &Ty,
@@ -1016,7 +1018,8 @@ fn unify(
     match (pattern, actual) {
         (Ty::Named(id, arguments), _) if arguments.is_empty() && parameter(*id) => {
             match bindings.get(id) {
-                Some(bound) => compatible(bound, actual),
+                Some(bound) if binding => compatible(bound, actual),
+                Some(bound) => compatible(actual, bound),
                 None => {
                     if binding {
                         bindings.insert(*id, actual.clone());
@@ -1033,7 +1036,8 @@ fn unify(
                         unify(pattern, actual, binding, bindings, parameter)
                     })
         }
-        _ => compatible(pattern, actual),
+        _ if binding => compatible(pattern, actual),
+        _ => compatible(actual, pattern),
     }
 }
 
