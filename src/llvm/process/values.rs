@@ -1559,6 +1559,29 @@ pub(super) fn process_value<'ctx>(
                         ],
                     )
                 }
+                ProcessHostValueOp::ArrayText => {
+                    let [handle, kind, element_width, debug] = arguments.as_slice() else {
+                        return None;
+                    };
+                    let i32 = context.i32_type();
+                    let narrow = |id: ProcessValueId, cache: &mut ProcessValueCache<'ctx, '_>| {
+                        let word = scalar_argument(id, cache)?.into_int_value();
+                        builder
+                            .build_int_truncate(word, i32, "pv.array.text.arg")
+                            .ok()
+                            .map(Into::into)
+                    };
+                    (
+                        "sx_runtime_array_text",
+                        i64.fn_type(&[i64.into(), i32.into(), i32.into(), i32.into()], false),
+                        vec![
+                            scalar_argument(*handle, cache)?,
+                            narrow(*kind, cache)?,
+                            narrow(*element_width, cache)?,
+                            narrow(*debug, cache)?,
+                        ],
+                    )
+                }
                 ProcessHostValueOp::ArraySlice => {
                     let [handle, left, right] = arguments.as_slice() else {
                         return None;

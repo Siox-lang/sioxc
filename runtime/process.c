@@ -585,6 +585,114 @@ uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
     return handle;
 }
 
+const char *sx_runtime_string_utf8(uint64_t handle);
+
+/* Text being built by `sx_runtime_array_text`. */
+typedef struct {
+    char *bytes;
+    size_t length, capacity;
+} sx_text;
+
+static void sx_text_append(sx_text *text, const char *piece, size_t length) {
+    if (text->length + length + 1 > text->capacity) {
+        size_t capacity = text->capacity ? text->capacity * 2 : 32;
+        while (capacity < text->length + length + 1) capacity *= 2;
+        char *grown = realloc(text->bytes, capacity);
+        if (!grown) return;
+        text->bytes = grown;
+        text->capacity = capacity;
+    }
+    memcpy(text->bytes + text->length, piece, length);
+    text->length += length;
+    text->bytes[text->length] = 0;
+}
+
+static void sx_text_utf8(sx_text *text, uint32_t code) {
+    char encoded[4];
+    size_t length;
+    if (code < 0x80) {
+        encoded[0] = (char)code;
+        length = 1;
+    } else if (code < 0x800) {
+        encoded[0] = (char)(0xC0 | code >> 6);
+        encoded[1] = (char)(0x80 | (code & 0x3F));
+        length = 2;
+    } else if (code < 0x10000) {
+        encoded[0] = (char)(0xE0 | code >> 12);
+        encoded[1] = (char)(0x80 | (code >> 6 & 0x3F));
+        encoded[2] = (char)(0x80 | (code & 0x3F));
+        length = 3;
+    } else {
+        encoded[0] = (char)(0xF0 | code >> 18);
+        encoded[1] = (char)(0x80 | (code >> 12 & 0x3F));
+        encoded[2] = (char)(0x80 | (code >> 6 & 0x3F));
+        encoded[3] = (char)(0x80 | (code & 0x3F));
+        length = 4;
+    }
+    sx_text_append(text, encoded, length);
+}
+
+/* `print!("{}", v)` of a runtime array: `[a, b]` as a runtime string. Each
+ * element is one word read as `kind`: 0 a signed number of `width` bits, 1
+ * an unsigned one, 2 a `real`, 3 a `Char`, 4 a runtime string, 5 a `Bool`.
+ * `debug` quotes text, as `{:?}` does. */
+uint64_t sx_runtime_array_text(uint64_t handle, uint32_t kind, uint32_t width,
+                               uint32_t debug) {
+    sx_text text = {0, 0, 0};
+    sx_text_append(&text, "[", 1);
+    sx_runtime_string *array = handle ? sx_runtime_array_for(handle) : 0;
+    size_t length = array && array->elements ? array->length : 0;
+    for (size_t index = 0; index < length; ++index) {
+        uint64_t word = array->elements[index * array->element_words];
+        char number[64];
+        if (index) sx_text_append(&text, ", ", 2);
+        switch (kind) {
+        case 0: {
+            int64_t value = (int64_t)word;
+            if (width > 0 && width < 64) {
+                uint64_t sign = UINT64_C(1) << (width - 1);
+                word &= (sign << 1) - 1;
+                value = (int64_t)((word ^ sign) - sign);
+            }
+            int n = snprintf(number, sizeof number, "%lld", (long long)value);
+            sx_text_append(&text, number, (size_t)n);
+            break;
+        }
+        case 2: {
+            double value;
+            memcpy(&value, &word, sizeof value);
+            int n = snprintf(number, sizeof number, "%g", value);
+            sx_text_append(&text, number, (size_t)n);
+            break;
+        }
+        case 3:
+            if (debug) sx_text_append(&text, "'", 1);
+            sx_text_utf8(&text, (uint32_t)word);
+            if (debug) sx_text_append(&text, "'", 1);
+            break;
+        case 4: {
+            const char *element = sx_runtime_string_utf8(word);
+            if (debug) sx_text_append(&text, "\"", 1);
+            sx_text_append(&text, element ? element : "", element ? strlen(element) : 0);
+            if (debug) sx_text_append(&text, "\"", 1);
+            break;
+        }
+        case 5:
+            sx_text_append(&text, word ? "true" : "false", word ? 4 : 5);
+            break;
+        default: {
+            if (width > 0 && width < 64) word &= (UINT64_C(1) << width) - 1;
+            int n = snprintf(number, sizeof number, "%llu", (unsigned long long)word);
+            sx_text_append(&text, number, (size_t)n);
+        }
+        }
+    }
+    sx_text_append(&text, "]", 1);
+    uint64_t result = sx_runtime_string_from_utf8(text.bytes ? text.bytes : "[]");
+    free(text.bytes);
+    return result;
+}
+
 /* `xs[index] = value`: the element's `count` words, zero-extended. */
 void sx_runtime_array_store(uint64_t handle, uint64_t index,
                             const uint64_t *words, uint32_t count) {

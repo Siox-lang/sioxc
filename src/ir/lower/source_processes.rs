@@ -4870,6 +4870,14 @@ fn lower_format_value(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<()> {
+    // A runtime array prints as `[a, b]` (vec phase 4, #439, #646): the
+    // runtime renders its elements to a runtime string, printed as one.
+    let debug = spec.kind == crate::syntax::format::FormatKind::Debug;
+    if let Some(text) = runtime_array_text(expression, value, debug, context) {
+        let mut plain = spec.clone();
+        plain.kind = crate::syntax::format::FormatKind::Display;
+        return lower_format_value(None, text, &plain, parts, process, context);
+    }
     // A DUT's aggregate port read directly (`print!("{}", dut.z)`) is its
     // signals, untyped: take the checked type, as a `let` copy would.
     // Its layout too, which a `Logic[4]` port needs to print as symbols.
@@ -10112,6 +10120,7 @@ fn lower_process_host_call(
         | ProcessHostValueOp::ArrayPush
         | ProcessHostValueOp::ReadSymbols
         | ProcessHostValueOp::ArrayFrom
+        | ProcessHostValueOp::ArrayText
         | ProcessHostValueOp::StringFrom => return None,
     });
     // The runtime draws between unsigned bounds. A signed `integer` range
@@ -13887,6 +13896,53 @@ fn value_ref_with_type_inner(
                         operation: ProcessHostValueOp::StringLength,
                         arguments: vec![base],
                     }
+                } else if matches!(
+                    attr.text.as_str(),
+                    "low" | "left" | "high" | "right" | "ascending"
+                ) && process_value_is_runtime_string(base, process, context)
+                {
+                    // A runtime array counts from 0 up (vec phase 4, #471):
+                    // `'low`/`'left` are 0, `'high`/`'right` `'length - 1`.
+                    let number = |n: u64, context: &mut LoweringContext<'_>| {
+                        push_value(
+                            span,
+                            Some(crate::types::Ty::Integer),
+                            Some(64),
+                            ProcessValueKind::Number(ProcessNumber::Integer(vec![n])),
+                            context,
+                        )
+                    };
+                    match attr.text.as_str() {
+                        "low" | "left" => return number(0, context),
+                        "ascending" => {
+                            let truth = context.typed.expr_type(span).cloned();
+                            return push_value(
+                                span,
+                                truth,
+                                Some(1),
+                                ProcessValueKind::Number(ProcessNumber::Integer(vec![1])),
+                                context,
+                            );
+                        }
+                        _ => {
+                            let length = push_value(
+                                span,
+                                Some(crate::types::Ty::Integer),
+                                Some(64),
+                                ProcessValueKind::HostCall {
+                                    operation: ProcessHostValueOp::StringLength,
+                                    arguments: vec![base],
+                                },
+                                context,
+                            );
+                            let one = number(1, context);
+                            ProcessValueKind::Binary {
+                                operation: ProcessBinaryOp::SignedSub,
+                                left: length,
+                                right: one,
+                            }
+                        }
+                    }
                 } else if let Some(number) = shape_attribute(base, &attr.text, process, context) {
                     return push_value(
                         span,
@@ -15071,6 +15127,98 @@ fn push_value(
         kind,
     });
     id
+}
+
+/// A runtime array's text (`ProcessHostValueOp::ArrayText`), when its
+/// elements are ones the runtime renders: numbers, `real`, `Char`, runtime
+/// strings, `Bool`.
+fn runtime_array_text(
+    expression: Option<&ast::Expr>,
+    value: ProcessValueId,
+    debug: bool,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    use crate::types::Ty;
+    let ty = process_value_type(value, context).or_else(|| {
+        context
+            .typed
+            .expr_type(ast::expr_span(expression?))
+            .filter(|ty| !matches!(ty, Ty::Error))
+            .cloned()
+    })?;
+    let Ty::Array {
+        elem,
+        len: 0,
+        family: None,
+        ..
+    } = &ty
+    else {
+        return None;
+    };
+    let (kind, width) = match elem.as_ref() {
+        Ty::Integer => (0, 64),
+        Ty::Natural => (1, 64),
+        Ty::Real => (2, 64),
+        Ty::Char => return None,
+        Ty::Array {
+            elem: text,
+            len: 0,
+            family: None,
+            ..
+        } if matches!(text.as_ref(), Ty::Char) => (4, 64),
+        Ty::Array {
+            len,
+            family: Some(family),
+            ..
+        } if (1..=64).contains(len) => {
+            let signed = family.rsplit("::").next() == Some("signed");
+            (if signed { 0 } else { 1 }, *len)
+        }
+        Ty::Named(definition, ..)
+            if context
+                .resolved
+                .def(*definition)
+                .is_some_and(|d| d.name == "Bool") =>
+        {
+            (5, 1)
+        }
+        _ => return None,
+    };
+    let span = context.process_ir.values[value.0 as usize].span;
+    let number = |n: u64, context: &mut LoweringContext<'_>| {
+        push_value(
+            span,
+            Some(Ty::Integer),
+            Some(64),
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![n])),
+            context,
+        )
+    };
+    let arguments = vec![
+        value,
+        number(kind, context),
+        number(u64::from(width), context),
+        number(u64::from(debug), context),
+    ];
+    let text_ty = Ty::Array {
+        elem: Box::new(Ty::Char),
+        len: 0,
+        family: None,
+        low: 0,
+    };
+    let text = push_value(
+        span,
+        Some(text_ty.clone()),
+        Some(64),
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::ArrayText,
+            arguments,
+        },
+        context,
+    );
+    context.process_ir.value_layouts[text.0 as usize] =
+        process_layout_for_type(&text_ty, span, context);
+    Some(text)
 }
 
 /// The layout of a runtime array's composite element type (a struct, a
