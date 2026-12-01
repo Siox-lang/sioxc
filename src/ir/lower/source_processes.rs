@@ -4701,6 +4701,21 @@ fn assign_construct_fields(
             }
         }
         let value = value_ref_with_type(value, process, context, field_type.as_ref());
+        // A fixed value for a runtime field (`(42, "hello")` of `(integer,
+        // String)`) becomes a runtime one, as a `let` of it does (#440).
+        let value = if matches!(
+            &field_type,
+            Some(crate::types::Ty::Array {
+                len: 0,
+                family: None,
+                ..
+            })
+        ) && !process_value_is_runtime_string(value, process, context)
+        {
+            runtime_array_copy(value, field_type.as_ref(), context)
+        } else {
+            value
+        };
         // A struct literal for a generic field (`.inner = Packet {
         // .data = 42 }` of `Outer<Packet<8>>`) takes the field's
         // concrete layout: its own type, rebuilt from the layout,
@@ -14760,7 +14775,22 @@ fn value_ref_with_type_inner(
                     ProcessAggregateField {
                         name: field.field.as_ref().map(|name| name.text.clone()),
                         value: field.value.as_ref().map(|value| {
-                            value_ref_with_type(value, process, context, field_type.as_ref())
+                            let lowered =
+                                value_ref_with_type(value, process, context, field_type.as_ref());
+                            // A fixed value for a runtime field (`.s = "world"`
+                            // of a `String`, `(42, "hello")`) becomes a runtime
+                            // one, as a `let` of it does (#440).
+                            let runtime_field = matches!(
+                                &field_type,
+                                Some(crate::types::Ty::Array { len: 0, family: None, .. })
+                            );
+                            if runtime_field
+                                && !process_value_is_runtime_string(lowered, process, context)
+                            {
+                                runtime_array_copy(lowered, field_type.as_ref(), context)
+                            } else {
+                                lowered
+                            }
                         }),
                         span: field.span,
                     }
