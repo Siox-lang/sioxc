@@ -3014,6 +3014,42 @@ fn lower_statement(
                     process.locals[local.0 as usize].layout = Some(layout);
                 }
             }
+            // `let fixed: integer[4] = xs;`: declared, then copied element by
+            // element from the runtime array (#457).
+            if let (
+                Some(crate::types::Ty::Array {
+                    elem,
+                    len,
+                    family: None,
+                    ..
+                }),
+                Some(runtime),
+            ) = (process.locals[local.0 as usize].ty.clone(), initializer)
+            {
+                if len > 0
+                    && !matches!(elem.as_ref(), crate::types::Ty::Char)
+                    && process_value_is_runtime_string(runtime, process, context)
+                {
+                    process.blocks[block.0 as usize].instructions.push(
+                        ProcessInstruction::Declare {
+                            local,
+                            initializer: None,
+                            span: declaration.span,
+                        },
+                    );
+                    copy_runtime_into_fixed(
+                        |process, context| Some(cfg_calls::local_value(local, process, context)),
+                        len,
+                        &elem,
+                        runtime,
+                        declaration.span,
+                        process,
+                        block,
+                        context,
+                    )?;
+                    return Some(block);
+                }
+            }
             process.blocks[block.0 as usize]
                 .instructions
                 .push(ProcessInstruction::Declare {
@@ -6202,6 +6238,32 @@ fn assign_process_value(
         }
         AssignedValue::Lowered(value) => value,
     };
+    // `fixed = xs`: a runtime array copied element by element (#457).
+    if let Some(crate::types::Ty::Array {
+        elem,
+        len,
+        family: None,
+        ..
+    }) = target_type.as_ref()
+    {
+        if *len > 0
+            && !matches!(elem.as_ref(), crate::types::Ty::Char)
+            && process_value_is_runtime_string(value, process, context)
+        {
+            let (element, length) = (elem.as_ref().clone(), *len);
+            copy_runtime_into_fixed(
+                |process, context| Some(value_ref(source_target, process, context)),
+                length,
+                &element,
+                value,
+                span,
+                process,
+                block,
+                context,
+            )?;
+            return Some(block);
+        }
+    }
     // A `Char[]` parameter is its argument, length and all: `s = "hi"` into
     // a 5-character argument wrote 2 into 5 and stopped the run (#778).
     if let (Some(crate::types::Ty::Array { len: place, .. }), Some(written)) =
@@ -10761,6 +10823,50 @@ fn runtime_array_copy(
     let Some(element) = runtime_array_element(ty).cloned() else {
         return value;
     };
+    // A call returning a fixed array through an unsized `T[]` result
+    // (`u.into()` of `-> Logic[]`, whose body returns a `Logic[8]`) carries
+    // that array: typed as the unsized result, its bits were taken for a
+    // runtime handle ("invalid runtime string handle", #542).
+    if !runtime_string
+        && matches!(
+            process_value_type(value, context),
+            Some(crate::types::Ty::Array { len: 0, .. }) | None
+        )
+    {
+        let mut inner = value;
+        while let ProcessValueKind::InlineCall { operand, .. } =
+            &context.process_ir.values[inner.0 as usize].kind
+        {
+            inner = *operand;
+        }
+        let returned = match process_value_type(inner, context) {
+            Some(crate::types::Ty::Array {
+                len, family: None, ..
+            }) if len > 0 => Some(len),
+            _ => match process_value_source_layout(inner, context.process_ir) {
+                Some(SourceLayout {
+                    kind:
+                        LayoutKind::Array {
+                            range: Some(range), ..
+                        }
+                        | LayoutKind::Packed {
+                            range: Some(range), ..
+                        },
+                    ..
+                }) => range.len().and_then(|len| u32::try_from(len).ok()),
+                _ => None,
+            },
+        };
+        // A runtime handle has no fixed range in its type or layout.
+        if let Some(len) = returned {
+            context.process_ir.values[value.0 as usize].ty = Some(crate::types::Ty::Array {
+                elem: Box::new(element.clone()),
+                len,
+                family: None,
+                low: 0,
+            });
+        }
+    }
     // A fixed array (`[1, 2]`, an `integer[4]` local) becomes a new runtime
     // array of its elements.
     let span = context.process_ir.values[value.0 as usize].span;
@@ -15127,6 +15233,100 @@ fn push_value(
         kind,
     });
     id
+}
+
+/// Copy a runtime array into a fixed one, `fixed = xs` (#457): the lengths
+/// must agree, as a VHDL array assignment's do, and each element is read
+/// from the runtime array and written into the fixed array's place. The
+/// handle's bits went into the fixed array whole: `fixed[0]` took the handle.
+#[allow(clippy::too_many_arguments)]
+fn copy_runtime_into_fixed(
+    place: impl Fn(&mut ProcessCfg, &mut LoweringContext<'_>) -> Option<ProcessValueId>,
+    length: u32,
+    element: &crate::types::Ty,
+    runtime: ProcessValueId,
+    span: crate::diag::Span,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+    context: &mut LoweringContext<'_>,
+) -> Option<()> {
+    let number = |n: u64, context: &mut LoweringContext<'_>| {
+        push_value(
+            span,
+            Some(crate::types::Ty::Integer),
+            Some(64),
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![n])),
+            context,
+        )
+    };
+    let actual = push_value(
+        span,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringLength,
+            arguments: vec![runtime],
+        },
+        context,
+    );
+    let expected = number(u64::from(length), context);
+    let agree = push_value(
+        span,
+        None,
+        Some(1),
+        ProcessValueKind::Binary {
+            operation: ProcessBinaryOp::Eq,
+            left: actual,
+            right: expected,
+        },
+        context,
+    );
+    process.blocks[block.0 as usize]
+        .instructions
+        .push(ProcessInstruction::Runtime {
+            operation: ProcessRuntimeOp::Assert,
+            arguments: vec![agree],
+            format: Some(vec![ProcessFormatPart::Text(format!(
+                "a runtime array copied into a fixed array of {length} elements must have \
+                 {length}"
+            ))]),
+            span,
+        });
+    let width =
+        process_layout_for_type(element, span, context).and_then(|layout| layout.packed_width());
+    for k in 0..length {
+        let index = number(u64::from(k), context);
+        let read = push_value(
+            span,
+            Some(element.clone()),
+            width,
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::StringIndex,
+                arguments: vec![runtime, index],
+            },
+            context,
+        );
+        let base = place(process, context)?;
+        let index = number(u64::from(k), context);
+        let target = push_value(
+            span,
+            Some(element.clone()),
+            width,
+            ProcessValueKind::Index { base, index },
+            context,
+        );
+        let semantics = process_place_assignment(target, context.process_ir)?;
+        process.blocks[block.0 as usize]
+            .instructions
+            .push(ProcessInstruction::Assign {
+                semantics,
+                driver_context: None,
+                target,
+                value: read,
+                span,
+            });
+    }
+    Some(())
 }
 
 /// A runtime array's text (`ProcessHostValueOp::ArrayText`), when its
