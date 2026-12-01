@@ -218,9 +218,6 @@ pub(super) fn is_comparison(op: &BinOp) -> bool {
     )
 }
 
-/// Whether a value of type `rhs` may be assigned to `lhs` with no conversion.
-/// A width of `0` is "not yet known" (parametric) and assumed compatible — the
-/// concrete width check happens after elaboration.
 // std's `Vec` (the `vec` lang item) for the check under way: a `Vec<T>`
 // and a runtime `T[]` still assign to one another while `T[]` is retired
 // (vec phases 2 and 5).
@@ -251,6 +248,9 @@ pub(super) fn runtime_view(ty: &Ty) -> Ty {
     }
 }
 
+/// Whether a value of type `rhs` may be assigned to `lhs` with no conversion.
+/// A width of `0` is "not yet known" (parametric) and assumed compatible — the
+/// concrete width check happens after elaboration.
 pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
     use Ty::*;
     if matches!(lhs, Error) || matches!(rhs, Error) {
