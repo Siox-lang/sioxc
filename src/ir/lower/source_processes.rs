@@ -15039,9 +15039,29 @@ fn push_value(
             ty.as_ref()
                 .and_then(|ty| process_layout_for_type(ty, span, context))
         }
+        // An element of `Vec<Point>`, `Vec<(A, B)>` or `Vec<integer[2]>` is
+        // the composite its type lays out: the runtime keeps it in as many
+        // words as it takes, and it read as one word (#424, #470).
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringIndex,
+            ..
+        } => composite_element_layout(ty.as_ref(), span, context),
         _ => None,
     };
-    let width = width.or_else(|| layout.as_ref().and_then(SourceLayout::packed_width));
+    // Only the composite arm above: a runtime-array element (`rows[0]` of
+    // `integer[][]`) is a handle with its own layout, read as one word.
+    let composite = matches!(
+        kind,
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringIndex,
+            ..
+        }
+    ) && composite_element_layout(ty.as_ref(), span, context).is_some();
+    let width = if composite {
+        layout.as_ref().and_then(SourceLayout::packed_width)
+    } else {
+        width.or_else(|| layout.as_ref().and_then(SourceLayout::packed_width))
+    };
     context.process_ir.value_layouts.resize(id.0 as usize, None);
     context.process_ir.value_layouts.push(layout);
     context.process_ir.values.push(ProcessValue {
@@ -15051,6 +15071,26 @@ fn push_value(
         kind,
     });
     id
+}
+
+/// The layout of a runtime array's composite element type (a struct, a
+/// tuple, a fixed array), which the runtime stores in as many words as it
+/// takes; `None` for a scalar, vector or handle element, read as one word.
+fn composite_element_layout(
+    ty: Option<&crate::types::Ty>,
+    span: crate::diag::Span,
+    context: &LoweringContext<'_>,
+) -> Option<crate::ir::SourceLayout> {
+    let ty = ty?;
+    if matches!(ty, crate::types::Ty::Array { len: 0, .. }) {
+        return None;
+    }
+    process_layout_for_type(ty, span, context).filter(|layout| {
+        matches!(
+            layout.kind,
+            LayoutKind::Struct { .. } | LayoutKind::Array { range: Some(_), .. }
+        )
+    })
 }
 
 /// Packed width known at the typed source-lowering boundary. Composite
