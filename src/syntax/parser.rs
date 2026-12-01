@@ -1983,6 +1983,9 @@ impl<'a> Parser<'a> {
             );
             return self.parse_stmt();
         }
+        if self.sequential == 0 && self.at(TokenKind::LBrace) {
+            return self.structural_block(Some(label));
+        }
         let mut statement = self.parse_stmt();
         let (slot, span) = match &mut statement {
             Stmt::For {
@@ -2522,8 +2525,52 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A scoped block inside a generate body (`acc: { let n: .. }`), outside
+    /// any process: a generate `if` that always builds, so a label names a
+    /// hierarchy scope (`stages[0].acc.n`) and its signals are private to it,
+    /// as a scoped block's are at the implementation root.
+    fn structural_block(&mut self, label: Option<Ident>) -> Stmt {
+        let start = label.as_ref().map_or(self.span(), |label| label.span);
+        let brace = self.span();
+        let then = self.parse_block();
+        let segment = |text: &str| Ident {
+            text: text.to_string(),
+            span: brace,
+        };
+        Stmt::If(IfStmt {
+            label,
+            cond: Expr::Path(Path {
+                segments: vec![segment("Bool"), segment("true")],
+                span: brace,
+            }),
+            then,
+            else_: None,
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    /// Whether a `{` outside any process opens a scoped block rather than a
+    /// concatenation: it starts with a member (`let`, a `process`, a
+    /// generate, a label) or is empty.
+    fn at_structural_block(&self) -> bool {
+        self.sequential == 0
+            && self.at(TokenKind::LBrace)
+            && (matches!(
+                self.kind_at(self.pos + 1),
+                TokenKind::Let
+                    | TokenKind::Process
+                    | TokenKind::For
+                    | TokenKind::If
+                    | TokenKind::RBrace
+            ) || (self.kind_at(self.pos + 1) == &TokenKind::Ident
+                && self.kind_at(self.pos + 2) == &TokenKind::Colon))
+    }
+
     /// Parse one statement.
     fn parse_stmt(&mut self) -> Stmt {
+        if self.at_structural_block() {
+            return self.structural_block(None);
+        }
         if self.at(TokenKind::Use) {
             return Stmt::Use(self.parse_use(false));
         }
