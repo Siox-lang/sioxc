@@ -239,7 +239,30 @@ impl<'a> Checker<'a> {
             return;
         };
         // A `Vec<T>` takes `Vec`'s methods and a runtime array's `push`.
-        let recv = runtime_view(&self.type_of(base, sym));
+        let declared = self.type_of(base, sym);
+        let recv = runtime_view(&declared);
+        // Growth belongs to `Vec<T>`; a `T[]` takes its length from its
+        // value (vec phase 5).
+        if field.text == "push" {
+            if let Ty::Array {
+                elem,
+                len: 0,
+                family: None,
+                ..
+            } = &declared
+            {
+                self.error_with_help(
+                    codes::INVALID_METHOD_CALL,
+                    *span,
+                    format!("`{}[]` cannot grow", self.ty_display(elem)),
+                    format!(
+                        "declare it `Vec<{}>`: a `Vec` grows by `push`, a `T[]` takes its length from its value",
+                        self.ty_display(elem)
+                    ),
+                );
+                return;
+            }
+        }
         // A method `std::vec::Vec` declares (`v.len()`) is checked as any
         // method is, through `method_head` (proposal `vec`).
         let vec_method = matches!(

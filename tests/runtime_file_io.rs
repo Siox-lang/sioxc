@@ -390,7 +390,7 @@ impl T {
     assert!(report.contains("first=42 total=49 listed=7"), "{report}");
 }
 
-/// `read<T[]>` loads a whole binary file into a runtime-sized array: as many
+/// `read<Vec<T>>` loads a whole binary file into a runtime-sized array: as many
 /// elements as the file holds, with `'length`, checked indexing, iteration
 /// (also across `await`), `T[]` parameters and element writes.
 #[cfg(feature = "llvm")]
@@ -440,8 +440,8 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
 
     let report = compile(
         "arrays",
-        "let words: unsigned[16][] = read<unsigned[16][]>(\"words.bin\");\n\
-         let bytes: signed[8][] = read<signed[8][]>(\"bytes.bin\");\n\
+        "let words: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
+         let bytes: Vec<signed[8]> = read<Vec<signed[8]>>(\"bytes.bin\");\n\
          let steps: integer = 0;\n\
          for b in bytes { await 1ns; steps = steps + 1; }\n\
          print!(\"n={} total={} first={} last={} byte={} steps={}\\n\",\n\
@@ -454,7 +454,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
 
     let report = compile(
         "bounds",
-        "let words: unsigned[16][] = read<unsigned[16][]>(\"words.bin\");\n\
+        "let words: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
          let past: unsigned[16] = words[5];\n\
          print!(\"unreachable {}\\n\", past);",
     );
@@ -466,7 +466,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
 
     let report = compile(
         "partial",
-        "let words: unsigned[16][] = read<unsigned[16][]>(\"odd.bin\");\n\
+        "let words: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"odd.bin\");\n\
          print!(\"unreachable {}\\n\", words'length);",
     );
     assert!(
@@ -478,16 +478,16 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // parameter writes through to the caller's array as for any parameter.
     let report = compile(
         "writes",
-        "let xs: unsigned[16][] = read<unsigned[16][]>(\"words.bin\");\n\
+        "let xs: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
          xs[1] = 77;\n\
-         let ys: unsigned[16][] = xs;\n\
+         let ys: Vec<unsigned[16]> = xs;\n\
          ys[0] = 9;\n\
-         let zs: unsigned[16][] = ys;\n\
+         let zs: Vec<unsigned[16]> = ys;\n\
          zs = xs;\n\
          zs[2] = 5;\n\
          print!(\"xs={} {} {} ys={} {} {} zs={} {} {}\\n\", \
              xs[0], xs[1], xs[2], ys[0], ys[1], ys[2], zs[0], zs[1], zs[2]);\n\
-         let lit: integer[] = [4, 5, 6];\n\
+         let lit: Vec<integer> = [4, 5, 6];\n\
          lit[1] = 50;\n\
          print!(\"total={} lit={} {}\\n\", total(ys), lit'length, lit[1]);\n\
          xs[5] = 1;\n\
@@ -505,7 +505,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // Writing part of one updates the element; a copy of it stays separate.
     let report = compile(
         "nested",
-        "let ns: unsigned[8][2][] = read<unsigned[8][2][]>(\"words.bin\");\n\
+        "let ns: Vec<unsigned[8][2]> = read<Vec<unsigned[8][2]>>(\"words.bin\");\n\
          ns[1][0] = 7;\n\
          let row: unsigned[8][2] = ns[2];\n\
          row[1] = 9;\n\
@@ -525,16 +525,16 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // empty, a parameter pushes onto the caller's, a copy grows on its own.
     let report = compile(
         "growable",
-        "let xs: integer[];\n\
+        "let xs: Vec<integer>;\n\
          print!(\"empty={}\\n\", xs'length);\n\
          for i in 1..5 { xs.push(i * i); }\n\
-         let ys: integer[] = xs;\n\
+         let ys: Vec<integer> = xs;\n\
          ys.push(99);\n\
-         let ws: unsigned[16][] = [];\n\
+         let ws: Vec<unsigned[16]> = [];\n\
          ws.push(3);\n\
-         let rs: unsigned[16][] = read<unsigned[16][]>(\"words.bin\");\n\
+         let rs: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
          rs.push(7);\n\
-         let big: integer[];\n\
+         let big: Vec<integer>;\n\
          for i in 0..99999 { big.push(i); }\n\
          print!(\"xs={} {} ys={} {} ws={} {} rs={} {} big={} {}\\n\", xs'length, xs[4], \
              ys'length, ys[5], ws'length, ws[0], rs'length, rs[5], big'length, big[99999]);\n\
@@ -556,22 +556,22 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // `rows[i]` is written and grown in place. `Char[5]` still fills.
     let report = compile(
         "nested",
-        "let rows: integer[][];\n\
-         let xs: integer[] = [1, 2];\n\
+        "let rows: Vec<Vec<integer>>;\n\
+         let xs: Vec<integer> = [1, 2];\n\
          rows.push(xs);\n\
          xs[0] = 100;\n\
          rows.push(xs);\n\
          rows.push([7]);\n\
          rows[2].push(8);\n\
          rows[0][1] = 20;\n\
-         let copy: integer[][] = rows;\n\
+         let copy: Vec<Vec<integer>> = rows;\n\
          copy[0][0] = 55;\n\
          let t: integer = 0;\n\
          for row in rows { for x in row { t = t + x; } }\n\
          print!(\"rows={} {} {} r0={} {} r1={} r2={} copy={} t={}\\n\", rows'length, \
              rows[0]'length, rows[2]'length, rows[0][0], rows[0][1], rows[1][0], rows[2][1], \
              copy[0][0], t);\n\
-         let names: String[];\n\
+         let names: Vec<String>;\n\
          let s: String = \"abc\";\n\
          names.push(s);\n\
          names.push(\"de\");\n\
@@ -593,19 +593,19 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // symbol, whitespace skipped; X/Z values survive writes and pushes.
     let report = compile(
         "symbols",
-        "let ls: Logic[] = read<Logic[]>(\"logic.txt\");\n\
+        "let ls: Vec<Logic> = read<Vec<Logic>>(\"logic.txt\");\n\
          print!(\"n={} {} {} {} {}\\n\", ls'length, ls[0], ls[1], ls[8], ls[10]);\n\
          ls[2] = 'Z';\n\
          ls.push('H');\n\
          let unknown: integer = 0;\n\
          for l in ls { if l == 'X' or l == 'U' { unknown = unknown + 1; } }\n\
-         let bs: Bit[] = read<Bit[]>(\"bits.txt\");\n\
+         let bs: Vec<Bit> = read<Vec<Bit>>(\"bits.txt\");\n\
          bs[0] = '1';\n\
-         let ks: Logic[];\n\
+         let ks: Vec<Logic>;\n\
          ks.push('X');\n\
          print!(\"ls2={} ls11={} unknown={} bs={} {} ks={} and={}\\n\", \
              ls[2], ls[11], unknown, bs[0], bs[3], ks[0], ls[3] and ls[7]);\n\
-         let bad: Logic[] = read<Logic[]>(\"bad.txt\");\n\
+         let bad: Vec<Logic> = read<Vec<Logic>>(\"bad.txt\");\n\
          print!(\"unreachable\\n\");",
     );
     assert!(report.contains("n=11 'U' 'X' '-' '0'"), "{report}");
@@ -643,8 +643,8 @@ fn runtime_arrays_hold_elements_wider_than_a_word() {
     let binary = dir.join("wide");
     let source = "module wide;\nuse std::bits::unsigned;\n#[test] entity T {}\n\
         impl T { check: process {\n\
-            let xs: unsigned[128][] = read<unsigned[128][]>(\"w128.bin\");\n\
-            let ys: unsigned[72][] = read<unsigned[72][]>(\"w72.bin\");\n\
+            let xs: Vec<unsigned[128]> = read<Vec<unsigned[128]>>(\"w128.bin\");\n\
+            let ys: Vec<unsigned[72]> = read<Vec<unsigned[72]>>(\"w72.bin\");\n\
             let count: integer = 0;\n\
             for x in xs { if x != 0 { count = count + 1; } }\n\
             print!(\"n={} first={} last={:x} y0={:x} count={}\\n\", \

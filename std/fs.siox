@@ -9,15 +9,14 @@ module std::fs;
 //   read<Char[N]>(path)    hardware/top initializer the compiler bakes the
 //                          text in as fixed `Char[N]`.
 //   read<integer>(path)    reads raw little-endian binary integers.
-//   read<T[]>(path)        in a #[test], reads the whole file into a
-//                          runtime-sized array of T (`integer` or a packed
-//                          numeric of any width): ceil(T'length / 8) bytes
-//                          per element, a trailing partial element is an
-//                          error. 'length, checked indexing, `for`, `T[]`
-//                          parameters, element writes and `xs.push(v)` work;
-//                          assigning the array copies it. A character enum
-//                          (`read<Logic[]>`, `read<Bit[]>`) reads as text,
-//                          one symbol per element, whitespace skipped.
+//   read<Vec<T>>(path)     in a #[test], reads the whole file into a
+//                          `Vec<T>` (`integer` or a packed numeric of any
+//                          width): ceil(T'length / 8) bytes per element, a
+//                          trailing partial element is an error. A `T[]`
+//                          cannot hold it: its length is its value's. A
+//                          character enum (`read<Vec<Logic>>`,
+//                          `read<Vec<Bit>>`) reads as text, one symbol per
+//                          element, whitespace skipped.
 //   read<T>(path)          reads those integers and constructs T from each one,
 //                          e.g. `let rom: unsigned[16][256] =
 //                          read<unsigned[16]>("rom.bin");`. Each value consumes

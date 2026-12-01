@@ -64,8 +64,8 @@ fn issue_160_strings_slice() {
 impl T {
     process {
         let s: Char[] = "héllo";
-        let r: Char[] = read<Char[]>("$DIR/text.txt");
-        let c: Char[] = r[1..3];
+        let r: String = read<String>("$DIR/text.txt");
+        let c: String = r[1..3];
         print!("|{} {} {} {}", s[1..3], s[2..], s[3..1], s[..1]);
         print!("|{} {} {} {} {}", c, c'length, r[2..], r[3..1], r[..1]);
         print!("|{}", r[1..9]);

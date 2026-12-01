@@ -257,8 +257,10 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
         return true;
     }
     if vec_element(lhs).is_some() != vec_element(rhs).is_some() {
+        // A `Vec<T>` copies to and from a plain array of `T`, fixed or
+        // not; a copy into a `T[N]` checks the length when it runs (#457).
         let (lhs, rhs) = (runtime_view(lhs), runtime_view(rhs));
-        if matches!(lhs, Array { len: 0, .. }) && matches!(rhs, Array { len: 0, .. }) {
+        if matches!(lhs, Array { family: None, .. }) && matches!(rhs, Array { family: None, .. }) {
             return compatible(&lhs, &rhs);
         }
     }

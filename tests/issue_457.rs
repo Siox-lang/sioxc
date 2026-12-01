@@ -44,7 +44,7 @@ const SOURCE: &str = r#"module i457b;
 #[test] entity T {}
 impl T {
     check: process {
-        let xs: integer[];
+        let xs: Vec<integer>;
         xs.push(10); xs.push(20); xs.push(30); xs.push(40);
         let fixed: integer[4] = [0, 0, 0, 0];
         fixed = xs;
