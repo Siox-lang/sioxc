@@ -149,6 +149,7 @@ pub(super) fn initializer_can_raise_host_error(
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayFrom
                 | ProcessHostValueOp::StringFrom
+                | ProcessHostValueOp::ArrayText
                 | ProcessHostValueOp::ReadUtf8Fixed
                 | ProcessHostValueOp::ReadBinary,
             ..
