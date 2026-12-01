@@ -2751,8 +2751,22 @@ fn lower_statements(
         let Some(block) = current else { break };
         current = lower_statement(statement, context, process, block);
     }
-    if let (Some(first), Some(last)) = (statements.first(), statements.last()) {
-        let extent = ast::stmt_span(first).to(ast::stmt_span(last));
+    // The source extent, over the statements in the file most of them are
+    // in: a pass may add some in a generated file of its own (a testbench
+    // method call's strobes and their drops).
+    let spans: Vec<crate::diag::Span> = statements.iter().map(ast::stmt_span).collect();
+    let file = spans
+        .iter()
+        .map(|span| span.file)
+        .max_by_key(|file| spans.iter().filter(|span| span.file == *file).count());
+    let extent = file.and_then(|file| {
+        spans
+            .iter()
+            .filter(|span| span.file == file)
+            .copied()
+            .reduce(crate::diag::Span::to)
+    });
+    if let Some(extent) = extent {
         for local in &mut process.locals[first_local..] {
             // Nested blocks record their smaller extent before returning.
             if local.source.is_some() && local.scope.is_none() {

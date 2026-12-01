@@ -1,7 +1,7 @@
 # Public methods on entities
 
-Status: **implemented for hardware callers** (owner-approved design,
-2026-11-03). Tier 1 associated functions are `pub static fn`. A `pub fn` (with
+Status: **implemented** (owner-approved design, 2026-11-03; testbench
+callers 2026-12-01). Tier 1 associated functions are `pub static fn`. A `pub fn` (with
 its implicit receiver, sioxc #375) is a method called on a direct child,
 `fifo.push(x)` / `fifo.is_full()`. Before resolution, `syntax::methods`
 turns each into ports on the child (`m#called`, one `m#p` per parameter,
@@ -11,9 +11,15 @@ active only while it is called (a SystemVerilog interface function): when it
 is not called each written signal falls back to its default, so
 `push(v) { wr_en = '1'; din = v; }` drives a vendor FIFO's write port. The
 state lives in the child, and the result comes back in the same cycle.
-Rules: one call site per method per instance (a call in a loop counts as
-several); a direct child only; no testbench callers yet (when the strobe drops
-is undecided); a function cannot return an entity (owner rule, E-P020).
+Rules: in hardware, one call site per method per instance (a call in a loop
+counts as several); a direct child only; a function cannot return an entity
+(owner rule, E-P020). A testbench process calls in sequence, any number of
+times and in loops: a call strobes the child until the process next waits
+and drops when that wait ends (`fifo.push(v); await clk.rising();` pushes
+once), and a result is read once the call has settled (an `await true` after
+its strobe). The drop point is Claude's default (2026-12-01): a strobe of one
+delta would miss the clock edge a clocked child acts on; owner review
+pending.
 A call through an instance-array element works (2026-11-24): `cells[1].m()`
 calls that element, and `cells[sel].m()` strobes the element `sel` selects
 and reads its result, as *Since this was written* below describes; a

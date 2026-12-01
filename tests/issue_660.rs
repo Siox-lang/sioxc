@@ -27,11 +27,6 @@ fn a_hardware_call_on_an_instance_array_element_compiles() {
 fn unsupported_array_element_calls_are_reported() {
     for (name, source, message) in [
         (
-            "testbench",
-            TESTBENCH,
-            "calling entity method `cells[..].step` from a testbench is not supported yet",
-        ),
-        (
             "nested",
             NESTED,
             "calling entity method `step` through a nested index of `grid` is not supported yet",
@@ -50,6 +45,14 @@ fn unsupported_array_element_calls_are_reported() {
 #[test]
 fn a_method_call_on_a_single_instance_still_compiles() {
     let text = diagnostics("single", SINGLE);
+    assert!(!text.contains("error"), "{text}");
+}
+
+/// A testbench calls an element's method too (entity methods, testbench
+/// callers).
+#[test]
+fn a_testbench_calls_an_element_method() {
+    let text = diagnostics("testbench", TESTBENCH);
     assert!(!text.contains("error"), "{text}");
 }
 

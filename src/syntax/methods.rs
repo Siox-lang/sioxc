@@ -21,8 +21,11 @@
 //! reads `cells[k].m#ret`, and a runtime index strobes the element it
 //! selects, the process defaulting every element's strobe.
 //!
-//! One call site per method per instance (more would need arbitration), a
-//! direct child only, and no testbench callers yet: each is reported. Names
+//! In hardware, one call site per method per instance (more would need
+//! arbitration) and a direct child only: each is reported. A testbench
+//! process calls in sequence, any number of times: a call strobes until the
+//! process next waits (`fifo.push(v); await clk.rising();` pushes once), and
+//! a result is read once the call has settled. Names
 //! the pass generates take spans in a source file of their own, so no two
 //! generated names can share a span with each other or with written code.
 
@@ -1467,6 +1470,7 @@ fn rewrite_callers(
         depth: 0,
         clocked: 0,
         generated: Vec::new(),
+        settles: HashSet::new(),
         spans,
         sink,
     };
@@ -1657,6 +1661,9 @@ struct Callers<'a, 'b> {
     generated: Vec<ImplItem>,
     spans: &'b mut Spans,
     sink: &'b mut DiagnosticSink,
+    /// The `await true;` settles testbench result reads add, which are no
+    /// waits of the source's: the strobe does not drop after them.
+    settles: HashSet<Span>,
 }
 
 impl Callers<'_, '_> {
@@ -1678,6 +1685,12 @@ impl Callers<'_, '_> {
         }
         for index in before_arrays..self.array_calls.len() {
             defaults.extend(self.array_defaults(index));
+        }
+        // A testbench call holds its strobe until the process waits; when
+        // the wait ends, the strobe drops (`fifo.push(v); await
+        // clk.rising();` pushes once).
+        if self.testbench && !defaults.is_empty() {
+            drop_after_awaits(body, &defaults, &self.settles);
         }
         body.stmts.splice(0..0, defaults);
     }
@@ -1772,13 +1785,23 @@ impl Callers<'_, '_> {
                     self.block(&mut arm.body);
                 }
             }
+            // A testbench loop runs its calls one after another, each a
+            // strobe of its own; a hardware one would be several drivers.
             Stmt::For { range, body, .. } => {
                 self.expression(range, pre);
-                self.in_loop(body);
+                if self.testbench {
+                    self.block(body);
+                } else {
+                    self.in_loop(body);
+                }
             }
             Stmt::While { cond, body, .. } => {
                 self.expression(cond, pre);
-                self.in_loop(body);
+                if self.testbench {
+                    self.block(body);
+                } else {
+                    self.in_loop(body);
+                }
             }
             Stmt::Return {
                 value: Some(value), ..
@@ -1952,17 +1975,6 @@ impl Callers<'_, '_> {
         let Some((instance, method, span)) = self.method_call(e) else {
             return false;
         };
-        if self.testbench {
-            self.sink.emit(
-                Diagnostic::error(format!(
-                    "calling entity method `{instance}.{method}` from a testbench is not supported yet"
-                ))
-                .at(span)
-                .help("drive the instance's ports, or call the method from a hardware entity"),
-            );
-            // Reported: handled, so no other walk reports it again.
-            return true;
-        }
         if self.clocked > 0 {
             self.sink.emit(
                 Diagnostic::error(format!(
@@ -1978,7 +1990,9 @@ impl Callers<'_, '_> {
             return true;
         }
         let key = (instance.clone(), method.clone());
-        if let Some(first) = self.sites.get(&key) {
+        // A testbench calls in sequence, so any number of sites write the
+        // strobe in turn; hardware sites would be parallel drivers.
+        if let Some(first) = self.sites.get(&key).filter(|_| !self.testbench) {
             self.sink.emit(
                 Diagnostic::error(format!(
                     "`{instance}.{method}` is already called; an entity method has one call site \
@@ -1991,10 +2005,15 @@ impl Callers<'_, '_> {
             return true;
         }
         self.sites.insert(key.clone(), span);
-        if self.depth == 0 {
+        // A testbench call strobes until the process next waits, then drops:
+        // its defaults are written after every `await`, so none is ever
+        // unconditional.
+        if self.depth == 0 && !self.testbench {
             self.unconditional.insert(key.clone());
         }
-        self.used.push(key);
+        if !self.used.contains(&key) {
+            self.used.push(key);
+        }
         let entity = &self.instances[&instance].entity;
         let signature = self.methods[entity]
             .iter()
@@ -2038,6 +2057,7 @@ impl Callers<'_, '_> {
                 Diagnostic::error(format!("`{instance}.{method}` returns no value")).at(span),
             );
         }
+        self.settle(pre);
         *e = self.spans.path(&format!("{instance}#{method}#ret"));
         true
     }
@@ -2060,16 +2080,6 @@ impl Callers<'_, '_> {
         span: Span,
     ) -> bool {
         let shown = format!("{array}[..].{method}");
-        if self.testbench {
-            self.sink.emit(
-                Diagnostic::error(format!(
-                    "calling entity method `{shown}` from a testbench is not supported yet"
-                ))
-                .at(span)
-                .help("drive the element's ports, or call the method from a hardware entity"),
-            );
-            return true;
-        }
         if self.clocked > 0 {
             self.sink.emit(
                 Diagnostic::error(format!("`{shown}` is called under a clock edge"))
@@ -2095,7 +2105,7 @@ impl Callers<'_, '_> {
                         && (element.ends_with("[*]") || instance.ends_with("[*]")));
             same.then_some(*first)
         });
-        if let Some(first) = clash {
+        if let Some(first) = clash.filter(|_| !self.testbench) {
             self.sink.emit(
                 Diagnostic::error(format!(
                     "`{shown}` is already called on this element; an entity method has one call \
@@ -2135,7 +2145,7 @@ impl Callers<'_, '_> {
             array: array.to_string(),
             index: index.clone(),
             method: method.to_string(),
-            unconditional: self.depth == 0,
+            unconditional: self.depth == 0 && !self.testbench,
         });
         let called = self
             .spans
@@ -2155,6 +2165,7 @@ impl Callers<'_, '_> {
             self.sink
                 .emit(Diagnostic::error(format!("`{shown}` returns no value")).at(span));
         }
+        self.settle(pre);
         *e = self
             .spans
             .element_port(array, &index, &format!("{method}#ret"));
@@ -2251,6 +2262,41 @@ impl Callers<'_, '_> {
         }]
     }
 
+    /// A testbench reads a method's result once the call has settled: its
+    /// strobe and arguments are staged writes, which the child sees the next
+    /// delta. `await true;` waits for the reactive delta cycles to settle
+    /// (the strobe stays up: a drop follows only a written `await`).
+    fn settle(&mut self, pre: &mut Vec<Stmt>) {
+        if !self.testbench {
+            return;
+        }
+        // Each node its own span: later stages key resolutions by span, and
+        // a shared one read the `await` callee as `Bool::true`.
+        let span = self.spans.at("await true");
+        let callee = self.spans.at("await");
+        let truth = self.spans.at("Bool::true");
+        let segment = |text: &str, span: Span| Ident {
+            text: text.to_string(),
+            span,
+        };
+        let truth = Expr::Path(Path {
+            segments: vec![segment("Bool", truth), segment("true", truth)],
+            span: truth,
+        });
+        self.settles.insert(span);
+        pre.push(Stmt::Expr(Expr::Call {
+            callee: Box::new(Expr::Path(Path {
+                segments: vec![segment("await", callee)],
+                span: callee,
+            })),
+            type_args: Vec::new(),
+            qualifier: None,
+            args: vec![truth],
+            bang: false,
+            span,
+        }));
+    }
+
     /// The defaults a calling process gives what it drives: `'0'` for the
     /// strobe and each argument's type default.
     fn defaults(&mut self, instance: &str, method: &str) -> Vec<Stmt> {
@@ -2286,6 +2332,53 @@ impl Callers<'_, '_> {
             );
         }
         defaults
+    }
+}
+
+/// Insert `drops` after every written `await` in a block, nested blocks
+/// included; the settles a result read adds (`settles`) are not waits of
+/// the source's.
+fn drop_after_awaits(block: &mut Block, drops: &[Stmt], settles: &HashSet<Span>) {
+    let mut index = 0;
+    while index < block.stmts.len() {
+        match &mut block.stmts[index] {
+            Stmt::Expr(Expr::Call { callee, span, .. })
+                if matches!(callee.as_ref(), Expr::Path(path)
+                    if path.segments.len() == 1 && path.segments[0].text == "await")
+                    && !settles.contains(span) =>
+            {
+                block
+                    .stmts
+                    .splice(index + 1..index + 1, drops.iter().cloned());
+                index += drops.len();
+            }
+            Stmt::If(chain) => {
+                drop_after_awaits(&mut chain.then, drops, settles);
+                let mut link = chain.else_.as_deref_mut();
+                while let Some(branch) = link {
+                    link = match branch {
+                        ElseBranch::Block(block) => {
+                            drop_after_awaits(block, drops, settles);
+                            None
+                        }
+                        ElseBranch::If(next) => {
+                            drop_after_awaits(&mut next.then, drops, settles);
+                            next.else_.as_deref_mut()
+                        }
+                    };
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } => {
+                drop_after_awaits(body, drops, settles);
+            }
+            Stmt::Match(chain) => {
+                for arm in &mut chain.arms {
+                    drop_after_awaits(&mut arm.body, drops, settles);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
     }
 }
 
