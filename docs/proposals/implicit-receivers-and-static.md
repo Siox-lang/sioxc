@@ -1,16 +1,16 @@
 # Implicit receivers, static functions and process-local state
 
-Status: **accepted, mostly implemented** (owner, 2026-10-31; landed
-2026-11-03). Landed: `fn` has an implicit receiver and `static fn` has none
+Status: **implemented** (owner, 2026-10-31; landed 2026-11-03). Landed: `fn` has an implicit receiver and `static fn` has none
 (a written `self` parameter still compiles with a migration warning); every
 `self` parameter removed from core, std, the corpus and the tests;
 `static let` in processes and functions with variable semantics, one copy per
 function (#371), testbench storage (#372) and hardware process registers
 (#373), and bare field names (`value` for `self.value`, shadowed by
 parameters and locals). A written `self` parameter is an error since
-2026-11-24 (it was a migration warning). Remaining: a hardware function's
-`static let` (see the 2026-11-24 ruling under *`static let` in a function*);
-public entity methods are tracked in [entity-methods](entity-methods.md). The implemented language is
+2026-11-24 (it was a migration warning). A hardware function's `static let`
+stays an error, by the 2026-11-24 ruling (option B, under *`static let` in a
+function*): one shared register for all calls simulates, but has no RTL
+form. Public entity methods are tracked in [entity-methods](entity-methods.md). The implemented language is
 [language.md](https://github.com/Siox-lang/siox-paper/blob/main/docs/language.md).
 
 ## Decision

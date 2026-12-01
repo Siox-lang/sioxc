@@ -1,13 +1,15 @@
 # Scoped blocks in implementations
 
-Status: **implemented outside generate loops** (2026-11-04). Blocks at an
+Status: **implemented** (2026-11-04; inside generate bodies 2026-12-01). Blocks at an
 implementation's root and nested in other blocks work as below, flattened by
 `syntax::blocks` right after macro expansion, with the open questions taken
 as proposed (no shadowing, `E-P002` for unlabelled collisions, no scoped
 helpers). Generate-scope signals landed 2026-11-28 (`syntax::generate`): a
 `let` in a generate `for` that a process uses is one signal per iteration
 (`stages.r[k]`), and in a generate `if` one signal. A block inside a generate
-body still does not parse; it needs a block statement in generate bodies.
+body (2026-12-01) is a generate `if` that always builds: labelled, a scope in
+each iteration (`stages[0].acc.n`); unlabelled, its members join the
+iteration's scope and stay private to the block.
 
 **Revised 2026-11-29: no `pub`.** Every member of a block or generate is
 private to it, as a process's locals are to the process, so the three

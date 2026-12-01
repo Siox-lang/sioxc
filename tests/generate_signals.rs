@@ -70,6 +70,51 @@ fn generate_signals_are_scoped_like_their_instances() {
     assert!(vcd.contains(" v[1] $end"), "{vcd}");
 }
 
+/// A scoped block inside a generate body: labelled, a scope of its own in
+/// each iteration (`stages[0].acc.n`); unlabelled, its members in the
+/// iteration's scope.
+#[cfg(feature = "llvm")]
+#[test]
+fn blocks_inside_a_generate_are_scopes() {
+    let dir = std::env::temp_dir().join(format!("siox_generate_blocks_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("g.siox");
+    std::fs::write(&file, BLOCKS).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args([
+            "--std",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/std"),
+            "--test",
+        ])
+        .arg(&file)
+        .arg("-o")
+        .arg(dir.join("t.bin"))
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(dir.join("t.bin"))
+        .args(["-o", "t.vcd"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(out.contains("q=10 11 r=10 20"), "{out}");
+    let vcd = std::fs::read_to_string(dir.join("t.vcd")).unwrap();
+    let stage = vcd
+        .split("$scope module stages[0] $end")
+        .nth(1)
+        .and_then(|rest| rest.split("$scope module stages[1] $end").next())
+        .unwrap_or_else(|| panic!("no stages[0] scope:\n{vcd}"));
+    assert!(stage.contains(" m $end"), "{stage}");
+    assert!(stage.contains("$scope module acc $end"), "{stage}");
+    assert!(stage.contains(" n $end"), "{stage}");
+}
+
 /// Initializers, types naming a loop variable, and one name declared twice.
 #[test]
 fn generate_signal_shapes_are_checked() {
@@ -194,5 +239,30 @@ impl V {
     }
     y = r[0];
     other: process { let r: unsigned[8] = 3; }
+}
+"#;
+
+const BLOCKS: &str = r#"module genb2;
+entity Pipe { clk: Bit in, d: unsigned[8] in, q: unsigned[8][2] out, r: unsigned[8][2] out }
+impl Pipe {
+    stages: for k in 0..1 {
+        acc: {
+            let n: unsigned[8];
+            tick: process { if clk.rising() { n = d + k; } }
+            q[k] = n;
+        }
+        {
+            let m: unsigned[8];
+            tock: process { if clk.rising() { m = d + 10 * k; } }
+            r[k] = m;
+        }
+    }
+}
+#[test] entity Tb {}
+impl Tb {
+    let clk: Bit = '0'; let d: unsigned[8] = 10; let q: unsigned[8][2]; let r: unsigned[8][2];
+    let p: Pipe = { .clk = clk, .d = d, .q = q, .r = r };
+    clk = '1'; await 1ns; clk = '0'; await 1ns;
+    print!("q={} {} r={} {}\n", q[0], q[1], r[0], r[1]);
 }
 "#;
