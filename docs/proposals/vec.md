@@ -153,7 +153,12 @@ Each phase is its own PR, in this order.
 4. **Formatting, attributes, conversions.** `{}`/`{:?}` print `[a, b]`
    (#439, #646). `'low`, `'high` and `'ascending` are 0, `len - 1` and true
    (#471). Copying into and out of fixed arrays checks the length (#457), and
-   a `-> Logic[]` result is a fixed array, not a handle (#542).
+   a `-> Logic[]` result is a fixed array, not a handle (#542). Landed
+   2026-12-01: printing, attributes, and copying a runtime array into a fixed
+   one (element by element, lengths checked). Not yet: #542, whose result
+   comes from a call lowered after its consumer, and a fixed `Logic` array
+   has no conversion into a runtime one (its elements are symbols); the
+   `T[]` initializer rule of phase 5 settles it.
 5. **Retire runtime `T[]`.** `push` on `T[]` becomes an error. The corpus
    (siox-tests) and std (`fs::read`) move to `Vec<T>`, and `docs/language.md`
    and `docs/std.md` in siox-paper describe it.
