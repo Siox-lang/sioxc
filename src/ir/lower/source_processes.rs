@@ -15048,13 +15048,15 @@ fn push_value(
         } => composite_element_layout(ty.as_ref(), span, context),
         _ => None,
     };
+    // Only the composite arm above: a runtime-array element (`rows[0]` of
+    // `integer[][]`) is a handle with its own layout, read as one word.
     let composite = matches!(
         kind,
         ProcessValueKind::HostCall {
             operation: ProcessHostValueOp::StringIndex,
             ..
         }
-    ) && layout.is_some();
+    ) && composite_element_layout(ty.as_ref(), span, context).is_some();
     let width = if composite {
         layout.as_ref().and_then(SourceLayout::packed_width)
     } else {

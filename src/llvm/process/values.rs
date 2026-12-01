@@ -1446,14 +1446,23 @@ pub(super) fn process_value<'ctx>(
                     };
                     let handle = scalar_argument(*handle, cache)?.into_int_value();
                     // A struct, tuple or fixed array element is its layout's
-                    // bits, in as many words as it takes (#424, #470).
-                    let composite = process_value_layout(design, *pushed).filter(|layout| {
-                        matches!(
-                            layout.kind,
-                            siox::ir::LayoutKind::Struct { .. }
-                                | siox::ir::LayoutKind::Array { range: Some(_), .. }
-                        )
-                    });
+                    // bits, in as many words as it takes (#424, #470). An
+                    // element that is itself a runtime array (`rows.push([7])`
+                    // of `integer[][]`) is a handle, made from the literal.
+                    let handle_element = matches!(
+                        &value.ty,
+                        Some(siox::types::Ty::Array { elem, .. })
+                            if matches!(elem.as_ref(), siox::types::Ty::Array { len: 0, .. })
+                    );
+                    let composite = process_value_layout(design, *pushed)
+                        .filter(|_| !handle_element)
+                        .filter(|layout| {
+                            matches!(
+                                layout.kind,
+                                siox::ir::LayoutKind::Struct { .. }
+                                    | siox::ir::LayoutKind::Array { range: Some(_), .. }
+                            )
+                        });
                     let bits = match composite {
                         Some(layout) => process_value_in_layout(
                             context,
