@@ -38,7 +38,8 @@ fn methods_strobe_the_child_and_answer() {
     assert!(text.contains("entity methods done"), "{text}");
 }
 
-/// Two call sites, a call in a loop and a testbench call, each reported once.
+/// Two call sites and a call in a loop, each reported once (a testbench may
+/// call any number of times).
 #[test]
 fn method_calls_are_checked() {
     let (ok, text, _) = sioxc("bad", BAD, &["--emit", "metadata"]);
@@ -46,7 +47,6 @@ fn method_calls_are_checked() {
     for message in [
         "`fifo.push` is already called; an entity method has one call site per instance",
         "`fifo.push` is called inside a loop",
-        "calling entity method `fifo.push` from a testbench is not supported yet",
     ] {
         assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
     }
