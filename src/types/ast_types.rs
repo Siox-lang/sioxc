@@ -73,17 +73,13 @@ impl<'a> Checker<'a> {
             // An argument that folds to neither (a parameter `W` in a generic
             // body) leaves the application bare, as before.
             Type::Generic { base, args, .. } => match self.ast_ty(base) {
-                // `Vec<T>` (std's `vec` lang item) is the simulator's
-                // growable store of `T`: the runtime array representation,
-                // under its own name (proposal `vec`).
+                // `Vec<T>` (std's `vec` lang item) is its own type while
+                // checking, so a fixed `T[]` is not one (vec phase 2); it
+                // is the runtime array once checked (`finish`), as a
+                // `String` is the runtime string.
                 Ty::Named(id, _) if self.resolved.lang("vec") == Some(id) => {
                     match args.first().and_then(|arg| arg.as_type()) {
-                        Some(element) => Ty::Array {
-                            elem: Box::new(self.ast_ty(&element)),
-                            len: 0,
-                            family: None,
-                            low: 0,
-                        },
+                        Some(element) => Ty::Named(id, vec![self.ast_ty(&element)]),
                         None => Ty::Error,
                     }
                 }

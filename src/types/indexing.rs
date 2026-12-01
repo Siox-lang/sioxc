@@ -240,7 +240,7 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
-        let base_ty = self.type_of(base, sym);
+        let base_ty = runtime_view(&self.type_of(base, sym));
         // A `String` indexes as text does: a `Char` (alloc proposal).
         if matches!(base_ty, Ty::Array { .. }) || self.is_string(&base_ty) {
             return;

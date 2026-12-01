@@ -107,7 +107,7 @@ impl<'a> Checker<'a> {
         let Expr::Index { base, index, span } = target else {
             return false;
         };
-        let base_ty = self.type_of(base, sym);
+        let base_ty = runtime_view(&self.type_of(base, sym));
         // std's own `insert`/`remove` write elements of every `Vec<T>` they
         // are checked for; calling them on a `Vec<Char>` is reported instead.
         let library = self

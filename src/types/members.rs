@@ -238,7 +238,8 @@ impl<'a> Checker<'a> {
         let Expr::Field { base, field, span } = callee else {
             return;
         };
-        let recv = self.type_of(base, sym);
+        // A `Vec<T>` takes `Vec`'s methods and a runtime array's `push`.
+        let recv = runtime_view(&self.type_of(base, sym));
         // A method `std::vec::Vec` declares (`v.len()`) is checked as any
         // method is, through `method_head` (proposal `vec`).
         let vec_method = matches!(

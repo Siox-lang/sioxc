@@ -511,7 +511,7 @@ impl<'a> Checker<'a> {
                     // `check_expr` already reports that a partial range needs
                     // an indexed receiver; do not add a second iterable error.
                     Expr::PartialRange { .. } => Ty::Error,
-                    _ => match self.type_of(range, sym) {
+                    _ => match runtime_view(&self.type_of(range, sym)) {
                         Ty::Array { elem, .. } => *elem,
                         // `for c in s`: a `String`'s characters.
                         string if self.is_string(&string) => Ty::Char,

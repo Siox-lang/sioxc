@@ -218,6 +218,36 @@ pub(super) fn is_comparison(op: &BinOp) -> bool {
     )
 }
 
+// std's `Vec` (the `vec` lang item) for the check under way: a `Vec<T>`
+// and a runtime `T[]` still assign to one another while `T[]` is retired
+// (vec phases 2 and 5).
+thread_local! {
+    pub(super) static VEC: std::cell::Cell<Option<crate::resolve::DefId>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The element of a `Vec<T>`, when `ty` is one.
+pub(super) fn vec_element(ty: &Ty) -> Option<&Ty> {
+    match ty {
+        Ty::Named(id, arguments) if VEC.with(|vec| vec.get()) == Some(*id) => arguments.first(),
+        _ => None,
+    }
+}
+
+/// A `Vec<T>` as the runtime array `T[]` it is stored as; anything else as
+/// it is.
+pub(super) fn runtime_view(ty: &Ty) -> Ty {
+    match vec_element(ty) {
+        Some(element) => Ty::Array {
+            elem: Box::new(element.clone()),
+            len: 0,
+            family: None,
+            low: 0,
+        },
+        None => ty.clone(),
+    }
+}
+
 /// Whether a value of type `rhs` may be assigned to `lhs` with no conversion.
 /// A width of `0` is "not yet known" (parametric) and assumed compatible — the
 /// concrete width check happens after elaboration.
@@ -225,6 +255,12 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
     use Ty::*;
     if matches!(lhs, Error) || matches!(rhs, Error) {
         return true;
+    }
+    if vec_element(lhs).is_some() != vec_element(rhs).is_some() {
+        let (lhs, rhs) = (runtime_view(lhs), runtime_view(rhs));
+        if matches!(lhs, Array { len: 0, .. }) && matches!(rhs, Array { len: 0, .. }) {
+            return compatible(&lhs, &rhs);
+        }
     }
     match (lhs, rhs) {
         (Real, Real) | (Char, Char) | (Natural, Natural) => true,
