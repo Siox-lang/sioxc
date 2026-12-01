@@ -44,6 +44,7 @@ impl<'a> Checker<'a> {
         resolved: &'a Resolved,
         modules: &'a [Module],
     ) -> Self {
+        VEC.with(|vec| vec.set(resolved.lang("vec")));
         let generic_bodies = modules
             .iter()
             .flat_map(|m| &m.items)
@@ -249,6 +250,12 @@ impl<'a> Checker<'a> {
         if let Some(string) = string {
             for ty in expr_types.values_mut() {
                 runtime_string(ty, string);
+            }
+        }
+        // A `Vec<T>` is the runtime array of `T` (vec phase 2).
+        if let Some(vec) = self.resolved.lang("vec") {
+            for ty in expr_types.values_mut() {
+                runtime_vec(ty, vec);
             }
         }
         Typed {
@@ -1555,6 +1562,33 @@ fn array_element(mut ty: &Type) -> &Type {
 
 /// `String` (lang `String`) as the runtime string lowering stores, anywhere
 /// in `ty`.
+fn runtime_vec(ty: &mut Ty, vec: DefId) {
+    match ty {
+        Ty::Named(id, arguments) => {
+            for argument in arguments.iter_mut() {
+                runtime_vec(argument, vec);
+            }
+            if *id == vec {
+                if let [element] = arguments.as_slice() {
+                    *ty = Ty::Array {
+                        elem: Box::new(element.clone()),
+                        len: 0,
+                        family: None,
+                        low: 0,
+                    };
+                }
+            }
+        }
+        Ty::Array { elem, .. } => runtime_vec(elem, vec),
+        Ty::Tuple(elems) => {
+            for elem in elems {
+                runtime_vec(elem, vec);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn runtime_string(ty: &mut Ty, string: DefId) {
     match ty {
         Ty::Named(id, arguments) => {

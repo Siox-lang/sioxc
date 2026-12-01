@@ -743,6 +743,11 @@ impl<'a> Checker<'a> {
     /// Whether `value` may be assigned to `lhs`. Widths are strict, but a
     /// contextual literal adopts the target's type.
     pub(super) fn assignable(&self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> bool {
+        // A `Vec<T>` takes what a runtime `T[]` does: `[]`, `[1, 2]`, a
+        // slice, another `Vec<T>` (vec phase 2).
+        if vec_element(lhs).is_some() {
+            return self.assignable(&runtime_view(lhs), value, sym);
+        }
         // A `String` takes fixed text (`Char[N]`, a literal) or another
         // `String`; a `String` never becomes a `Char[N]` (alloc proposal).
         if self.is_string(lhs) {

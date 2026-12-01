@@ -992,7 +992,8 @@ impl<'a> Checker<'a> {
                         .to_string(),
                 );
             } else if let Some(requested_type) = type_args[0].type_ref() {
-                let requested = self.ast_ty(requested_type);
+                // `read<Vec<integer>>` reads as `read<integer[]>` does.
+                let requested = runtime_view(&self.ast_ty(requested_type));
                 // A runtime array's element: `integer`, a sized packed
                 // numeric, or a fixed array of them (`unsigned[8][4][]`).
                 fn element(ty: &Ty) -> bool {
