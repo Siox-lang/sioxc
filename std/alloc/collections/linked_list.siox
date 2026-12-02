@@ -33,25 +33,23 @@ impl<T> LinkedList<T> {
         self.items.push_front(value);
     }
 
-    // Removes the first element and returns it; an empty list stops the
-    // test.
-    pub fn pop_front() -> T {
+    // Removes the first element and returns it, or `None` when empty.
+    pub fn pop_front() -> Option<T> {
         return self.items.pop_front();
     }
 
-    // Removes the last element and returns it; an empty list stops the
-    // test.
-    pub fn pop_back() -> T {
+    // Removes the last element and returns it, or `None` when empty.
+    pub fn pop_back() -> Option<T> {
         return self.items.pop_back();
     }
 
-    // The first element; an empty list stops the test.
-    pub fn front() -> T {
+    // The first element, or `None` when empty.
+    pub fn front() -> Option<T> {
         return self.items.front();
     }
 
-    // The last element; an empty list stops the test.
-    pub fn back() -> T {
+    // The last element, or `None` when empty.
+    pub fn back() -> Option<T> {
         return self.items.back();
     }
 

@@ -18,11 +18,11 @@ impl Tb { process {
     let q: VecDeque<integer>;
     print!("<{}>\n", q.to_vec());
     q.push_back(2); q.push_back(3); q.push_front(1);
-    let gone: integer = q.pop_front();
+    let gone: integer = q.pop_front().unwrap();
     q.push_back(4);
     let total: integer = 0;
     for x in q.to_vec() { total = total + x; }
-    print!("<{} {} {}>\n", q.to_vec(), total, q.front());
+    print!("<{} {} {}>\n", q.to_vec(), total, q.front().unwrap());
     let h: BinaryHeap<integer>;
     h.push(3); h.push(9); h.push(5);
     print!("<{} {}>\n", h.to_vec()[0], h.to_vec()'length);

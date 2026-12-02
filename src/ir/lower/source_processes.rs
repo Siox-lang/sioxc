@@ -4215,6 +4215,38 @@ fn lower_call(
                 "seed" if builtin_callee_is(callee, "seed", context) => ProcessRuntimeOp::Seed,
                 _ => ProcessRuntimeOp::Call(name),
             };
+            // A payload enum returned by a call prints by matching its tag,
+            // which re-read the call in every arm: a runtime collection's
+            // (`print!("{}", v.first())`) printed nothing. Read it once, as
+            // a `let` does. A call left for the CFG (`v.pop()`, which
+            // writes `v`) is laid out from its checked type, which keeps the
+            // arguments (`Option<integer>`).
+            let lowered_arguments = lowered_arguments
+                .into_iter()
+                .map(|value| {
+                    let node = &context.process_ir.values[value.0 as usize];
+                    let pending = matches!(node.kind, ProcessValueKind::Call { .. });
+                    let call = pending || matches!(node.kind, ProcessValueKind::InlineCall { .. });
+                    if pending && context.process_ir.value_layouts[value.0 as usize].is_none() {
+                        let applied = node
+                            .ty
+                            .clone()
+                            .and_then(|ty| struct_layout_with_arguments(&ty, node.span, context));
+                        if let Some(applied) = applied {
+                            context.process_ir.values[value.0 as usize].bit_width =
+                                applied.packed_width();
+                            context.process_ir.value_layouts[value.0 as usize] = Some(applied);
+                        }
+                    }
+                    let sum = process_value_source_layout(value, context.process_ir)
+                        .is_some_and(SourceLayout::is_overlay);
+                    if call && sum {
+                        capture_into_local(value, context, process, block)
+                    } else {
+                        value
+                    }
+                })
+                .collect::<Vec<_>>();
             let format =
                 lower_process_format(&operation, arguments, &lowered_arguments, process, context);
             process.blocks[block.0 as usize]
@@ -12466,6 +12498,7 @@ fn expand_process_function(
     let caller_type = return_type
         .filter(|ty| is_concrete_type(ty, context))
         .cloned();
+    let declared_struct = declared_generic_struct(function, context);
     // A `-> Char[]` return is whatever fixed text a branch returns: as the
     // branches' context it overrode each literal's own length, so they had
     // no layout and the call could not be stored or printed (#778). (A
@@ -12482,12 +12515,28 @@ fn expand_process_function(
         ) => Some(declared),
         declared => return_type
             .filter(|ty| is_concrete_type(ty, context))
+            // A struct result (`-> Option<T>`) is its own type, whatever the
+            // caller expects of a method it calls next (`return
+            // self.buf.last().unwrap();` from `-> T`).
+            .filter(|ty| match declared_struct {
+                Some(definition) => {
+                    matches!(ty, crate::types::Ty::Named(own, _) if *own == definition)
+                }
+                None => true,
+            })
             .cloned()
+            .or_else(|| applied_return_type(function, receiver, arguments, process, context))
             .or(generic_return)
             .or(declared)
-            // `-> T` of a store's method (`self.items.remove(at)` in a
-            // generic body): the store's element.
-            .or_else(|| store_element_type(receiver?, process, context)),
+            // `-> T` of a method whose receiver binds `T`: a store's
+            // element (`self.items.remove(at)` in a generic body), an
+            // `Option<integer>`'s argument (`unwrap`).
+            .or_else(|| match function.ret.as_ref()? {
+                ast::Type::Path(path) if path.segments.len() == 1 => {
+                    receiver_type_argument(receiver?, &path.segments[0].text, process, context)
+                }
+                _ => store_element_type(receiver?, process, context),
+            }),
     };
     context.value_bindings.push(bindings);
     context.inline_self_values.push(receiver);
@@ -12552,8 +12601,16 @@ fn expand_process_function(
         .declared(function.name.span)
         .and_then(|definition| context.resolved.qualified_name(definition))
         .unwrap_or_else(|| function.name.text.clone());
+    let ty = with_applied_arguments(
+        context.process_ir.values[result.0 as usize].ty.clone(),
+        function,
+        receiver,
+        arguments,
+        process,
+        context,
+    );
+    context.process_ir.values[result.0 as usize].ty = ty.clone();
     let node = &context.process_ir.values[result.0 as usize];
-    let ty = node.ty.clone();
     let width = node.bit_width;
     let construct = matches!(node.kind, ProcessValueKind::Construct { .. });
     let mut layout = process_value_source_layout(result, context.process_ir).cloned();
@@ -12568,6 +12625,25 @@ fn expand_process_function(
             .filter(|layout| layout.packed_width() == width);
         if layout.is_some() {
             context.process_ir.value_layouts[result.0 as usize] = layout.clone();
+        }
+    }
+    // `Some(x)`, `wrap(3)`: a generic struct result whose parameters its
+    // arguments bind.
+    let mut width = width;
+    if layout.is_none() {
+        layout = applied_return_layout(
+            function,
+            receiver,
+            arguments,
+            function.span,
+            process,
+            context,
+        )
+        .filter(|layout| width.is_none_or(|width| layout.packed_width() == Some(width)));
+        if let Some(applied) = &layout {
+            width = applied.packed_width();
+            context.process_ir.values[result.0 as usize].bit_width = width;
+            context.process_ir.value_layouts[result.0 as usize] = Some(applied.clone());
         }
     }
     let id = push_value(
@@ -12635,6 +12711,161 @@ fn retype(
 
 /// The caller operand that determines a generic function's return type and
 /// layout. Value expressions and CFG inlines share the same inference rule.
+/// The layout of a call's `-> Option<T>` with `T` bound by the argument
+/// passed for a parameter written `T` (`Some(x)`, `wrap(3)`), else by the
+/// receiver: a `Vec`'s element, or a generic struct's argument of that name
+/// (`V` of a `BTreeMap<integer, Char>`). A generic struct's `Ty` drops its
+/// arguments, so the result is laid out here.
+// ponytail: matches the impl's parameters to the struct's by name, as std
+// writes them (`impl<T> VecDeque<T>`); carry the impl's binder if a
+// renamed one ever matters.
+fn applied_return_layout(
+    function: &ast::FnDecl,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    span: crate::diag::Span,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<crate::ir::SourceLayout> {
+    let applied = applied_return_type(function, receiver, arguments, process, context)?;
+    struct_layout_with_arguments(&applied, span, context)
+}
+
+/// A call's written `-> Option<T>` as a type, its parameters bound as
+/// [`applied_return_layout`] binds them: `Option<integer>`.
+fn applied_return_type(
+    function: &ast::FnDecl,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let ast::Type::Generic { base, args, .. } = function.ret.as_ref()? else {
+        return None;
+    };
+    let ast::Type::Path(path) = base.as_ref() else {
+        return None;
+    };
+    let definition = context.resolved.resolved(path.span)?;
+    // The runtime vector is a handle, not a struct to lay out.
+    if context.resolved.lang("vec") == Some(definition) {
+        return None;
+    }
+    let from_receiver = |name: &str| receiver_type_argument(receiver?, name, process, context);
+    let bound = |name: &str| {
+        let (_, argument) = function
+            .params
+            .iter()
+            .filter(|parameter| !parameter.is_self)
+            .zip(arguments)
+            .find(|(parameter, _)| {
+                matches!(parameter.ty.as_ref(), Some(ast::Type::Path(written))
+                    if written.segments.len() == 1 && written.segments[0].text == name)
+            })?;
+        process_value_type(*argument, context).filter(|ty| is_concrete_type(ty, context))
+    };
+    let applied = args
+        .iter()
+        .map(|arg| match arg {
+            ast::GenericArg::Positional(ast::Expr::Path(name))
+            | ast::GenericArg::PositionalType(ast::Type::Path(name))
+                if name.segments.len() == 1 =>
+            {
+                let name_text = &name.segments[0].text;
+                bound(name_text)
+                    .or_else(|| from_receiver(name_text))
+                    .or_else(|| {
+                        process_declared_type(&ast::Type::Path(name.clone()), context)
+                            .filter(|ty| is_concrete_type(ty, context))
+                    })
+            }
+            ast::GenericArg::PositionalType(ty) => {
+                process_declared_type(ty, context).filter(|ty| is_concrete_type(ty, context))
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(crate::types::Ty::Named(definition, applied))
+}
+
+/// `ty` with a generic struct's dropped arguments restored from the call
+/// (`Option` of `v.last()` is `Option<integer>`), so a method on the
+/// result (`.unwrap()`) can bind its `T`.
+fn with_applied_arguments(
+    ty: Option<crate::types::Ty>,
+    function: &ast::FnDecl,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    match ty {
+        Some(crate::types::Ty::Named(definition, bare)) if bare.is_empty() => {
+            applied_return_type(function, receiver, arguments, process, context)
+                .filter(|applied| {
+                    matches!(applied, crate::types::Ty::Named(applied, _) if *applied == definition)
+                })
+                .or(Some(crate::types::Ty::Named(definition, bare)))
+        }
+        ty => ty,
+    }
+}
+
+/// The type a receiver binds to its type's parameter `name`: a generic
+/// struct's argument of that name (`V` of a `BTreeMap<integer, Char>`, `T`
+/// of an `Option<integer>`), or a `Vec`'s element.
+fn receiver_type_argument(
+    receiver: ProcessValueId,
+    name: &str,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    if let Some(crate::types::Ty::Named(owner, owner_arguments)) =
+        process_value_type(receiver, context)
+    {
+        let position = context
+            .modules
+            .iter()
+            .flat_map(|module| &module.items)
+            .find_map(|item| match item {
+                ast::Item::Struct(declaration)
+                    if context.resolved.declared(declaration.name.span) == Some(owner) =>
+                {
+                    declaration
+                        .params
+                        .params
+                        .iter()
+                        .position(|parameter| parameter.name.text == name)
+                }
+                _ => None,
+            })?;
+        return owner_arguments
+            .get(position)
+            .filter(|ty| is_concrete_type(ty, context))
+            .cloned();
+    }
+    store_element_type(receiver, process, context)
+}
+
+/// The generic struct a function is written to return (`Option` of
+/// `-> Option<T>`): its result is that type, whatever its caller expects.
+/// The runtime `Vec` is a handle, typed as its caller's array.
+fn declared_generic_struct(
+    function: &ast::FnDecl,
+    context: &LoweringContext<'_>,
+) -> Option<crate::resolve::DefId> {
+    let Some(ast::Type::Generic { base, .. }) = function.ret.as_ref() else {
+        return None;
+    };
+    let ast::Type::Path(path) = base.as_ref() else {
+        return None;
+    };
+    context
+        .resolved
+        .resolved(path.span)
+        .filter(|definition| context.resolved.lang("vec") != Some(*definition))
+}
+
 fn generic_return_argument(
     function: &ast::FnDecl,
     arguments: &[ProcessValueId],

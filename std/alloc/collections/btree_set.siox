@@ -66,15 +66,14 @@ impl<T> BTreeSet<T> {
         return false;
     }
 
-    // The smallest element, as Rust's `first` without its `Option`: an
-    // empty set stops the test.
-    pub fn first() -> T {
-        return self.items[0];
+    // The smallest element, or `None` when empty.
+    pub fn first() -> Option<T> {
+        return self.items.first();
     }
 
-    // The largest element; an empty set stops the test.
-    pub fn last() -> T {
-        return self.items[self.items.len() - 1];
+    // The largest element, or `None` when empty.
+    pub fn last() -> Option<T> {
+        return self.items.last();
     }
 
     // The elements, in order.

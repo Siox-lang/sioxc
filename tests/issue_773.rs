@@ -71,11 +71,18 @@ fn generic_returns_and_hardware_vecs_are_checked() {
         "{text}"
     );
     // `v.last()`, `v.pop()` and `b.get()` are typed, so a wrong use of
-    // each is reported rather than passing as an error type.
+    // each is reported rather than passing as an error type: the `Vec`'s
+    // return an `Option` (owner, 2026-12-02).
+    assert_eq!(
+        text.matches("cannot initialize Char[3] with Option")
+            .count(),
+        2,
+        "{text}"
+    );
     assert_eq!(
         text.matches("cannot initialize Char[3] with integer")
             .count(),
-        3,
+        1,
         "{text}"
     );
     assert!(
@@ -109,7 +116,7 @@ impl Tb {
         let v: Vec<integer>;
         let vu: Vec<unsigned<8>>;
         v.push(10);
-        let top_i: integer = v.pop();
+        let top_i: integer = v.pop().unwrap();
         print!("v top={}\n", top_i);
     }
 }
@@ -123,8 +130,8 @@ impl Tb {
         let vc: Vec<Char>;
         vc.push('a'); vc.push('b'); vc.push('c');
         let n: integer = vc.len();
-        let last: Char = vc.last();
-        let c: Char = vc.pop();
+        let last: Char = vc.last().unwrap();
+        let c: Char = vc.pop().unwrap();
         let s: String = "hi";
         s.push('!');
         print!("n={} last={} c={} left={} first={} empty={} s={} sl={}\n", n, last, c, vc.len(), vc[0], vc.is_empty(), s, s.len());

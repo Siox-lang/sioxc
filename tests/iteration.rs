@@ -43,7 +43,7 @@ impl Tb { process {
     let q: VecDeque<integer>;
     for x in q { print!("never"); }
     q.push_back(2); q.push_back(3); q.push_front(1);
-    let gone: integer = q.pop_front();
+    let gone: integer = q.pop_front().unwrap();
     print!("<");
     for x in q { print!("q{} ", x); }
     let s: BTreeSet<integer>;

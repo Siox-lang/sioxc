@@ -345,3 +345,36 @@ fn variants_share_one_region() {
     assert!(cmd.is_overlay(), "{cmd:#?}");
     assert_eq!(cmd.bit_width(), Some(50));
 }
+
+#[test]
+fn collections_return_an_option_where_they_can_find_nothing() {
+    // Owner, 2026-12-02: no try/catch; a lookup that can come up empty
+    // returns `Option`, as Rust's does.
+    let out = run(
+        "collections",
+        r#"module m;
+use std::alloc::vec::Vec;
+use std::collections::{VecDeque, BinaryHeap, LinkedList, BTreeSet, BTreeMap};
+#[test] entity Tb {}
+impl Tb { process {
+    let v: Vec<integer>;
+    let q: VecDeque<integer>;
+    let h: BinaryHeap<integer>;
+    let l: LinkedList<integer>;
+    let s: BTreeSet<integer>;
+    let m: BTreeMap<integer, integer>;
+    print!("<{} {} {} {} {} {} {} {}>", v.pop(), v.first(), q.pop_front(), q.get(0),
+        h.peek(), l.back(), s.last(), m.get(1));
+    v.push(4); q.push_back(5); h.push(6); l.push_back(7); m.insert(1, 8);
+    let added: Bool = s.insert(9);
+    print!("<{} {} {} {} {} {} {} {}>", v.last(), q.front(), q.get(1), h.pop(), l.pop_front(),
+        s.first(), m.get(1), m.remove(2));
+    print!("<{} {}>", v.pop().unwrap_or(-1), v.pop().unwrap_or(-1));
+} }
+"#,
+    );
+    assert!(
+        out.contains("<None None None None None None None None><Some(4) Some(5) None Some(6) Some(7) Some(9) Some(8) None><4 -1>"),
+        "{out}"
+    );
+}

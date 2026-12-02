@@ -57,43 +57,45 @@ impl<T> VecDeque<T> {
         }
     }
 
-    // Removes the first element and returns it, as Rust's `pop_front`
-    // without its `Option`: an empty queue stops the test.
-    pub fn pop_front() -> T {
+    // Removes the first element and returns it, or `None` when empty.
+    pub fn pop_front() -> Option<T> {
+        if self.head == self.buf.len() { return None; }
         let first: T = self.buf[self.head];
         self.head = self.head + 1;
         if self.head == self.buf.len() {
             self.buf.clear();
             self.head = 0;
         }
-        return first;
+        return Some(first);
     }
 
-    // Removes the last element and returns it, as Rust's `pop_back`
-    // without its `Option`: an empty queue stops the test.
-    pub fn pop_back() -> T {
-        let last: T = self.buf.pop();
+    // Removes the last element and returns it, or `None` when empty.
+    pub fn pop_back() -> Option<T> {
+        if self.head == self.buf.len() { return None; }
+        let last: T = self.buf.pop().unwrap();
         if self.head == self.buf.len() {
             self.buf.clear();
             self.head = 0;
         }
-        return last;
+        return Some(last);
     }
 
-    // The first element; reading an empty queue stops the test.
-    pub fn front() -> T {
-        return self.buf[self.head];
+    // The first element, or `None` when empty.
+    pub fn front() -> Option<T> {
+        if self.head == self.buf.len() { return None; }
+        return Some(self.buf[self.head]);
     }
 
-    // The last element; reading an empty queue stops the test.
-    pub fn back() -> T {
-        return self.buf[self.buf.len() - 1];
+    // The last element, or `None` when empty.
+    pub fn back() -> Option<T> {
+        if self.head == self.buf.len() { return None; }
+        return Some(self.buf[self.buf.len() - 1]);
     }
 
-    // The element `index` places from the front, as Rust's `get` without
-    // its `Option`: out of range stops the test.
-    pub fn get(index: integer) -> T {
-        return self.buf[self.head + index];
+    // The element `index` places from the front, or `None` out of range.
+    pub fn get(index: integer) -> Option<T> {
+        if index < 0 or self.head + index >= self.buf.len() { return None; }
+        return Some(self.buf[self.head + index]);
     }
 
     // Removes every element.
