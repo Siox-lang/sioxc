@@ -1214,10 +1214,10 @@ impl Checker<'_> {
         };
         let returns = |ty: &Ty, method: &str| {
             let head = self.method_head(ty)?;
-            match self.methods.get(&(head, method.to_string()))? {
-                Some(ret) => Some(self.ast_ty_for_owner(ret, ty)),
-                None => None,
-            }
+            self.methods
+                .get(&(head, method.to_string()))?
+                .as_ref()
+                .map(|ret| self.ast_ty_for_owner(ret, ty))
         };
         let iterator = if implements(ty, "iterator") {
             ty.clone()
