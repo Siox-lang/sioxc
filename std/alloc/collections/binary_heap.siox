@@ -82,4 +82,10 @@ impl<T> BinaryHeap<T> {
     pub fn clear() {
         self.data.clear();
     }
+
+    // Its elements as a `Vec`, in heap order (the greatest first, the rest
+    // unsorted), as Rust's `into_vec`.
+    pub fn to_vec() -> Vec<T> {
+        return self.data;
+    }
 }

@@ -102,6 +102,14 @@ Landed:
 - `format!` (core macro, `ProcessValueKind::Format`: a print's parts
   rendered into a new runtime string), and `String`'s `push`, `push_str`
   and `clear`, written in std over it.
+- `to_vec()` on `VecDeque`, `BinaryHeap` (heap order) and `LinkedList`,
+  beside `BTreeSet`'s; `BTreeMap` has `keys()`/`values()` (2026-12-02).
+  `for x in q.to_vec()` iterates any collection today; whether `for x in q`
+  reaches it on its own awaits an owner ruling. Known gap: a `VecDeque`
+  (and so a `LinkedList`) of `String` fails, `push_front` at run time
+  ("invalid runtime string handle") and `to_vec` in code generation: a
+  `Vec<T>` field of a generic struct with `T = String` lowers its element
+  writes without the string layout.
 - `to_string()` (2026-12-02): std's `ToString` in `std::alloc::string`, a
   blanket `impl<T> ToString for T` returning `format!("{}", self)`. Blanket
   impls are new with it: an impl whose target is its own type parameter
