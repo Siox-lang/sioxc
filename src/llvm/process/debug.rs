@@ -512,6 +512,8 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 };
                 self.basic(nominal.as_deref().unwrap_or(fallback), width, encoding)
             }
+            // `unsigned[8]`, not the source's `unsigned<8>`: GDB reads `<..>`
+            // in a name as a C++ template, and frames' names change.
             LayoutKind::Packed { family, .. } => self.basic(
                 &format!("{family}[{width}]"),
                 width,

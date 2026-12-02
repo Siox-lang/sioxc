@@ -1451,6 +1451,17 @@ fn expr_inner(e: &Expr) -> (String, u8) {
     }
 }
 
+/// `unsigned` or `signed`, whose bounds are written in angle brackets.
+fn is_vector_family_path(p: &Path) -> bool {
+    p.segments
+        .last()
+        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
+}
+
+fn is_vector_family_type(t: &Type) -> bool {
+    matches!(t, Type::Path(p) if is_vector_family_path(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1771,15 +1782,4 @@ mod tests {
             "module m;\nentity Counter { clk: Bit in, q: Bit out }\nimpl Counter {\n  update: process {\n    if clk.rising() {\n      q = not q;\n    }\n  }\n}\n",
         );
     }
-}
-
-/// `unsigned` or `signed`, whose bounds are written in angle brackets.
-fn is_vector_family_path(p: &Path) -> bool {
-    p.segments
-        .last()
-        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
-}
-
-fn is_vector_family_type(t: &Type) -> bool {
-    matches!(t, Type::Path(p) if is_vector_family_path(p))
 }

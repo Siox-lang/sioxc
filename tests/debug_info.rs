@@ -1295,7 +1295,7 @@ class OperatorTypes(gdb.Breakpoint):
             assert bits.type.range() == (0, 2), str(bits.type)
             number = int(frame.read_var('rhs'))
             assert ''.join(str(bits[i]).strip("'") for i in range(3)) == ''.join(str((number >> i) & 1) for i in range(3)), str(rhs)
-            # GDB canonicalizes the C++ spelling of the DWARF base name unsigned<N>.
+            # GDB canonicalizes the C++ spelling of the DWARF base name unsigned[N].
             operator_types.add(tuple(ty.name.replace('unsigned int [', 'unsigned[') for ty in types))
         except Exception as error:
             operator_failures.append(str(error))
@@ -1340,7 +1340,7 @@ while True:
     gdb.execute('continue')
     if gdb.selected_thread() is None: break
 assert int(gdb.parse_and_eval('$_exitcode')) == 0
-assert operator_types == {{('unsigned<3>', 'unsigned<3>')}}, operator_types
+assert operator_types == {{('unsigned[3]', 'unsigned[3]')}}, operator_types
 assert not operator_failures, operator_failures
 # Independent signal writes can expose intermediate delta-cycle inputs.
 # Check every actual invocation above, and require all settled cases below.

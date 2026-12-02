@@ -5134,6 +5134,44 @@ fn apply_view(ty: Type, view: Path, span: Span) -> Type {
     }
 }
 
+/// `unsigned` or `signed`, std's vector families, whose bounds go in angle
+/// brackets: `unsigned<8>` (a width), `unsigned<7..0>` (a range).
+fn is_vector_family(path: &Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
+}
+
+/// The one bound of `unsigned<..>`, as the index expression `[..]` held.
+fn vector_bound(args: &[GenericArg]) -> Option<Expr> {
+    match args {
+        [GenericArg::Positional(value)] => Some(value.clone()),
+        [GenericArg::PositionalType(Type::Path(path))] => Some(Expr::Path(path.clone())),
+        _ => None,
+    }
+}
+
+/// `unsigned<8>` as the indexed type later stages read, `unsigned<8>`.
+fn vector_bounds(ty: Type) -> Type {
+    let Type::Generic { base, args, span } = &ty else {
+        return ty;
+    };
+    let Type::Path(path) = base.as_ref() else {
+        return ty;
+    };
+    if !is_vector_family(path) {
+        return ty;
+    }
+    match vector_bound(args) {
+        Some(index) => Type::Indexed {
+            base: base.clone(),
+            index: Some(Box::new(index)),
+            span: *span,
+        },
+        None => ty,
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -6514,43 +6552,5 @@ mod tests {
             matches!(&m.items[1], Item::Using(Using { kind: UsingKind::Import { names, .. }, .. }) if names[0].glob)
         );
         assert_eq!(crate::syntax::pretty::print_module(&m), src);
-    }
-}
-
-/// `unsigned` or `signed`, std's vector families, whose bounds go in angle
-/// brackets: `unsigned<8>` (a width), `unsigned<7..0>` (a range).
-fn is_vector_family(path: &Path) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
-}
-
-/// The one bound of `unsigned<..>`, as the index expression `[..]` held.
-fn vector_bound(args: &[GenericArg]) -> Option<Expr> {
-    match args {
-        [GenericArg::Positional(value)] => Some(value.clone()),
-        [GenericArg::PositionalType(Type::Path(path))] => Some(Expr::Path(path.clone())),
-        _ => None,
-    }
-}
-
-/// `unsigned<8>` as the indexed type later stages read, `unsigned<8>`.
-fn vector_bounds(ty: Type) -> Type {
-    let Type::Generic { base, args, span } = &ty else {
-        return ty;
-    };
-    let Type::Path(path) = base.as_ref() else {
-        return ty;
-    };
-    if !is_vector_family(path) {
-        return ty;
-    }
-    match vector_bound(args) {
-        Some(index) => Type::Indexed {
-            base: base.clone(),
-            index: Some(Box::new(index)),
-            span: *span,
-        },
-        None => ty,
     }
 }
