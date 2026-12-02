@@ -89,3 +89,36 @@ impl<K, V> BTreeMap<K, V> {
         self.values.clear();
     }
 }
+
+
+// `for e in m`: each entry as `(key, value)`, in key order.
+pub struct BTreeMapIter<K, V> {
+    pub keys: Vec<K>,
+    pub values: Vec<V>,
+    pub at: integer,
+}
+
+impl<K, V> Iterator for BTreeMapIter<K, V> {
+    type Item = (K, V);
+
+    fn done() -> Bool {
+        return self.at >= self.keys'length;
+    }
+
+    fn next() -> (K, V) {
+        self.at = self.at + 1;
+        return (self.keys[self.at - 1], self.values[self.at - 1]);
+    }
+}
+
+impl<K, V> IntoIterator for BTreeMap<K, V> {
+    type Item = (K, V);
+    type IntoIter = BTreeMapIter<K, V>;
+
+    fn into_iter() -> BTreeMapIter<K, V> {
+        // ponytail: a typed start; a bare `0` in a struct built by a generic
+        // method left the iterator's layout without the field's width.
+        let start: integer = 0;
+        return BTreeMapIter { .keys = self.keys, .values = self.values, .at = start };
+    }
+}

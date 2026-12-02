@@ -520,7 +520,11 @@ impl<'a> Checker<'a> {
                 self.in_match_arm.set(saved);
             }
             Stmt::For {
-                var, range, body, ..
+                var,
+                range,
+                body,
+                span: for_span,
+                ..
             } => {
                 self.check_expr(range, sym);
                 let loop_ty = match range {
@@ -537,6 +541,18 @@ impl<'a> Checker<'a> {
                         // `for c in s`: a `String`'s characters.
                         string if self.is_string(&string) => Ty::Char,
                         Ty::Error => Ty::Error,
+                        // `for x in q`: an `IntoIterator` (a std collection,
+                        // a `Range` value) or an `Iterator` yields its
+                        // `next()`'s type. Lowering reads the iterator type at
+                        // the loop and the item type at the variable.
+                        iterable if self.iteration(&iterable).is_some() => {
+                            let (iterator, item) =
+                                self.iteration(&iterable).unwrap_or((Ty::Error, Ty::Error));
+                            let mut types = self.expr_types.borrow_mut();
+                            types.insert(*for_span, iterator);
+                            types.insert(var.span, item.clone());
+                            item
+                        }
                         found => {
                             self.error_with_help(
                                 codes::TYPE_MISMATCH,
@@ -1175,5 +1191,42 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+}
+
+impl Checker<'_> {
+    /// `for x in value` over a non-array `ty`: the iterator it gives
+    /// (`into_iter()`'s type, or `ty` itself when it is an `Iterator`) and
+    /// the item that iterator's `next()` returns.
+    pub(super) fn iteration(&self, ty: &Ty) -> Option<(Ty, Ty)> {
+        if !matches!(ty, Ty::Named(..)) {
+            return None;
+        }
+        let implements = |ty: &Ty, lang: &str| {
+            let key = self
+                .resolved
+                .lang(lang)
+                .and_then(|id| self.trait_definition_key(id));
+            match (key, self.method_head(ty)) {
+                (Some(key), Some(head)) => self.has_impl(&key, &head),
+                _ => false,
+            }
+        };
+        let returns = |ty: &Ty, method: &str| {
+            let head = self.method_head(ty)?;
+            match self.methods.get(&(head, method.to_string()))? {
+                Some(ret) => Some(self.ast_ty_for_owner(ret, ty)),
+                None => None,
+            }
+        };
+        let iterator = if implements(ty, "iterator") {
+            ty.clone()
+        } else if implements(ty, "into_iterator") {
+            returns(ty, "into_iter")?
+        } else {
+            return None;
+        };
+        let item = returns(&iterator, "next")?;
+        Some((iterator, item))
     }
 }

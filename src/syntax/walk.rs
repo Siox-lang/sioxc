@@ -36,6 +36,7 @@ pub fn walk_item(item: &mut Item, f: &mut impl FnMut(&mut Expr) -> bool) {
 /// included.
 pub fn walk_impl_item(member: &mut ImplItem, f: &mut impl FnMut(&mut Expr) -> bool) {
     match member {
+        ImplItem::Type { ty, .. } => walk_type(ty, f),
         ImplItem::Const(constant) => {
             walk_type(&mut constant.ty, f);
             walk_expr(&mut constant.value, f);

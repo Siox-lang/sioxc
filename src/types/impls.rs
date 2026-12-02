@@ -358,6 +358,7 @@ impl<'a> Checker<'a> {
         }
         for item in &im.items {
             match item {
+                ImplItem::Type { .. } => {}
                 ImplItem::Const(c) => {
                     self.check_const_not_entity(c);
                     self.check_expr(&c.value, &sym);

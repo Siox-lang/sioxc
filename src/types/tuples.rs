@@ -143,6 +143,7 @@ impl Lower<'_> {
                 self.ty(&mut implementation.target);
                 for member in &mut implementation.items {
                     match member {
+                        ImplItem::Type { .. } => {}
                         ImplItem::Const(constant) => {
                             self.ty(&mut constant.ty);
                             self.expr(&mut constant.value);

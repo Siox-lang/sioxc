@@ -483,6 +483,7 @@ fn instantiated_entities(modules: &[Module], resolved: &Resolved) -> HashSet<Def
                     ImplItem::Stmt(statement) => {
                         record_statement(statement, &type_params, &declared, resolved, &mut out)
                     }
+                    ImplItem::Type { .. } => {}
                     ImplItem::Const(_)
                     | ImplItem::Fn(_)
                     | ImplItem::ModeField { .. }

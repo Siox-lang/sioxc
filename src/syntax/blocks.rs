@@ -526,6 +526,7 @@ pub(super) fn bound_names(item: &ImplItem) -> HashSet<String> {
 
 fn impl_item_span(item: &ImplItem) -> Span {
     match item {
+        ImplItem::Type { span, .. } => *span,
         ImplItem::Const(c) => c.span,
         ImplItem::Let(l) => l.span,
         ImplItem::Fn(f) => f.span,

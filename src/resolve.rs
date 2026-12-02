@@ -518,6 +518,7 @@ fn impl_member(item: &ImplItem) -> Option<(&String, Span, &'static str)> {
             return None
         }
         ImplItem::Let(declaration) => (&declaration.name.text, declaration.name.span, "state"),
+        ImplItem::Type { name, .. } => (&name.text, name.span, "associated type"),
         ImplItem::Const(constant) => (&constant.name.text, constant.name.span, "constant"),
         ImplItem::Fn(function) => (&function.name.text, function.name.span, "method"),
         ImplItem::AttrBinding(_) | ImplItem::Attr(_) | ImplItem::Block(_) => return None,
@@ -601,6 +602,9 @@ struct Resolver<'a> {
     struct_fields: HashMap<DefId, (Vec<String>, Option<Type>)>,
     /// The field names of the struct whose implementation is being resolved.
     impl_fields: Vec<String>,
+    /// The associated types of the trait being resolved: `Self::Item` in
+    /// its signatures stands for whatever an impl names.
+    trait_types: Vec<String>,
     /// The synthetic local bound for each bare field name, to its field.
     field_defs: HashMap<DefId, String>,
     /// The resolution being built; returned once the walk completes.
@@ -683,6 +687,7 @@ impl<'a> Resolver<'a> {
             sink,
             struct_fields: HashMap::new(),
             impl_fields: Vec::new(),
+            trait_types: Vec::new(),
             field_defs: HashMap::new(),
             out: Resolved::default(),
             globals: HashMap::new(),
@@ -1852,9 +1857,11 @@ impl<'a> Resolver<'a> {
                 self.bind_params(&t.params, true, self.out.declared(t.name.span));
                 // `Self` refers to the implementing type inside a trait body.
                 self.bind_synthetic_local("Self");
+                self.trait_types = t.types.iter().map(|name| name.text.clone()).collect();
                 for f in &t.items {
                     self.resolve_fn(f);
                 }
+                self.trait_types.clear();
                 self.exit();
             }
             Item::AttrDecl(a) => {
@@ -1908,6 +1915,7 @@ impl<'a> Resolver<'a> {
         for it in &im.items {
             match it {
                 ImplItem::Let(l) => self.bind_local(&l.name.text, l.name.span),
+                ImplItem::Type { .. } => {}
                 ImplItem::Const(c) => self.bind_local(&c.name.text, c.name.span),
                 ImplItem::Fn(f) => self.bind_local(&f.name.text, f.name.span),
                 ImplItem::ModeField { name, .. } => self.bind_local(&name.text, name.span),
@@ -2138,6 +2146,7 @@ impl<'a> Resolver<'a> {
     /// Resolve one member of an impl body.
     fn resolve_impl_item(&mut self, item: &ImplItem) {
         match item {
+            ImplItem::Type { ty, .. } => self.resolve_type(ty),
             ImplItem::Const(c) => {
                 self.resolve_type(&c.ty);
                 self.resolving_const = self.out.declared(c.name.span);
@@ -2483,6 +2492,10 @@ impl<'a> Resolver<'a> {
                         .help(help),
                 );
             }
+        } else if matches!(p.segments.as_slice(), [first, name]
+            if first.text == "Self" && self.trait_types.contains(&name.text))
+        {
+            // `Self::Item` in a trait: the associated type each impl names.
         } else {
             let last = p.segments.last().unwrap().text.clone();
             let module = p.segments[..p.segments.len() - 1]

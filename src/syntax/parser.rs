@@ -1706,6 +1706,20 @@ impl<'a> Parser<'a> {
 
     /// Parse one impl member. `None` after junk that was reported and skipped.
     fn parse_impl_item(&mut self) -> Option<ImplItem> {
+        // `type Item = integer;`: a trait's associated type, named here.
+        if self.at(TokenKind::Type) {
+            let start = self.span();
+            self.bump();
+            let name = self.parse_ident();
+            self.expect(TokenKind::Eq, "to give an associated type");
+            let ty = self.parse_type();
+            self.expect(TokenKind::Semi, "after an associated type");
+            return Some(ImplItem::Type {
+                name,
+                ty,
+                span: start.to(self.prev_span()),
+            });
+        }
         // `#[external_clock] let p: Pll = { .. };` — per-instance attributes.
         let attrs = self.parse_attrs();
         let at_fn = self.at(TokenKind::Fn)
@@ -2357,6 +2371,7 @@ impl<'a> Parser<'a> {
         let params = self.parse_params_opt();
         self.expect(TokenKind::LBrace, "to open a trait body");
         let mut items = Vec::new();
+        let mut types = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
             let before = self.pos;
             let istart = self.span();
@@ -2365,6 +2380,12 @@ impl<'a> Parser<'a> {
                     self.prev_span(),
                     "trait methods inherit the trait's visibility; remove `pub`",
                 );
+            }
+            // `type Item;`: an associated type each impl names.
+            if self.eat(TokenKind::Type) {
+                types.push(self.parse_ident());
+                self.expect(TokenKind::Semi, "after an associated type");
+                continue;
             }
             if self.at(TokenKind::Static) && self.kind_at(self.pos + 1) == &TokenKind::Fn {
                 items.push(self.parse_static_fn());
@@ -2391,6 +2412,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             items,
+            types,
             span: start.to(self.prev_span()),
         }
     }

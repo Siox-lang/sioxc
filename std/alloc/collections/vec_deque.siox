@@ -12,6 +12,7 @@ module std::alloc::collections::vec_deque;
 // ponytail: `push_front` on a queue with no free space in front is O(n);
 // a ring buffer over a fixed-capacity store if a testbench needs it fast.
 
+use std::alloc::vec::VecIter;
 use std::alloc::vec::Vec;
 
 pub struct VecDeque<T> {
@@ -113,5 +114,16 @@ impl<T> VecDeque<T> {
             self.head = 0;
         }
         return self.buf;
+    }
+}
+
+
+// `for x in c`: front to back.
+impl<T> IntoIterator for VecDeque<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+
+    fn into_iter() -> VecIter<T> {
+        return VecIter { .items = self.buf, .at = self.head };
     }
 }
