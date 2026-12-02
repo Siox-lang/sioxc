@@ -36,6 +36,6 @@ impl<T, E> Result<T, E> {
             Result::Ok(value) => { return value; }
             Result::Err(_) => { error!("called `unwrap` on an `Err`"); }
         }
-        return self.Ok_0;
+        return self.Ok.v0;
     }
 }

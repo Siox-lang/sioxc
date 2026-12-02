@@ -524,9 +524,12 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 },
             ),
             LayoutKind::Struct { name, fields, .. } => {
+                // A payload enum's variants share the bits after its tag;
+                // the debugger's register form keeps them apart.
+                let overlay = !normalized && layout.is_overlay();
                 let mut offset = 0u64;
                 let mut members = Vec::new();
-                for field in fields {
+                for (index, field) in fields.iter().enumerate() {
                     let ty = self.ty(design, &field.layout, normalized)?;
                     let size = if normalized {
                         inspection_bits(&field.layout)?
@@ -552,7 +555,9 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                             )
                             .as_type(),
                     );
-                    offset += size;
+                    if !overlay || index == 0 {
+                        offset += size;
+                    }
                 }
                 self.builder
                     .create_struct_type(

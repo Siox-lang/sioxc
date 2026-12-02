@@ -1085,9 +1085,48 @@ fn struct_layout_with_arguments(
                 },
                 _ => None,
             };
-            let layout = match parameter {
-                Some(argument) => process_layout_for_type(argument, span, context)?,
-                None => {
+            // A generic struct over the parameters (`Some: Option__Some<T>`,
+            // `syntax::sum`'s variant structs): apply the bound arguments.
+            let applied = match &field.ty {
+                ast::Type::Generic { base, args, .. } if parameter.is_none() => {
+                    let ast::Type::Path(path) = base.as_ref() else {
+                        return None;
+                    };
+                    let definition = context.resolved.resolved(path.span)?;
+                    // The runtime vector has no struct layout to apply.
+                    if context.resolved.lang("vec") == Some(definition) {
+                        return None;
+                    }
+                    let arguments = args
+                        .iter()
+                        .map(|arg| {
+                            let named = match arg {
+                                ast::GenericArg::Positional(ast::Expr::Path(p))
+                                | ast::GenericArg::PositionalType(ast::Type::Path(p))
+                                    if p.segments.len() == 1 =>
+                                {
+                                    bound.get(p.segments[0].text.as_str()).copied()
+                                }
+                                _ => None,
+                            };
+                            match (named, arg) {
+                                (Some(argument), _) => Some(argument.clone()),
+                                (None, ast::GenericArg::PositionalType(ty)) => {
+                                    process_declared_type(ty, context)
+                                }
+                                _ => None,
+                            }
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    Some(crate::types::Ty::Named(definition, arguments))
+                }
+                _ => None,
+            };
+            let layout = match (parameter, &applied) {
+                (_, Some(applied)) => process_layout_for_type(applied, span, context)
+                    .or_else(|| struct_layout_with_arguments(applied, span, context))?,
+                (Some(argument), None) => process_layout_for_type(argument, span, context)?,
+                (None, None) => {
                     let declared = process_declared_type(&field.ty, context)
                         .filter(|declared| is_concrete_type(declared, context))?;
                     process_layout_for_type(&declared, span, context)?
@@ -5386,34 +5425,44 @@ fn sum_type_text(
     );
     let mut arms = Vec::new();
     for (discriminant, variant) in variants {
-        let prefix = format!("{variant}_");
-        let own: Vec<&crate::ir::LayoutField> = fields
-            .iter()
-            .skip(1)
-            .filter(|field| field.name.starts_with(&prefix))
-            .collect();
-        let named = own
-            .iter()
-            .any(|field| field.name[prefix.len()..].parse::<usize>().is_err());
+        // The variant's fields are its struct's members (`syntax::sum`):
+        // named ones as written, positional ones `v0`, `v1`, ...
+        let held = fields.iter().skip(1).find(|field| field.name == variant);
+        let members: Vec<&crate::ir::LayoutField> = match held.map(|field| &field.layout.kind) {
+            Some(LayoutKind::Struct { fields, .. }) => fields.iter().collect(),
+            _ => Vec::new(),
+        };
+        let positional = |name: &str| {
+            name.strip_prefix('v')
+                .is_some_and(|rest| rest.parse::<usize>().is_ok())
+        };
+        let named = members.iter().any(|member| !positional(&member.name));
         let mut parts = vec![ProcessFormatPart::Text(variant.clone())];
-        if !own.is_empty() {
+        if let (Some(held), false) = (held, members.is_empty()) {
+            let variant_value = push_projection(
+                span,
+                ProcessValueKind::Field {
+                    base: value,
+                    field: held.name.clone(),
+                },
+                &held.layout,
+                process,
+                context,
+            );
             parts.push(ProcessFormatPart::Text(
                 if named { " { " } else { "(" }.to_string(),
             ));
-            for (index, field) in own.iter().enumerate() {
+            for (index, field) in members.iter().enumerate() {
                 if index > 0 {
                     parts.push(ProcessFormatPart::Text(", ".to_string()));
                 }
                 if named {
-                    parts.push(ProcessFormatPart::Text(format!(
-                        "{}: ",
-                        &field.name[prefix.len()..]
-                    )));
+                    parts.push(ProcessFormatPart::Text(format!("{}: ", field.name)));
                 }
                 let member = push_projection(
                     span,
                     ProcessValueKind::Field {
-                        base: value,
+                        base: variant_value,
                         field: field.name.clone(),
                     },
                     &field.layout,

@@ -337,17 +337,22 @@ pub(super) fn layout_default_value<'ctx>(
         }
         LayoutKind::Struct { fields, .. } => {
             let mut value = ty.const_zero();
-            let mut offset = 0u32;
-            for field in fields {
-                let field_width = layout_width(&field.layout)?;
+            // A payload enum's variants overlap: the first, which the tag's
+            // default names, goes in last.
+            let order: Vec<&siox::ir::LayoutField> = if layout.is_overlay() {
+                fields.iter().rev().collect()
+            } else {
+                fields.iter().collect()
+            };
+            for field in order {
+                let selected = field_slice(layout, &field.name)?;
                 value = insert_region(
                     builder,
                     value,
                     layout_default_value(context, builder, design, &field.layout)?,
-                    offset,
-                    field_width,
+                    selected.offset,
+                    selected.width,
                 )?;
-                offset = offset.checked_add(field_width)?;
             }
             Some(value)
         }

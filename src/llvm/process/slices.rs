@@ -16,8 +16,10 @@ pub(super) fn field_slice<'a>(layout: &'a SourceLayout, field: &str) -> Option<L
     let LayoutKind::Struct { fields, .. } = &layout.kind else {
         return None;
     };
+    // A payload enum's variants all start right after its tag.
+    let overlay = layout.is_overlay();
     let mut offset = 0u32;
-    for candidate in fields {
+    for (index, candidate) in fields.iter().enumerate() {
         let width = layout_width(&candidate.layout)?;
         if candidate.name == field {
             return Some(LayoutSlice {
@@ -26,7 +28,9 @@ pub(super) fn field_slice<'a>(layout: &'a SourceLayout, field: &str) -> Option<L
                 width,
             });
         }
-        offset = offset.checked_add(width)?;
+        if !overlay || index == 0 {
+            offset = offset.checked_add(width)?;
+        }
     }
     None
 }

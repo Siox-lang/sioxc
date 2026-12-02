@@ -320,3 +320,28 @@ impl Tb { process {
         "{out}"
     );
 }
+
+#[test]
+fn variants_share_one_region() {
+    // Only the tagged variant is ever read, so the variants overlap after
+    // the tag (owner, 2026-12-02): `Cmd` is its 2-bit tag plus its widest
+    // variant, 48 bits, not 2 + 48 + 16.
+    let dir = std::env::temp_dir().join(format!("siox_payload_region_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(
+                dir.join("region.siox"),
+                "module m;\nuse std::bits::unsigned;\n\
+                 pub enum Cmd { Idle, Write { addr: unsigned<16>, data: unsigned<32> }, Read(unsigned<16>) }\n\
+                 pub entity E { cmd: Cmd in }\nimpl E {}\n"
+                    .to_string(),
+            ),
+            Emit::Ir,
+        ),
+    );
+    let design = compilation.design.expect("lowered");
+    let cmd = design.source_layouts.get("E.cmd").expect("a layout");
+    assert!(cmd.is_overlay(), "{cmd:#?}");
+    assert_eq!(cmd.bit_width(), Some(50));
+}

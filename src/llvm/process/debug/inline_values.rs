@@ -1018,6 +1018,25 @@ fn register_bits<'ctx>(
         match &layout.kind {
             LayoutKind::Struct {
                 fields: members, ..
+            } if layout.is_overlay() => {
+                // The variants share the canonical bits after the tag; in
+                // registers they follow each other.
+                // ponytail: unpacking registers back (`!normalize`) writes
+                // every variant over the shared bits; pass the tag along if
+                // the debugger ever sets a payload enum.
+                let (tag, variants) = members.split_first()?;
+                fields(builder, value, &tag.layout, normalize, offsets, result)?;
+                let start = offsets.0;
+                let mut end = start;
+                for variant in variants {
+                    offsets.0 = start;
+                    fields(builder, value, &variant.layout, normalize, offsets, result)?;
+                    end = end.max(offsets.0);
+                }
+                offsets.0 = end;
+            }
+            LayoutKind::Struct {
+                fields: members, ..
             } => {
                 for member in members {
                     fields(builder, value, &member.layout, normalize, offsets, result)?;
