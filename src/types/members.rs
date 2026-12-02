@@ -366,6 +366,20 @@ impl<'a> Checker<'a> {
             return;
         };
         let key = (head.clone(), field.text.clone());
+        // `names.sort()` of a `Vec<String>`: `sort` is in `impl<T: Ord<T>>
+        // Vec<T>`, so only a `Vec` whose elements order has it, as Rust's.
+        if let Some((parameter, given, bound)) = self.unmet_method_bound(&declared, &field.text) {
+            self.error_with_help(
+                codes::INVALID_METHOD_CALL,
+                *span,
+                format!(
+                    "`{}` needs `{parameter}: {bound}`, and `{given}` is not",
+                    field.text
+                ),
+                format!("`{}` is declared where `{parameter}: {bound}`", field.text),
+            );
+            return;
+        }
         if self.methods.contains_key(&key) {
             if self.entity_names.contains(&head) && !is_self_value(base) {
                 self.error_with_help(
@@ -682,5 +696,64 @@ impl<'a> Checker<'a> {
                 ),
             );
         }
+    }
+}
+
+impl Checker<'_> {
+    /// A method of `recv` declared in a generic impl whose bound `recv`'s
+    /// type argument does not satisfy: the parameter, the argument shown,
+    /// and the bound shown.
+    pub(super) fn unmet_method_bound(
+        &self,
+        recv: &Ty,
+        method: &str,
+    ) -> Option<(String, String, String)> {
+        let Ty::Named(_, arguments) = recv else {
+            return None;
+        };
+        let head = self.method_head(recv)?;
+        for im in &self.generic_impls {
+            if im.trait_.is_some() || self.type_key(&im.target).as_deref() != Some(head.as_str()) {
+                continue;
+            }
+            let declares = im
+                .items
+                .iter()
+                .any(|item| matches!(item, ImplItem::Fn(f) if f.name.text == method));
+            if !declares {
+                continue;
+            }
+            let Type::Generic { args: written, .. } = &im.target else {
+                continue;
+            };
+            for (written, given) in written.iter().zip(arguments) {
+                let Some(Type::Path(path)) = written.as_type() else {
+                    continue;
+                };
+                let [name] = path.segments.as_slice() else {
+                    continue;
+                };
+                let Some(bound) = im
+                    .params
+                    .params
+                    .iter()
+                    .find(|param| param.name.text == name.text)
+                    .and_then(|param| param.bound.as_ref())
+                else {
+                    continue;
+                };
+                let Some(key) = self.trait_type_key(bound) else {
+                    continue;
+                };
+                if !matches!(given, Ty::Error) && !self.satisfies(given, &key) {
+                    return Some((
+                        name.text.clone(),
+                        self.ty_display(given),
+                        crate::syntax::pretty::type_str(bound),
+                    ));
+                }
+            }
+        }
+        None
     }
 }
