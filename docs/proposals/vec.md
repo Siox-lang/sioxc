@@ -1,6 +1,10 @@
 # A growable vector: `std::vec::Vec<T>`
 
-Status: **partly implemented** (updated 2026-11-28). Phase 1 landed (#770):
+Status: **implemented but #542** (updated 2026-12-02). Phases 2–5 landed
+(#819–#824): `Vec<T>` is its own type, in the prelude; `T[]` never grows
+and takes its length from its value; the growth API, `==` and `to_string()`
+are in std. Left: #542, a `-> Logic[]` call's result lowered after its
+consumer (CFG-call lowering). The history follows. Phase 1 landed (#770):
 `std::vec::Vec<T>` names the simulator's growable store and is rejected in
 hardware. The [`alloc.md`](alloc.md) work (2026-11-23) took it further: `Vec`
 lives in `std::alloc::vec` with `insert`, `remove` and `truncate` besides
