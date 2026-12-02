@@ -34,6 +34,9 @@ type Variant = (String, Vec<(String, Type)>, bool);
 #[derive(Clone)]
 struct Sum {
     variants: Vec<Variant>,
+    /// The declaring module, whose tag enum another module's `match`
+    /// imports.
+    module: String,
 }
 
 impl Sum {
@@ -132,7 +135,13 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
                     (variant.name.text.clone(), fields, named)
                 })
                 .collect();
-            sums.insert(declaration.name.text.clone(), Sum { variants });
+            sums.insert(
+                declaration.name.text.clone(),
+                Sum {
+                    variants,
+                    module: module_name(module),
+                },
+            );
         }
     }
     if sums.is_empty() {
@@ -180,11 +189,47 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
         sums: &sums,
         sink,
         next: 0,
+        module: String::new(),
+        imports: Vec::new(),
     };
     for module in modules.iter_mut() {
+        lowering.module = module_name(module);
         for item in &mut module.items {
             lowering.item(item);
         }
+    }
+    // A `match` on another module's sum type names its tag enum, which only
+    // the sum type's module declares: import it where it is matched. (Core's
+    // `Option__Tag` and `Result__Tag` are in the prelude.)
+    let mut imports = lowering.imports;
+    imports.sort();
+    imports.dedup();
+    for (at, from, tag) in imports {
+        let Some(module) = modules.iter_mut().find(|module| module_name(module) == at) else {
+            continue;
+        };
+        let span = module.path.span;
+        let ident = |text: &str| Ident {
+            text: text.to_string(),
+            span,
+        };
+        module.items.push(Item::Using(Using {
+            is_pub: false,
+            kind: UsingKind::Import {
+                base: Path {
+                    segments: from.split("::").map(ident).collect(),
+                    span,
+                },
+                names: vec![ImportName {
+                    via: Vec::new(),
+                    name: ident(&tag),
+                    local: None,
+                    glob: false,
+                    expanded: true,
+                }],
+            },
+            span,
+        }));
     }
 }
 
@@ -315,6 +360,10 @@ struct Lowering<'a> {
     sums: &'a HashMap<String, Sum>,
     sink: &'a mut DiagnosticSink,
     next: usize,
+    /// The module being lowered.
+    module: String,
+    /// Tag imports a `match` needs: (where, from module, tag enum).
+    imports: Vec<(String, String, String)>,
 }
 
 /// A span of its own for a node synthesized at a `match`: inside its
@@ -399,6 +448,7 @@ impl Lowering<'_> {
                     &mut statement.scrutinee,
                     &mut statement.arms,
                     &mut before,
+                    true,
                 );
             }
             // Match expressions inside the statement.
@@ -412,7 +462,7 @@ impl Lowering<'_> {
                         span,
                     } = e
                     {
-                        lowering.lower_match(*span, scrutinee, arms, &mut pending);
+                        lowering.lower_match(*span, scrutinee, arms, &mut pending, false);
                     }
                     true
                 });
@@ -536,8 +586,9 @@ impl Lowering<'_> {
         &mut self,
         at: crate::diag::Span,
         scrutinee: &mut Expr,
-        arms: &mut [MatchArm],
+        arms: &mut Vec<MatchArm>,
         before: &mut Vec<Stmt>,
+        statement: bool,
     ) {
         let over_sum = arms.iter().any(|arm| self.names_variant(&arm.pattern));
         if !over_sum {
@@ -581,12 +632,211 @@ impl Lowering<'_> {
             },
             span: tag,
         };
+        if arms.iter().any(|arm| self.nests(&arm.pattern)) {
+            *arms = self.nested_arms(at, &base, std::mem::take(arms), statement);
+            return;
+        }
         for arm in arms {
             let mut bindings: HashMap<String, Expr> = HashMap::new();
             arm.pattern = self.tag_pattern(&arm.pattern, &base, &mut bindings);
             if !bindings.is_empty() {
                 substitute(&mut arm.body, &bindings);
             }
+        }
+    }
+
+    /// Whether a variant pattern holds a pattern other than a name or `_` in
+    /// one of its fields (`Some(0..15)`).
+    fn nests(&self, pattern: &Pattern) -> bool {
+        let Pattern::Variant { fields, .. } = pattern else {
+            return false;
+        };
+        let inner: Vec<&Pattern> = match fields {
+            VariantPatterns::Tuple(elems) => elems.iter().collect(),
+            VariantPatterns::Struct { fields, .. } => {
+                fields.iter().map(|(_, pattern)| pattern).collect()
+            }
+        };
+        inner.into_iter().any(|pattern| {
+            !matches!(pattern, Pattern::Wildcard)
+                && !matches!(pattern, Pattern::Path(path) if path.segments.len() == 1)
+        })
+    }
+
+    /// Arms with nested field patterns: one tag arm per variant, holding a
+    /// `match` on that variant's fields whose arms are, in order, every arm
+    /// that can match the variant (its own, and `_`). A name in a field
+    /// binds it, as in a plain arm. `_` also covers the variants no arm
+    /// names.
+    fn nested_arms(
+        &mut self,
+        at: crate::diag::Span,
+        base: &Expr,
+        arms: Vec<MatchArm>,
+        statement: bool,
+    ) -> Vec<MatchArm> {
+        // Each variant an arm names, in order.
+        let mut named: Vec<(Path, String)> = Vec::new();
+        for arm in &arms {
+            if let Pattern::Variant { path, .. } | Pattern::Path(path) = &arm.pattern {
+                if let Some((_, _, variant)) = self.sum_of(path) {
+                    if !named.iter().any(|(_, seen)| seen == variant) {
+                        named.push((path.clone(), variant.to_string()));
+                    }
+                }
+            }
+        }
+        let mut lowered = Vec::new();
+        for (path, variant) in &named {
+            let Some((sum, ..)) = self.sum_of(path) else {
+                continue;
+            };
+            let declared: Vec<String> = sum
+                .variant(variant)
+                .map(|(_, fields, _)| fields.iter().map(|(field, _)| field.clone()).collect())
+                .unwrap_or_default();
+            self.import_tag(path);
+            let candidates: Vec<&MatchArm> = arms
+                .iter()
+                .filter(|arm| match &arm.pattern {
+                    Pattern::Wildcard => true,
+                    Pattern::Variant { path, .. } | Pattern::Path(path) => self
+                        .sum_of(path)
+                        .is_some_and(|(_, _, other)| other == variant),
+                    _ => false,
+                })
+                .collect();
+            // The fields' reads, one span each (inside the keyword, past the
+            // tag's).
+            let reads: Vec<Expr> = declared
+                .iter()
+                .enumerate()
+                .map(|(k, field)| {
+                    let span = within_keyword(at, 3 + u32::try_from(k).unwrap_or(0));
+                    Expr::Field {
+                        base: Box::new(base.clone()),
+                        field: Ident {
+                            text: field_name(variant, field),
+                            span,
+                        },
+                        span,
+                    }
+                })
+                .collect();
+            let mut inner_arms = Vec::new();
+            for arm in candidates {
+                // An arm that takes every value of the fields (names and
+                // `_`) ends the variant's arms: later ones cannot be reached
+                // for it, and the inner `match` would say so of the user's.
+                let covered = inner_arms
+                    .iter()
+                    .any(|arm: &MatchArm| irrefutable(&arm.pattern));
+                if covered {
+                    break;
+                }
+                let mut bindings: HashMap<String, Expr> = HashMap::new();
+                let mut positions: Vec<Pattern> = vec![Pattern::Wildcard; declared.len()];
+                if let Pattern::Variant { fields, span, .. } = &arm.pattern {
+                    let given: Vec<(usize, &Pattern)> = match fields {
+                        VariantPatterns::Tuple(elems) => elems.iter().enumerate().collect(),
+                        VariantPatterns::Struct { fields, .. } => fields
+                            .iter()
+                            .filter_map(|(name, pattern)| {
+                                let index = declared.iter().position(|field| field == &name.text);
+                                if index.is_none() {
+                                    self.sink.emit(
+                                        Diagnostic::error(format!(
+                                            "`{variant}` has no field `{}`",
+                                            name.text
+                                        ))
+                                        .with_code(codes::UNKNOWN_NAME)
+                                        .at(*span),
+                                    );
+                                }
+                                Some((index?, pattern))
+                            })
+                            .collect(),
+                    };
+                    for (index, pattern) in given {
+                        let Some(read) = reads.get(index) else {
+                            continue;
+                        };
+                        positions[index] = match pattern {
+                            Pattern::Path(path) if path.segments.len() == 1 => {
+                                bindings.insert(path.segments[0].text.clone(), read.clone());
+                                Pattern::Wildcard
+                            }
+                            other => other.clone(),
+                        };
+                    }
+                }
+                let mut body = arm.body.clone();
+                if !bindings.is_empty() {
+                    substitute(&mut body, &bindings);
+                }
+                let pattern = match positions.len() {
+                    0 => Pattern::Wildcard,
+                    1 => positions.remove(0),
+                    _ => Pattern::Tuple {
+                        elems: positions,
+                        span: arm.span,
+                    },
+                };
+                inner_arms.push(MatchArm {
+                    pattern,
+                    body,
+                    span: arm.span,
+                });
+            }
+            let inner_scrutinee = match reads.len() {
+                1 => reads[0].clone(),
+                _ => Expr::Tuple {
+                    elems: reads.clone(),
+                    span: within_keyword(at, 3 + u32::try_from(reads.len()).unwrap_or(0)),
+                },
+            };
+            let span = arms.first().map_or(at, |arm| arm.span);
+            let inner = if statement {
+                Stmt::Match(MatchStmt {
+                    scrutinee: inner_scrutinee,
+                    arms: inner_arms,
+                    span: at,
+                })
+            } else {
+                Stmt::Expr(Expr::Match {
+                    scrutinee: Box::new(inner_scrutinee),
+                    arms: inner_arms,
+                    span: within_keyword(at, 4 + u32::try_from(reads.len()).unwrap_or(0)),
+                })
+            };
+            lowered.push(MatchArm {
+                pattern: Pattern::Path(tag_path(path)),
+                body: Block {
+                    stmts: vec![inner],
+                    span,
+                },
+                span,
+            });
+        }
+        // `_` for the variants no arm names.
+        if let Some(rest) = arms
+            .iter()
+            .find(|arm| matches!(arm.pattern, Pattern::Wildcard))
+        {
+            lowered.push(rest.clone());
+        }
+        lowered
+    }
+
+    /// Note that this module needs `path`'s tag enum imported, when the sum
+    /// type is another module's (and not core's, which the prelude has).
+    fn import_tag(&mut self, path: &Path) {
+        let Some((sum, ty, _)) = self.sum_of(path) else {
+            return;
+        };
+        if sum.module != self.module && !sum.module.starts_with("core::") {
+            let entry = (self.module.clone(), sum.module.clone(), tag_name(ty));
+            self.imports.push(entry);
         }
     }
 
@@ -607,7 +857,10 @@ impl Lowering<'_> {
     ) -> Pattern {
         match pattern {
             Pattern::Path(path) => match self.sum_of(path) {
-                Some(_) => Pattern::Path(tag_path(path)),
+                Some(_) => {
+                    self.import_tag(path);
+                    Pattern::Path(tag_path(path))
+                }
                 None => pattern.clone(),
             },
             Pattern::Or { alts, span } => Pattern::Or {
@@ -689,6 +942,7 @@ impl Lowering<'_> {
                         }
                     }
                 }
+                self.import_tag(path);
                 Pattern::Path(tag_path(path))
             }
             _ => pattern.clone(),
@@ -696,10 +950,18 @@ impl Lowering<'_> {
     }
 }
 
+/// Whether an inner pattern takes every value: `_`, or a tuple of them.
+fn irrefutable(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Wildcard => true,
+        Pattern::Tuple { elems, .. } => elems.iter().all(irrefutable),
+        _ => false,
+    }
+}
+
 /// `Option::Some` (or a bare `Some`) as the tag's `Option__Tag::Some`. A
 /// pattern names its enum by type, so the tag must be in scope: core's
 /// prelude has `Option__Tag` and `Result__Tag`.
-// ponytail: a sum type from another user module needs its tag imported too.
 fn tag_path(path: &Path) -> Path {
     let mut path = qualified(path);
     let at = path.segments.len() - 2;
