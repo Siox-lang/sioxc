@@ -905,6 +905,7 @@ impl Expander<'_> {
                 }
             }
             match &mut member {
+                ImplItem::Type { .. } => {}
                 ImplItem::Const(c) => self.expr(&mut c.value, depth),
                 ImplItem::Let(l) => {
                     if let Some(value) = &mut l.value {

@@ -1220,6 +1220,7 @@ impl<'a> Checker<'a> {
                 }
                 for item in &implementation.items {
                     match item {
+                        ImplItem::Type { .. } => {}
                         ImplItem::Const(constant) => self.check_type_layout(&constant.ty),
                         ImplItem::Let(declaration) => {
                             if let Some(ty) = &declaration.ty {

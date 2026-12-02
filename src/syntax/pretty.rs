@@ -466,6 +466,10 @@ impl Printer {
         }
         self.lint_directives(impl_item_span(item), false);
         match item {
+            ImplItem::Type { name, ty, .. } => {
+                let ty = type_str(ty);
+                self.line(&format!("type {} = {};", name.text, ty));
+            }
             ImplItem::Const(c) => self.const_decl(c),
             ImplItem::Let(l) => self.stmt(&Stmt::Let(l.clone())),
             ImplItem::Fn(f) => self.fn_decl(f),
@@ -968,6 +972,7 @@ fn item_span(item: &Item) -> crate::diag::Span {
 /// The extent of an implementation member.
 fn impl_item_span(item: &ImplItem) -> crate::diag::Span {
     match item {
+        ImplItem::Type { span, .. } => *span,
         ImplItem::Const(c) => c.span,
         ImplItem::Let(l) => l.span,
         ImplItem::Fn(f) => f.span,

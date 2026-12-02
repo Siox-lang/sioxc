@@ -136,3 +136,36 @@ impl<T: Eq<T>> Eq<Vec<T>> for Vec<T> {
         return true;
     }
 }
+
+// An iterator over a vector's elements, front to back. The collections'
+// iterators are this one over their elements.
+pub struct VecIter<T> {
+    pub items: Vec<T>,
+    pub at: integer,
+}
+
+impl<T> Iterator for VecIter<T> {
+    type Item = T;
+
+    fn done() -> Bool {
+        return self.at >= self.items'length;
+    }
+
+    fn next() -> T {
+        let value: T = self.items[self.at];
+        self.at = self.at + 1;
+        return value;
+    }
+}
+
+impl<T> IntoIterator for Vec<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+
+    fn into_iter() -> VecIter<T> {
+        // ponytail: a typed start; a bare `0` in a struct built by a generic
+        // method left the iterator's layout without the field's width.
+        let start: integer = 0;
+        return VecIter { .items = self, .at = start };
+    }
+}

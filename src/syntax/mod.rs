@@ -4,6 +4,7 @@
 //! (lexer/parser). The AST must be able to represent every item listed under
 //! "AST should represent" in Stage 2.
 
+pub mod assoc;
 pub mod ast;
 pub mod attributes;
 pub mod blocks;

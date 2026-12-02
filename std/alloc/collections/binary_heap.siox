@@ -5,6 +5,7 @@ module std::alloc::collections::binary_heap;
 // greatest element. Elements need `Ord`. Testbench storage with no
 // hardware form. See `docs/proposals/alloc.md`.
 
+use std::alloc::vec::VecIter;
 use std::alloc::vec::Vec;
 
 pub struct BinaryHeap<T> {
@@ -87,5 +88,19 @@ impl<T> BinaryHeap<T> {
     // unsorted), as Rust's `into_vec`.
     pub fn to_vec() -> Vec<T> {
         return self.data;
+    }
+}
+
+
+// `for x in c`: heap order (the greatest first, the rest unsorted), as Rust's.
+impl<T> IntoIterator for BinaryHeap<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+
+    fn into_iter() -> VecIter<T> {
+        // ponytail: a typed start; a bare `0` in a struct built by a generic
+        // method left the iterator's layout without the field's width.
+        let start: integer = 0;
+        return VecIter { .items = self.data, .at = start };
     }
 }

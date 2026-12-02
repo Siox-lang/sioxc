@@ -5,7 +5,7 @@ Status: **largely implemented** (updated 2026-11-28). Landed: the
 (#782–#787), `format!` and `String`'s growth API (#788), and the string switch
 (#789, #790: `string` is retired). Remaining: store primitives with `Vec`
 written in std (order of work, step 1), tuple and struct elements,
-iteration over collections, `Option` results (payload enums), and
+`Option` results (payload enums), and
 the rest of Rust's `Vec`/`String` API. It widens [`vec.md`](vec.md): `Vec<T>` is
 one part of a small allocation layer for testbenches, and `String` is a
 dynamic string, with fixed text as `Char[N]`.
@@ -104,12 +104,17 @@ Landed:
   and `clear`, written in std over it.
 - `to_vec()` on `VecDeque`, `BinaryHeap` (heap order) and `LinkedList`,
   beside `BTreeSet`'s; `BTreeMap` has `keys()`/`values()` (2026-12-02).
-  `for x in q.to_vec()` iterates any collection today; whether `for x in q`
-  reaches it on its own awaits an owner ruling. Known gap: a `VecDeque`
+  Known gap: a `VecDeque`
   (and so a `LinkedList`) of `String` fails, `push_front` at run time
   ("invalid runtime string handle") and `to_vec` in code generation: a
   `Vec<T>` field of a generic struct with `T = String` lowers its element
   writes without the string layout.
+- Iteration (2026-12-02, owner ruling: a trait, as Rust's): core
+  `Iterator` (`done()`, `next()`) and `IntoIterator` (`into_iter()`), with
+  associated types (`type Item;`), new with them. `for x in c` works on every
+  collection (`VecIter<T>`, `BTreeMapIter<K, V>` of `(key, value)`) and on a
+  `Range` value (`RangeIter`). `next()` returns `Option` once payload enums
+  land, and `done()` goes.
 - `to_string()` (2026-12-02): std's `ToString` in `std::alloc::string`, a
   blanket `impl<T> ToString for T` returning `format!("{}", self)`. Blanket
   impls are new with it: an impl whose target is its own type parameter

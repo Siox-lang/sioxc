@@ -805,6 +805,7 @@ impl Rewriter<'_> {
                     self.ty(&mut im.target, &env, sink);
                     for member in &mut im.items {
                         match member {
+                            ImplItem::Type { .. } => {}
                             ImplItem::Const(c) => {
                                 self.ty(&mut c.ty, &env, sink);
                                 self.expr(&mut c.value, &env, sink);

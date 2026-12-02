@@ -5,6 +5,7 @@ module std::alloc::collections::linked_list;
 // `VecDeque` underneath; its API is Rust's. Testbench storage with no
 // hardware form. See `docs/proposals/alloc.md`.
 
+use std::alloc::vec::VecIter;
 use std::alloc::collections::vec_deque::VecDeque;
 
 pub struct LinkedList<T> {
@@ -62,5 +63,16 @@ impl<T> LinkedList<T> {
     // Its elements front to back, as a `Vec`.
     pub fn to_vec() -> Vec<T> {
         return self.items.to_vec();
+    }
+}
+
+
+// `for x in c`: front to back.
+impl<T> IntoIterator for LinkedList<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+
+    fn into_iter() -> VecIter<T> {
+        return self.items.into_iter();
     }
 }

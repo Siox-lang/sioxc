@@ -8,6 +8,7 @@ module std::alloc::collections::btree_set;
 // ponytail: a sorted vector with a linear search, O(n) per operation; a
 // B-tree or binary search if a testbench holds many elements.
 
+use std::alloc::vec::VecIter;
 use std::alloc::vec::Vec;
 
 pub struct BTreeSet<T> {
@@ -84,5 +85,19 @@ impl<T> BTreeSet<T> {
     // Removes every element.
     pub fn clear() {
         self.items.clear();
+    }
+}
+
+
+// `for x in c`: ascending.
+impl<T> IntoIterator for BTreeSet<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+
+    fn into_iter() -> VecIter<T> {
+        // ponytail: a typed start; a bare `0` in a struct built by a generic
+        // method left the iterator's layout without the field's width.
+        let start: integer = 0;
+        return VecIter { .items = self.items, .at = start };
     }
 }

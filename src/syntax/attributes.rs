@@ -494,6 +494,7 @@ impl Reads<'_> {
                 Item::Impl(implementation) => {
                     for member in &mut implementation.items {
                         match member {
+                            ImplItem::Type { .. } => {}
                             ImplItem::Const(constant) => {
                                 self.fold_type(&mut constant.ty, scope, sink);
                                 self.fold_expr(&mut constant.value, scope, sink)

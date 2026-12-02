@@ -1661,6 +1661,7 @@ pub fn lower(
                 {
                     legacy_items.push(*item);
                 }
+                ImplItem::Type { .. } => {}
                 ImplItem::Const(_)
                 | ImplItem::Fn(_)
                 | ImplItem::ModeField { .. }
@@ -7467,6 +7468,16 @@ fn lower_for(
             return lower_statements(&statements, context, process, block);
         }
     }
+    // `for x in q` through `IntoIterator`/`Iterator`: the checker recorded
+    // the iterator's type at the loop and the item's at `x`.
+    if let (Some(iterator), Some(item)) = (
+        context.typed.expr_type(span).cloned(),
+        context.typed.expr_type(variable.span).cloned(),
+    ) {
+        return lower_iterator_for(
+            variable, iterable, iterator, item, body, span, context, process, block,
+        );
+    }
     // `for b in f()`, `v[3..0]`, `(v and m)`: a packed iterable that is not a
     // name is evaluated once into a hidden local, and `b` is a local given
     // each element in turn. It left the process unlowered (#483).
@@ -7535,6 +7546,205 @@ fn lower_for(
     };
     if let Some(tail) = lower_statements(&body.stmts, context, process, body_block) {
         process.blocks[tail.0 as usize].terminator = ProcessTerminator::Goto(header);
+    }
+    Some(exit)
+}
+
+/// `for x in c` through the iterator protocol, as Rust's:
+/// `it = c.into_iter()` (or `c` itself, an iterator), then while
+/// `!it.done()`, `x = it.next()` and the body. Each call is a CFG call
+/// expanded with the rest; `next()` advances `it` through its receiver.
+#[allow(clippy::too_many_arguments)]
+fn lower_iterator_for(
+    variable: &ast::Ident,
+    iterable: &ast::Expr,
+    iterator: crate::types::Ty,
+    item: crate::types::Ty,
+    body: &ast::Block,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) -> Option<ProcessBlockId> {
+    let bool_ty = bool_type(context.resolved);
+    let collection_type = context.typed.expr_type(ast::expr_span(iterable)).cloned();
+    let value = value_ref(iterable, process, context);
+    // `it = c.into_iter()`, or `c` itself when it is the iterator. The call
+    // is expanded here, so the iterator takes the layout `into_iter` built:
+    // a generic iterator's checked type does not carry its fields' layout.
+    let start = if collection_type.as_ref() == Some(&iterator) {
+        value
+    } else {
+        let callee = push_value(
+            span,
+            None,
+            None,
+            ProcessValueKind::Field {
+                base: value,
+                field: "into_iter".to_string(),
+            },
+            context,
+        );
+        push_value(
+            span,
+            Some(iterator.clone()),
+            None,
+            ProcessValueKind::Call {
+                callee,
+                type_arguments: Vec::new(),
+                arguments: Vec::new(),
+                bang: false,
+            },
+            context,
+        )
+    };
+    let (block, start) = cfg_calls::lower_loop_iterable(start, block, process, context);
+    let iterator_layout = operand_source_layout(start, process, context)
+        .or_else(|| process_layout_for_type(&iterator, span, context));
+    let iterator_width = iterator_layout
+        .as_ref()
+        .and_then(SourceLayout::packed_width)
+        .or(context.process_ir.values[start.0 as usize].bit_width);
+    let item_layout = process_layout_for_type(&item, span, context);
+    let item_width = item_layout
+        .as_ref()
+        .and_then(SourceLayout::packed_width)
+        .or_else(|| runtime_handle_width(item_layout.as_ref()));
+    let process_id = process.id;
+    let mut new_local = |name: String, source, ty, layout| {
+        let id = ProcessLocalId(process.locals.len() as u32);
+        process.locals.push(ProcessLocal {
+            id,
+            name,
+            source,
+            span,
+            scope: Some(span),
+            ty,
+            layout,
+        });
+        id
+    };
+    let it = new_local(
+        "<for-iterator>".to_string(),
+        None,
+        Some(iterator.clone()),
+        iterator_layout.clone(),
+    );
+    let finished = new_local("<for-done>".to_string(), None, bool_ty.clone(), None);
+    let cursor = new_local(
+        variable.text.clone(),
+        context.resolved.declared(variable.span),
+        Some(item.clone()),
+        item_layout.clone(),
+    );
+    let read = |local,
+                ty: Option<crate::types::Ty>,
+                width,
+                layout: Option<SourceLayout>,
+                context: &mut LoweringContext<'_>| {
+        let id = push_value(
+            span,
+            ty,
+            width,
+            ProcessValueKind::Local {
+                process: process_id,
+                local,
+            },
+            context,
+        );
+        context.process_ir.value_layouts[id.0 as usize] = layout;
+        id
+    };
+    let assign = |process: &mut ProcessCfg, block: ProcessBlockId, target, value| {
+        process.blocks[block.0 as usize]
+            .instructions
+            .push(ProcessInstruction::Assign {
+                semantics: ProcessAssignment::ImmediateLocal,
+                driver_context: None,
+                target,
+                value,
+                span,
+            });
+    };
+    let call = |base: ProcessValueId,
+                name: &str,
+                ty: Option<crate::types::Ty>,
+                width: Option<u32>,
+                context: &mut LoweringContext<'_>| {
+        let callee = push_value(
+            span,
+            None,
+            None,
+            ProcessValueKind::Field {
+                base,
+                field: name.to_string(),
+            },
+            context,
+        );
+        push_value(
+            span,
+            ty,
+            width,
+            ProcessValueKind::Call {
+                callee,
+                type_arguments: Vec::new(),
+                arguments: Vec::new(),
+                bang: false,
+            },
+            context,
+        )
+    };
+    let target = read(
+        it,
+        Some(iterator.clone()),
+        iterator_width,
+        iterator_layout.clone(),
+        context,
+    );
+    assign(process, block, target, start);
+
+    // check: `done = it.done()`, then leave when it holds.
+    let check = process.push_block();
+    let header = process.push_block();
+    let body_block = process.push_block();
+    let exit = process.push_block();
+    process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(check);
+    let base = read(
+        it,
+        Some(iterator.clone()),
+        iterator_width,
+        iterator_layout.clone(),
+        context,
+    );
+    let asked = call(base, "done", bool_ty.clone(), Some(1), context);
+    let target = read(finished, bool_ty.clone(), Some(1), None, context);
+    assign(process, check, target, asked);
+    let condition = read(finished, bool_ty.clone(), Some(1), None, context);
+    process.blocks[check.0 as usize].terminator = ProcessTerminator::Goto(header);
+    process.blocks[header.0 as usize].terminator = ProcessTerminator::Branch {
+        condition,
+        then_block: exit,
+        else_block: body_block,
+    };
+    // `x = it.next()`, then the body, then back to the check.
+    let base = read(
+        it,
+        Some(iterator.clone()),
+        iterator_width,
+        iterator_layout.clone(),
+        context,
+    );
+    let element = call(base, "next", Some(item.clone()), item_width, context);
+    let target = read(
+        cursor,
+        Some(item.clone()),
+        item_width,
+        item_layout.clone(),
+        context,
+    );
+    assign(process, body_block, target, element);
+    if let Some(tail) = lower_statements(&body.stmts, context, process, body_block) {
+        process.blocks[tail.0 as usize].terminator = ProcessTerminator::Goto(check);
     }
     Some(exit)
 }

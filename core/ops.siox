@@ -66,6 +66,60 @@ pub struct Range {
     pub right: integer
 }
 
+// Iteration, as Rust's: `for x in c` takes `c.into_iter()` and, while the
+// iterator is not `done()`, binds `x = it.next()`. An iterator is its own
+// `IntoIterator`. Without `Option` (payload enums), the end is `done()`
+// rather than a `None` from `next()`.
+pub trait Iterator {
+    type Item;
+    // Whether every item has been taken.
+    fn done() -> Bool;
+    // The next item; called only while not `done()`.
+    fn next() -> Self::Item;
+}
+
+pub trait IntoIterator {
+    type Item;
+    type IntoIter;
+    fn into_iter() -> Self::IntoIter;
+}
+
+// A range's items, from `left` toward `right` either way, both included.
+pub struct RangeIter {
+    pub at: integer,
+    pub last: integer,
+    pub finished: Bool,
+}
+
+impl Iterator for RangeIter {
+    type Item = integer;
+
+    fn done() -> Bool {
+        return self.finished;
+    }
+
+    fn next() -> integer {
+        let value: integer = self.at;
+        if self.at == self.last {
+            self.finished = true;
+        } else if self.at < self.last {
+            self.at = self.at + 1;
+        } else {
+            self.at = self.at - 1;
+        }
+        return value;
+    }
+}
+
+impl IntoIterator for Range {
+    type Item = integer;
+    type IntoIter = RangeIter;
+
+    fn into_iter() -> RangeIter {
+        return RangeIter { .at = self.left, .last = self.right, .finished = false };
+    }
+}
+
 // `value[index]` falls back to Index when `value` is not an intrinsic packed
 // vector or array. `value[index] = next` similarly uses IndexAssign.
 pub trait Index<I, Output> {
@@ -259,6 +313,8 @@ attr lang for UnaryOperator = "unary_operator";
 attr lang for Prefix = "prefix";
 attr lang for Suffix = "suffix";
 attr lang for Range = "range";
+attr lang for Iterator = "iterator";
+attr lang for IntoIterator = "into_iterator";
 attr lang for Index = "index";
 attr lang for IndexAssign = "index_assign";
 attr lang for Boolean = "boolean";

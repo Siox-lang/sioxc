@@ -527,6 +527,15 @@ impl ImplDecl {
 pub enum ImplItem {
     /// An associated constant.
     Const(ConstDecl),
+    /// A trait's associated type, named for this impl: `type Item = T;`.
+    Type {
+        /// The associated type's name.
+        name: Ident,
+        /// The type it is here.
+        ty: Type,
+        /// `type` through `;`.
+        span: Span,
+    },
     /// Persistent state / signal: `let value: unsigned[W] = 0;`
     Let(LetDecl),
     /// Method / function: `fn send(self, value: T) { ... }`
@@ -596,6 +605,9 @@ pub struct TraitDecl {
     pub params: Params,
     /// Required methods. A body makes the requirement defaulted.
     pub items: Vec<FnDecl>,
+    /// Associated types, `type Item;`: each impl names one (`type Item =
+    /// integer;`), and `Self::Item` reads it.
+    pub types: Vec<Ident>,
     /// `trait` keyword through the closing brace.
     pub span: Span,
 }

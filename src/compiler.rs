@@ -561,6 +561,7 @@ impl Compiler {
             &mut result.diagnostics,
         );
         crate::syntax::blocks::flatten(&mut result.modules, &mut result.diagnostics);
+        crate::syntax::assoc::substitute(&mut result.modules, &mut result.diagnostics);
         crate::syntax::macros::derive(
             &mut result.modules,
             &operators,
