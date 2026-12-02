@@ -12818,13 +12818,15 @@ fn inline_process_comparison(
         // A runtime array's comparison (std's `Vec` `eq`) loops, so it is no
         // value expansion: it is a call, which the CFG expands as it does
         // `v.eq(w)`.
+        // Text compares built in (`String`'s `Eq` defers to it).
         if matches!(
             left_type,
             crate::types::Ty::Array {
+                elem,
                 len: 0,
                 family: None,
                 ..
-            }
+            } if !matches!(elem.as_ref(), crate::types::Ty::Char)
         ) {
             let span = ast::expr_span(lhs).to(ast::expr_span(rhs));
             let left = value_ref_with_type(lhs, process, context, Some(left_type));

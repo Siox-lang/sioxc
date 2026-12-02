@@ -195,9 +195,3 @@ impl<T> ToString for T {
 }
 
 
-// Two texts are equal when their characters are (the built-in comparison).
-impl Eq<String> for String {
-    fn eq(rhs: String) -> Bool {
-        return self == rhs;
-    }
-}
