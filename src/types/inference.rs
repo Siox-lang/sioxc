@@ -681,6 +681,7 @@ impl<'a> Checker<'a> {
                     match self
                         .method_head(&recv)
                         .and_then(|h| self.methods.get(&(h, field.text.clone())))
+                        .or_else(|| self.methods.get(&("*".to_string(), field.text.clone())))
                     {
                         Some(Some(ret)) => self.ast_ty_for_owner(ret, &recv),
                         Some(None) => Ty::Void,

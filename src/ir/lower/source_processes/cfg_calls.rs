@@ -758,7 +758,9 @@ fn inline_call_once(
                         &process_type_from_layout(layout, context.resolved)?,
                         context,
                     )
-                })?;
+                })
+                // A fixed array has the blanket impls' methods only.
+                .unwrap_or_else(|| "*".to_string());
             (
                 context.functions.get_associated(&owner, &field)?,
                 Some(base),
