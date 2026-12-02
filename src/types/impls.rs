@@ -252,7 +252,19 @@ impl<'a> Checker<'a> {
             self.check_impl(im);
             self.sink.dedup_from(start);
             self.type_bindings.replace(saved);
-            self.keep_instantiation_types(expr_types);
+            // An instance std itself writes (`split`'s `Vec<String>`) is
+            // checked, but its types are not kept: two instances of one body
+            // conflict and leave its spans untyped, and a user's
+            // `Vec<integer>` then lowered without them.
+            let from_std = self
+                .file_modules
+                .get(&type_span(ty).file)
+                .is_some_and(|module| crate::resolve::is_library_module(module));
+            if from_std {
+                self.expr_types.replace(expr_types);
+            } else {
+                self.keep_instantiation_types(expr_types);
+            }
             self.promotions = promotions;
             self.keep_instantiation_tables(type_attr_reads, covered);
         }

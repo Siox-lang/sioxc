@@ -99,6 +99,35 @@ impl<T> Vec<T> {
         }
     }
 
+    // The elements as text, joined with `separator` between each two:
+    // `["a", "b"].join(", ")` is `a, b`. Each element reads as `{}` prints
+    // it, so numbers join too.
+    pub fn join(separator: String) -> String {
+        let joined: String = "";
+        let count: integer = self'length;
+        if count > 0 {
+            for k in 0 .. count - 1 {
+                if k > 0 {
+                    joined.push_str(separator);
+                }
+                joined.push_str(self[k].to_string());
+            }
+        }
+        return joined;
+    }
+
+    // Reverses the order of the elements, in place.
+    pub fn reverse() {
+        let count: integer = self'length;
+        if count > 1 {
+            for k in 0 .. count / 2 - 1 {
+                let swapped: T = self[k];
+                self[k] = self[count - 1 - k];
+                self[count - 1 - k] = swapped;
+            }
+        }
+    }
+
     // Shortens it to `length` elements; a longer `length` changes nothing.
     pub fn truncate(length: integer) {
         if length == 0 {
@@ -111,6 +140,21 @@ impl<T> Vec<T> {
 
 // The methods of a `Vec` whose elements compare.
 impl<T: Eq<T>> Vec<T> {
+    // Removes consecutive repeated elements, keeping the first of each run.
+    pub fn dedup() {
+        let count: integer = self'length;
+        if count > 1 {
+            let kept: integer = 1;
+            for k in 1 .. count - 1 {
+                if self[k] != self[kept - 1] {
+                    self[kept] = self[k];
+                    kept = kept + 1;
+                }
+            }
+            self.truncate(kept);
+        }
+    }
+
     // Whether an element equals `value`.
     pub fn contains(value: T) -> Bool {
         for element in self {
@@ -119,6 +163,28 @@ impl<T: Eq<T>> Vec<T> {
             }
         }
         return false;
+    }
+}
+
+// The methods of a `Vec` whose elements are ordered.
+impl<T: Ord<T>> Vec<T> {
+    // Sorts the elements ascending, in place. Stable: equal elements keep
+    // their order.
+    // ponytail: insertion sort, O(n^2); a merge sort if a testbench sorts
+    // long vectors.
+    pub fn sort() {
+        let count: integer = self'length;
+        if count > 1 {
+            for k in 1 .. count - 1 {
+                let value: T = self[k];
+                let at: integer = k;
+                while at > 0 and self[at - 1] > value {
+                    self[at] = self[at - 1];
+                    at = at - 1;
+                }
+                self[at] = value;
+            }
+        }
     }
 }
 

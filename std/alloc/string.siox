@@ -37,6 +37,148 @@ impl String {
     pub fn clear() {
         self = "";
     }
+
+    // Whether `pattern` occurs at character `at`.
+    fn matches_at(pattern: String, at: integer) -> Bool {
+        let width: integer = pattern'length;
+        if width == 0 {
+            return true;
+        }
+        if at < 0 or at + width > self'length {
+            return false;
+        }
+        return self[at .. at + width - 1] == pattern;
+    }
+
+    // Whether `pattern` occurs anywhere.
+    pub fn contains(pattern: String) -> Bool {
+        if pattern'length == 0 {
+            return true;
+        }
+        let last: integer = self'length - pattern'length;
+        if last < 0 {
+            return false;
+        }
+        for at in 0 .. last {
+            if self.matches_at(pattern, at) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether it begins with `pattern`.
+    pub fn starts_with(pattern: String) -> Bool {
+        return self.matches_at(pattern, 0);
+    }
+
+    // Whether it ends with `pattern`.
+    pub fn ends_with(pattern: String) -> Bool {
+        return self.matches_at(pattern, self'length - pattern'length);
+    }
+
+    // The text without leading and trailing whitespace (space, tab, line
+    // breaks).
+    pub fn trim() -> String {
+        let first: integer = 0;
+        let last: integer = self'length - 1;
+        while first <= last and is_space(self[first]) {
+            first = first + 1;
+        }
+        while last >= first and is_space(self[last]) {
+            last = last - 1;
+        }
+        let trimmed: String = "";
+        if first <= last {
+            trimmed = self[first .. last];
+        }
+        return trimmed;
+    }
+
+    // The text in upper case. ASCII letters only, as Rust's
+    // `to_ascii_uppercase`.
+    pub fn to_uppercase() -> String {
+        let result: String = "";
+        for c in self {
+            let code: integer = std::text::unicode(c);
+            if code >= 97 and code <= 122 {
+                result.push(std::text::char_of(code - 32));
+            } else {
+                result.push(c);
+            }
+        }
+        return result;
+    }
+
+    // The text in lower case. ASCII letters only, as Rust's
+    // `to_ascii_lowercase`.
+    pub fn to_lowercase() -> String {
+        let result: String = "";
+        for c in self {
+            let code: integer = std::text::unicode(c);
+            if code >= 65 and code <= 90 {
+                result.push(std::text::char_of(code + 32));
+            } else {
+                result.push(c);
+            }
+        }
+        return result;
+    }
+
+    // Every `from` replaced by `to`, left to right without overlap.
+    pub fn replace(from: String, to: String) -> String {
+        if from'length == 0 {
+            return self;
+        }
+        let result: String = "";
+        let at: integer = 0;
+        while at < self'length {
+            if self.matches_at(from, at) {
+                result.push_str(to);
+                at = at + from'length;
+            } else {
+                result.push(self[at]);
+                at = at + 1;
+            }
+        }
+        return result;
+    }
+
+    // The pieces between each `separator`, as Rust's `split`: `"a,b,"`
+    // gives `a`, `b` and an empty last piece.
+    pub fn split(separator: String) -> Vec<String> {
+        let pieces: Vec<String> = [];
+        let piece: String = "";
+        let at: integer = 0;
+        while at < self'length {
+            if separator'length > 0 and self.matches_at(separator, at) {
+                pieces.push(piece);
+                piece = "";
+                at = at + separator'length;
+            } else {
+                piece.push(self[at]);
+                at = at + 1;
+            }
+        }
+        pieces.push(piece);
+        return pieces;
+    }
+
+    // The text `count` times over.
+    pub fn repeat(count: integer) -> String {
+        let result: String = "";
+        if count > 0 {
+            for k in 1 .. count {
+                result.push_str(self);
+            }
+        }
+        return result;
+    }
+}
+
+// Space, tab, line feed or carriage return.
+fn is_space(c: Char) -> Bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
 }
 
 // A value as a `String`: the text `print!("{}", x)` writes, as Rust's
@@ -51,3 +193,5 @@ impl<T> ToString for T {
         return format!("{}", self);
     }
 }
+
+
