@@ -67,9 +67,9 @@ impl Tb {
         for i in 0..4 {
             v.push(i * 10);
         }
-        print!("len={} last={}\n", v.len(), v.last());
-        let top: integer = v.pop();
-        print!("pop={} len={} last={}\n", top, v.len(), v.last());
+        print!("len={} last={}\n", v.len(), v.last().unwrap());
+        let top: integer = v.pop().unwrap();
+        print!("pop={} len={} last={}\n", top, v.len(), v.last().unwrap());
         let sum: integer = 0;
         for x in v {
             sum = sum + x;

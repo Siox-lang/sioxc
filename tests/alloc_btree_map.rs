@@ -65,10 +65,10 @@ impl Tb {
         m.insert(10, 1);
         m.insert(20, 2);
         m.insert(20, 22);
-        print!("len={} get20={} has10={} has15={}\n", m.len(), m.get(20), m.contains_key(10), m.contains_key(15));
+        print!("len={} get20={} has10={} has15={}\n", m.len(), m.get(20).unwrap(), m.contains_key(10), m.contains_key(15));
         let keys: Vec<integer> = m.keys();
         print!("keys={},{},{}\n", keys[0], keys[1], keys[2]);
-        print!("removed={} len={} has10={}\n", m.remove(10), m.len(), m.contains_key(10));
+        print!("removed={} len={} has10={}\n", m.remove(10).unwrap(), m.len(), m.contains_key(10));
         keys.push(99);
         print!("map keeps={}\n", m.len());
     }

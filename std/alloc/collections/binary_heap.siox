@@ -42,41 +42,40 @@ impl<T> BinaryHeap<T> {
         }
     }
 
-    // The greatest element, as Rust's `peek` without its `Option`: an
-    // empty heap stops the test.
-    pub fn peek() -> T {
-        return self.data[0];
+    // The greatest element, or `None` when empty.
+    pub fn peek() -> Option<T> {
+        return self.data.first();
     }
 
-    // Removes the greatest element and returns it, as Rust's `pop` without
-    // its `Option`: an empty heap stops the test.
-    pub fn pop() -> T {
+    // Removes the greatest element and returns it, or `None` when empty.
+    pub fn pop() -> Option<T> {
+        if self.data.is_empty() { return None; }
         let top: T = self.data[0];
-        let last: T = self.data.pop();
+        let last: T = self.data.pop().unwrap();
         let count: integer = self.data.len();
         if count == 0 {
-            return top;
+            return Some(top);
         }
         self.data[0] = last;
         let parent: integer = 0;
         for step in 0 .. count {
             let left: integer = parent * 2 + 1;
             if left >= count {
-                return top;
+                return Some(top);
             }
             let larger: integer = left;
             if left + 1 < count and self.data[left + 1] > self.data[left] {
                 larger = left + 1;
             }
             if self.data[parent] >= self.data[larger] {
-                return top;
+                return Some(top);
             }
             let moved: T = self.data[parent];
             self.data[parent] = self.data[larger];
             self.data[larger] = moved;
             parent = larger;
         }
-        return top;
+        return Some(top);
     }
 
     // Removes every element.

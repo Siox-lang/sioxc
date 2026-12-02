@@ -748,6 +748,17 @@ fn inline_call_once(
             }
         }
         ProcessValueKind::Field { base, field } => {
+            // A receiver that is itself a call left for the CFG
+            // (`self.buf.pop().unwrap()`) is typed once it is expanded.
+            let pending = matches!(
+                context.process_ir.values[base.0 as usize].kind,
+                ProcessValueKind::Call { .. }
+            ) && process_value_type(base, context).is_none();
+            let base = if pending {
+                normalize_value(base, false, block, process, context, memo)?
+            } else {
+                base
+            };
             // A store field in a generic body (`self.keys.remove(at)` of
             // `impl<K, V> ..`): its layout at this call names the store.
             let owner = process_value_type(base, context)
@@ -853,9 +864,17 @@ fn inline_call_once(
     if procedure {
         node.ty = Some(crate::types::Ty::Integer);
     }
+    // A struct result (`-> Option<T>`) is its own type, whatever the caller
+    // expects of a method it calls next (`return self.buf.pop().unwrap();`).
+    let declared_struct = declared_generic_struct(function, context);
     node.ty = node
         .ty
         .filter(|ty| is_concrete_type(ty, context))
+        .filter(|ty| match declared_struct {
+            Some(definition) => matches!(ty, crate::types::Ty::Named(own, _) if *own == definition),
+            None => true,
+        })
+        .or_else(|| applied_return_type(function, receiver, arguments, process, context))
         .or_else(|| generic_argument.and_then(|value| process_value_type(value, context)))
         .or_else(|| {
             function
@@ -866,6 +885,7 @@ fn inline_call_once(
         // `-> T` of a store's method (`self.keys.remove(at)` in a generic
         // body): the store's element.
         .or_else(|| store_element_type(receiver?, process, context));
+    node.ty = with_applied_arguments(node.ty, function, receiver, arguments, process, context);
     let result = result_local(&node, call, process, context);
     // `Ty` retains element count, not the source labels/direction. A return
     // frame must keep the function's declared shape, including nested ranges.
@@ -884,7 +904,11 @@ fn inline_call_once(
         })
         // `-> P<integer>`: a generic struct's checked type lost its arguments
         // (`P`), so it is laid out from the written return type.
-        .or_else(|| generic_struct_layout(function.ret.as_ref()?, node.span, context));
+        .or_else(|| generic_struct_layout(function.ret.as_ref()?, node.span, context))
+        // `-> Option<T>` of a method on a generic receiver (`v.pop()`).
+        .or_else(|| {
+            applied_return_layout(function, receiver, arguments, node.span, process, context)
+        });
     let inherited_layout = receiver
         .filter(|receiver| returns_receiver_type(function, *receiver, context))
         .or(generic_argument)

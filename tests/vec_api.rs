@@ -19,7 +19,7 @@ impl Tb { process {
     print!("<{} {}>\n", r, v);
     let w: Vec<integer> = [9];
     v.extend(w);
-    print!("<{} {} {} {}>\n", v, v.contains(9), v.contains(7), v.first());
+    print!("<{} {} {} {}>\n", v, v.contains(9), v.contains(7), v.first().unwrap());
     let last: integer = v.swap_remove(v.len() - 1);
     print!("<{} {}>\n", last, v);
     let a: Vec<integer> = [1, 4, 3];

@@ -52,7 +52,7 @@ pub struct D<T> { buf: Vec<T> }
 impl<T> D<T> {
     pub fn add(x: T) { self.buf.push(x); }
     pub fn clr() { self.buf.clear(); }
-    pub fn take() -> T { return self.buf.pop(); }
+    pub fn take() -> T { return self.buf.pop().unwrap(); }
     pub fn n() -> integer { return self.buf.len(); }
 }
 #[test] entity Tb {}
@@ -62,11 +62,11 @@ impl Tb {
         q.push_back(2);
         q.push_back(3);
         q.push_front(1);
-        print!("len={} front={} back={} get1={}\n", q.len(), q.front(), q.back(), q.get(1));
-        print!("pop_front={} len={}\n", q.pop_front(), q.len());
+        print!("len={} front={} back={} get1={}\n", q.len(), q.front().unwrap(), q.back().unwrap(), q.get(1).unwrap());
+        print!("pop_front={} len={}\n", q.pop_front().unwrap(), q.len());
         q.push_front(9);
-        print!("front={} pop_back={} len={}\n", q.front(), q.pop_back(), q.len());
-        print!("pop={} pop={} empty={}\n", q.pop_front(), q.pop_front(), q.is_empty());
+        print!("front={} pop_back={} len={}\n", q.front().unwrap(), q.pop_back().unwrap(), q.len());
+        print!("pop={} pop={} empty={}\n", q.pop_front().unwrap(), q.pop_front().unwrap(), q.is_empty());
         q.push_back(7);
         q.clear();
         print!("cleared={}\n", q.is_empty());
@@ -80,7 +80,7 @@ impl Tb {
         let one: VecDeque<integer>;
         one.push_back(2);
         one.push_front(1);
-        print!("single front={} back={}\n", one.front(), one.back());
+        print!("single front={} back={}\n", one.front().unwrap(), one.back().unwrap());
     }
 }
 "#;

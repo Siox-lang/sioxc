@@ -59,18 +59,20 @@ impl<K, V> BTreeMap<K, V> {
         }
     }
 
-    // `key`'s value, as Rust's `get` without its `Option`: a missing key
-    // stops the test (`contains_key` asks first).
-    pub fn get(key: K) -> V {
-        return self.values[self.position(key)];
+    // `key`'s value, or `None` when it has none.
+    pub fn get(key: K) -> Option<V> {
+        let at: integer = self.position(key);
+        if at >= self.keys.len() or self.keys[at] != key { return None; }
+        return Some(self.values[at]);
     }
 
-    // Removes `key`'s entry and returns its value; a missing key stops the
-    // test.
-    pub fn remove(key: K) -> V {
+    // Removes `key`'s entry and returns its value, or `None` when it has
+    // none.
+    pub fn remove(key: K) -> Option<V> {
         let at: integer = self.position(key);
+        if at >= self.keys.len() or self.keys[at] != key { return None; }
         let dropped: K = self.keys.remove(at);
-        return self.values.remove(at);
+        return Some(self.values.remove(at));
     }
 
     // The keys, in order.

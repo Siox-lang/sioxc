@@ -21,21 +21,22 @@ impl<T> Vec<T> {
         return self'length == 0;
     }
 
-    // The last element; reading an empty vector stops the test.
-    pub fn last() -> T {
-        return self[self'length - 1];
+    // The last element, or `None` when empty.
+    pub fn last() -> Option<T> {
+        if self'length == 0 { return None; }
+        return Some(self[self'length - 1]);
     }
 
-    // Removes the last element and returns it, as Rust's `pop` without its
-    // `Option`: an empty vector stops the test.
-    pub fn pop() -> T {
+    // Removes the last element and returns it, or `None` when empty.
+    pub fn pop() -> Option<T> {
+        if self'length == 0 { return None; }
         let last: T = self[self'length - 1];
         if self'length == 1 {
             self = [];
         } else {
             self = self[0 .. self'length - 2];
         }
-        return last;
+        return Some(last);
     }
 
     // Removes every element.
@@ -72,20 +73,21 @@ impl<T> Vec<T> {
                 self[position] = self[position + 1];
             }
         }
-        let dropped: T = self.pop();
+        let dropped: T = self.pop().unwrap();
         return removed;
     }
 
-    // The first element; an empty vector stops the test.
-    pub fn first() -> T {
-        return self[0];
+    // The first element, or `None` when empty.
+    pub fn first() -> Option<T> {
+        if self'length == 0 { return None; }
+        return Some(self[0]);
     }
 
     // Removes the element at `index` and returns it, moving the last one
     // into its place: no shifting, so the order is not kept.
     pub fn swap_remove(index: integer) -> T {
         let removed: T = self[index];
-        let last: T = self.pop();
+        let last: T = self.pop().unwrap();
         if index < self'length {
             self[index] = last;
         }

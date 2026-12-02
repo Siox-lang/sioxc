@@ -55,7 +55,7 @@ impl Tb {
         print!("new={} again={}\n", new, again);
         let added: Bool = s.insert(1);
         added = s.insert(9);
-        print!("len={} first={} last={} has1={} has2={}\n", s.len(), s.first(), s.last(), s.contains(1), s.contains(2));
+        print!("len={} first={} last={} has1={} has2={}\n", s.len(), s.first().unwrap(), s.last().unwrap(), s.contains(1), s.contains(2));
         let removed: Bool = s.remove(5);
         let missing: Bool = s.remove(5);
         print!("removed={} len={} missing={}\n", removed, s.len(), missing);
@@ -64,13 +64,13 @@ impl Tb {
         h.push(8);
         h.push(1);
         h.push(5);
-        print!("peek={} len={}\n", h.peek(), h.len());
-        print!("pops={} {} {} {} empty={}\n", h.pop(), h.pop(), h.pop(), h.pop(), h.is_empty());
+        print!("peek={} len={}\n", h.peek().unwrap(), h.len());
+        print!("pops={} {} {} {} empty={}\n", h.pop().unwrap(), h.pop().unwrap(), h.pop().unwrap(), h.pop().unwrap(), h.is_empty());
         let l: LinkedList<integer>;
         l.push_back(2);
         l.push_front(1);
         l.push_back(3);
-        print!("list front={} back={} len={} pop={} back={}\n", l.front(), l.back(), l.len(), l.pop_front(), l.pop_back());
+        print!("list front={} back={} len={} pop={} back={}\n", l.front().unwrap(), l.back().unwrap(), l.len(), l.pop_front().unwrap(), l.pop_back().unwrap());
     }
 }
 "#;
