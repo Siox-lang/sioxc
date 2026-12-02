@@ -421,6 +421,33 @@ impl<'a> Checker<'a> {
                         self.check_storable(ty);
                     }
                 }
+                // `let xs: integer[];` has no value to take a length from:
+                // growth belongs to `Vec<T>` (vec phase 5).
+                if let (
+                    None,
+                    Some(Type::Indexed {
+                        base, index: None, ..
+                    }),
+                ) = (&l.value, &l.ty)
+                {
+                    if !l.is_static {
+                        let element = self.ast_ty(base);
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            l.name.span,
+                            format!(
+                                "`{}[]` takes its length from its value, and `{}` has none",
+                                self.ty_display(&element),
+                                l.name.text
+                            ),
+                            format!(
+                                "give it a value (`= [..]`), a length (`{}[N]`), or declare it `Vec<{}>` to grow it",
+                                self.ty_display(&element),
+                                self.ty_display(&element)
+                            ),
+                        );
+                    }
+                }
                 self.check_struct_literal_fields(l, sym);
                 if let Some(v) = &l.value {
                     self.check_init(l.ty.as_ref(), v, sym);

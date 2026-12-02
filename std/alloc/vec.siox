@@ -94,11 +94,8 @@ impl<T> Vec<T> {
 
     // Appends every element of `other`, in order.
     pub fn extend(other: Vec<T>) {
-        let count: integer = other'length;
-        if count > 0 {
-            for k in 0 .. count - 1 {
-                self.push(other[k]);
-            }
+        for value in other {
+            self.push(value);
         }
     }
 
@@ -115,15 +112,10 @@ impl<T> Vec<T> {
 // The methods of a `Vec` whose elements compare.
 impl<T: Eq<T>> Vec<T> {
     // Whether an element equals `value`.
-    // ponytail: indexed, as `extend` is: `for element in self` in a generic
-    // method typed a `String` element as `T`, and `==` compared handles.
     pub fn contains(value: T) -> Bool {
-        let count: integer = self'length;
-        if count > 0 {
-            for k in 0 .. count - 1 {
-                if self[k] == value {
-                    return true;
-                }
+        for element in self {
+            if element == value {
+                return true;
             }
         }
         return false;
