@@ -294,3 +294,29 @@ impl Tb { process {
     let out = String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).into_owned();
     assert!(out.contains("<circle 4>"), "{out}");
 }
+
+#[test]
+fn checked_arithmetic_returns_an_option() {
+    let out = run(
+        "checked",
+        r#"module m;
+use std::bits::unsigned;
+#[test] entity Tb {}
+impl Tb { process {
+    let a: unsigned[8] = 200;
+    let b: unsigned[8] = 100;
+    let c: unsigned[8] = 20;
+    print!("<{} {} {} {} {} {}>", a.checked_add(b), a.checked_add(c),
+        c.checked_sub(a), a.checked_sub(c), c.checked_mul(c), c.checked_mul(b));
+    match a.checked_add(c) {
+        Some(sum) => print!("<sum {}>", sum),
+        None => print!("<overflow>"),
+    }
+} }
+"#,
+    );
+    assert!(
+        out.contains("<None Some(220) None Some(180) None None><sum 220>"),
+        "{out}"
+    );
+}

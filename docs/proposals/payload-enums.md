@@ -10,13 +10,14 @@ value-enum rule below; core's `Option<T>` and `Result<T, E>` with bare
 `unwrap_or`/`unwrap`; printing as Rust's `Debug` (`Some(3)`, `Write { addr:
 16, data: 255 }`); nested patterns in a field (`Some(0..15)`, `Write {
 addr: 1, data }`), lowered to a `match` on the variant's fields; a sum type
-matched in another module (its tag enum is imported there); hardware and
+matched in another module (its tag enum is imported there);
+`checked_add`/`checked_sub`/`checked_mul` for `unsigned`; hardware and
 testbench use. `syntax::sum` lowers a sum
 type to a tag enum and a struct with every variant's fields before
 resolution, so later stages see structs. Not yet: the overlaid payload
-region (each variant's fields have their own place); `checked_*`
-(an `Option<unsigned>` result of a value-expanded method has no width: the
-`None` arm leaves the family unsized; tried 2026-12-02); and `Option`
+region (each variant's fields have their own place); `checked_*` for
+`signed` (its bounds need width-generic locals, which do not lower in a
+method returning `Option<signed>` yet; `unsigned`'s landed); and `Option`
 results for the collections (an API change awaiting an owner ruling).
 
 ## Problem

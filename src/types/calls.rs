@@ -649,6 +649,26 @@ impl<'a> Checker<'a> {
                     _ => self.ast_ty(declared),
                 }
             }
+            // `-> Option<unsigned[W]>`, `-> Option<T>`: each type argument
+            // bound as a bare return type is. Unbound, `W` was left open,
+            // and the result had no width.
+            Type::Generic { args: written, .. } => {
+                let Ty::Named(id, mut arguments) = self.ast_ty(declared) else {
+                    return self.ast_ty(declared);
+                };
+                if arguments.len() == written.len() {
+                    for (argument, written) in arguments.iter_mut().zip(written) {
+                        let Some(ty) = written.as_type() else {
+                            continue;
+                        };
+                        let bound = self.call_return_type(&ty, function, args, sym);
+                        if !matches!(bound, Ty::Error) {
+                            *argument = bound;
+                        }
+                    }
+                }
+                Ty::Named(id, arguments)
+            }
             _ => self.ast_ty(declared),
         }
     }

@@ -138,6 +138,34 @@ impl<'a> Checker<'a> {
         {
             return owner.clone();
         }
+        // `-> Option<unsigned>` of a method on an `unsigned[8]`: the
+        // unsized family in an argument is the receiver's sized type, as a
+        // bare `-> unsigned` result is.
+        if let Ty::Array {
+            family: Some(family),
+            len,
+            ..
+        } = owner
+        {
+            if *len > 0 {
+                if let Ty::Named(id, arguments) = self.ast_ty(t) {
+                    if !arguments.is_empty() {
+                        let arguments = arguments
+                            .into_iter()
+                            .map(|argument| match &argument {
+                                Ty::Array {
+                                    family: Some(written),
+                                    len: 0,
+                                    ..
+                                } if written == family => owner.clone(),
+                                _ => argument,
+                            })
+                            .collect();
+                        return Ty::Named(id, arguments);
+                    }
+                }
+            }
+        }
         // An impl's parameters at the receiver's arguments: `-> V` of
         // `impl<K, V> M<K, V>`, called on an `M<integer, Bit>`, is a `Bit`.
         // A runtime store is a `Vec` of its element: `-> T` of `Vec::pop` on
