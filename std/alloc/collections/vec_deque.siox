@@ -100,4 +100,18 @@ impl<T> VecDeque<T> {
         self.buf.clear();
         self.head = 0;
     }
+
+    // Its elements front to back, as a `Vec`. The space before `head` is
+    // reclaimed first, so the buffer is the answer.
+    // ponytail: compacts in place; a generic method building its own
+    // `Vec<T>` local had no layout to lower, so copy out once one does.
+    pub fn to_vec() -> Vec<T> {
+        if self.head > 0 {
+            for k in 1 .. self.head {
+                let dropped: T = self.buf.remove(0);
+            }
+            self.head = 0;
+        }
+        return self.buf;
+    }
 }

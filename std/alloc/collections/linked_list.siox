@@ -58,4 +58,9 @@ impl<T> LinkedList<T> {
     pub fn clear() {
         self.items.clear();
     }
+
+    // Its elements front to back, as a `Vec`.
+    pub fn to_vec() -> Vec<T> {
+        return self.items.to_vec();
+    }
 }
