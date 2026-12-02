@@ -31,6 +31,10 @@ fn a_t_array_cannot_grow() {
          } }\n",
     );
     assert!(text.contains("`integer[]` cannot grow"), "{text}");
+    assert!(
+        text.contains("`integer[]` takes its length from its value, and `xs` has none"),
+        "{text}"
+    );
     assert!(text.contains("declare it `Vec<integer>`"), "{text}");
     assert!(
         text.contains("`read<unsigned[16][]>` cannot hold a file of any length"),

@@ -7504,6 +7504,14 @@ fn lower_for(
 
     let iterable = value_ref(iterable, process, context);
     let (block, iterable) = cfg_calls::lower_loop_iterable(iterable, block, process, context);
+    // The iterable's own element type, when it is concrete: `for e in self`
+    // in `impl<T> Vec<T>` checked `e` as a `T`, while this call's `self` is
+    // a `Vec<String>`, whose elements compare as text.
+    if let Some(crate::types::Ty::Array { elem, .. }) = process_value_type(iterable, context) {
+        if is_concrete_type(&elem, context) {
+            process.locals[local.0 as usize].ty = Some(*elem);
+        }
+    }
     if let Some(SourceLayout {
         kind: LayoutKind::Array { element, .. },
         ..
