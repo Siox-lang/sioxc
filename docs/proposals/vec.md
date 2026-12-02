@@ -161,12 +161,18 @@ Each phase is its own PR, in this order.
    `T[]` initializer rule of phase 5 settles it.
 5. **Retire runtime `T[]`.** `push` on `T[]` becomes an error. The corpus
    (siox-tests) and std (`fs::read`) move to `Vec<T>`, and `docs/language.md`
-   and `docs/std.md` in siox-paper describe it.
+   and `docs/std.md` in siox-paper describe it. Landed 2026-12-02: `push` on
+   a `T[]` and `read<T[]>` are errors pointing at `Vec<T>` (`read<String>`
+   for text); `Vec` is in the prelude (open question 1); a `Vec<T>` copies
+   to and from a plain `T[N]`; a `String` slice is a `String`. An
+   initialized `T[]` local was already its value's fixed length. Not yet:
+   an uninitialized `let xs: T[];` and a `T[]` parameter still hold a
+   runtime array (#542, #423).
 
 ## Open questions
 
-1. **Prelude.** Rust's prelude has `Vec`. Should siox's? (Proposed: yes, in
-   phase 2, once it is its own type.)
+1. **Prelude.** Rust's prelude has `Vec`. Should siox's? (Done in phase 5:
+   yes, beside `String`.)
 2. **Slices.** siox has no references, so `v[a..b]` cannot be a view. It
    copies into a new vector, or a fixed array when the bounds are constant.
    Is that enough, or does a slice type belong in this proposal?

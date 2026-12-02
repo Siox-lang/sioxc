@@ -992,8 +992,36 @@ impl<'a> Checker<'a> {
                         .to_string(),
                 );
             } else if let Some(requested_type) = type_args[0].type_ref() {
-                // `read<Vec<integer>>` reads as `read<integer[]>` does.
-                let requested = runtime_view(&self.ast_ty(requested_type));
+                // `read<Vec<integer>>` reads a whole file; a `T[]` cannot
+                // hold one, its length is fixed by its value (vec phase 5).
+                let declared = self.ast_ty(requested_type);
+                if let Ty::Array {
+                    elem,
+                    len: 0,
+                    family: None,
+                    ..
+                } = &declared
+                {
+                    let help = if matches!(elem.as_ref(), Ty::Char) {
+                        "read text as `read<String>(path)`".to_string()
+                    } else {
+                        format!(
+                            "read a whole file as `read<Vec<{}>>(path)`",
+                            self.ty_display(elem)
+                        )
+                    };
+                    self.error_with_help(
+                        codes::TYPE_MISMATCH,
+                        type_head_span(requested_type).unwrap_or(expr_span(callee)),
+                        format!(
+                            "`read<{}[]>` cannot hold a file of any length",
+                            self.ty_display(elem)
+                        ),
+                        help,
+                    );
+                    return;
+                }
+                let requested = runtime_view(&declared);
                 // A runtime array's element: `integer`, a sized packed
                 // numeric, or a fixed array of them (`unsigned[8][4][]`).
                 fn element(ty: &Ty) -> bool {
@@ -1034,7 +1062,7 @@ impl<'a> Checker<'a> {
                             ..
                         } if len > 0
                     )
-                    // `read<unsigned[16][]>`: as many elements as the file holds.
+                    // `read<Vec<unsigned[16]>>`: as many elements as the file holds.
                     || matches!(
                         &requested,
                         Ty::Array {
@@ -1048,7 +1076,7 @@ impl<'a> Checker<'a> {
                     self.error(
                         codes::TYPE_MISMATCH,
                         type_head_span(requested_type).unwrap_or(expr_span(callee)),
-                        "`read<T>` needs `String`, `integer`, a sized packed numeric type constructible from `integer`, an unsized array of one or of fixed arrays of one (`T[]`), or of a character enum such as `Logic` (read as text)"
+                        "`read<T>` needs `String`, `integer`, a sized packed numeric type constructible from `integer`, a `Vec` of one or of fixed arrays of one (`Vec<T>`), or of a character enum such as `Logic` (read as text)"
                             .to_string(),
                     );
                 }
