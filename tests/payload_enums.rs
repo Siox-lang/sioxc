@@ -182,10 +182,6 @@ impl Tb { process {
         Pair::One(x, y) => print!("{}", x),
         Pair::Two { a, c } => print!("{}", a),
     }
-    match p {
-        Pair::One(0..3) => print!("small"),
-        _ => print!("other"),
-    }
 } }
 "#,
         Emit::Metadata,
@@ -194,7 +190,6 @@ impl Tb { process {
         "`Mixed` carries data, so its variants are names without discriminants",
         "`One` carries 1 value(s), not 2",
         "`Two` has no field `c`",
-        "a nested pattern is not supported yet",
     ] {
         assert!(text.contains(expected), "{expected} in {text}");
     }
@@ -221,4 +216,81 @@ impl Tb { process {
         out.contains("<Some(3) None Err(bad) Write { addr: 16, data: 255 } Read(7) Idle>"),
         "{out}"
     );
+}
+
+#[test]
+fn a_field_takes_a_nested_pattern() {
+    let out = run(
+        "nested",
+        r#"module m;
+use std::bits::unsigned;
+enum Command { Idle, Write { addr: unsigned[16], data: unsigned[32] }, Read(unsigned[16]) }
+#[test] entity Tb {}
+impl Tb { process {
+    print!("<");
+    for k in [3, 20] {
+        let o: Option<integer> = Some(k);
+        match o {
+            Some(0..15) => print!("small "),
+            Some(x) => print!("big{} ", x),
+            None => print!("none "),
+        }
+    }
+    let n: Option<integer> = None;
+    let v: integer = match n {
+        Some(0) => 100,
+        Some(x) => x,
+        _ => -1,
+    };
+    print!("v{} ", v);
+    for c in [Command::Read(0), Command::Read(9), Command::Write { .addr = 1, .data = 7 }, Command::Idle] {
+        match c {
+            Command::Read(0) => print!("r0 "),
+            Command::Write { addr: 1, data } => print!("w1:{} ", data),
+            Command::Read(a) => print!("r{} ", a),
+            _ => print!("other "),
+        }
+    }
+    print!(">");
+} }
+"#,
+    );
+    assert!(out.contains("<small big20 v-1 r0 r9 w1:7 other >"), "{out}");
+}
+
+#[test]
+fn another_modules_sum_type_matches() {
+    let dir = std::env::temp_dir().join(format!("siox_payload_modules_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(
+        dir.join("shapes.siox"),
+        "module shapes;\npub enum Shape { Dot, Circle(integer) }\n",
+    )
+    .unwrap();
+    let binary = dir.join("main");
+    let source = r#"module main;
+use shapes::Shape;
+#[test] entity Tb {}
+impl Tb { process {
+    let s: Shape = Shape::Circle(4);
+    match s {
+        Shape::Circle(r) => print!("<circle {}>", r),
+        Shape::Dot => print!("<dot>"),
+    }
+} }
+"#;
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("main.siox"), source.to_string()),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let out = String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).into_owned();
+    assert!(out.contains("<circle 4>"), "{out}");
 }
