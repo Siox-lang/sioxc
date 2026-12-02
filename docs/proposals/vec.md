@@ -165,9 +165,16 @@ Each phase is its own PR, in this order.
    a `T[]` and `read<T[]>` are errors pointing at `Vec<T>` (`read<String>`
    for text); `Vec` is in the prelude (open question 1); a `Vec<T>` copies
    to and from a plain `T[N]`; a `String` slice is a `String`. An
-   initialized `T[]` local was already its value's fixed length. Not yet:
-   an uninitialized `let xs: T[];` and a `T[]` parameter still hold a
-   runtime array (#542, #423).
+   initialized `T[]` local was already its value's fixed length, and now
+   is at every level: `integer[][] = [[1, 2], [3, 4]]` is an
+   `integer[2][2]`, a ragged literal an error (#423). Not yet: an
+   uninitialized `let xs: T[];` and a `T[]` parameter still hold a runtime
+   array, and #542 (`let l: Logic[] = u.into();`): `elements` is a CFG call,
+   expanded only after the whole process is lowered, so its `Logic[8]`
+   result is unknown when the `let` and its uses are lowered as a runtime
+   array. A length-generic `-> Logic[W]` (`impl<W: integer> ... for
+   unsigned[W]`) sizes the call, but an impl's `W` is not bound inside a
+   CFG-expanded method body. Either fix is in CFG-call lowering.
 
 ## Open questions
 

@@ -8201,6 +8201,37 @@ fn declares_string(declaration: &ast::LetDecl, context: &LoweringContext<'_>) ->
             && context.resolved.resolved(path.span) == context.resolved.lang("String"))
 }
 
+/// `ty` with each unconstrained (`T[]`) level sized by the array literal
+/// `value` at that level, the first element standing for the rest.
+fn literal_lengths(ty: &crate::types::Ty, value: &ast::Expr) -> Option<crate::types::Ty> {
+    let (
+        crate::types::Ty::Array {
+            elem,
+            len,
+            family: None,
+            low,
+        },
+        ast::Expr::Array { elems, .. },
+    ) = (ty, value)
+    else {
+        return None;
+    };
+    let len = match len {
+        0 => u32::try_from(elems.len()).ok()?,
+        len => *len,
+    };
+    let elem = elems
+        .first()
+        .and_then(|first| literal_lengths(elem, first))
+        .unwrap_or_else(|| elem.as_ref().clone());
+    Some(crate::types::Ty::Array {
+        elem: Box::new(elem),
+        len,
+        family: None,
+        low: *low,
+    })
+}
+
 fn push_local(
     process: &mut ProcessCfg,
     declaration: &ast::LetDecl,
@@ -8232,20 +8263,11 @@ fn push_local(
                 }),
                 Some(ast::Expr::Array { elems, .. }),
             ) if elems.is_empty() => declared.clone(),
-            (
-                Some(crate::types::Ty::Array {
-                    elem,
-                    len: 0,
-                    family: None,
-                    low,
-                }),
-                Some(ast::Expr::Array { elems, .. }),
-            ) => Some(crate::types::Ty::Array {
-                elem: elem.clone(),
-                len: u32::try_from(elems.len()).ok()?,
-                family: None,
-                low: *low,
-            }),
+            // Every unconstrained level does: `integer[][] = [[1, 2], [3,
+            // 4]]` is an `integer[2][2]` (#423).
+            (Some(declared), Some(value @ ast::Expr::Array { .. })) => {
+                literal_lengths(declared, value)
+            }
             _ => None,
         })
         .or_else(|| {
