@@ -1000,6 +1000,12 @@ impl<'a> Checker<'a> {
     /// they are accepted leniently — this catches a custom type missing the
     /// impl without false-flagging unsigned/signed/etc.
     pub(super) fn satisfies(&self, ty: &Ty, trait_name: &str) -> bool {
+        // A plain array or a tuple has no order (#772), only its elements do.
+        if matches!(ty, Ty::Array { family: None, .. } | Ty::Tuple(_))
+            && (trait_name == "Ord" || trait_name.ends_with("::Ord"))
+        {
+            return false;
+        }
         match self.type_kind_name(ty) {
             Some(kind) => {
                 if self.has_impl(trait_name, &kind)
