@@ -216,6 +216,21 @@ impl<'a> Checker<'a> {
             if bindings.is_empty() {
                 continue;
             }
+            // `impl<T: Eq<T>> Vec<T>` is only the methods of a `Vec` whose
+            // elements compare, as Rust's `contains` needs `T: PartialEq`:
+            // a `Vec<S>` of a struct without `==` does not check its body.
+            let unmet = im.params.params.iter().any(|parameter| {
+                let (Some(bound), Some(given)) =
+                    (parameter.bound.as_ref(), bindings.get(&parameter.name.text))
+                else {
+                    return false;
+                };
+                self.trait_type_key(bound)
+                    .is_some_and(|key| !self.satisfies(given, &key))
+            });
+            if unmet {
+                continue;
+            }
             let mut shown: Vec<String> = bindings
                 .iter()
                 .map(|(name, ty)| format!("{name}={}", self.ty_display(ty)))

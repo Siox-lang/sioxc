@@ -102,6 +102,18 @@ impl<T> Vec<T> {
         }
     }
 
+    // Shortens it to `length` elements; a longer `length` changes nothing.
+    pub fn truncate(length: integer) {
+        if length == 0 {
+            self = [];
+        } else if length < self'length {
+            self = self[0 .. length - 1];
+        }
+    }
+}
+
+// The methods of a `Vec` whose elements compare.
+impl<T: Eq<T>> Vec<T> {
     // Whether an element equals `value`.
     // ponytail: indexed, as `extend` is: `for element in self` in a generic
     // method typed a `String` element as `T`, and `==` compared handles.
@@ -116,19 +128,10 @@ impl<T> Vec<T> {
         }
         return false;
     }
-
-    // Shortens it to `length` elements; a longer `length` changes nothing.
-    pub fn truncate(length: integer) {
-        if length == 0 {
-            self = [];
-        } else if length < self'length {
-            self = self[0 .. length - 1];
-        }
-    }
 }
 
 // Equal when both hold the same elements in the same order.
-impl<T> Eq<Vec<T>> for Vec<T> {
+impl<T: Eq<T>> Eq<Vec<T>> for Vec<T> {
     fn eq(rhs: Vec<T>) -> Bool {
         if self'length != rhs'length {
             return false;
