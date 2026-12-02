@@ -346,24 +346,18 @@ impl<'a> Checker<'a> {
             let Stmt::Let(declaration) = statement else {
                 continue;
             };
-            let Some(Ty::Array { len: 0, .. }) = names.get(&declaration.name.text) else {
+            let Some(declared @ Ty::Array { len: 0, .. }) = names.get(&declaration.name.text)
+            else {
                 continue;
             };
-            let inferred = match declaration.value.as_ref() {
-                Some(Expr::StrLit { text, .. }) => {
-                    u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
-                }
-                Some(Expr::Array { elems, .. }) => u32::try_from(elems.len()).unwrap_or(u32::MAX),
-                Some(value) => match self.type_of(value, &names) {
-                    Ty::Array { len, .. } => len,
-                    _ => 0,
-                },
-                None => 0,
+            let Some(value) = declaration.value.as_ref() else {
+                continue;
             };
-            if inferred != 0 {
-                if let Some(Ty::Array { len, .. }) = names.get_mut(&declaration.name.text) {
-                    *len = inferred;
-                }
+            // Every unconstrained level takes its value's length:
+            // `integer[][] = [[1, 2], [3, 4]]` is an `integer[2][2]` (#423).
+            let mut sized = declared.clone();
+            if self.fill_lengths(&mut sized, value, &names) {
+                names.insert(declaration.name.text.clone(), sized);
                 self.type_cache.borrow_mut().clear();
             }
         }
@@ -1050,5 +1044,109 @@ impl Checker<'_> {
             ),
             "edges and history belong to signals and ports: declare it as a signal".to_string(),
         );
+    }
+}
+
+impl Checker<'_> {
+    /// Gives each unconstrained (`T[]`) level of `ty` the length of `value`
+    /// at that level, from a literal or the value's own type. Whether
+    /// anything was filled.
+    fn fill_lengths(&mut self, ty: &mut Ty, value: &Expr, names: &HashMap<String, Ty>) -> bool {
+        let Ty::Array {
+            elem,
+            len,
+            family: None,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let mut filled = false;
+        if *len == 0 {
+            let inferred = match value {
+                Expr::StrLit { text, .. } => text.chars().count(),
+                Expr::Array { elems, .. } => elems.len(),
+                _ => match self.type_of(value, names) {
+                    Ty::Array { len, .. } => len as usize,
+                    _ => 0,
+                },
+            };
+            if inferred != 0 {
+                *len = u32::try_from(inferred).unwrap_or(u32::MAX);
+                filled = true;
+            }
+        }
+        match value {
+            Expr::Array { elems, .. } => {
+                if let Some(first) = elems.first() {
+                    let unconstrained = matches!(
+                        elem.as_ref(),
+                        Ty::Array {
+                            len: 0,
+                            family: None,
+                            ..
+                        }
+                    );
+                    filled |= self.fill_lengths(elem, first, names);
+                    // The first row sizes the rest: `[[1, 2], [3]]` is
+                    // ragged, which an array of arrays cannot be.
+                    let length = |e: &Expr| match e {
+                        Expr::Array { elems, .. } => Some(elems.len()),
+                        Expr::StrLit { text, .. } => Some(text.chars().count()),
+                        _ => None,
+                    };
+                    if unconstrained {
+                        if let Some(expected) = length(first) {
+                            for row in &elems[1..] {
+                                if let Some(found) = length(row).filter(|found| *found != expected)
+                                {
+                                    self.error(
+                                        codes::TYPE_MISMATCH,
+                                        expr_span(row),
+                                        format!(
+                                            "this row has {found} element(s), the first has {expected}: the rows of an array of arrays are one length"
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Expr::StrLit { .. } => {}
+            _ => {
+                if let Ty::Array { elem: inner, .. } = self.type_of(value, names) {
+                    filled |= Self::fill_from_type(elem, &inner);
+                }
+            }
+        }
+        filled
+    }
+
+    /// `fill_lengths` from a value's type alone.
+    fn fill_from_type(ty: &mut Ty, value: &Ty) -> bool {
+        match (ty, value) {
+            (
+                Ty::Array {
+                    elem,
+                    len,
+                    family: None,
+                    ..
+                },
+                Ty::Array {
+                    elem: inner,
+                    len: value_len,
+                    ..
+                },
+            ) => {
+                let mut filled = false;
+                if *len == 0 && *value_len != 0 {
+                    *len = *value_len;
+                    filled = true;
+                }
+                Self::fill_from_type(elem, inner) || filled
+            }
+            _ => false,
+        }
     }
 }
