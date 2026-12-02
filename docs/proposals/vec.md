@@ -118,7 +118,12 @@ methods written over it:
 Later phases add Rust's remaining growth API (`insert`, `remove`,
 `swap_remove`, `truncate`, `extend`, `contains` for `T: Eq`, `with_capacity`
 and `capacity`), `Eq` and `Display`/`{:?}` element-wise, and a constructor
-from a fixed array, `Vec::from([1, 2, 3])`.
+from a fixed array, `Vec::from([1, 2, 3])`. Landed (2026-12-02): `insert`,
+`remove`, `truncate`, `swap_remove`, `extend`, `contains`, `first`, `==`
+element-wise (std's `impl<T> Eq<Vec<T>> for Vec<T>`), `Display`, and
+`to_string()`. Not taken: `with_capacity`/`capacity` (open question 4:
+growth stays invisible) and `Vec::from`, since `let v: Vec<T> = [..]`
+already builds one and siox spells `From` as `T(x)`.
 
 `pop` returns `T`, not `Option<T>`: siox has no payload enums yet
 (`payload-enums.md`). Popping an empty vector stops the test, as an
@@ -186,7 +191,7 @@ Each phase is its own PR, in this order.
 3. **`vec![..]`.** A macro (siox has `macro_rules`-style built-ins) or only
    `Vec::from([..])`?
 4. **Capacity.** Expose `with_capacity`/`capacity`, or keep growth invisible
-   as in a simulator it costs nothing observable?
+   as in a simulator it costs nothing observable? (Kept invisible for now.)
 
 ## Proof of concept
 

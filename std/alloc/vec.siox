@@ -76,6 +76,32 @@ impl<T> Vec<T> {
         return removed;
     }
 
+    // The first element; an empty vector stops the test.
+    pub fn first() -> T {
+        return self[0];
+    }
+
+    // Removes the element at `index` and returns it, moving the last one
+    // into its place: no shifting, so the order is not kept.
+    pub fn swap_remove(index: integer) -> T {
+        let removed: T = self[index];
+        let last: T = self.pop();
+        if index < self'length {
+            self[index] = last;
+        }
+        return removed;
+    }
+
+    // Appends every element of `other`, in order.
+    pub fn extend(other: Vec<T>) {
+        let count: integer = other'length;
+        if count > 0 {
+            for k in 0 .. count - 1 {
+                self.push(other[k]);
+            }
+        }
+    }
+
     // Shortens it to `length` elements; a longer `length` changes nothing.
     pub fn truncate(length: integer) {
         if length == 0 {
@@ -83,5 +109,38 @@ impl<T> Vec<T> {
         } else if length < self'length {
             self = self[0 .. length - 1];
         }
+    }
+}
+
+// The methods of a `Vec` whose elements compare.
+impl<T: Eq<T>> Vec<T> {
+    // Whether an element equals `value`.
+    // ponytail: indexed, as `extend` is: `for element in self` in a generic
+    // method typed a `String` element as `T`, and `==` compared handles.
+    pub fn contains(value: T) -> Bool {
+        let count: integer = self'length;
+        if count > 0 {
+            for k in 0 .. count - 1 {
+                if self[k] == value {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}
+
+// Equal when both hold the same elements in the same order.
+impl<T: Eq<T>> Eq<Vec<T>> for Vec<T> {
+    fn eq(rhs: Vec<T>) -> Bool {
+        if self'length != rhs'length {
+            return false;
+        }
+        for k in 0 .. self'length - 1 {
+            if self[k] != rhs[k] {
+                return false;
+            }
+        }
+        return true;
     }
 }

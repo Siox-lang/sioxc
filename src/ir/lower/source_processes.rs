@@ -12597,6 +12597,43 @@ fn inline_process_comparison(
     );
     if result.is_none() {
         truncate_process_values(context, first_value);
+        // A runtime array's comparison (std's `Vec` `eq`) loops, so it is no
+        // value expansion: it is a call, which the CFG expands as it does
+        // `v.eq(w)`.
+        if matches!(
+            left_type,
+            crate::types::Ty::Array {
+                len: 0,
+                family: None,
+                ..
+            }
+        ) {
+            let span = ast::expr_span(lhs).to(ast::expr_span(rhs));
+            let left = value_ref_with_type(lhs, process, context, Some(left_type));
+            let right = value_ref_with_type(rhs, process, context, right_context);
+            let callee = push_value(
+                span,
+                None,
+                None,
+                ProcessValueKind::Field {
+                    base: left,
+                    field: function.name.text.clone(),
+                },
+                context,
+            );
+            return Some(push_value(
+                span,
+                bool_type(context.resolved),
+                Some(1),
+                ProcessValueKind::Call {
+                    callee,
+                    type_arguments: Vec::new(),
+                    arguments: vec![right],
+                    bang: false,
+                },
+                context,
+            ));
+        }
     }
     // A numeric family compared against a metavalue is false (`!=` true),
     // as hardware marks it: `"01X1" == "0101"` compared value planes only.
@@ -14556,8 +14593,17 @@ fn value_ref_with_type_inner(
                 )
             };
             if matches!(op, ast::BinOp::Eq | ast::BinOp::Ne) {
-                let mut left_handle = process_value_is_runtime_string(left, process, context);
-                let mut right_handle = process_value_is_runtime_string(right, process, context);
+                // Text compares by its characters; another runtime array
+                // (`Vec<integer>`) by its type's `Eq` (std's `Vec` impl).
+                let text = |value: ProcessValueId, context: &LoweringContext<'_>| {
+                    !matches!(process_value_type(value, context),
+                        Some(crate::types::Ty::Array { elem, len: 0, family: None, .. })
+                            if !matches!(elem.as_ref(), crate::types::Ty::Char))
+                };
+                let mut left_handle = process_value_is_runtime_string(left, process, context)
+                    && text(left, context);
+                let mut right_handle = process_value_is_runtime_string(right, process, context)
+                    && text(right, context);
                 // Fixed text beside a `String` (`s == u` of a `Char[5]` and a
                 // `String`) compares as text: it becomes a runtime string.
                 let fixed_text = |value: ProcessValueId, context: &LoweringContext<'_>| {
