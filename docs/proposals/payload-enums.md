@@ -12,8 +12,10 @@ value-enum rule below; core's `Option<T>` and `Result<T, E>` with bare
 type to a tag enum and a struct with every variant's fields before
 resolution, so later stages see structs. Not yet: the overlaid payload
 region (each variant's fields have their own place); nested patterns in a field (`Some(0..15)`); a sum type matched in a module
-that does not import its tag enum (core's are in the prelude); `checked_*`,
-and `Option` results for the collections.
+that does not import its tag enum (core's are in the prelude); `checked_*`
+(an `Option<unsigned>` result of a value-expanded method has no width: the
+`None` arm leaves the family unsized; tried 2026-12-02); and `Option`
+results for the collections (an API change awaiting an owner ruling).
 
 ## Problem
 
