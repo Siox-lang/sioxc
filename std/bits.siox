@@ -463,6 +463,27 @@ impl unsigned {
         if rhs > self { return zero; }
         return self - rhs;
     }
+
+    // `self + rhs`, or `None` when that overflows.
+    // ponytail: the checked methods compute without a `let`: a width-generic
+    // local (`let sum: unsigned = self;`) in a method returning
+    // `Option<unsigned>` did not lower; name the sum once one does.
+    pub fn checked_add(rhs: unsigned) -> Option<unsigned> {
+        if self + rhs < self { return None; }
+        return Some(self + rhs);
+    }
+
+    // `self - rhs`, or `None` when that would go below zero.
+    pub fn checked_sub(rhs: unsigned) -> Option<unsigned> {
+        if rhs > self { return None; }
+        return Some(self - rhs);
+    }
+
+    // `self * rhs`, or `None` when that overflows.
+    pub fn checked_mul(rhs: unsigned) -> Option<unsigned> {
+        if self != 0 and (self * rhs) / self != rhs { return None; }
+        return Some(self * rhs);
+    }
 }
 
 impl signed {
