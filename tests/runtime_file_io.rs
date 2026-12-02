@@ -157,22 +157,22 @@ fn native_tests_own_and_read_the_current_runtime_files() {
         "module runtime_io;\n\
          use std::text::unicode;\n\
          type Text = String;\n\
-         entity Rom { data: unsigned[8] out, wide: unsigned[128] out }\n\
+         entity Rom { data: unsigned<8> out, wide: unsigned<128> out }\n\
          impl Rom {\n\
-           let image: unsigned[8][1] = read<unsigned[8]>(\"hardware.bin\");\n\
-           let wide_image: unsigned[128] = read<unsigned[128]>(\"hardware-wide.bin\");\n\
+           let image: unsigned<8>[1] = read<unsigned<8>>(\"hardware.bin\");\n\
+           let wide_image: unsigned<128> = read<unsigned<128>>(\"hardware-wide.bin\");\n\
            data = image[0];\n\
            wide = wide_image;\n\
          }\n\
          #[test] entity RuntimeIo {}\n\
          impl RuntimeIo {\n\
-           let baked: unsigned[8];\n\
-           let baked_wide: unsigned[128];\n\
+           let baked: unsigned<8>;\n\
+           let baked_wide: unsigned<128>;\n\
            let rom: Rom = { .data = baked, .wide = baked_wide };\n\
-           let words: unsigned[16][2] = read<unsigned[16]>(\"bytes.bin\");\n\
-           let wide: unsigned[128][1] = read<unsigned[128]>(\"wide.bin\");\n\
-           let short: unsigned[8][4..2] = read<unsigned[8]>(\"short.bin\");\n\
-           let scalar: unsigned[16] = read<unsigned[16]>(\"scalar.bin\");\n\
+           let words: unsigned<16>[2] = read<unsigned<16>>(\"bytes.bin\");\n\
+           let wide: unsigned<128>[1] = read<unsigned<128>>(\"wide.bin\");\n\
+           let short: unsigned<8>[4..2] = read<unsigned<8>>(\"short.bin\");\n\
+           let scalar: unsigned<16> = read<unsigned<16>>(\"scalar.bin\");\n\
            let raw: integer = read<integer>(\"integer.bin\");\n\
            let message: String = read<String>(\"message.txt\");\n\
            let again: String = read<String>(\"message.txt\");\n\
@@ -182,13 +182,13 @@ fn native_tests_own_and_read_the_current_runtime_files() {
            for character in message { total = total + unicode(character); }\n\
            await 1ns;\n\
            assert!(baked == 17, \"hardware image remains compile-time data\");\n\
-           assert!(baked_wide[63..0] == unsigned[64](0x0706050403020100), \"hardware wide low word\");\n\
-           assert!(baked_wide[127..64] == unsigned[64](0x0f0e0d0c0b0a0908), \"hardware wide high word\");\n\
+           assert!(baked_wide[63..0] == unsigned<64>(0x0706050403020100), \"hardware wide low word\");\n\
+           assert!(baked_wide[127..64] == unsigned<64>(0x0f0e0d0c0b0a0908), \"hardware wide high word\");\n\
            assert!(exists(\"bytes.bin\") and not exists(\"absent.bin\"), \"exists is runtime\");\n\
            assert!(words[0] == 4660, \"first little-endian word\");\n\
            assert!(words[1] == 43981, \"second little-endian word\");\n\
-           assert!(wide[0][63..0] == unsigned[64](0x0706050403020100), \"wide low word\");\n\
-           assert!(wide[0][127..64] == unsigned[64](0x0f0e0d0c0b0a0908), \"wide high word\");\n\
+           assert!(wide[0][63..0] == unsigned<64>(0x0706050403020100), \"wide low word\");\n\
+           assert!(wide[0][127..64] == unsigned<64>(0x0f0e0d0c0b0a0908), \"wide high word\");\n\
            assert!(short[4] == 90 and short[3] == 0 and short[2] == 0, \"labels and zero-fill\");\n\
            assert!(scalar == 4660, \"scalar construction from binary integer\");\n\
            assert!(raw == 0x0807060504030201, \"read<integer> is raw little-endian binary\");\n\
@@ -414,7 +414,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
         let binary = dir.join(name);
         let source = format!(
             "module {name};\nuse std::bits::{{unsigned, signed}};\n\
-             fn total(xs: unsigned[16][]) -> integer {{\n\
+             fn total(xs: unsigned<16>[]) -> integer {{\n\
                  let sum: integer = 0;\n\
                  for x in xs {{ sum = sum + integer(x); }}\n\
                  return sum;\n\
@@ -440,8 +440,8 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
 
     let report = compile(
         "arrays",
-        "let words: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
-         let bytes: Vec<signed[8]> = read<Vec<signed[8]>>(\"bytes.bin\");\n\
+        "let words: Vec<unsigned<16>> = read<Vec<unsigned<16>>>(\"words.bin\");\n\
+         let bytes: Vec<signed<8>> = read<Vec<signed<8>>>(\"bytes.bin\");\n\
          let steps: integer = 0;\n\
          for b in bytes { await 1ns; steps = steps + 1; }\n\
          print!(\"n={} total={} first={} last={} byte={} steps={}\\n\",\n\
@@ -454,8 +454,8 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
 
     let report = compile(
         "bounds",
-        "let words: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
-         let past: unsigned[16] = words[5];\n\
+        "let words: Vec<unsigned<16>> = read<Vec<unsigned<16>>>(\"words.bin\");\n\
+         let past: unsigned<16> = words[5];\n\
          print!(\"unreachable {}\\n\", past);",
     );
     assert!(
@@ -466,7 +466,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
 
     let report = compile(
         "partial",
-        "let words: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"odd.bin\");\n\
+        "let words: Vec<unsigned<16>> = read<Vec<unsigned<16>>>(\"odd.bin\");\n\
          print!(\"unreachable {}\\n\", words'length);",
     );
     assert!(
@@ -478,11 +478,11 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // parameter writes through to the caller's array as for any parameter.
     let report = compile(
         "writes",
-        "let xs: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
+        "let xs: Vec<unsigned<16>> = read<Vec<unsigned<16>>>(\"words.bin\");\n\
          xs[1] = 77;\n\
-         let ys: Vec<unsigned[16]> = xs;\n\
+         let ys: Vec<unsigned<16>> = xs;\n\
          ys[0] = 9;\n\
-         let zs: Vec<unsigned[16]> = ys;\n\
+         let zs: Vec<unsigned<16>> = ys;\n\
          zs = xs;\n\
          zs[2] = 5;\n\
          print!(\"xs={} {} {} ys={} {} {} zs={} {} {}\\n\", \
@@ -505,9 +505,9 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // Writing part of one updates the element; a copy of it stays separate.
     let report = compile(
         "nested",
-        "let ns: Vec<unsigned[8][2]> = read<Vec<unsigned[8][2]>>(\"words.bin\");\n\
+        "let ns: Vec<unsigned<8>[2]> = read<Vec<unsigned<8>[2]>>(\"words.bin\");\n\
          ns[1][0] = 7;\n\
-         let row: unsigned[8][2] = ns[2];\n\
+         let row: unsigned<8>[2] = ns[2];\n\
          row[1] = 9;\n\
          ns[3] = row;\n\
          print!(\"e4={} {} e1={} {} e2={} {} e3={} {}\\n\", ns[4][0], ns[4][1], \
@@ -530,9 +530,9 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
          for i in 1..5 { xs.push(i * i); }\n\
          let ys: Vec<integer> = xs;\n\
          ys.push(99);\n\
-         let ws: Vec<unsigned[16]> = [];\n\
+         let ws: Vec<unsigned<16>> = [];\n\
          ws.push(3);\n\
-         let rs: Vec<unsigned[16]> = read<Vec<unsigned[16]>>(\"words.bin\");\n\
+         let rs: Vec<unsigned<16>> = read<Vec<unsigned<16>>>(\"words.bin\");\n\
          rs.push(7);\n\
          let big: Vec<integer>;\n\
          for i in 0..99999 { big.push(i); }\n\
@@ -620,7 +620,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     assert!(!report.contains("unreachable"), "{report}");
 }
 
-/// Elements wider than a word (`unsigned[128][]`, `unsigned[72][]`) come
+/// Elements wider than a word (`unsigned<128>[]`, `unsigned<72>[]`) come
 /// through a word buffer: indexing, iteration and bounds behave as for narrow
 /// elements.
 #[cfg(feature = "llvm")]
@@ -643,16 +643,16 @@ fn runtime_arrays_hold_elements_wider_than_a_word() {
     let binary = dir.join("wide");
     let source = "module wide;\nuse std::bits::unsigned;\n#[test] entity T {}\n\
         impl T { check: process {\n\
-            let xs: Vec<unsigned[128]> = read<Vec<unsigned[128]>>(\"w128.bin\");\n\
-            let ys: Vec<unsigned[72]> = read<Vec<unsigned[72]>>(\"w72.bin\");\n\
+            let xs: Vec<unsigned<128>> = read<Vec<unsigned<128>>>(\"w128.bin\");\n\
+            let ys: Vec<unsigned<72>> = read<Vec<unsigned<72>>>(\"w72.bin\");\n\
             let count: integer = 0;\n\
             for x in xs { if x != 0 { count = count + 1; } }\n\
             print!(\"n={} first={} last={:x} y0={:x} count={}\\n\", \
                 xs'length, xs[0], xs[2], ys[0], count);\n\
-            let one: unsigned[128] = 1;\n\
+            let one: unsigned<128> = 1;\n\
             xs[1] = one << 120;\n\
             print!(\"stored={}\\n\", xs[1] >> 120);\n\
-            let past: unsigned[128] = xs[3];\n\
+            let past: unsigned<128> = xs[3];\n\
             print!(\"unreachable {}\\n\", past);\n\
         } }\n";
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(

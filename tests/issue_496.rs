@@ -1,7 +1,7 @@
 //! Regression for sioxc #496: a partial range follows the object left to
 //! right and keeps its order: an omitted bound is its `'left` or `'right`,
 //! and a packed vector's slice keeps its significance, so `v[..]` is `v`,
-//! and on an `unsigned[8]` `v[..4]` is bits 4 down to 0. Read in written
+//! and on an `unsigned<8>` `v[..4]` is bits 4 down to 0. Read in written
 //! order a width-declared vector's slice came out bit-reversed.
 
 use std::process::Command;
@@ -55,17 +55,17 @@ use std::bits::unsigned;
 entity TB {}
 impl TB {
     run: process {
-        let v: unsigned[8] = 0xAB;
-        let all: unsigned[8] = v[..];
+        let v: unsigned<8> = 0xAB;
+        let all: unsigned<8> = v[..];
         assert!(all == 0xAB, "v[..] {}", all);
-        let low: unsigned[5] = v[..4];
-        let high: unsigned[4] = v[4..];
+        let low: unsigned<5> = v[..4];
+        let high: unsigned<4> = v[4..];
         assert!(low == 11 and high == 10, "low {} high {}", low, high);
-        let d: unsigned[7..0] = 0xAB;
-        let dl: unsigned[4] = d[..4];
-        let dr: unsigned[4] = d[3..];
+        let d: unsigned<7..0> = 0xAB;
+        let dl: unsigned<4> = d[..4];
+        let dr: unsigned<4> = d[3..];
         assert!(dl == 10 and dr == 11, "descending {} {}", dl, dr);
-        let w: unsigned[8] = 0;
+        let w: unsigned<8> = 0;
         w[..3] = 9;
         assert!(w == 9, "write {}", w);
         print!("done\n");
@@ -76,9 +76,9 @@ impl TB {
 const HARDWARE: &str = r#"module test_compare;
 
 entity Foo {
-    inp: unsigned[8] in,
-    out_full: unsigned[8] out,
-    out_slice: unsigned[8] out,
+    inp: unsigned<8> in,
+    out_full: unsigned<8> out,
+    out_slice: unsigned<8> out,
 }
 impl Foo {
     out_full = inp[..];     // Bit-reverses the bus!
@@ -88,9 +88,9 @@ impl Foo {
 #[test]
 entity TestBench {}
 impl TestBench {
-    let inp: unsigned[8];
-    let out_full: unsigned[8];
-    let out_slice: unsigned[8];
+    let inp: unsigned<8>;
+    let out_full: unsigned<8>;
+    let out_slice: unsigned<8>;
     let f: Foo = { .inp = inp, .out_full = out_full, .out_slice = out_slice };
 
     check: process {

@@ -18,8 +18,8 @@ module std::fs;
 //                          `read<Vec<Bit>>`) reads as text, one symbol per
 //                          element, whitespace skipped.
 //   read<T>(path)          reads those integers and constructs T from each one,
-//                          e.g. `let rom: unsigned[16][256] =
-//                          read<unsigned[16]>("rom.bin");`. Each value consumes
+//                          e.g. `let rom: unsigned<16>[256] =
+//                          read<unsigned<16>>("rom.bin");`. Each value consumes
 //                          ceil(T'length / 8) bytes. Short data zero-fills; data
 //                          beyond the scalar/array target is an error. Hardware
 //                          reads occur during compilation; #[test] reads occur

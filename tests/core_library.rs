@@ -113,7 +113,7 @@ fn a_variant_named_like_a_type_does_not_capture_it() {
     let (rendered, ok) = compile(
         "variant_named_logic",
         "module main;\nuse std::style::Style;\n\
-         fn f(a: signed[8], b: signed[8]) -> signed[8] { return a / b; }\n\
+         fn f(a: signed<8>, b: signed<8>) -> signed<8> { return a / b; }\n\
          fn g(s: Style) -> Bool { return s == Style::Logic; }\n",
         std_copy.to_str().unwrap(),
     );

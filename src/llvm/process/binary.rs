@@ -321,7 +321,7 @@ pub(super) fn process_binary<'ctx>(
     // A constrained `integer<-16..15>` held in five bits must compare equal
     // to the i64 spelling `-2`, rather than being zero-extended to +30.
     // Packed families deliberately retain their selected-width bit-pattern
-    // comparison (`signed[16](...) == 65520`), so they do not take this path.
+    // comparison (`signed<16>(...) == 65520`), so they do not take this path.
     let signed_equality = matches!(operation, ProcessBinaryOp::Eq | ProcessBinaryOp::Ne)
         && packed_comparison_width.flatten().is_none()
         && (process_value_is_signed(design, left) || process_value_is_signed(design, right));
@@ -729,7 +729,7 @@ pub(super) fn process_binary<'ctx>(
 
 /// Width of the packed-vector domain governing a comparison. Integer
 /// literals are polymorphic at a vector comparison site: both
-/// `signed[8](x) == -56` and `signed[16](x) == 65520` compare the low 8/16-bit
+/// `signed<8>(x) == -56` and `signed<16>(x) == 65520` compare the low 8/16-bit
 /// patterns. Widening both sides to the fallback kernel-integer width would
 /// make one of those equivalent spellings fail.
 pub(super) fn process_value_packed_width(design: &Design, id: ProcessValueId) -> Option<u32> {
@@ -822,7 +822,7 @@ pub(super) fn dynamic_index_position<'ctx>(
     if count == 0 {
         return None;
     }
-    // A signed index sign-extends: `arr[i]` with `i: signed[4] = -2` on
+    // A signed index sign-extends: `arr[i]` with `i: signed<4> = -2` on
     // `T[-2..0]` read the element two past it (#345).
     let signed = process_value_is_signed(design, index);
     let index = process_value_at(

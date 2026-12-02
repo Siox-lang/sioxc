@@ -47,9 +47,9 @@ pub enum EType {
     /// bare bit-vector family (`unsigned`). No bit-vector width, so the width check
     /// skips it.
     Named(String),
-    /// A sized array. A bit vector is just an array of bits: `unsigned[8]` is
+    /// A sized array. A bit vector is just an array of bits: `unsigned<8>` is
     /// `Array { elem: Named("unsigned"), len: 8 }` (element names the family so it
-    /// renders as `unsigned[8]`), the same encoding as `Bit[8]` or `Point[4]`.
+    /// renders as `unsigned<8>`), the same encoding as `Bit[8]` or `Point[4]`.
     /// Signedness/behaviour lives in the family's operator impls, not here.
     Array {
         /// The element type; for a bit vector this names the family.
@@ -89,12 +89,12 @@ fn value_arguments_differ(port: &str, signal: &str) -> bool {
 }
 
 /// Whether two array element types differ: in shape (nesting depth, or a
-/// known length: `unsigned[16]` elements against `unsigned[8]` ones, or
+/// known length: `unsigned<16>` elements against `unsigned<8>` ones, or
 /// against a scalar element), or at the leaves, by name, where either is
 /// `definite` (a struct, a user enum, a kernel type): `Pt[8]` or
-/// `integer[8]` wired to `unsigned[8]`, `State[2]` to `Color[2]` (#776).
+/// `integer[8]` wired to `unsigned<8>`, `State[2]` to `Color[2]` (#776).
 /// What `bit` accepts (the logic elements and the vector families) is one
-/// kind of bit and interconnects: `Logic[8]` to `unsigned[8]`.
+/// kind of bit and interconnects: `Logic[8]` to `unsigned<8>`.
 fn elements_differ(port: &EType, signal: &EType, bit: &dyn Fn(&EType) -> bool) -> bool {
     match (port, signal) {
         (EType::Named(port_name), EType::Named(signal_name)) => {
@@ -131,10 +131,17 @@ impl EType {
 
 impl fmt::Display for EType {
     /// Render the type the way the source spelled it, so diagnostics can quote
-    /// `unsigned[8]` rather than an internal shape.
+    /// `unsigned<8>` rather than an internal shape.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EType::Named(n) => write!(f, "{n}"),
+            // A vector family's width: `unsigned<8>`.
+            EType::Array { elem, len: Some(l) }
+                if matches!(elem.as_ref(), EType::Named(n)
+                    if matches!(n.rsplit("::").next(), Some("unsigned" | "signed"))) =>
+            {
+                write!(f, "{elem}<{l}>")
+            }
             EType::Array { elem, len: Some(l) } => write!(f, "{elem}[{l}]"),
             EType::Array { elem, len: None } => write!(f, "{elem}[]"),
             EType::Other(s) => write!(f, "{s}"),
@@ -144,7 +151,7 @@ impl fmt::Display for EType {
 
 /// One resolved port connection: `port` of the instance is driven by / drives
 /// the local `signal` in the parent. `ty` is the port's type after parameter
-/// substitution (e.g. `unsigned[W]` with `W=8` becomes `unsigned[8]`).
+/// substitution (e.g. `unsigned<W>` with `W=8` becomes `unsigned<8>`).
 #[derive(Clone, Debug)]
 pub struct Connection {
     /// The port's name on the instantiated entity.
@@ -602,7 +609,7 @@ fn elaborate_roots(
             .flat_map(|m| &m.items)
             .filter_map(|item| match item {
                 Item::Enum(e) => Some(e.name.text.clone()),
-                // A newtype (`struct Score(unsigned[8])`) is nominal too.
+                // A newtype (`struct Score(unsigned<8>)`) is nominal too.
                 Item::Struct(s) if s.base.is_some() => Some(s.name.text.clone()),
                 _ => None,
             })
@@ -682,7 +689,7 @@ struct Elaborator<'a> {
     /// Each struct's declared fields, to project `pkt.a` in a connection.
     struct_fields: HashMap<String, Vec<(String, Type)>>,
     /// Each struct's module path, whose constants its field types name by
-    /// bare name (`unsigned[W]`, #776).
+    /// bare name (`unsigned<W>`, #776).
     struct_modules: HashMap<String, String>,
     /// Module-level integer and `Bool` constants, folded once and keyed by
     /// qualified name (`m1::N`): the base of every entity's constant
@@ -963,7 +970,7 @@ impl<'a> Elaborator<'a> {
             return specs;
         }
         // This entity's bare type parameters (`Buf<T>`): a `let s: T` names data
-        // whose type is the bound argument (`unsigned[8]`), never an instance — even
+        // whose type is the bound argument (`unsigned<8>`), never an instance — even
         // when an entity happens to be named `T`.
         let tparams: HashSet<String> = self
             .entities
@@ -1714,7 +1721,7 @@ impl<'a> Elaborator<'a> {
                         let fields = self.struct_fields.get(owner)?;
                         let (_, ty) = fields.iter().find(|(field, _)| field == name)?;
                         // A field's width may name its module's constant
-                        // (`unsigned[W]`): unfolded, it checked as no
+                        // (`unsigned<W>`): unfolded, it checked as no
                         // width at all (#776).
                         let mut env = self.module_consts.clone();
                         if let Some(module) = self.struct_modules.get(owner) {
@@ -1770,8 +1777,8 @@ impl<'a> Elaborator<'a> {
                 (EType::Named(_), EType::Array { .. }) | (EType::Array { .. }, EType::Named(_)) => {
                     definite(&c.ty) || definite(sig)
                 }
-                // An array's elements have their own shape: `unsigned[4]`
-                // wired to `unsigned[16][4]` matched on the outer length
+                // An array's elements have their own shape: `unsigned<4>`
+                // wired to `unsigned<16>[4]` matched on the outer length
                 // alone (#719).
                 (EType::Array { elem: port, .. }, EType::Array { elem: signal, .. }) => {
                     let bit = |ty: &EType| {
@@ -2099,7 +2106,7 @@ fn eval(e: &Expr, env: &HashMap<String, i128>) -> ParamValue {
 /// Resolve a port/signal type to a structured [`EType`] with `env` substituted.
 /// The type of a connected element or slice (`wires[0]`, `bus[0..3]`) of a
 /// declared signal. A field (`pkt.data`) or an index read through a family
-/// vector (`v[3]` of an `unsigned[8]`, whose element names the family) is
+/// vector (`v[3]` of an `unsigned<8>`, whose element names the family) is
 /// not projected.
 fn project_signal(
     signal: &str,
@@ -2204,7 +2211,7 @@ fn concrete_ty(t: &Type, env: &HashMap<String, i128>) -> EType {
 }
 
 /// The bit width implied by a type index: a single value is the width itself
-/// (`unsigned[8]` -> 8); a descending/ascending range is its span (`[31..0]` -> 32).
+/// (`unsigned<8>` -> 8); a descending/ascending range is its span (`[31..0]` -> 32).
 fn index_width(index: &Expr, env: &HashMap<String, i128>) -> Option<u32> {
     if let Expr::Range { lo, hi, .. } = index {
         if let (ParamValue::Int(a), ParamValue::Int(b)) = (eval(lo, env), eval(hi, env)) {
@@ -2218,8 +2225,8 @@ fn index_width(index: &Expr, env: &HashMap<String, i128>) -> Option<u32> {
     }
 }
 
-/// Render a port type with parameter widths substituted (`unsigned[W]` with `W=8`
-/// becomes `unsigned[8]`; unresolved widths keep their symbolic form).
+/// Render a port type with parameter widths substituted (`unsigned<W>` with `W=8`
+/// becomes `unsigned<8>`; unresolved widths keep their symbolic form).
 fn render_concrete(t: &Type, env: &HashMap<String, i128>) -> String {
     match t {
         Type::Path(p) => p
@@ -2752,9 +2759,9 @@ mod tests {
     #[test]
     fn check_is_quiet_about_a_correct_generic_entity() {
         let src = "module m;\n\
-            entity Shift<W: integer> { clk: Bit in, d: unsigned[W] in, q: unsigned[W] out }\n\
+            entity Shift<W: integer> { clk: Bit in, d: unsigned<W> in, q: unsigned<W> out }\n\
             impl<W: integer> Shift<W> {\n\
-              let r: unsigned[W] = 0;\n\
+              let r: unsigned<W> = 0;\n\
               if clk.rising() { r = d; }\n\
               q = r;\n\
             }\n";
@@ -2765,17 +2772,17 @@ mod tests {
         entity Counter<W: integer> {\n\
           clk: Bit in,\n\
           rst: Logic in,\n\
-          count: unsigned[W] out,\n\
+          count: unsigned<W> out,\n\
         }\n\
         impl<W: integer> Counter<W> {\n\
-          let value: unsigned[W] = 0;\n\
+          let value: unsigned<W> = 0;\n\
           count = value;\n\
         }\n\
         entity Harness {}\n\
         impl Harness {\n\
           let clk: Bit = '0';\n\
           let rst: Logic = '1';\n\
-          let count: unsigned[8];\n\
+          let count: unsigned<8>;\n\
           let dut: Counter<W = 8> = {\n\
             .clk = clk,\n\
             .rst = rst,\n\
@@ -2878,7 +2885,7 @@ mod tests {
     /// A type parameter named like an entity is data, not an instance, even
     /// when an entity of that name exists.
     fn type_param_named_like_an_entity_is_not_an_instance() {
-        // `Buf<T>`'s `let s: T` is data (the bound type `unsigned[8]`), even though
+        // `Buf<T>`'s `let s: T` is data (the bound type `unsigned<8>`), even though
         // the top entity is *also* named `T`. Previously the elaborator treated
         // `s` as an instance of entity `T`, reporting a spurious cyclic
         // instantiation (and IR lowering then recursed forever). `s` must be a
@@ -2894,8 +2901,8 @@ mod tests {
             }\n\
             entity T {}\n\
             impl T {\n\
-              let a: unsigned[8]; let y: unsigned[8];\n\
-              let dut: Buf<unsigned[8]> = { .a = a, .y = y };\n\
+              let a: unsigned<8>; let y: unsigned<8>;\n\
+              let dut: Buf<unsigned<8>> = { .a = a, .y = y };\n\
             }\n";
         let (hier, errors) = elaborate_src(src);
         assert_eq!(errors, 0, "no cyclic-instantiation error");
@@ -2926,16 +2933,16 @@ mod tests {
     }
 
     #[test]
-    /// Port types carry substituted widths, so `unsigned[W]` becomes
-    /// `unsigned[8]` at an instance bound with `W = 8`.
+    /// Port types carry substituted widths, so `unsigned<W>` becomes
+    /// `unsigned<8>` at an instance bound with `W = 8`.
     fn parameter_widths_are_substituted_into_port_types() {
         let (hier, _) = elaborate_src(HARNESS);
         let root = hier.instance(hier.roots[0]);
         let dut = hier.instance(root.children[0]);
-        // `count: unsigned[W]` with W=8 becomes `unsigned[8]` — a bit array (element
+        // `count: unsigned<W>` with W=8 becomes `unsigned<8>` — a bit array (element
         // names the family, length is the bit count).
         let count = dut.connections.iter().find(|c| c.port == "count").unwrap();
-        assert_eq!(count.ty.to_string(), "unsigned[8]");
+        assert_eq!(count.ty.to_string(), "unsigned<8>");
         assert_eq!(count.ty.width(), Some(8));
     }
 
@@ -2943,14 +2950,14 @@ mod tests {
     /// Connection widths are strict: a narrower local signal on a wider port is
     /// an error.
     fn connection_width_mismatch_is_reported() {
-        // Port `a` is unsigned[8] (W=8) but the local signal `a` is unsigned[4].
+        // Port `a` is unsigned<8> (W=8) but the local signal `a` is unsigned<4>.
         let src = "module m;\n\
-            entity Sub<W: integer> { a: unsigned[W] in, b: unsigned[W] out }\n\
+            entity Sub<W: integer> { a: unsigned<W> in, b: unsigned<W> out }\n\
             impl<W: integer> Sub<W> { b = a; }\n\
             entity Top {}\n\
             impl Top {\n\
-              let a: unsigned[4];\n\
-              let b: unsigned[8];\n\
+              let a: unsigned<4>;\n\
+              let b: unsigned<8>;\n\
               let dut: Sub<W = 8> = { .a = a, .b = b };\n\
             }\n";
         let (_, errors) = elaborate_src(src);
@@ -2961,12 +2968,12 @@ mod tests {
     /// Equal widths after substitution connect without complaint.
     fn matching_widths_are_fine() {
         let src = "module m;\n\
-            entity Sub<W: integer> { a: unsigned[W] in, b: unsigned[W] out }\n\
+            entity Sub<W: integer> { a: unsigned<W> in, b: unsigned<W> out }\n\
             impl<W: integer> Sub<W> { b = a; }\n\
             entity Top {}\n\
             impl Top {\n\
-              let a: unsigned[8];\n\
-              let b: unsigned[8];\n\
+              let a: unsigned<8>;\n\
+              let b: unsigned<8>;\n\
               let dut: Sub<W = 8> = { .a = a, .b = b };\n\
             }\n";
         let (_, errors) = elaborate_src(src);
@@ -2993,12 +3000,12 @@ mod tests {
         // `rst` is left unconnected — a warning (it holds its default), not an
         // error (§3.29). See `unconnected_input_warns_not_errors` for the code.
         let src = "module m;\n\
-            entity Counter<W: integer> { clk: Bit in, rst: Logic in, count: unsigned[W] out }\n\
+            entity Counter<W: integer> { clk: Bit in, rst: Logic in, count: unsigned<W> out }\n\
             impl<W: integer> Counter<W> { count = 0; }\n\
             entity H {}\n\
             impl H {\n\
               let clk: Bit = '0';\n\
-              let count: unsigned[8];\n\
+              let count: unsigned<8>;\n\
               let dut: Counter<W = 8> = { .clk = clk, .count = count };\n\
             }\n";
         let (_, errors) = elaborate_src(src);
@@ -3009,11 +3016,11 @@ mod tests {
     /// Connecting a port the entity does not declare is an error.
     fn unknown_port_is_reported() {
         let src = "module m;\n\
-            entity Counter { count: unsigned[8] out }\n\
+            entity Counter { count: unsigned<8> out }\n\
             impl Counter { count = 0; }\n\
             entity H {}\n\
             impl H {\n\
-              let count: unsigned[8];\n\
+              let count: unsigned<8>;\n\
               let dut: Counter = { .count = count, .nope = count };\n\
             }\n";
         let (_, errors) = elaborate_src(src);
@@ -3026,8 +3033,8 @@ mod tests {
     /// bind to a type, not a number.
     #[test]
     fn value_parameters_must_be_bound_at_instantiation() {
-        let base = "module m;\nentity S<W: integer> { y: unsigned[W] out, }\nimpl<W: integer> S<W> { y = 0; }\n\
-                    entity E { y: unsigned[8] out, }\n";
+        let base = "module m;\nentity S<W: integer> { y: unsigned<W> out, }\nimpl<W: integer> S<W> { y = 0; }\n\
+                    entity E { y: unsigned<8> out, }\n";
         let (_, errs) = elaborate_src(&format!("{base}impl E {{ let d: S = {{ .y = y }}; }}\n"));
         assert_eq!(errs, 1, "`W` was never given a value");
 
@@ -3039,8 +3046,8 @@ mod tests {
         // A *type* parameter has no numeric value and must not be demanded.
         let generic = "module m;\nentity Buf<T> { a: T in, y: T out, }\n\
                        impl Buf<T> { y = a; }\nentity H {}\n\
-                       impl H { let a: unsigned[8]; let y: unsigned[8]; \
-                       let d: Buf<unsigned[8]> = { .a = a, .y = y }; }\n";
+                       impl H { let a: unsigned<8>; let y: unsigned<8>; \
+                       let d: Buf<unsigned<8>> = { .a = a, .y = y }; }\n";
         let (_, errs) = elaborate_src(generic);
         assert_eq!(errs, 0, "a type parameter is not a value parameter");
     }
@@ -3049,8 +3056,8 @@ mod tests {
     /// bound anyway, so a typo silently did nothing.
     #[test]
     fn unknown_generic_argument_is_reported() {
-        let base = "module m;\nentity S<W: integer> { a: unsigned[W] in, y: unsigned[W] out, }\n\
-                    impl<W: integer> S<W> { y = a; }\nentity E { a: unsigned[8] in, y: unsigned[8] out, }\n";
+        let base = "module m;\nentity S<W: integer> { a: unsigned<W> in, y: unsigned<W> out, }\n\
+                    impl<W: integer> S<W> { y = a; }\nentity E { a: unsigned<8> in, y: unsigned<8> out, }\n";
         let (_, errs) = elaborate_src(&format!(
             "{base}impl E {{ let d: S<W = 8, Z = 3> = {{ .a = a, .y = y }}; }}\n"
         ));
@@ -3067,11 +3074,11 @@ mod tests {
     /// nothing is built beneath it.
     fn extern_entity_is_a_black_box() {
         let src = "module m;\n\
-            extern entity Ram<W: integer> { addr: unsigned[W] in, data: unsigned[8] out }\n\
+            extern entity Ram<W: integer> { addr: unsigned<W> in, data: unsigned<8> out }\n\
             entity H {}\n\
             impl H {\n\
-              let addr: unsigned[4];\n\
-              let data: unsigned[8];\n\
+              let addr: unsigned<4>;\n\
+              let data: unsigned<8>;\n\
               let mem: Ram<W = 4> = { .addr = addr, .data = data };\n\
             }\n";
         let (hier, errors) = elaborate_src(src);
@@ -3103,7 +3110,7 @@ mod tests {
         let src = "module m;\n\
              entity Cell { o: Bit out }\n\
              impl Cell { o = '1'; }\n\
-             entity Wrap<W: integer> { y: unsigned[W] out }\n\
+             entity Wrap<W: integer> { y: unsigned<W> out }\n\
              impl<W: integer> Wrap<W> {\n\
                  let only: Cell = {};\n\
                  for row in 0..1 {\n\
@@ -3113,7 +3120,7 @@ mod tests {
                  }\n\
                  y = 0;\n\
              }\n\
-             entity Top { y: unsigned[8] out }\n\
+             entity Top { y: unsigned<8> out }\n\
              impl Top { let w: Wrap<8> = { .y = y }; }";
         // The binding map's iteration order changes with every map, so repeat:
         // one lucky order must not pass.
@@ -3170,7 +3177,7 @@ mod tests {
         // A struct value is not an instance, however often it is constructed:
         // `r = Pkt { .. }` after `let r: Pkt = Pkt { .. }` is a reassignment.
         let struct_value = "module m;\n\
-             struct Pkt { pub a: unsigned[8], pub b: unsigned[8] }\n\
+             struct Pkt { pub a: unsigned<8>, pub b: unsigned<8> }\n\
              entity Top {}\n\
              impl Top {\n\
                  let r: Pkt = Pkt { 5, 6 };\n\

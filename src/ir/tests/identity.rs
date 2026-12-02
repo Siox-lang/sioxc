@@ -804,7 +804,7 @@ fn module_range_constant_keeps_its_qualified_width_identity() {
     let design = lower_src(
         "module widths; const SPAN: range = 7..0; \
              entity Top { len: integer out } \
-             impl Top { let bits: unsigned[SPAN]; len = bits'length; }",
+             impl Top { let bits: unsigned<SPAN>; len = bits'length; }",
     );
     let bits = design
         .signals

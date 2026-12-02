@@ -114,7 +114,7 @@ per-run design frames exist.
 | siox | VHDL | Verilog |
 | --- | --- | --- |
 | `Logic` / `Bit` | `std_logic` / `bit` | `wire` / `reg` 1 bit |
-| `Logic[N]`, `unsigned[N]`, `signed[N]` | `std_logic_vector`, `unsigned`, `signed` `(N-1 downto 0)` | `[N-1:0]` (`signed` for `signed`) |
+| `Logic[N]`, `unsigned<N>`, `signed<N>` | `std_logic_vector`, `unsigned`, `signed` `(N-1 downto 0)` | `[N-1:0]` (`signed` for `signed`) |
 | enum | its VHDL enumeration (generated in a package) | `[W-1:0]` of its discriminant |
 | `integer` | `integer` when its range fits, else `signed(63 downto 0)` | `[63:0]` signed |
 | `real` | `real` | `real` |

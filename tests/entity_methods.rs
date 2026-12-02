@@ -68,12 +68,12 @@ const GOOD: &str = r#"module probe;
 entity Fifo { clk: Bit in }
 
 impl Fifo {
-    let buf: unsigned[8][4];
-    let wp: unsigned[2];
-    let rp: unsigned[2];
-    let count: unsigned[3];
+    let buf: unsigned<8>[4];
+    let wp: unsigned<2>;
+    let rp: unsigned<2>;
+    let count: unsigned<3>;
     let wr_en: Bit;
-    let din: unsigned[8];
+    let din: unsigned<8>;
     let rd_en: Bit;
 
     store: process {
@@ -91,13 +91,13 @@ impl Fifo {
     }
 
     pub fn is_empty() -> Bit { return if count == 0 { '1' } else { '0' }; }
-    pub fn push(v: unsigned[8]) { wr_en = '1'; din = v; }
-    pub fn pop() -> unsigned[8] { rd_en = '1'; return buf[rp]; }
+    pub fn push(v: unsigned<8>) { wr_en = '1'; din = v; }
+    pub fn pop() -> unsigned<8> { rd_en = '1'; return buf[rp]; }
 }
 
 // The parent: calls the methods under ordinary conditions.
-entity Pipe { clk: Bit in, valid: Bit in, data: unsigned[8] in, take: Bit in,
-              q: unsigned[8] out, empty: Bit out }
+entity Pipe { clk: Bit in, valid: Bit in, data: unsigned<8> in, take: Bit in,
+              q: unsigned<8> out, empty: Bit out }
 
 impl Pipe {
     let fifo: Fifo = { .clk = clk };
@@ -123,9 +123,9 @@ entity MethodsTest {}
 impl MethodsTest {
     let clk: Bit;
     let valid: Bit;
-    let data: unsigned[8];
+    let data: unsigned<8>;
     let take: Bit;
-    let q: unsigned[8];
+    let q: unsigned<8>;
     let empty: Bit;
     let pipe: Pipe = { .clk = clk, .valid = valid, .data = data, .take = take,
                        .q = q, .empty = empty };
@@ -162,12 +162,12 @@ const BAD: &str = r#"module probe;
 entity Fifo { clk: Bit in }
 
 impl Fifo {
-    let buf: unsigned[8][4];
-    let wp: unsigned[2];
-    let rp: unsigned[2];
-    let count: unsigned[3];
+    let buf: unsigned<8>[4];
+    let wp: unsigned<2>;
+    let rp: unsigned<2>;
+    let count: unsigned<3>;
     let wr_en: Bit;
-    let din: unsigned[8];
+    let din: unsigned<8>;
     let rd_en: Bit;
 
     store: process {
@@ -185,18 +185,18 @@ impl Fifo {
     }
 
     pub fn is_empty() -> Bit { return if count == 0 { '1' } else { '0' }; }
-    pub fn push(v: unsigned[8]) { wr_en = '1'; din = v; }
-    pub fn pop() -> unsigned[8] { rd_en = '1'; return buf[rp]; }
+    pub fn push(v: unsigned<8>) { wr_en = '1'; din = v; }
+    pub fn pop() -> unsigned<8> { rd_en = '1'; return buf[rp]; }
 }
 
 
-entity Twice { clk: Bit in, a: Bit in, b: Bit in, x: unsigned[8] in }
+entity Twice { clk: Bit in, a: Bit in, b: Bit in, x: unsigned<8> in }
 impl Twice {
     let fifo: Fifo = { .clk = clk };
     one: process { if a == '1' { fifo.push(x); } }
     two: process { if b == '1' { fifo.push(x); } }
 }
-entity Looped { clk: Bit in, x: unsigned[8] in }
+entity Looped { clk: Bit in, x: unsigned<8> in }
 impl Looped {
     let fifo: Fifo = { .clk = clk };
     p: process { for i in 0..1 { fifo.push(x); } }

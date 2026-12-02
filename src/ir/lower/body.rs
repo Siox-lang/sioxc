@@ -158,13 +158,13 @@ impl<'a> Lowering<'a> {
             }
         }
         // Constants declared *inside* an implementation (spec 3.3) were never
-        // collected — only module-level ones were — so `const MAX: unsigned[W]
+        // collected — only module-level ones were — so `const MAX: unsigned<W>
         // = (1 << W) - 1;` compiled and then every read reported the name as
         // unknown. They fold here rather than globally because the spec's own
         // example depends on the entity's parameters, so one declaration is a
         // different number per instance. They go into the *env* as well as the
         // constant tables: array sizes and slice bounds resolve through the
-        // env, so a constant missing from it left `let regs: unsigned[8][K]`
+        // env, so a constant missing from it left `let regs: unsigned<8>[K]`
         // with no elements at all.
         let saved_consts = self.consts.clone();
         let saved_const_values = self.const_values.clone();
@@ -268,7 +268,7 @@ impl<'a> Lowering<'a> {
                     // `let s: Sub = { .. }` / `let s: Sub [= { .. }]`: a
                     // sub-instance, not a signal. A `let s: T` whose `T` is
                     // *this* entity's type parameter (bound to a concrete type,
-                    // e.g. `unsigned[8]`) is a signal even when some entity is also
+                    // e.g. `unsigned<8>`) is a signal even when some entity is also
                     // named `T` — let it fall through to the signal path, where
                     // `add_typed_signal` substitutes `T` via `cur_type_env`.
                     if let Some((cty, args)) = instance_let_parts(l, &self.entities, self.resolved)
@@ -441,7 +441,7 @@ impl<'a> Lowering<'a> {
                                 // names the spelling that works. This matches
                                 // the scalar rule exactly, where even a copy
                                 // from a constant-initialized local
-                                // (`let b: unsigned[8] = a`) is E-P021: an
+                                // (`let b: unsigned<8> = a`) is E-P021: an
                                 // initializer folds constants, and reading a
                                 // signal is not folding.
                                 // A whole struct constant (`let p: Pair = K`)
@@ -473,7 +473,7 @@ impl<'a> Lowering<'a> {
                             }
                         }
                     }
-                    // An array-literal initializer (`let rom: unsigned[8][4] =
+                    // An array-literal initializer (`let rom: unsigned<8>[4] =
                     // [1, 2, 3, 4]`) seeds each element, as the string and
                     // struct-literal forms above do. Without it a lookup table
                     // written this way powered on at 0 in every element and

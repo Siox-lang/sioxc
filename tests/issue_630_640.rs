@@ -1,6 +1,6 @@
 //! Regression for sioxc #630 and #640: an `Index`/`IndexAssign` contract
 //! keeps its value type's width and element array. Its signature kept a
-//! family name only, so `unsigned[8]` read or took any width (#630), and an
+//! family name only, so `unsigned<8>` read or took any width (#630), and an
 //! element array (`integer[4]`) none at all: a read was `Ty::Error`, which
 //! no later check saw through, and a write took any value (#640).
 
@@ -20,7 +20,7 @@ fn diagnostics(name: &str, source: &str) -> String {
 fn a_contract_reads_and_writes_its_width() {
     let text = diagnostics("read", READ_WIDTH);
     assert!(
-        text.contains("cannot initialize unsigned[16] with unsigned[8]"),
+        text.contains("cannot initialize unsigned<16> with unsigned<8>"),
         "{text}"
     );
     let text = diagnostics("write", WRITE_WIDTH);
@@ -45,11 +45,11 @@ const READ_WIDTH: &str = r#"module test_index_read_width;
 use std::bits::unsigned;
 
 struct Mem {
-    pub data: unsigned[8],
+    pub data: unsigned<8>,
 }
 
-impl Index<integer, unsigned[8]> for Mem {
-    fn index(index: integer) -> unsigned[8] {
+impl Index<integer, unsigned<8>> for Mem {
+    fn index(index: integer) -> unsigned<8> {
         return self.data;
     }
 }
@@ -58,8 +58,8 @@ impl Index<integer, unsigned[8]> for Mem {
 impl T {
     process {
         let mem: Mem = Mem { .data = 42 };
-        // mem[0] returns unsigned[8], but assigned to unsigned[16]; passes Stage 4!
-        let x: unsigned[16] = mem[0];
+        // mem[0] returns unsigned<8>, but assigned to unsigned<16>; passes Stage 4!
+        let x: unsigned<16> = mem[0];
         print!("x={}\n", x);
     }
 }
@@ -70,11 +70,11 @@ const WRITE_WIDTH: &str = r#"module test_index_assign_width;
 use std::bits::unsigned;
 
 struct Mem {
-    pub data: unsigned[8],
+    pub data: unsigned<8>,
 }
 
-impl IndexAssign<integer, unsigned[8]> for Mem {
-    fn index_assign(index: integer, val: unsigned[8]) {
+impl IndexAssign<integer, unsigned<8>> for Mem {
+    fn index_assign(index: integer, val: unsigned<8>) {
         self.data = val;
     }
 }
@@ -83,8 +83,8 @@ impl IndexAssign<integer, unsigned[8]> for Mem {
 impl T {
     process {
         let mem: Mem = Mem { .data = 0 };
-        // IndexAssign expects unsigned[8], but wide is unsigned[16]; passes Stage 4!
-        let wide: unsigned[16] = 0x1234;
+        // IndexAssign expects unsigned<8>, but wide is unsigned<16>; passes Stage 4!
+        let wide: unsigned<16> = 0x1234;
         mem[0] = wide;
         print!("mem.data={}\n", mem.data);
     }

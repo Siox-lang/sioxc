@@ -44,7 +44,7 @@ fn run(name: &str, source: &str) -> String {
 /// of `ty`, with `a, b, c, d` given; returns the failures.
 #[cfg(feature = "llvm")]
 fn check(name: &str, ty: &str, inputs: [&str; 4], cases: &[(&str, i128)]) {
-    let family = ty.split('[').next().unwrap();
+    let family = ty.split('<').next().unwrap();
     let outputs = (0..cases.len())
         .map(|i| format!("o{i}: {ty} out"))
         .collect::<Vec<_>>()
@@ -90,7 +90,7 @@ fn unsigned_operators_with_literals_and_nesting() {
     // a = 77, b = 200, c = 45, d = 9
     check(
         "unsigned",
-        "unsigned[8]",
+        "unsigned<8>",
         ["77", "200", "45", "9"],
         &[
             ("5 xor d", 12),
@@ -114,7 +114,7 @@ fn signed_operators_with_literals() {
     // a = -99, b = 55, c = -7, d = 3
     check(
         "signed",
-        "signed[8]",
+        "signed<8>",
         ["0 - 99", "55", "0 - 7", "3"],
         &[
             ("102 / c", -14),
@@ -145,10 +145,10 @@ fn literal_arithmetic_is_exact_in_its_vector() {
         "fold",
         "module m;\nuse std::bits::{signed, unsigned};\n#[test] entity T {}\n\
          impl T { check: process {\n\
-             let k: signed[65] = 0 - 17262465143367426459;\n\
-             let l: signed[128] = 0 - 52603218775442905902131428009360323762;\n\
-             let m: unsigned[70] = 18446744073709551616 + 1;\n\
-             let n: signed[8] = (0 - 7) / 2;\n\
+             let k: signed<65> = 0 - 17262465143367426459;\n\
+             let l: signed<128> = 0 - 52603218775442905902131428009360323762;\n\
+             let m: unsigned<70> = 18446744073709551616 + 1;\n\
+             let n: signed<8> = (0 - 7) / 2;\n\
              print!(\"|{} {} {} {}\\n\", k, l, m, n);\n\
          } }\n",
     );
@@ -170,12 +170,12 @@ fn top_level_declarations_keep_their_vector_type() {
         "top_level",
         "module m;
 use std::bits::signed;
-         entity E { c: signed[65] in, y: signed[65] out, }
+         entity E { c: signed<65> in, y: signed<65> out, }
 impl E { y = c; }
          #[test] entity T {}
          impl T {
-             let c: signed[65] = 0 - 17262465143367426459;
-             let k: signed[65] = 0 - 17262465143367426459;
+             let c: signed<65> = 0 - 17262465143367426459;
+             let k: signed<65> = 0 - 17262465143367426459;
              let e: E = { .c = c };
              check: process { await 1ns; print!(\"|{} {} {}\\n\", c, k, e.y); }
          }
@@ -193,7 +193,7 @@ impl E { y = c; }
 #[cfg(feature = "llvm")]
 #[test]
 fn wide_signed_division_and_order() {
-    for ty in ["signed[64]", "signed[65]", "signed[128]"] {
+    for ty in ["signed<64>", "signed<65>", "signed<128>"] {
         check(
             &ty.replace(['[', ']'], "_"),
             ty,
@@ -221,7 +221,7 @@ fn wide_signed_division_and_order() {
 #[cfg(feature = "llvm")]
 #[test]
 fn variable_signed_shifts_and_negative_constants() {
-    for ty in ["signed[8]", "signed[65]"] {
+    for ty in ["signed<8>", "signed<65>"] {
         check(
             &format!("shift_{}", ty.replace(['[', ']'], "_")),
             ty,
@@ -262,15 +262,15 @@ fn constants_and_loop_variables_are_not_assignable_out_of_range() {
         )
     };
     for (name, body, expected) in [
-        ("fit", "let k: unsigned[8] = 300;", "does not fit"),
+        ("fit", "let k: unsigned<8> = 300;", "does not fit"),
         (
             "fit_assign",
-            "let k: unsigned[8] = 0; k = 256;",
+            "let k: unsigned<8> = 0; k = 256;",
             "does not fit",
         ),
         (
             "fit_shift",
-            "let k: unsigned[8] = 1; let j: unsigned[8] = k << 300;",
+            "let k: unsigned<8> = 1; let j: unsigned<8> = k << 300;",
             "does not fit",
         ),
         ("const", "K = 4;", "which is a `const`"),

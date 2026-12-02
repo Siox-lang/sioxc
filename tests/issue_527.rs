@@ -14,8 +14,8 @@ use std::math::mod;
 entity TB {}
 impl TB {
     run: process {
-        let s: signed[8] = -7;
-        let m: signed[8] = mod(mod(mod(mod(s, 2), 2), 2), 2);
+        let s: signed<8> = -7;
+        let m: signed<8> = mod(mod(mod(mod(s, 2), 2), 2), 2);
         assert!(m == 1, "m={}", m);
     }
 }

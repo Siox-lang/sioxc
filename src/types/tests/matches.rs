@@ -16,7 +16,7 @@ fn a_numeric_match_reports_the_range_it_leaves_out() {
     ];
     for (arms, expected) in cases {
         let src = format!(
-            "module m;\nentity F {{ s: unsigned[2] in, z: unsigned[8] out }}\n\
+            "module m;\nentity F {{ s: unsigned<2> in, z: unsigned<8> out }}\n\
                  impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
         );
         let mut sink = DiagnosticSink::new();
@@ -46,7 +46,7 @@ fn a_numeric_match_covering_its_domain_is_quiet() {
         "0 => 5, _ => 7",
     ] {
         let src = format!(
-            "module m;\nentity F {{ s: unsigned[2] in, z: unsigned[8] out }}\n\
+            "module m;\nentity F {{ s: unsigned<2> in, z: unsigned<8> out }}\n\
                  impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
         );
         let mut sink = DiagnosticSink::new();
@@ -162,7 +162,7 @@ fn non_exhaustive_enum_match_warns() {
 #[test]
 fn match_expression_exhaustiveness_is_checked() {
     let src = |arms: &str| {
-        format!("module m;\nenum Base {{ A, B, C }}\nentity E {{ sel: Base in, y: unsigned[8] out, }}\nimpl E {{ y = match sel {{ {arms} }}; }}\n")
+        format!("module m;\nenum Base {{ A, B, C }}\nentity E {{ sel: Base in, y: unsigned<8> out, }}\nimpl E {{ y = match sel {{ {arms} }}; }}\n")
     };
     assert_eq!(
         warnings(
@@ -196,7 +196,7 @@ fn match_expression_checks_every_arm_type() {
     let bad_assignment = check_src(
         "module m;\n\
              enum Select { Number, Other }\n\
-             entity E { select: Select in, logic: Logic in, y: unsigned[8] out }\n\
+             entity E { select: Select in, logic: Logic in, y: unsigned<8> out }\n\
              impl E {\n\
                y = match select { Select::Number => 1, Select::Other => logic };\n\
              }\n",
@@ -209,7 +209,7 @@ fn match_expression_checks_every_arm_type() {
     let bad_return = check_src(
         "module m;\n\
              enum Select { Number, Other }\n\
-             fn choose(select: Select, logic: Logic) -> unsigned[8] {\n\
+             fn choose(select: Select, logic: Logic) -> unsigned<8> {\n\
                return match select { Select::Number => 1, Select::Other => logic };\n\
              }\n",
     );
@@ -221,7 +221,7 @@ fn match_expression_checks_every_arm_type() {
     let good = check_src(
         "module m;\n\
              enum Select { One, Two }\n\
-             fn choose(select: Select) -> unsigned[8] {\n\
+             fn choose(select: Select) -> unsigned<8> {\n\
                return match select { Select::One => 1, Select::Two => 2 };\n\
              }\n",
     );
@@ -237,17 +237,17 @@ fn match_expression_checks_every_arm_type() {
 #[test]
 fn an_unevaluable_prefix_is_a_diagnostic_in_pattern_position_too() {
     let pattern = check_src(
-        "module m;\nentity E { s: unsigned[8] in, y: unsigned[8] out }\n\
+        "module m;\nentity E { s: unsigned<8> in, y: unsigned<8> out }\n\
              impl E { match s { d\"42\" => y = 1, _ => y = 0, } }\n",
     );
     assert_eq!(pattern, 1, "reported, not a parse failure");
     let expression =
-        check_src("module m;\nentity E { y: unsigned[8] out }\nimpl E { y = d\"42\"; }\n");
+        check_src("module m;\nentity E { y: unsigned<8> out }\nimpl E { y = d\"42\"; }\n");
     assert_eq!(expression, 1, "and expression position is unchanged");
 
     // The prefixes the table does list still work in both positions.
     let ok = check_src(
-        "module m;\nentity E { s: unsigned[8] in, y: unsigned[8] out }\n\
+        "module m;\nentity E { s: unsigned<8> in, y: unsigned<8> out }\n\
              impl E { match s { x\"A?\" => y = 1, o\"07?\" => y = 2, _ => y = x\"0F\", } }\n",
     );
     assert_eq!(ok, 0, "`x` and `o` are in RADIX_PREFIXES");
@@ -273,7 +273,7 @@ fn a_character_pattern_needs_a_character_valued_enum() {
 
     assert_eq!(
         count(&format!(
-            "{STATE}entity E {{ s: State in, a: unsigned[8] out }}\n\
+            "{STATE}entity E {{ s: State in, a: unsigned<8> out }}\n\
                  impl E {{ match s {{ '0' => a = 1, _ => a = 2, }} }}\n"
         )),
         1,
@@ -281,7 +281,7 @@ fn a_character_pattern_needs_a_character_valued_enum() {
     );
     assert_eq!(
         count(
-            "module m;\nentity E { n: unsigned[4] in, a: unsigned[8] out }\n\
+            "module m;\nentity E { n: unsigned<4> in, a: unsigned<8> out }\n\
                  impl E { match n { '0' => a = 1, _ => a = 2, } }\n"
         ),
         1,
@@ -289,7 +289,7 @@ fn a_character_pattern_needs_a_character_valued_enum() {
     );
     assert_eq!(
         count(
-            "module m;\nentity E { l: Logic in, a: unsigned[8] out }\n\
+            "module m;\nentity E { l: Logic in, a: unsigned<8> out }\n\
                  impl E { match l { 'Q' => a = 1, _ => a = 2, } }\n"
         ),
         1,
@@ -298,7 +298,7 @@ fn a_character_pattern_needs_a_character_valued_enum() {
     // Inside an alternation, where the pattern walk has to recurse.
     assert_eq!(
         count(&format!(
-            "{STATE}entity E {{ s: State in, a: unsigned[8] out }}\n\
+            "{STATE}entity E {{ s: State in, a: unsigned<8> out }}\n\
                  impl E {{ match s {{ State::Idle | '0' => a = 1, _ => a = 2, }} }}\n"
         )),
         1,
@@ -308,7 +308,7 @@ fn a_character_pattern_needs_a_character_valued_enum() {
     // The spelling that is meant to work.
     assert_eq!(
         count(
-            "module m;\nentity E { l: Logic in, a: unsigned[8] out }\n\
+            "module m;\nentity E { l: Logic in, a: unsigned<8> out }\n\
                  impl E { match l { '0' | '1' => a = 1, 'Z' => a = 2, _ => a = 3, } }\n"
         ),
         0,
@@ -333,7 +333,7 @@ fn match_patterns_must_belong_to_the_scrutinee_domain() {
     assert_eq!(
         check_src(&format!(
             "{enums}#[test] entity T {{}}\nimpl T {{\n\
-                 let value: unsigned[2] = 0;\n\
+                 let value: unsigned<2> = 0;\n\
                  match value {{ Left::Zero => {{}}, _ => {{}}, }}\n\
                  }}\n"
         )),
@@ -379,7 +379,7 @@ fn match_patterns_must_belong_to_the_scrutinee_domain() {
 #[test]
 fn bare_name_is_not_a_pattern() {
     let m = |arms: &str| {
-        format!("module m;\nenum State {{ Idle, Run }}\nentity E {{ v: unsigned[8] in, r: unsigned[8] out, }}\nimpl E {{ match v {{ {arms} }} }}\n")
+        format!("module m;\nenum State {{ Idle, Run }}\nentity E {{ v: unsigned<8> in, r: unsigned<8> out, }}\nimpl E {{ match v {{ {arms} }} }}\n")
     };
     assert_eq!(
         warnings(
@@ -424,7 +424,7 @@ fn bare_name_is_not_a_pattern() {
 #[test]
 fn malformed_bit_pattern_is_rejected() {
     let m = |arms: &str| {
-        format!("module m;\nentity E {{ v: unsigned[8] in, r: unsigned[8] out, }}\nimpl E {{ match v {{ {arms} _ => {{ r = 9; }} }} }}\n")
+        format!("module m;\nentity E {{ v: unsigned<8> in, r: unsigned<8> out, }}\nimpl E {{ match v {{ {arms} _ => {{ r = 9; }} }} }}\n")
     };
     for bad in ["\"2\"", "x\"G\"", "o\"8\""] {
         assert_eq!(
@@ -453,7 +453,7 @@ fn malformed_bit_pattern_is_rejected() {
 #[test]
 fn unreachable_range_arm_warns_only_when_fully_covered() {
     let m = |arms: &str| {
-        format!("module m;\nentity E {{ v: unsigned[8] in, r: unsigned[8] out, }}\nimpl E {{ match v {{ {arms} _ => {{ r = 9; }} }} }}\n")
+        format!("module m;\nentity E {{ v: unsigned<8> in, r: unsigned<8> out, }}\nimpl E {{ match v {{ {arms} _ => {{ r = 9; }} }} }}\n")
     };
     assert_eq!(
         warnings(
@@ -547,7 +547,7 @@ fn range_arms_union_coverage_and_shared_endpoints() {
 #[test]
 /// Constant bounds and open ends count towards a sized vector's coverage.
 fn constant_range_bounds_cover_the_domain() {
-    let src = "module m;\nconst DEPTH: integer = 8;\nentity E { y: Bit out, }\nimpl E {\n  let n: signed[8];\n  match n {\n    ..-1 => { y = '0'; }\n    0..DEPTH - 1 => { y = '1'; }\n    DEPTH.. => { y = '0'; }\n  }\n}\n";
+    let src = "module m;\nconst DEPTH: integer = 8;\nentity E { y: Bit out, }\nimpl E {\n  let n: signed<8>;\n  match n {\n    ..-1 => { y = '0'; }\n    0..DEPTH - 1 => { y = '1'; }\n    DEPTH.. => { y = '0'; }\n  }\n}\n";
     assert_eq!(warnings(src, codes::NON_EXHAUSTIVE_MATCH), 0);
     let gap = src.replace("DEPTH..", "DEPTH + 1..");
     assert_eq!(warnings(&gap, codes::NON_EXHAUSTIVE_MATCH), 1);

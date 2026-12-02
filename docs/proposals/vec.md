@@ -183,7 +183,7 @@ Each phase is its own PR, in this order.
    expanded only after the whole process is lowered, so its `Logic[8]`
    result is unknown when the `let` and its uses are lowered as a runtime
    array. A length-generic `-> Logic[W]` (`impl<W: integer> ... for
-   unsigned[W]`) sizes the call, but an impl's `W` is not bound inside a
+   unsigned<W>`) sizes the call, but an impl's `W` is not bound inside a
    CFG-expanded method body. Either fix is in CFG-call lowering.
 
 ## Open questions

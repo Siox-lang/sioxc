@@ -19,10 +19,10 @@ fn guarded_write_chains_keep_companion_graphs_bounded() {
         .collect::<String>();
     let source = format!(
         "module chain;\nuse std::bits::unsigned;\n\
-         entity E {{ enable: Bool in, a: unsigned[8] in, word: unsigned[8] out }}\n\
-         impl E {{ if enable {{ let local: unsigned[8] = a; {writes} word = local; }} else {{ word = 0; }} }}\n\
+         entity E {{ enable: Bool in, a: unsigned<8> in, word: unsigned<8> out }}\n\
+         impl E {{ if enable {{ let local: unsigned<8> = a; {writes} word = local; }} else {{ word = 0; }} }}\n\
          #[test] entity T {{}}\n\
-         impl T {{ let enable: Bool = true; let a: unsigned[8] = 250; \
+         impl T {{ let enable: Bool = true; let a: unsigned<8> = 250; \
          let dut: E = {{ .enable = enable, .a = a }}; \
          check: process {{ await 1ns; print!(\"word={{}}\", dut.word); }} }}\n"
     );

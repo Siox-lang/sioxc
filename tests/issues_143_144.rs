@@ -39,27 +39,27 @@ impl BinaryOperator<"choose", unsigned, Bool> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> Bool { return self > rhs; }
 }
-impl BinaryOperator<"combine", Bool, unsigned[8]> for Bool {
+impl BinaryOperator<"combine", Bool, unsigned<8>> for Bool {
     attr precedence = 35;
-    fn apply(rhs: Bool) -> unsigned[8] {
+    fn apply(rhs: Bool) -> unsigned<8> {
         return if self and rhs { 192 } else { 3 };
     }
 }
-impl BinaryOperator<"clip", unsigned, unsigned[3]> for unsigned {
+impl BinaryOperator<"clip", unsigned, unsigned<3>> for unsigned {
     attr precedence = 35;
-    fn apply(rhs: unsigned) -> unsigned[3] {
-        let clipped: unsigned[3] = unsigned[3](self + rhs);
+    fn apply(rhs: unsigned) -> unsigned<3> {
+        let clipped: unsigned<3> = unsigned<3>(self + rhs);
         return clipped;
     }
 }
-struct Packet { pub value: unsigned[8] }
+struct Packet { pub value: unsigned<8> }
 impl BinaryOperator<"bundle", unsigned, Packet> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> Packet { return { .value = self or rhs }; }
 }
-impl BinaryOperator<"merge", unsigned, unsigned[8]> for Packet {
+impl BinaryOperator<"merge", unsigned, unsigned<8>> for Packet {
     attr precedence = 35;
-    fn apply(rhs: unsigned) -> unsigned[8] { return self.value or rhs; }
+    fn apply(rhs: unsigned) -> unsigned<8> { return self.value or rhs; }
 }
 impl BinaryOperator<"total", unsigned, integer> for unsigned {
     attr precedence = 35;
@@ -77,10 +77,10 @@ impl BinaryOperator<"extent", unsigned, integer> for unsigned {
 }
 
 entity Probe {
-    a: unsigned[8] in, b: unsigned[8] in, c: unsigned[8] in,
-    chained: unsigned[8] out, right: unsigned[8] out,
-    complemented: unsigned[8] out, changed_type: unsigned[8] out,
-    short: unsigned[3] out, packet: unsigned[8] out, total: integer out,
+    a: unsigned<8> in, b: unsigned<8> in, c: unsigned<8> in,
+    chained: unsigned<8> out, right: unsigned<8> out,
+    complemented: unsigned<8> out, changed_type: unsigned<8> out,
+    short: unsigned<3> out, packet: unsigned<8> out, total: integer out,
     extent: integer out, inherited: integer out
 }
 impl Probe {
@@ -88,23 +88,23 @@ impl Probe {
     right = a xor (b xor c);
     complemented = (a xor b) xnor c;
     changed_type = (a choose b) combine (c choose b);
-    short = (a clip b) xnor unsigned[3](c);
+    short = (a clip b) xnor unsigned<3>(c);
     packet = (a bundle b) merge c;
     total = (a total b) plus integer(c);
-    extent = (a clip b) extent unsigned[3](c);
+    extent = (a clip b) extent unsigned<3>(c);
     inherited = (a xor b) extent c;
 }
 
 #[test] entity NestedCustomOperatorsTest {}
 impl NestedCustomOperatorsTest {
-    let a: unsigned[8] = 160;
-    let b: unsigned[8] = 6;
-    let c: unsigned[8] = 49;
-    let chained: unsigned[8]; let right: unsigned[8];
-    let complemented: unsigned[8]; let changed_type: unsigned[8];
+    let a: unsigned<8> = 160;
+    let b: unsigned<8> = 6;
+    let c: unsigned<8> = 49;
+    let chained: unsigned<8>; let right: unsigned<8>;
+    let complemented: unsigned<8>; let changed_type: unsigned<8>;
     // `total` and `extent` are operators here, so their results need other
     // names: an operator word is reserved where it is visible.
-    let short: unsigned[3]; let packet: unsigned[8]; let summed: integer;
+    let short: unsigned<3>; let packet: unsigned<8>; let summed: integer;
     let measured: integer; let inherited: integer;
     let probe: Probe = { .a = a, .b = b, .c = c, .chained = chained,
         .right = right, .complemented = complemented, .changed_type = changed_type,
@@ -136,17 +136,17 @@ const ALIAS: &str = r#"module operator_alias_result_test;
 impl BinaryOperator<"clip_alias", unsigned, Small> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> Small {
-        return unsigned[6..4](self + rhs);
+        return unsigned<6..4>(self + rhs);
     }
 }
 
 // Forward alias chains must keep both the width and the declared labels.
 type Small = Shape;
-type Shape = unsigned[6..4];
+type Shape = unsigned<6..4>;
 
 entity Probe {
-    a: unsigned[8] in,
-    b: unsigned[8] in,
+    a: unsigned<8> in,
+    b: unsigned<8> in,
     result: Small out,
     left: integer out,
     right: integer out
@@ -159,16 +159,16 @@ impl Probe {
 
 #[test] entity OperatorAliasResultTest {}
 impl OperatorAliasResultTest {
-    let a: unsigned[8] = 160;
-    let b: unsigned[8] = 6;
+    let a: unsigned<8> = 160;
+    let b: unsigned<8> = 6;
     let dut: Probe = { .a = a, .b = b };
     exercise: process {
         let local: Small = a clip_alias b;
         assert!(local == 6, "procedural aliased output");
         assert!(local'left == 6 and local'right == 4, "procedural alias keeps labels");
-        assert!((std::bits::unsigned[6..4](5))'left == 6,
+        assert!((std::bits::unsigned<6..4>(5))'left == 6,
             "qualified constructor keeps its declared labels");
-        assert!((std::bits::unsigned[6..4](5))'right == 4,
+        assert!((std::bits::unsigned<6..4>(5))'right == 4,
             "qualified constructor keeps its direction");
         await 1ns;
         assert!(dut.result == 6, "hardware aliased output");
@@ -180,7 +180,7 @@ impl OperatorAliasResultTest {
 }
 "#;
 
-/// `(a clip b) xnor unsigned[3](c)` is an `unsigned[3]`; a `Bool` or struct
+/// `(a clip b) xnor unsigned<3>(c)` is an `unsigned<3>`; a `Bool` or struct
 /// result dispatches the next operator; `self'right` of `(a clip b)` is the
 /// declared result's (#143).
 #[test]
@@ -191,8 +191,8 @@ fn chained_custom_operator_results_keep_their_declared_type() {
     }
 }
 
-/// `-> Small` with `type Small = Shape; type Shape = unsigned[6..4];` is an
-/// `unsigned[6..4]`, labels included, and `unsigned[6..4](5)'left` is 6 in a
+/// `-> Small` with `type Small = Shape; type Shape = unsigned<6..4>;` is an
+/// `unsigned<6..4>`, labels included, and `unsigned<6..4>(5)'left` is 6 in a
 /// testbench as in hardware (#144).
 #[test]
 fn an_aliased_operator_result_is_its_underlying_type() {
@@ -202,25 +202,25 @@ fn an_aliased_operator_result_is_its_underlying_type() {
     }
 }
 
-/// The declared result is not widened: an `unsigned[3]` result still does
-/// not store into an `unsigned[8]`.
+/// The declared result is not widened: an `unsigned<3>` result still does
+/// not store into an `unsigned<8>`.
 #[test]
 fn a_declared_result_still_mismatches_a_wider_target() {
     let out = run(
         "mismatch",
         r#"module mismatch;
 use std::bits::unsigned;
-impl BinaryOperator<"clip", unsigned, unsigned[3]> for unsigned {
+impl BinaryOperator<"clip", unsigned, unsigned<3>> for unsigned {
     attr precedence = 35;
-    fn apply(rhs: unsigned) -> unsigned[3] { return unsigned[3](self + rhs); }
+    fn apply(rhs: unsigned) -> unsigned<3> { return unsigned<3>(self + rhs); }
 }
-entity Probe { a: unsigned[8] in, b: unsigned[8] in, wide: unsigned[8] out }
+entity Probe { a: unsigned<8> in, b: unsigned<8> in, wide: unsigned<8> out }
 impl Probe { wide = a clip b; }
 "#,
         &[],
     );
     assert!(
-        out.contains("cannot assign unsigned[3] to unsigned[8]"),
+        out.contains("cannot assign unsigned<3> to unsigned<8>"),
         "{out}"
     );
 }

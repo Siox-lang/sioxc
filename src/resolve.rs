@@ -1444,7 +1444,7 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        // Each width written in `ty` (`unsigned[W * 2]`), with the
+        // Each width written in `ty` (`unsigned<W * 2>`), with the
         // parameters bound: a width that folds below 1.
         fn widths(ty: &Type, bound: &HashMap<&str, i64>, out: &mut Vec<i64>) {
             fn eval(e: &Expr, bound: &HashMap<&str, i64>) -> Option<i64> {
@@ -1535,7 +1535,7 @@ impl<'a> Resolver<'a> {
                 );
                 continue;
             }
-            // `Packet<-4>` where `W` sizes `data: unsigned[W]`: a width that
+            // `Packet<-4>` where `W` sizes `data: unsigned<W>`: a width that
             // is not at least 1 passed, and failed in code generation (#177).
             let Some((params, types)) = shapes.get(&owner) else {
                 continue;
@@ -4564,10 +4564,10 @@ mod tests {
              entity Counter<W: integer> {\n\
                clk: Bit in,\n\
                rst: Logic in,\n\
-               count: unsigned[W] out,\n\
+               count: unsigned<W> out,\n\
              }\n\
              impl<W: integer> Counter<W> {\n\
-               let value: unsigned[W] = 0;\n\
+               let value: unsigned<W> = 0;\n\
                if clk.rising() {\n\
                  value = value + 1;\n\
                }\n\

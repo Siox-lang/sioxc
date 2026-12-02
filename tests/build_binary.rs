@@ -76,21 +76,21 @@ fn native_random_services_are_reproducible_across_builds() {
            #[test] entity RandomRuntime {}
            impl RandomRuntime {
                seed(7);
-               let first: unsigned[64] = rand();
-               let second: unsigned[64] = rand();
+               let first: unsigned<64> = rand();
+               let second: unsigned<64> = rand();
                seed(7);
-               let repeated: unsigned[64] = rand();
+               let repeated: unsigned<64> = rand();
                assert!(first == repeated, "seed reproduces a draw");
                assert!(first != second, "random state advances");
 
-               let bounded: unsigned[8] = randint(20, 10);
+               let bounded: unsigned<8> = randint(20, 10);
                assert!(bounded >= 10, "descending range lower bound");
                assert!(bounded <= 20, "descending range upper bound");
 
                seed(9);
-               let full: unsigned[64] = randint(0, 18446744073709551615);
+               let full: unsigned<64> = randint(0, 18446744073709551615);
                seed(9);
-               let raw: unsigned[64] = rand();
+               let raw: unsigned<64> = rand();
                assert!(full == raw, "full-u64 range is one raw draw");
 
                let unit: real = uniform();
@@ -163,7 +163,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
            use std::logic::Bit;
            const EXPECTED_SUM: integer = 3;
            fn doubled(value: integer) -> integer { return value * 2; }
-           fn larger(a: unsigned[8], b: unsigned[8]) -> unsigned[8] {
+           fn larger(a: unsigned<8>, b: unsigned<8>) -> unsigned<8> {
                if a > b { return a; }
                return b;
            }
@@ -171,49 +171,49 @@ fn direct_process_runtime_links_without_generated_design_c() {
                if value < 0 { return 0 - value; }
                return value;
            }
-           fn low_nibble(value: unsigned[8]) -> unsigned[8] {
-               return unsigned[8](unsigned[4](value));
+           fn low_nibble(value: unsigned<8>) -> unsigned<8> {
+               return unsigned<8>(unsigned<4>(value));
            }
-           struct Inner { pub byte: unsigned[8] }
+           struct Inner { pub byte: unsigned<8> }
            struct Packet { pub valid: Bit, pub inner: Inner }
            enum ResetState { Idle = 2, Running = 3 }
-           struct ResetPair { pub state: ResetState, pub bits: unsigned[4] }
-           struct Byte(unsigned[8]);
+           struct ResetPair { pub state: ResetState, pub bits: unsigned<4> }
+           struct Byte(unsigned<8>);
            entity Widen {
-               source: unsigned[8] in,
-               widened: unsigned[16] out,
-               signed_source: signed[8] in,
-               signed_widened: signed[16] out,
-               signed_shifted: signed[8] out
+               source: unsigned<8> in,
+               widened: unsigned<16> out,
+               signed_source: signed<8> in,
+               signed_widened: signed<16> out,
+               signed_shifted: signed<8> out
            }
            impl Widen {
-               widened = unsigned[16](source);
-               signed_widened = signed[16](sext(signed_source));
+               widened = unsigned<16>(source);
+               signed_widened = signed<16>(sext(signed_source));
                signed_shifted = signed_source >> 1;
            }
            #[test] entity DirectRuntime {}
            impl DirectRuntime {
-               let value: unsigned[1] = 0;
+               let value: unsigned<1> = 0;
                let clock: Bit = '0';
                let sum: integer = 0;
-               let byte_sum: unsigned[8] = 0;
+               let byte_sum: unsigned<8> = 0;
                let packet: Packet = { .valid = '0', .inner = { .byte = 3 } };
-               let bytes: unsigned[8][3] = [1, 2, 3];
+               let bytes: unsigned<8>[3] = [1, 2, 3];
                let descending: Bit[3..1];
                let ascending: Bit[0..2];
                let pattern: Bit[3..0] = "1010";
-               let source: unsigned[8] = 200;
-               let widened: unsigned[16];
-               let signed_source: signed[8] = 240;
+               let source: unsigned<8> = 200;
+               let widened: unsigned<16>;
+               let signed_source: signed<8> = 240;
                let real_source: real = 3.75;
-               let signed_widened: signed[16];
-               let signed_shifted: signed[8];
-               let nibble: unsigned[4] = 15;
-               let wide_literal: unsigned[128] =
+               let signed_widened: signed<16>;
+               let signed_shifted: signed<8>;
+               let nibble: unsigned<4> = 15;
+               let wide_literal: unsigned<128> =
                    340282366920938463463374607431768211455;
                let reset_state: ResetState = ResetState();
                let reset_pair: ResetPair = ResetPair::new();
-               let reset_bits: unsigned[4] = unsigned[4]();
+               let reset_bits: unsigned<4> = unsigned<4>();
                let wrapped: Byte = Byte(201);
                let widen: Widen = {
                    .source = source,
@@ -269,7 +269,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
                                reset_pair.state == ResetState::Idle and
                                reset_pair.bits == 0 and reset_bits == 0,
                            "type construction uses recursive retained defaults");
-                   assert!(unsigned[8](wrapped) == 201,
+                   assert!(unsigned<8>(wrapped) == 201,
                            "nominal newtype construction preserves its value");
                    assert!(integer(real_source) == 3,
                            "kernel real conversion truncates toward zero");
@@ -368,7 +368,7 @@ fn constrained_integer_equality_sign_extends_without_changing_packed_equality() 
                let a: integer<-16..15> = -8;
                let b: integer<-16..15> = 3;
                let quotient: integer<-16..15>;
-               let packed: signed[16] = 65520;
+               let packed: signed<16> = 65520;
                let dut: Divider = { .a = a, .b = b, .quotient = quotient };
 
                await 1ns;
@@ -430,21 +430,21 @@ fn direct_process_runtime_marshals_foreign_calls_without_generated_design_c() {
                pub fn labs(value: integer) -> integer;
            }
            entity ForeignHardware {
-               integer_result: unsigned[8] out,
-               mixed_result: unsigned[8] out
+               integer_result: unsigned<8> out,
+               mixed_result: unsigned<8> out
            }
            impl ForeignHardware {
                let integer_value: integer;
                integer_value = labs((0 - 3) * 2 - 1);
-               integer_result = unsigned[8](integer_value);
+               integer_result = unsigned<8>(integer_value);
                let mixed_value: real;
                mixed_value = scalbln(sqrt(9.0), 4);
-               mixed_result = unsigned[8](integer(mixed_value));
+               mixed_result = unsigned<8>(integer(mixed_value));
            }
            #[test] entity DirectForeign {}
            impl DirectForeign {
-               let integer_result: unsigned[8];
-               let mixed_result: unsigned[8];
+               let integer_result: unsigned<8>;
+               let mixed_result: unsigned<8>;
                let hardware: ForeignHardware = {
                    .integer_result = integer_result,
                    .mixed_result = mixed_result
@@ -701,16 +701,16 @@ fn native_waveforms_are_reproducible_across_builds() {
         r#"module direct_wave;
            use std::bits::unsigned;
            use std::logic::Bit;
-           entity Counter { clk: Bit in, count: unsigned[4] out }
+           entity Counter { clk: Bit in, count: unsigned<4> out }
            impl Counter {
-               let value: unsigned[4] = 0;
+               let value: unsigned<4> = 0;
                if clk.rising() { value = value + 1; }
                count = value;
            }
            #[test] entity Wave {}
            impl Wave {
                let clk: Bit = '0';
-               let count: unsigned[4];
+               let count: unsigned<4>;
                let counter: Counter = { .clk = clk, .count = count };
                clock_source: process { clk = not clk after 5ns; }
                await 25ns;
@@ -803,9 +803,9 @@ fn native_runtime_diagnostics_are_reproducible_across_builds() {
         &source,
         r#"module diagnostic_parity;
            use std::bits::unsigned;
-           entity Lookup { index: integer in, value: unsigned[8] out }
+           entity Lookup { index: integer in, value: unsigned<8> out }
            impl Lookup {
-               let values: unsigned[8][4..2] = [10, 20, 30];
+               let values: unsigned<8>[4..2] = [10, 20, 30];
                value = values[index];
            }
            #[test] entity Warnings {}
@@ -820,7 +820,7 @@ fn native_runtime_diagnostics_are_reproducible_across_builds() {
            #[test] entity IndexFailure {}
            impl IndexFailure {
                let index: integer = 9;
-               let value: unsigned[8];
+               let value: unsigned<8>;
                let lookup: Lookup = { .index = index, .value = value };
            }"#,
     )
@@ -929,8 +929,8 @@ fn direct_runtime_formats_typed_process_values() {
            fn one() -> real { return 1; }
            #[test] entity DirectFormat {}
            impl DirectFormat {
-               let wide: unsigned[128] = 18446744073709551616;
-               let negative: signed[8] = 240;
+               let wide: unsigned<128> = 18446744073709551616;
+               let negative: signed<8> = 240;
                let measured: real = 3.5;
                let sample: Sample = { .value = 2.5 };
                let character: Char = 'é';
@@ -998,16 +998,16 @@ fn direct_runtime_dispatches_normalized_match_patterns() {
         r#"module direct_match;
            use std::bits::{signed, unsigned};
            enum State { Idle, Run, Done }
-           struct Pair { pub left: signed[8], pub right: unsigned[8] }
+           struct Pair { pub left: signed<8>, pub right: unsigned<8> }
            #[test] entity DirectMatch {}
            impl DirectMatch {
-               let opcode: unsigned[8] = 0xA7;
+               let opcode: unsigned<8> = 0xA7;
                let class: integer = 0;
                let ranged: integer = 0;
                let state: State = State::Run;
                let selected: integer = 0;
-               let negative: signed[8] = 240;
-               let branch: signed[8] = 0;
+               let negative: signed<8> = 240;
+               let branch: signed<8> = 0;
                let pair: Pair = Pair { .left = 0, .right = 0 };
                match opcode { x"A?" => class = 1, _ => class = 2, }
                match 0 - 3 { -5..-1 => ranged = 1, _ => ranged = 2, }
@@ -1073,14 +1073,14 @@ fn direct_runtime_preserves_metavalue_comparison_rules() {
            use std::logic::Bit;
 
            entity Compare {
-               select: unsigned[1] in,
+               select: unsigned<1> in,
                less: Bit out,
                different: Bit out
            }
            impl Compare {
-               let unknown: unsigned[4] = "0X00";
-               let weak: unsigned[4] = "0H00";
-               let operand: unsigned[4];
+               let unknown: unsigned<4> = "0X00";
+               let weak: unsigned<4> = "0H00";
+               let operand: unsigned<4>;
                operand = if select == 0 { unknown } else { weak };
                less = if operand < 8 { '1' } else { '0' };
                different = if operand != 8 { '1' } else { '0' };
@@ -1088,7 +1088,7 @@ fn direct_runtime_preserves_metavalue_comparison_rules() {
 
            #[test] entity DirectMetaCompare {}
            impl DirectMetaCompare {
-               let select: unsigned[1] = 0;
+               let select: unsigned<1> = 0;
                let less: Bit;
                let different: Bit;
                let compare: Compare = {
@@ -1300,7 +1300,7 @@ fn process_local_keeps_its_declared_index_range() {
            #[test] entity ProcessLocalRange {}
            impl ProcessLocalRange {
                stimulus: process {
-                   let value: unsigned[15..8] = 0;
+                   let value: unsigned<15..8> = 0;
                    value[11..8] = "1111";
                    assert!(value == 15,
                            "a process local preserves its declared labels");
@@ -1363,8 +1363,8 @@ fn native_struct_paths_remain_distinct() {
     std::fs::write(
         &source,
         r#"module native_names;
-           struct Left { pub c: unsigned[8] }
-           struct Right { pub b_c: unsigned[8] }
+           struct Left { pub c: unsigned<8> }
+           struct Right { pub b_c: unsigned<8> }
            #[test] entity FlattenedNames {}
            impl FlattenedNames {
                let a_b: Left = { .c = 11 };
@@ -1579,7 +1579,7 @@ fn native_equal_struct_leaves_keep_fields_methods_and_defaults_module_specific()
     std::fs::write(
         directory.join("a/record.siox"),
         "module a::record; pub const load_a: integer = 1; \
-         pub struct Pair { pub left: unsigned[8] } \
+         pub struct Pair { pub left: unsigned<8> } \
          impl Pair { \
              pub fn score() -> integer { return integer(self.left) + 10; } \
              pub static fn tag() -> integer { return 11; } \
@@ -1590,7 +1590,7 @@ fn native_equal_struct_leaves_keep_fields_methods_and_defaults_module_specific()
     std::fs::write(
         directory.join("b/record.siox"),
         "module b::record; pub const load_b: integer = 2; \
-         pub struct Pair { pub right: unsigned[16] } \
+         pub struct Pair { pub right: unsigned<16> } \
          impl Pair { \
              pub fn score() -> integer { return integer(self.right) + 20; } \
              pub static fn tag() -> integer { return 22; } \
@@ -1888,7 +1888,7 @@ fn native_testbench_exchanges_more_than_two_words() {
          use std::bits::unsigned;
          #[test] entity WideTest {}
          impl WideTest {
-             let value: unsigned[192];
+             let value: unsigned<192>;
              value = 1020847100762815390427017310442723737601;
              assert!(value == 1020847100762815390427017310442723737601,
                      \"all three words survive\");
@@ -1932,8 +1932,8 @@ fn native_delayed_assignments_use_default_inertial_waveforms() {
            #[test] entity InertialWaveform {}
            impl InertialWaveform {
                let rejected: Bit = '0';
-               let retained: unsigned[2] = 0;
-               let overlap: unsigned[2] = 0;
+               let retained: unsigned<2> = 0;
+               let overlap: unsigned<2> = 0;
                run: process {
                    // Each later differing value rejects the pending pulse in
                    // the preceding default-inertial delay window.
@@ -2140,9 +2140,9 @@ fn native_vcd_preserves_logic_metavalues_and_enum_symbols() {
              scalar: Logic out,
              index: integer in,
              selected: Logic out,
-             bus: unsigned[4] out,
+             bus: unsigned<4> out,
              state: State out,
-             wide: unsigned[192] out,
+             wide: unsigned<192> out,
              real_value: real out
          }
          impl Values {
@@ -2157,9 +2157,9 @@ fn native_vcd_preserves_logic_metavalues_and_enum_symbols() {
          impl WaveTest {
              let scalar: Logic;
              let index: integer = 2;
-             let bus: unsigned[4];
+             let bus: unsigned<4>;
              let state: State;
-             let wide: unsigned[192];
+             let wide: unsigned<192>;
              let real_value: real;
              let dut: Values = {
                  .scalar = scalar,
@@ -2484,7 +2484,7 @@ fn extreme_layouts_fail_cleanly_instead_of_panicking() {
     std::fs::write(
         &source,
         "module extreme_width;
-         entity E { y: unsigned[4294967295] out, }
+         entity E { y: unsigned<4294967295> out, }
          impl E { y = 0; }",
     )
     .unwrap();
@@ -2600,12 +2600,12 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
              enum Symbol {{ 'α', 'β' }}
              struct CharacterBox {{ pub value: Char }}
              struct RealBox {{ pub value: real }}
-             struct WideBox {{ pub value: unsigned[128] }}
-             struct NarrowWideBox {{ pub value: unsigned[80] }}
-             struct WidePair {{ pub value: unsigned[128], pub character: Char }}
+             struct WideBox {{ pub value: unsigned<128> }}
+             struct NarrowWideBox {{ pub value: unsigned<80> }}
+             struct WidePair {{ pub value: unsigned<128>, pub character: Char }}
              struct NestedBox {{
                  pub character: CharacterBox,
-                 pub values: unsigned[8][2],
+                 pub values: unsigned<8>[2],
                  pub word: Char[3]
              }}
              impl RealBox {{
@@ -2615,7 +2615,7 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
              impl SignedSource {{ value = -3; }}
              #[test] entity T {{}}
              impl T {{
-                 let wide: unsigned[128] = {wide};
+                 let wide: unsigned<128> = {wide};
                  let character: Char = 'λ';
                  let text: Char[3] = \"hé🙂\";
                  let copied_text: String = text;
@@ -2633,10 +2633,10 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  let math_result: real = sqrt(9.0);
                  let wide_box: WideBox = {{ .value = {wide} }};
                  let narrow_wide_box: NarrowWideBox = {{ .value = 1208925819614629174706175 }};
-                 let wide_values: unsigned[128][2] = [{wide}, 1];
-                 let copied_values: unsigned[128][2] = wide_values;
-                 let matrix: unsigned[128][2][2] = [[1, 2], [3, {wide}]];
-                 let copied_matrix: unsigned[128][2][2] = matrix;
+                 let wide_values: unsigned<128>[2] = [{wide}, 1];
+                 let copied_values: unsigned<128>[2] = wide_values;
+                 let matrix: unsigned<128>[2][2] = [[1, 2], [3, {wide}]];
+                 let copied_matrix: unsigned<128>[2][2] = matrix;
                  let pairs: WidePair[2] = [
                      {{ .value = 5, .character = 'λ' }},
                      {{ .value = {wide}, .character = 'β' }}
@@ -2648,10 +2648,10 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                      .word = \"box\"
                  }};
                  let copied_nested_box: NestedBox = nested_box;
-                 let ranged_wide: unsigned[127..0] = {wide};
+                 let ranged_wide: unsigned<127..0> = {wide};
                  let descending_bits: Bit[3..0] = \"1010\";
                  let named_bits: Bit[BYTE_RANGE] = \"11001010\";
-                 let one_count: unsigned[4] = 0;
+                 let one_count: unsigned<4> = 0;
                  mutable_text = copied_text;
                  print!(\"wide {{}} char {{}}\", wide, character);
                  print!(\"strings {{}} {{}} <{{}}>\", \"literal\", text, empty);
@@ -2867,7 +2867,7 @@ fn numeric_match_ranges_preserve_signed_and_real_domains() {
          use std::bits::unsigned;
          entity NumericMatch {
              int_value: integer in,
-             signed_value: signed[8] in,
+             signed_value: signed<8> in,
              real_value: real in,
              int_hit: Bit out,
              descending_hit: Bit out,
@@ -2883,7 +2883,7 @@ fn numeric_match_ranges_preserve_signed_and_real_domains() {
          #[test] entity NumericMatchTest {}
          impl NumericMatchTest {
              let int_value: integer = -2;
-             let signed_value: signed[8] = -3;
+             let signed_value: signed<8> = -3;
              let real_value: real = -1.5;
              let int_hit: Bit;
              let descending_hit: Bit;
@@ -2902,7 +2902,7 @@ fn numeric_match_ranges_preserve_signed_and_real_domains() {
              let local_descending_hit: Bit = match int_value { -1..-4 => '1', _ => '0' };
              let local_signed_hit: Bit = match signed_value { -4..-1 => '1', _ => '0' };
              let local_real_hit: Bit = match real_value { -2..1 => '1', _ => '0' };
-             let wide_value: unsigned[128] = 1267650600228229401496703205376;
+             let wide_value: unsigned<128> = 1267650600228229401496703205376;
              let wide_statement_hit: Bit = '1';
              match wide_value { 0 => { wide_statement_hit = '0'; }, _ => {} }
              let wide_expression_hit: Bit = match wide_value { 0 => '0', _ => '1' };
@@ -2968,34 +2968,34 @@ fn hardware_block_locals_are_scoped_immediate_values() {
         &source,
         r#"module hardware_block_locals;
          use std::bits::unsigned;
-         struct Pair { pub first: unsigned[8], pub second: unsigned[8] }
+         struct Pair { pub first: unsigned<8>, pub second: unsigned<8> }
          entity LocalHardware {
              clk: Bit in,
              select: Bit in,
-             a: unsigned[8] in,
-             b: unsigned[8] in,
-             comb: unsigned[8] out,
-             chosen: unsigned[8] out,
-             nested: unsigned[8] out,
-             aggregate: unsigned[8] out,
-             indexed: unsigned[8] out,
-             sliced: unsigned[8] out,
-             left: unsigned[8] out,
-             right: unsigned[8] out
+             a: unsigned<8> in,
+             b: unsigned<8> in,
+             comb: unsigned<8> out,
+             chosen: unsigned<8> out,
+             nested: unsigned<8> out,
+             aggregate: unsigned<8> out,
+             indexed: unsigned<8> out,
+             sliced: unsigned<8> out,
+             left: unsigned<8> out,
+             right: unsigned<8> out
          }
          impl LocalHardware {
-             let x: unsigned[8] = 10;
-             let y: unsigned[8] = 20;
+             let x: unsigned<8> = 10;
+             let y: unsigned<8> = 20;
              if select == '1' {
-                 let value: unsigned[8] = a;
+                 let value: unsigned<8> = a;
                  value = value + 1;
                  comb = value + 1;
              } else {
-                 let a: unsigned[8] = b;
+                 let a: unsigned<8> = b;
                  comb = a + 2;
              }
              if select == '1' {
-                 let adjusted: unsigned[8] = a;
+                 let adjusted: unsigned<8> = a;
                  if b == 7 {
                      adjusted = adjusted + 2;
                  }
@@ -3005,11 +3005,11 @@ fn hardware_block_locals_are_scoped_immediate_values() {
              }
              match select {
                  '0' => {
-                     let value: unsigned[8] = b;
+                     let value: unsigned<8> = b;
                      chosen = value + 3;
                  }
                  _ => {
-                     let value: unsigned[8] = a;
+                     let value: unsigned<8> = a;
                      chosen = value + 4;
                  }
              }
@@ -3017,16 +3017,16 @@ fn hardware_block_locals_are_scoped_immediate_values() {
                  let pair: Pair = Pair { .first = a, .second = b };
                  pair.first = pair.second + 1;
                  aggregate = pair.first;
-                 let table: unsigned[8][2] = [a, b];
+                 let table: unsigned<8>[2] = [a, b];
                  table[0] = table[1] + 2;
-                 let dynamic_index: unsigned[1] = unsigned[1](select);
+                 let dynamic_index: unsigned<1> = unsigned<1>(select);
                  indexed = table[dynamic_index];
-                 let word: unsigned[8] = a;
+                 let word: unsigned<8> = a;
                  word[3..0] = b[3..0];
                  sliced = word;
              }
              if clk.rising() {
-                 let temporary: unsigned[8] = x;
+                 let temporary: unsigned<8> = x;
                  x = y;
                  y = temporary;
              }
@@ -3037,16 +3037,16 @@ fn hardware_block_locals_are_scoped_immediate_values() {
          impl BlockLocalHardwareTest {
              let clk: Bit = '0';
              let select: Bit = '1';
-             let a: unsigned[8] = 250;
-             let b: unsigned[8] = 7;
-             let comb: unsigned[8];
-             let chosen: unsigned[8];
-             let nested: unsigned[8];
-             let aggregate: unsigned[8];
-             let indexed: unsigned[8];
-             let sliced: unsigned[8];
-             let left: unsigned[8];
-             let right: unsigned[8];
+             let a: unsigned<8> = 250;
+             let b: unsigned<8> = 7;
+             let comb: unsigned<8>;
+             let chosen: unsigned<8>;
+             let nested: unsigned<8>;
+             let aggregate: unsigned<8>;
+             let indexed: unsigned<8>;
+             let sliced: unsigned<8>;
+             let left: unsigned<8>;
+             let right: unsigned<8>;
              let dut: LocalHardware = {
                  .clk = clk,
                  .select = select,
@@ -3127,16 +3127,16 @@ fn nested_generic_type_arguments_build_and_run() {
          entity Pass<T> { input: T in, output: T out }
          impl<T> Pass<T> { output = input; }
          entity NestedUse {
-             input: unsigned[8] in,
-             output: unsigned[8] out
+             input: unsigned<8> in,
+             output: unsigned<8> out
          }
          impl NestedUse {
-             let source: Box<Box<unsigned[8]>>;
-             source = Box<Box<unsigned[8]>> {
-                 .value = Box<unsigned[8]> { .value = input }
+             let source: Box<Box<unsigned<8>>>;
+             source = Box<Box<unsigned<8>>> {
+                 .value = Box<unsigned<8>> { .value = input }
              };
-             let passed: Box<Box<unsigned[8]>>;
-             let pass: Pass<Box<Box<unsigned[8]>>> = {
+             let passed: Box<Box<unsigned<8>>>;
+             let pass: Pass<Box<Box<unsigned<8>>>> = {
                  .input = source,
                  .output = passed
              };
@@ -3144,8 +3144,8 @@ fn nested_generic_type_arguments_build_and_run() {
          }
          #[test] entity NestedGenericTest {}
          impl NestedGenericTest {
-             let input: unsigned[8] = 37;
-             let output: unsigned[8];
+             let input: unsigned<8> = 37;
+             let output: unsigned<8>;
              let dut: NestedUse = { .input = input, .output = output };
              await 1fs;
              assert!(output == 37,

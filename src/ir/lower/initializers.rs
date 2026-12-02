@@ -58,7 +58,7 @@ impl<'a> Lowering<'a> {
     /// `let p: Pair = { .a = 6, .b = 7 }`.
     ///
     /// An initializer is a power-on value folded at elaboration, and the scalar
-    /// path folds a call: `let a: unsigned[8] = double(6)` is 12. The struct
+    /// path folds a call: `let a: unsigned<8> = double(6)` is 12. The struct
     /// path folded nothing, because the block that does the folding is reached
     /// only through `locals[name]` and a struct local has no signal under its
     /// bare name — only `p.a`, `p.b`. So every field powered on at zero with no
@@ -199,7 +199,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        // A table of rows or of structs (`MATRIX: unsigned[8][2][2]`,
+        // A table of rows or of structs (`MATRIX: unsigned<8>[2][2]`,
         // `TABLE: Entry[2]`) is folded leaf by leaf (`MATRIX[0][1]`,
         // `TABLE[0].a`), not as one row, and seeded nothing (#618): each
         // leaf seeds the signal's leaf of the same path.
@@ -894,7 +894,7 @@ impl<'a> Lowering<'a> {
             // --- enum variants: a name resolved to its discriminant ---
             // Includes `Bool`'s `true`/`false` (desugared to `Bool::true` etc.).
             ast::Expr::Path(p) if p.segments.len() >= 2 => self.enum_variant_path(p),
-            // A radix bit-string initializer (`let v: unsigned[8] = x"AB"`) —
+            // A radix bit-string initializer (`let v: unsigned<8> = x"AB"`) —
             // its value bits (metavalue positions carried separately, stage 1b).
             ast::Expr::BitStrLit { base, digits, .. } => {
                 Some(self.decode_bit_string(*base, digits).0)

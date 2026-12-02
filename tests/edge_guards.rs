@@ -38,9 +38,9 @@ fn a_held_reset_and_a_low_enable_stop_the_count() {
         r#"module g;
 use std::bits::unsigned;
 use std::logic::Bit;
-entity Cnt { clk: Bit in, rst: Bit in, en: Bit in, r: unsigned[8] out, e: unsigned[8] out }
+entity Cnt { clk: Bit in, rst: Bit in, en: Bit in, r: unsigned<8> out, e: unsigned<8> out }
 impl Cnt {
-    let rc: unsigned[8] = 0; let ec: unsigned[8] = 0;
+    let rc: unsigned<8> = 0; let ec: unsigned<8> = 0;
     reset: process { if rst == '1' { rc = 0; } else if clk.rising() { rc = rc + 1; } }
     enable: process { if en == '1' { if clk.rising() { ec = ec + 1; } } }
     r = rc; e = ec;
@@ -48,7 +48,7 @@ impl Cnt {
 #[test] entity T {}
 impl T {
     let clk: Bit = '0'; let rst: Bit = '0'; let en: Bit = '1';
-    let r: unsigned[8]; let e: unsigned[8];
+    let r: unsigned<8>; let e: unsigned<8>;
     let c: Cnt = { .clk = clk, .rst = rst, .en = en, .r = r, .e = e };
     clk = not clk after 5ns;
     check: process {
@@ -92,9 +92,9 @@ fn weak_logic_values_make_edges() {
         &format!(
             r#"module g;
 use std::bits::unsigned;
-entity E {{ c: Logic in, r: unsigned[8] out, f: unsigned[8] out }}
+entity E {{ c: Logic in, r: unsigned<8> out, f: unsigned<8> out }}
 impl E {{
-    let n: unsigned[8] = 0; let m: unsigned[8] = 0;
+    let n: unsigned<8> = 0; let m: unsigned<8> = 0;
     up: process {{ if c.rising() {{ n = n + 1; }} }}
     down: process {{ if c.falling() {{ m = m + 1; }} }}
     r = n; f = m;
@@ -104,7 +104,7 @@ impl T {{
     let c: Logic = '0';
     let dut: E = {{ .c = c }};
     check: process {{
-        let r0: unsigned[8] = 0; let f0: unsigned[8] = 0;
+        let r0: unsigned<8> = 0; let f0: unsigned<8> = 0;
 {steps}    }}
 }}
 "#

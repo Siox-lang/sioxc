@@ -45,8 +45,8 @@ fn returned_generic_struct_literals_run() {
 const FIELDS: &str = r#"module probe_spread_return;
 
 struct Packet<N: integer> {
-    pub a: unsigned[N],
-    pub b: unsigned[N],
+    pub a: unsigned<N>,
+    pub b: unsigned<N>,
 }
 
 fn update(p: Packet<8>) -> Packet<8> {
@@ -68,8 +68,8 @@ impl Tb {
 const SPREAD: &str = r#"module probe_spread_update;
 
 struct Packet<N: integer> {
-    pub a: unsigned[N],
-    pub b: unsigned[N],
+    pub a: unsigned<N>,
+    pub b: unsigned<N>,
 }
 
 fn update(p: Packet<8>) -> Packet<8> {

@@ -26,7 +26,7 @@ fn a_t_array_cannot_grow() {
              xs.push(3);\n\
              let ys: Vec<integer> = xs;\n\
              ys.push(3);\n\
-             let words: unsigned[16][] = read<unsigned[16][]>(\"w.bin\");\n\
+             let words: unsigned<16>[] = read<unsigned<16>[]>(\"w.bin\");\n\
              let text: Char[] = read<Char[]>(\"t.txt\");\n\
          } }\n",
     );
@@ -37,10 +37,10 @@ fn a_t_array_cannot_grow() {
     );
     assert!(text.contains("declare it `Vec<integer>`"), "{text}");
     assert!(
-        text.contains("`read<unsigned[16][]>` cannot hold a file of any length"),
+        text.contains("`read<unsigned<16>[]>` cannot hold a file of any length"),
         "{text}"
     );
-    assert!(text.contains("`read<Vec<unsigned[16]>>(path)`"), "{text}");
+    assert!(text.contains("`read<Vec<unsigned<16>>>(path)`"), "{text}");
     assert!(text.contains("read text as `read<String>(path)`"), "{text}");
     // The local's and the parameter's; the `Vec`'s push is fine.
     assert_eq!(text.matches("cannot grow").count(), 2, "{text}");

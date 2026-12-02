@@ -2,7 +2,7 @@
 //! divides and takes square roots. Its significand product (106 bits),
 //! dividend (107) and radicand (110) overflowed the 64-bit `integer` the
 //! std bodies worked in, and each read 0. They are taken over
-//! `unsigned[128]` past the kernel word, and round as IEEE `real` does.
+//! `unsigned<128>` past the kernel word, and round as IEEE `real` does.
 
 use std::process::Command;
 

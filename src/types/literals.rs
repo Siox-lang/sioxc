@@ -341,13 +341,13 @@ impl<'a> Checker<'a> {
             );
         }
         // A field's constant must fit it: `{ .y = 20 }` into an
-        // `unsigned[4]` field stored 4 (#489).
+        // `unsigned<4>` field stored 4 (#489).
         self.check_literal_fit(&expected, value);
     }
 
     /// The inclusive labels of a packed vector or data-array declaration:
-    /// `unsigned[15..8]` is `(8, 15)`, while `unsigned[8]` and
-    /// `unsigned[8][4]` are `(0, 7)` and `(0, 3)`. Instance arrays and
+    /// `unsigned<15..8>` is `(8, 15)`, while `unsigned<8>` and
+    /// `unsigned<8>[4]` are `(0, 7)` and `(0, 3)`. Instance arrays and
     /// parametric bounds return `None`.
     pub(super) fn declared_index_bounds(&self, decl_ty: &Type) -> Option<(i64, i64)> {
         let resolved = self.resolve_alias_type(decl_ty)?;

@@ -5,10 +5,10 @@ use std::logic::Bit;
 
 entity EdgeCounter {
     clk: Bit in,
-    pulses: unsigned[8] out,
+    pulses: unsigned<8> out,
 }
 impl EdgeCounter {
-    let count: unsigned[8] = 0;
+    let count: unsigned<8> = 0;
     if clk.rising() { count = count + 1; }
     pulses = count;
 }
@@ -17,7 +17,7 @@ impl EdgeCounter {
 entity TestbenchLintScopeFixture {}
 impl TestbenchLintScopeFixture {
     let clk: Bit = '0';
-    let pulses: unsigned[8];
+    let pulses: unsigned<8>;
     let counter: EdgeCounter = { .clk = clk, .pulses = pulses };
 
     // Each write settles the native scheduler. Although adjacent assignments

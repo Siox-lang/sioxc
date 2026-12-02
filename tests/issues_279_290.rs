@@ -83,10 +83,10 @@ impl Child { p_out = p_in; }
 entity Pass<T> { input: T in, output: T out, }
 impl<T> Pass<T> { output = input; }
 entity Top {
-    arr: integer[4] in, v: unsigned[8] in,
+    arr: integer[4] in, v: unsigned<8> in,
     m1: integer[2][2] in, m2: integer[2][2] in, p1: Point[2] in, p2: Point[2] in,
     s: S in, pin: Point in,
-    sl: integer[2] out, vs: unsigned[4] out,
+    sl: integer[2] out, vs: unsigned<4> out,
     eqm: Bool out, nem: Bool out, eqp: Bool out,
     pout: Point out, aout: integer[4] out,
     c1: integer[2] out, c2: integer[2] out, c3: integer out,
@@ -109,12 +109,12 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let arr: integer[4] = [10, 20, 30, 40]; let v: unsigned[8] = 0xA5;
+    let arr: integer[4] = [10, 20, 30, 40]; let v: unsigned<8> = 0xA5;
     let m1: integer[2][2] = [[1, 2], [3, 4]]; let m2: integer[2][2] = [[1, 2], [3, 5]];
     let p1: Point[2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
     let p2: Point[2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
     let s: S = S { .v = 7 }; let pin: Point = Point { .x = 8, .y = 9 };
-    let sl: integer[2]; let vs: unsigned[4]; let eqm: Bool; let nem: Bool; let eqp: Bool;
+    let sl: integer[2]; let vs: unsigned<4>; let eqm: Bool; let nem: Bool; let eqp: Bool;
     let pout: Point; let aout: integer[4]; let c1: integer[2]; let c2: integer[2]; let c3: integer;
     let t: Top = { .arr = arr, .v = v, .m1 = m1, .m2 = m2, .p1 = p1, .p2 = p2, .s = s, .pin = pin,
         .sl = sl, .vs = vs, .eqm = eqm, .nem = nem, .eqp = eqp, .pout = pout, .aout = aout,
@@ -245,9 +245,9 @@ impl Top { c = a ++ b; }
         (
             "290_declared",
             r#"module v;
-entity Cell { din: unsigned[8] in, dout: unsigned[8] out, }
+entity Cell { din: unsigned<8> in, dout: unsigned<8> out, }
 impl Cell { dout = not din; }
-entity Top { a: unsigned[8][2] in, y: unsigned[8][2] out, }
+entity Top { a: unsigned<8>[2] in, y: unsigned<8>[2] out, }
 impl Top {
     let stage: Cell[2];
     for i in 0..1 {
@@ -257,7 +257,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8][2] = [0x0F, 0xF0]; let y: unsigned[8][2];
+    let a: unsigned<8>[2] = [0x0F, 0xF0]; let y: unsigned<8>[2];
     let t: Top = { .a = a, .y = y };
     let stage: Cell[2];
     for i in 0..1 { stage[i].din = 42; }
@@ -273,9 +273,9 @@ impl T {
         (
             "290_nameless",
             r#"module v;
-entity Cell { din: unsigned[8] in, dout: unsigned[8] out, }
+entity Cell { din: unsigned<8> in, dout: unsigned<8> out, }
 impl Cell { dout = not din; }
-entity Top { a: unsigned[8][2] in, y: unsigned[8][2] out, }
+entity Top { a: unsigned<8>[2] in, y: unsigned<8>[2] out, }
 impl Top {
     let stage: Cell[2];
     for i in 0..1 {
@@ -285,7 +285,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8][2] = [0x0F, 0xF0]; let y: unsigned[8][2];
+    let a: unsigned<8>[2] = [0x0F, 0xF0]; let y: unsigned<8>[2];
     let t: Top = { .a = a, .y = y };
     process { await 1ns; assert!(y[0] == 0xF0 and y[1] == 0x0F, "name-less"); }
 }
@@ -296,8 +296,8 @@ impl T {
             r#"module test;
 
 entity Cell {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 impl Cell {
     dout = not din;
@@ -335,16 +335,16 @@ fn instance_array_design_compiles() {
         r#"module test;
 
 entity Cell {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 impl Cell {
     dout = not din;
 }
 
 entity Top {
-    a: unsigned[8][2] in,
-    y: unsigned[8][2] out,
+    a: unsigned<8>[2] in,
+    y: unsigned<8>[2] out,
 }
 impl Top {
     let stage: Cell[2];

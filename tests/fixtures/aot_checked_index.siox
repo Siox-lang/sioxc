@@ -4,8 +4,8 @@ module aot_checked_index;
 // canonical Process IR. The linked test invokes that process entry directly,
 // directly from Process IR.
 entity DynamicRead {
-    index: unsigned[5] in,
-    word: unsigned[15..8] in,
+    index: unsigned<5> in,
+    word: unsigned<15..8> in,
     value: Logic out
 }
 

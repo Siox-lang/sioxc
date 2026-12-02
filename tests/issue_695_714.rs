@@ -79,8 +79,8 @@ impl Tb {
 
     process {
         await 1ns;
-        let v2: unsigned[8] = 4;
-        let sub: unsigned[4] = v2[5..2];
+        let v2: unsigned<8> = 4;
+        let sub: unsigned<4> = v2[5..2];
         let arr: integer[10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
         let i: integer = 1;
         print!("{} {} {} {} {} {}\n", outp, sub[0], v2[5..2][0], v2[5..2][TWO], arr[3..1][0], arr[3..1][i]);

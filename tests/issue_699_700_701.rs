@@ -61,18 +61,18 @@ const SPREAD: &str = r#"module test_const_spread;
 use std::bits::unsigned;
 
 pub struct Pair {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
 const BASE: Pair = { .a = 10, .b = 20 };
 const SPREAD_CONST: Pair = { ..BASE, .a = 99 };
 
 entity TopSpread {
-    out_sig_a: unsigned[8] out,
-    out_sig_b: unsigned[8] out,
-    out_const_a: unsigned[8] out,
-    out_const_b: unsigned[8] out,
+    out_sig_a: unsigned<8> out,
+    out_sig_b: unsigned<8> out,
+    out_const_a: unsigned<8> out,
+    out_const_b: unsigned<8> out,
 }
 impl TopSpread {
     let p_sig: Pair = { ..BASE, .a = 99 };
@@ -86,8 +86,8 @@ impl TopSpread {
 #[test]
 entity Tb {}
 impl Tb {
-    let sa: unsigned[8]; let sb: unsigned[8];
-    let ca: unsigned[8]; let cb: unsigned[8];
+    let sa: unsigned<8>; let sb: unsigned<8>;
+    let ca: unsigned<8>; let cb: unsigned<8>;
     let d: TopSpread = { .out_sig_a = sa, .out_sig_b = sb, .out_const_a = ca, .out_const_b = cb };
     process {
         await 1ns;
@@ -101,12 +101,12 @@ const PARTIAL: &str = r#"module test_partial_const_arr;
 use std::bits::unsigned;
 
 pub struct Pair {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
 pub struct Outer {
-    pub tag: unsigned[8],
+    pub tag: unsigned<8>,
     pub inner: Pair,
 }
 
@@ -115,8 +115,8 @@ const MIXED_ARR: Pair[2] = [{ .a = 1, .b = 2 }, BASE];
 const NESTED_ARR: Outer[1] = [{ .tag = 5, .inner = { .a = 7, .b = 8 } }];
 
 entity Top {
-    out_mix_b: unsigned[8] out,
-    out_nest_a: unsigned[8] out,
+    out_mix_b: unsigned<8> out,
+    out_nest_a: unsigned<8> out,
 }
 impl Top {
     let m_arr: Pair[2] = MIXED_ARR;
@@ -128,7 +128,7 @@ impl Top {
 #[test]
 entity Tb {}
 impl Tb {
-    let mb: unsigned[8]; let na: unsigned[8];
+    let mb: unsigned<8>; let na: unsigned<8>;
     let d: Top = { .out_mix_b = mb, .out_nest_a = na };
     process {
         await 1ns;
@@ -142,27 +142,27 @@ const CANONICAL: &str = r#"module test_fold_agg_canonical;
 use std::bits::unsigned;
 
 pub struct Pair {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
-fn make_arr() -> unsigned[8][2] {
+fn make_arr() -> unsigned<8>[2] {
     return [11, 22];
 }
 
-const ARR_FN: unsigned[8][2] = make_arr();
-const M: unsigned[8][2][2] = [[10, 20], [30, 40]];
-const ROW1: unsigned[8][2] = M[1];
+const ARR_FN: unsigned<8>[2] = make_arr();
+const M: unsigned<8>[2][2] = [[10, 20], [30, 40]];
+const ROW1: unsigned<8>[2] = M[1];
 
 entity Top {
-    o0: unsigned[8] out,
-    o1: unsigned[8] out,
-    r0: unsigned[8] out,
-    r1: unsigned[8] out,
+    o0: unsigned<8> out,
+    o1: unsigned<8> out,
+    r0: unsigned<8> out,
+    r1: unsigned<8> out,
 }
 impl Top {
-    let s: unsigned[8][2] = ARR_FN;
-    let r: unsigned[8][2] = ROW1;
+    let s: unsigned<8>[2] = ARR_FN;
+    let r: unsigned<8>[2] = ROW1;
     o0 = s[0];
     o1 = s[1];
     r0 = r[0];
@@ -172,8 +172,8 @@ impl Top {
 #[test]
 entity Tb {}
 impl Tb {
-    let o0: unsigned[8]; let o1: unsigned[8];
-    let r0: unsigned[8]; let r1: unsigned[8];
+    let o0: unsigned<8>; let o1: unsigned<8>;
+    let r0: unsigned<8>; let r1: unsigned<8>;
     let d: Top = { .o0 = o0, .o1 = o1, .r0 = r0, .r1 = r1 };
     process {
         await 1ns;

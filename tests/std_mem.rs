@@ -17,8 +17,8 @@ use std::mem::{replace, swap};
 struct Point { pub x: integer, pub y: integer }
 #[test] entity T {}
 impl T {
-    let sig: unsigned[8] = 3;
-    let other: unsigned[8] = 9;
+    let sig: unsigned<8> = 3;
+    let other: unsigned<8> = 9;
     check: process {
         let a: integer = 1;
         let b: integer = 2;
@@ -26,8 +26,8 @@ impl T {
         let p: Point = Point { .x = 1, .y = 2 };
         let q: Point = Point { .x = 3, .y = 4 };
         swap(p, q);
-        let v: unsigned[8] = 7;
-        let old: unsigned[8] = replace(v, 200);
+        let v: unsigned<8> = 7;
+        let old: unsigned<8> = replace(v, 200);
         swap(sig, other);
         await 1ns;
         print!("a={} b={} p={} q={} old={} v={} sig={} other={}", a, b, p, q, old, v, sig, other);

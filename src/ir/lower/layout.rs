@@ -6,7 +6,7 @@ impl<'a> Lowering<'a> {
     /// Add a signal for `name: ty`, flattening composites into scalar leaves: a
     /// struct into one signal per field (`s.valid`), an array into one per
     /// element (`a[0]`). Nested composites recurse. An integer vector
-    /// (`unsigned[8]`) stays a single scalar signal.
+    /// (`unsigned<8>`) stays a single scalar signal.
     pub(super) fn add_typed_signal(
         &mut self,
         entity: &str,
@@ -15,7 +15,7 @@ impl<'a> Lowering<'a> {
         env: &HashMap<String, i64>,
         declaration_span: crate::diag::Span,
     ) {
-        // A generic entity's type parameters (`T -> unsigned[8]`) substitute first,
+        // A generic entity's type parameters (`T -> unsigned<8>`) substitute first,
         // so a port/signal typed `T` becomes its concrete type here.
         let subst_ty;
         let ty = if self.cur_type_env.is_empty() {
@@ -139,7 +139,7 @@ impl<'a> Lowering<'a> {
                         self.out.array_element_enums.insert(id.0, element.clone());
                     }
                     // A newtype's own `impl Default` (`Score(42)` for
-                    // `struct Score(unsigned[8])`), as a testbench local of
+                    // `struct Score(unsigned<8>)`), as a testbench local of
                     // it starts at (#708).
                     if let Some(&default) = self.new_defaults.get(family) {
                         if *width <= 64 {
@@ -645,7 +645,7 @@ impl<'a> Lowering<'a> {
             }
             let base = declaration.base.as_ref()?;
             // A newtype over an *array* is a derived vector, not an enum
-            // wearing a new name: `struct Byte(unsigned[8])` is eight bits.
+            // wearing a new name: `struct Byte(unsigned<8>)` is eight bits.
             // Walking on reached `unsigned` -> `Logic[]` -> `Logic` and took
             // the element's four, so every `Byte` signal silently truncated.
             if matches!(base, ast::Type::Indexed { .. }) {
@@ -657,8 +657,8 @@ impl<'a> Lowering<'a> {
     }
 
     /// The `(field name, field type)` list if `ty` names a known struct —
-    /// resolving generic applications (`Pair<unsigned[8]>`) and bus-mode views
-    /// (`Stream::Source`, `Stream<unsigned[8]>::Source`, spec 3.19).
+    /// resolving generic applications (`Pair<unsigned<8>>`) and bus-mode views
+    /// (`Stream::Source`, `Stream<unsigned<8>>::Source`, spec 3.19).
     /// Normalize an instance's connection args into `(port, value)` pairs:
     /// positional args (`Inv { a, b }`) bind by the sub-entity's port order,
     /// explicit args (`.clk = clk`) bind by name. Every arg carries a value, so
@@ -705,7 +705,7 @@ impl<'a> Lowering<'a> {
                 let sname = self.free_fns.type_head_key(base)?;
                 let s = self.structs.get(&sname)?;
                 let mut subst: HashMap<String, ast::Type> = HashMap::new();
-                // Value parameters (`D: integer`) size fields (`unsigned[D]`):
+                // Value parameters (`D: integer`) size fields (`unsigned<D>`):
                 // substitute the argument expression, which the field's layout
                 // then evaluates in the use site's environment.
                 let mut values: HashMap<String, ast::Expr> = HashMap::new();

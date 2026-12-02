@@ -59,13 +59,13 @@ written today:
 
 ```siox
 entity Fifo {
-    clk: Bit in, push: Bit in, din: unsigned[8] in, pop: Bit in,
-    accepted: Bit out, dout: unsigned[8] out, level: unsigned[4] out
+    clk: Bit in, push: Bit in, din: unsigned<8> in, pop: Bit in,
+    accepted: Bit out, dout: unsigned<8> out, level: unsigned<4> out
 }
 
 entity Producer {
     clk: Bit in, accepted: Bit in,
-    push: Bit out, din: unsigned[8] out, sent: unsigned[8] out
+    push: Bit out, din: unsigned<8> out, sent: unsigned<8> out
 }
 impl Producer {
     push = '1';                  // always offering
@@ -85,7 +85,7 @@ With the proposal:
 
 ```siox
 impl Fifo {
-    pub fn write(self, value: unsigned[8]) -> Bool { ... }
+    pub fn write(self, value: unsigned<8>) -> Bool { ... }
 }
 
 impl Producer {
@@ -130,7 +130,7 @@ the mapping without adopting Bluespec's scheduler (see *Open questions*).
 
 Three tiers, separable and worth landing in this order.
 
-**1. Associated functions (no `self`).** `pub fn clamp(v: unsigned[8]) -> unsigned[8]`
+**1. Associated functions (no `self`).** `pub fn clamp(v: unsigned<8>) -> unsigned<8>`
 on an entity `impl`. No instance, no ports, no scheduling — a namespaced
 function and nothing more. This tier is implemented: public visibility works
 across modules, entity owner identity remains resolved and namespaced through
@@ -142,7 +142,7 @@ the author would otherwise declare, and it composes with the privacy model:
 `f.used` is already rejected as private implementation state, so an accessor is
 the sanctioned way to expose *derived* state without exposing storage.
 
-**3. Effectful methods.** `pub fn write(self, v: unsigned[8]) -> Bool`. The
+**3. Effectful methods.** `pub fn write(self, v: unsigned<8>) -> Bool`. The
 method has an effect — it consumes a slot — and that effect is expressed
 entirely through the materialised ports. "Entity methods must be pure" is
 therefore the wrong constraint; the right one is that every effect crosses the

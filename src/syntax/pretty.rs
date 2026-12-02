@@ -1141,6 +1141,12 @@ pub fn type_str(t: &Type) -> String {
             let (array, view) = indexed_view(t).unwrap_or_default();
             format!("{array} {view}")
         }
+        // A vector family's bounds: `unsigned<8>`.
+        Type::Indexed {
+            base,
+            index: Some(i),
+            ..
+        } if is_vector_family_type(base) => format!("{}<{}>", type_str(base), expr(i)),
         Type::Indexed { base, index, .. } => match index {
             Some(i) => format!("{}[{}]", type_str(base), expr(i)),
             None => format!("{}[]", type_str(base)),
@@ -1287,7 +1293,13 @@ fn expr_inner(e: &Expr) -> (String, u8) {
             POSTFIX_PREC,
         ),
         Expr::Index { base, index, .. } => (
-            format!("{}[{}]", expr_prec(base, POSTFIX_PREC), expr(index)),
+            match base.as_ref() {
+                // `unsigned<8>(x)`: a vector family's bounds.
+                Expr::Path(p) if is_vector_family_path(p) => {
+                    format!("{}<{}>", path(p), expr(index))
+                }
+                _ => format!("{}[{}]", expr_prec(base, POSTFIX_PREC), expr(index)),
+            },
             POSTFIX_PREC,
         ),
         Expr::Range { lo, hi, .. } => (
@@ -1535,7 +1547,7 @@ mod tests {
              enum Logic(Bit);\n\
              enum State { Idle = 0, Run = 1 }\n\
              struct Header { valid: Bit }\n\
-             struct Packet { header: Header, data: unsigned[8] }\n\
+             struct Packet { header: Header, data: unsigned<8> }\n\
              struct Word(Bit[]);\n",
         );
     }
@@ -1557,10 +1569,10 @@ mod tests {
     }
 
     #[test]
-    /// Explicit construction type arguments survive (`read<unsigned[16]>`).
+    /// Explicit construction type arguments survive (`read<unsigned<16>>`).
     fn roundtrips_typed_construct_calls() {
         roundtrip(
-            "module m;\nimpl E {\n    let bytes: unsigned[16][2] = read<unsigned[16]>(\"rom.bin\");\n    let text: String = read<String>(\"banner.txt\");\n}\n",
+            "module m;\nimpl E {\n    let bytes: unsigned<16>[2] = read<unsigned<16>>(\"rom.bin\");\n    let text: String = read<String>(\"banner.txt\");\n}\n",
         );
     }
 
@@ -1607,7 +1619,7 @@ mod tests {
     fn roundtrips_suffix_and_bitstring_literals() {
         roundtrip(
             "module m;\n\
-             entity E { y: unsigned[8] out }\n\
+             entity E { y: unsigned<8> out }\n\
              impl E {\n\
                let t = 10ns;\n\
                let f = 100MHz;\n\
@@ -1670,7 +1682,7 @@ mod tests {
     fn roundtrips_concat_and_nameless_struct_literal() {
         roundtrip(
             "module m;\n\
-             entity E { y: unsigned[8] out }\n\
+             entity E { y: unsigned<8> out }\n\
              impl E {\n\
                let p: Packet = { .valid = '1', .data = 5 };\n\
                y = {a, b, c};\n\
@@ -1684,19 +1696,19 @@ mod tests {
         roundtrip(
             "module demo::counter;\n\
              use std::logic::{Bit, Logic};\n\
-             type Word = unsigned[32];\n\
+             type Word = unsigned<32>;\n\
              const DEFAULT_WIDTH: usize = 8;\n\
              struct Packet<T> { valid: Bit, data: T }\n\
              enum State {  Idle = 0, Start = 1, Done = 2 }\n\
              #[test]\n\
              entity Counter<W: integer> {\n\
                clk: Bit in,\n\
-               bus: Stream<unsigned[32]> Source,\n\
-               count: unsigned[W] out,\n\
+               bus: Stream<unsigned<32>> Source,\n\
+               count: unsigned<W> out,\n\
              }\n\
              impl<W: integer> Counter<W> {\n\
-               const MAX: unsigned[W] = (1 << W) - 1;\n\
-               let value: unsigned[W] = 0;\n\
+               const MAX: unsigned<W> = (1 << W) - 1;\n\
+               let value: unsigned<W> = 0;\n\
                if clk.rising() {\n\
                  if rst == '1' {\n\
                    value = 0;\n\
@@ -1759,4 +1771,15 @@ mod tests {
             "module m;\nentity Counter { clk: Bit in, q: Bit out }\nimpl Counter {\n  update: process {\n    if clk.rising() {\n      q = not q;\n    }\n  }\n}\n",
         );
     }
+}
+
+/// `unsigned` or `signed`, whose bounds are written in angle brackets.
+fn is_vector_family_path(p: &Path) -> bool {
+    p.segments
+        .last()
+        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
+}
+
+fn is_vector_family_type(t: &Type) -> bool {
+    matches!(t, Type::Path(p) if is_vector_family_path(p))
 }

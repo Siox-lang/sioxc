@@ -53,10 +53,10 @@ const TABLES: &str = r#"module p618;
 use std::bits::unsigned;
 
 struct Entry {
-    pub val: unsigned[8],
+    pub val: unsigned<8>,
 }
 
-const MATRIX: unsigned[8][2][2] = [
+const MATRIX: unsigned<8>[2][2] = [
     [10, 20],
     [30, 40],
 ];
@@ -67,14 +67,14 @@ const TABLE: Entry[2] = [
 ];
 
 entity Top {
-    m00: unsigned[8] out,
-    m11: unsigned[8] out,
-    t0: unsigned[8] out,
-    t1: unsigned[8] out,
+    m00: unsigned<8> out,
+    m11: unsigned<8> out,
+    t0: unsigned<8> out,
+    t1: unsigned<8> out,
 }
 
 impl Top {
-    let m: unsigned[8][2][2] = MATRIX;
+    let m: unsigned<8>[2][2] = MATRIX;
     let t: Entry[2] = TABLE;
     m00 = m[0][0];
     m11 = m[1][1];
@@ -85,10 +85,10 @@ impl Top {
 #[test]
 entity TB {}
 impl TB {
-    let m00: unsigned[8];
-    let m11: unsigned[8];
-    let t0: unsigned[8];
-    let t1: unsigned[8];
+    let m00: unsigned<8>;
+    let m11: unsigned<8>;
+    let t0: unsigned<8>;
+    let t1: unsigned<8>;
     let dut: Top = { .m00 = m00, .m11 = m11, .t0 = t0, .t1 = t1 };
     run: process {
         await 1ns;

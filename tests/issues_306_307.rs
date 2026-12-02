@@ -43,16 +43,16 @@ fn programs_that_failed_to_lower_now_run() {
             "306",
             r#"module v;
 use std::bits::unsigned;
-struct Link { pub req: unsigned[8], pub ack: unsigned[8], }
+struct Link { pub req: unsigned<8>, pub ack: unsigned<8>, }
 view Up for Link { req out, ack in, }
-entity Line { data: unsigned[8][4] out, buses: Link[4] Up, }
+entity Line { data: unsigned<8>[4] out, buses: Link[4] Up, }
 impl Line {
     data = [1, 2, 3, 4];
     buses[0].req = 10; buses[1].req = 20; buses[2].req = 30; buses[3].req = 40;
 }
-entity Grid { m: unsigned[8][2][2] out, }
+entity Grid { m: unsigned<8>[2][2] out, }
 impl Grid { m = [[1, 2], [3, 4]]; }
-entity Top { r: unsigned[2] in, c: unsigned[1] in, dout: unsigned[8] out, req_out: unsigned[8] out, g: unsigned[8] out, }
+entity Top { r: unsigned<2> in, c: unsigned<1> in, dout: unsigned<8> out, req_out: unsigned<8> out, g: unsigned<8> out, }
 impl Top {
     let line: Line;
     let grid: Grid;
@@ -62,8 +62,8 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let r: unsigned[2] = 2; let c: unsigned[1] = 1;
-    let dout: unsigned[8]; let req_out: unsigned[8]; let g: unsigned[8];
+    let r: unsigned<2> = 2; let c: unsigned<1> = 1;
+    let dout: unsigned<8>; let req_out: unsigned<8>; let g: unsigned<8>;
     let t: Top = { .r = r, .c = c, .dout = dout, .req_out = req_out, .g = g };
     process {
         await 1ns;
@@ -81,7 +81,7 @@ impl T {
             r#"module test;
 use std::bits::unsigned;
 
-struct Link { pub req: unsigned[8], pub ack: unsigned[8] }
+struct Link { pub req: unsigned<8>, pub ack: unsigned<8> }
 
 entity Line {
     links: Link[4] out,
@@ -99,8 +99,8 @@ impl TestLine {
     let line: Line;
     run: process {
         await 1ns;
-        let r: unsigned[2] = 2;
-        let q: unsigned[8] = line.links[r].req;
+        let r: unsigned<2> = 2;
+        let q: unsigned<8> = line.links[r].req;
         assert!(q == 42);
         let link: Link = line.links[r];
         assert!(link.ack == 99);
@@ -129,7 +129,7 @@ fn designs_compile() {
 use std::bits::unsigned;
 
 entity Line {
-    data: unsigned[8][4] out,
+    data: unsigned<8>[4] out,
 }
 
 impl Line {
@@ -137,8 +137,8 @@ impl Line {
 }
 
 entity Top {
-    r: unsigned[2] in,
-    dout: unsigned[8] out,
+    r: unsigned<2> in,
+    dout: unsigned<8> out,
 }
 
 impl Top {
@@ -154,8 +154,8 @@ impl Top {
 use std::bits::unsigned;
 
 struct Link {
-    pub req: unsigned[8],
-    pub ack: unsigned[8],
+    pub req: unsigned<8>,
+    pub ack: unsigned<8>,
 }
 
 view Up for Link {
@@ -175,8 +175,8 @@ impl Line {
 }
 
 entity Top {
-    r: unsigned[2] in,
-    req_out: unsigned[8] out,
+    r: unsigned<2> in,
+    req_out: unsigned<8> out,
 }
 
 impl Top {

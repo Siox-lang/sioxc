@@ -19,10 +19,10 @@ fn lower_nested(width: usize) -> Design {
     let source = format!(
         "module m;\n\
          use std::bits::unsigned;\n\
-         entity E {{ y: unsigned[{width}] out, }}\n\
+         entity E {{ y: unsigned<{width}> out, }}\n\
          impl E {{\n\
-         let a: unsigned[{width}] = \"{pad}0000X100\";\n\
-         let b: unsigned[{width}] = \"{pad}000U0101\";\n\
+         let a: unsigned<{width}> = \"{pad}0000X100\";\n\
+         let b: unsigned<{width}> = \"{pad}000U0101\";\n\
          y = (a or b) - (a and b);\n\
          }}\n"
     );
@@ -110,10 +110,10 @@ fn lower_resolved(width: usize) -> Design {
     let source = format!(
         "module m;\n\
          use std::bits::unsigned;\n\
-         entity E {{ y: unsigned[{width}] out }}\n\
+         entity E {{ y: unsigned<{width}> out }}\n\
          impl E {{\n\
-         let a: unsigned[{width}] = \"{pad}0000X100\";\n\
-         let b: unsigned[{width}] = \"{pad}000U0101\";\n\
+         let a: unsigned<{width}> = \"{pad}0000X100\";\n\
+         let b: unsigned<{width}> = \"{pad}000U0101\";\n\
          y = (a or b) - (a and b);\n\
          y = (a and b) - (a or b);\n\
          }}\n"
@@ -159,11 +159,11 @@ fn lower_repeated(terms: usize) -> Design {
     let source = format!(
         "module m;\n\
          use std::bits::unsigned;\n\
-         entity E {{ a: unsigned[16] in, y: unsigned[16] out, }}\n\
+         entity E {{ a: unsigned<16> in, y: unsigned<16> out, }}\n\
          impl E {{ y = {sum}; }}\n\
-         entity Top {{ y: unsigned[16] out, }}\n\
+         entity Top {{ y: unsigned<16> out, }}\n\
          impl Top {{\n\
-         let src: unsigned[16] = \"00000000X1000000\";\n\
+         let src: unsigned<16> = \"00000000X1000000\";\n\
          let e: E = {{ .a = src, .y = y }};\n\
          }}\n"
     );

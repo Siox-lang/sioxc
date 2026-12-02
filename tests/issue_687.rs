@@ -42,7 +42,7 @@ const SOURCE: &str = r#"module p687;
 use std::bits::unsigned;
 
 pub struct Packet<N: integer> {
-    pub data: unsigned[N],
+    pub data: unsigned<N>,
 }
 
 impl<N: integer> Packet<N> {
@@ -55,7 +55,7 @@ impl<N: integer> Packet<N> {
     }
 }
 
-fn helper<M: integer>(v: unsigned[M]) -> integer {
+fn helper<M: integer>(v: unsigned<M>) -> integer {
     return Packet<M>::width();
 }
 
@@ -65,7 +65,7 @@ entity Top {
 }
 
 impl Top {
-    let v: unsigned[12] = 0;
+    let v: unsigned<12> = 0;
     y = Packet<8>::double_width_qualified();
     z = helper(v);
 }

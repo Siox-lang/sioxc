@@ -1,6 +1,6 @@
 //! Regression for sioxc #539: a type's shape attributes (`integer'low`,
 //! `natural'high`, `Byte'high` through an alias, `Logic[8]'length`,
-//! `unsigned[7..0]'left`) are VHDL's type attributes, folded to constants;
+//! `unsigned<7..0>'left`) are VHDL's type attributes, folded to constants;
 //! they lowered to an invalid value. One a type lacks (`real'low`,
 //! `integer'length`) is reported.
 
@@ -69,8 +69,8 @@ impl TB {
         let n: natural = natural'high;
         assert!(natural'low == natural(0) and n == natural'high, "natural");
         assert!(Logic[8]'length == 8 and Logic[8]'left == 0 and Logic[8]'high == 7, "width");
-        assert!(unsigned[7..0]'left == 7 and unsigned[7..0]'right == 0, "range");
-        assert!(unsigned[15..8]'low == 8 and unsigned[15..8]'length == 8, "labels");
+        assert!(unsigned<7..0>'left == 7 and unsigned<7..0>'right == 0, "range");
+        assert!(unsigned<15..8>'low == 8 and unsigned<15..8>'length == 8, "labels");
         print!("done\n");
     }
 }

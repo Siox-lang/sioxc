@@ -3,16 +3,16 @@
 use super::*;
 
 const PAIR: &str = "module m;\n\
-    fn split(x: unsigned[8]) -> (unsigned[8], Bit) { return (x, '1'); }\n";
+    fn split(x: unsigned<8>) -> (unsigned<8>, Bit) { return (x, '1'); }\n";
 
 #[test]
 /// Tuple values, positions, returns and comparisons are accepted.
 fn tuples_check() {
     let src = format!(
-        "{PAIR}fn f(x: unsigned[8]) -> Bool {{\n\
-         let p: (unsigned[8], Bit) = split(x);\n\
-         let q: ((unsigned[8], Bit), Bit) = (p, p.1);\n\
-         let (a: unsigned[8], b: Bit) = p;\n\
+        "{PAIR}fn f(x: unsigned<8>) -> Bool {{\n\
+         let p: (unsigned<8>, Bit) = split(x);\n\
+         let q: ((unsigned<8>, Bit), Bit) = (p, p.1);\n\
+         let (a: unsigned<8>, b: Bit) = p;\n\
          (a, _) = q.0;\n\
          return p == (x, '1') and q.0 != p;\n\
          }}\n"
@@ -25,8 +25,8 @@ fn tuples_check() {
 /// `==`/`!=`, and comparing tuples of different sizes.
 fn tuple_misuse_is_rejected() {
     let src = format!(
-        "{PAIR}fn f(x: unsigned[8]) -> Bool {{\n\
-         let p: (unsigned[8], Bit) = split(x);\n\
+        "{PAIR}fn f(x: unsigned<8>) -> Bool {{\n\
+         let p: (unsigned<8>, Bit) = split(x);\n\
          let b: Bit = p.2;\n\
          let l: Bool = p < p;\n\
          return p == (x, '1', '0');\n\
@@ -39,8 +39,8 @@ fn tuple_misuse_is_rejected() {
 /// A tuple assignment is checked position by position, widths included.
 fn tuple_assignment_is_checked_per_position() {
     let src = format!(
-        "{PAIR}fn f(x: unsigned[8]) {{\n\
-         let p: (unsigned[4], Bit) = split(x);\n\
+        "{PAIR}fn f(x: unsigned<8>) {{\n\
+         let p: (unsigned<4>, Bit) = split(x);\n\
          }}\n"
     );
     assert_eq!(check_src(&src), 1);
@@ -50,7 +50,7 @@ fn tuple_assignment_is_checked_per_position() {
 /// Every name a tuple `let` declares needs a type.
 fn tuple_let_names_need_types() {
     let src = format!(
-        "{PAIR}fn f(x: unsigned[8]) {{\n\
+        "{PAIR}fn f(x: unsigned<8>) {{\n\
          let (a, b) = split(x);\n\
          }}\n"
     );
@@ -61,7 +61,7 @@ fn tuple_let_names_need_types() {
 /// A tuple is matched by tuple patterns of its own size.
 fn tuple_patterns_must_fit() {
     let src = format!(
-        "{PAIR}fn f(x: unsigned[8]) -> Bit {{\n\
+        "{PAIR}fn f(x: unsigned<8>) -> Bit {{\n\
          match split(x) {{\n\
          (_, '1', _) => {{ return '1'; }}\n\
          '0' => {{ return '0'; }}\n\

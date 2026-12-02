@@ -50,7 +50,7 @@ use std::bits::unsigned;
 
 entity TopComb {
     c: Logic[2] in,
-    d: unsigned[2] in,
+    d: unsigned<2> in,
     x: Logic out,
     y: Logic out,
     p: Logic out,
@@ -66,7 +66,7 @@ impl TopComb {
 entity TopClocked {
     clk: Bit in,
     c: Logic[2] in,
-    d: unsigned[2] in,
+    d: unsigned<2> in,
     x: Logic out,
     y: Logic out,
     p: Logic out,
@@ -86,7 +86,7 @@ entity T {}
 impl T {
     let clk: Bit = '0';
     let c: Logic[2];
-    let d: unsigned[2];
+    let d: unsigned<2>;
     let x1: Logic; let y1: Logic; let p1: Logic; let q1: Logic;
     let x2: Logic; let y2: Logic; let p2: Logic; let q2: Logic;
     let dut1: TopComb = { .c = c, .d = d, .x = x1, .y = y1, .p = p1, .q = q1 };

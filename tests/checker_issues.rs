@@ -47,10 +47,10 @@ fn issue_145_an_empty_match_statement_runs() {
 #[test]
 fn issues_146_149_157_type_widths_are_checked_everywhere() {
     for (name, ty, message) in [
-        ("zero", "unsigned[0]", "a type width must be at least 1"),
+        ("zero", "unsigned<0>", "a type width must be at least 1"),
         (
             "huge",
-            "unsigned[18446744073709551615]",
+            "unsigned<18446744073709551615>",
             "exceeds the compiler layout maximum",
         ),
     ] {
@@ -71,7 +71,7 @@ fn issues_146_149_157_type_widths_are_checked_everywhere() {
 fn issue_147_llvm_ir_rejects_unresolved_widths() {
     let out = compile(
         "generic_root",
-        "module m;\nuse std::bits::unsigned;\nentity C<W: integer> { q: unsigned[W] out }\nimpl<W: integer> C<W> { q = 0; }\n",
+        "module m;\nuse std::bits::unsigned;\nentity C<W: integer> { q: unsigned<W> out }\nimpl<W: integer> C<W> { q = 0; }\n",
         &["--emit", "llvm-ir"],
         false,
     );

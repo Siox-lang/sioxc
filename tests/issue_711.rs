@@ -1,5 +1,5 @@
 //! Regression for sioxc #711: a newtype of a sized newtype (`struct
-//! Outer(Inner)` of `struct Inner(unsigned[8])`) has its base's length and
+//! Outer(Inner)` of `struct Inner(unsigned<8>)`) has its base's length and
 //! labels, in the checker and in testbench lowering. It read as unsized: a
 //! 3-bit literal and `o[99]` passed, `OuterWord`'s attributes did not
 //! lower, and an alias of `unsigned` slipped past the unsized check.
@@ -66,7 +66,7 @@ const SHORT: &str = r#"module m;
 
 use std::bits::unsigned;
 
-struct Inner(unsigned[8]);
+struct Inner(unsigned<8>);
 struct Outer(Inner);
 
 struct Word(Logic[15..8]);
@@ -89,7 +89,7 @@ const INDEX: &str = r#"module m;
 
 use std::bits::unsigned;
 
-struct Inner(unsigned[8]);
+struct Inner(unsigned<8>);
 struct Outer(Inner);
 
 struct Word(Logic[15..8]);
@@ -113,7 +113,7 @@ const ALIAS: &str = r#"module m;
 
 use std::bits::unsigned;
 
-struct Inner(unsigned[8]);
+struct Inner(unsigned<8>);
 struct Outer(Inner);
 
 struct Word(Logic[15..8]);
@@ -136,7 +136,7 @@ const VALID: &str = r#"module m;
 
 use std::bits::unsigned;
 
-struct Inner(unsigned[8]);
+struct Inner(unsigned<8>);
 struct Outer(Inner);
 
 struct Word(Logic[15..8]);

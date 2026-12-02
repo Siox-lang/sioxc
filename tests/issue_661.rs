@@ -32,7 +32,7 @@ fn a_wrong_width_constant_slice_is_reported() {
     let (ok, text, _) = compile("wrong", WRONG);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("cannot return unsigned[8] from a function declared to return unsigned[7]"),
+        text.contains("cannot return unsigned<8> from a function declared to return unsigned<7>"),
         "{text}"
     );
 }
@@ -54,13 +54,13 @@ const WRONG: &str = r#"module test_slice_const_bug;
 
 const HI: integer = 7;
 
-fn get_7_bits(x: unsigned[16]) -> unsigned[7] {
+fn get_7_bits(x: unsigned<16>) -> unsigned<7> {
     // x[0..HI] covers 8 bits (0..7), but is typed as unsigned[] (width 0).
     // Bypasses return width checking: compiles without error!
     return x[0..HI];
 }
 
-fn takes_7_bits(v: unsigned[7]) -> unsigned[7] {
+fn takes_7_bits(v: unsigned<7>) -> unsigned<7> {
     return v;
 }
 
@@ -69,10 +69,10 @@ entity TestBench {}
 
 impl TestBench {
     run: process {
-        let x: unsigned[16] = 0x00ff; // 255
+        let x: unsigned<16> = 0x00ff; // 255
         // Bypasses argument width checking: compiles without error!
-        let a: unsigned[7] = takes_7_bits(x[0..HI]);
-        let r: unsigned[7] = get_7_bits(x);
+        let a: unsigned<7> = takes_7_bits(x[0..HI]);
+        let r: unsigned<7> = get_7_bits(x);
         await 10ns;
         print!("a={} r={}\n", a, r);
         // At runtime, 255 is silently truncated to 127:
@@ -87,7 +87,7 @@ use std::bits::unsigned;
 
 const HI: integer = 6;
 
-fn low7(x: unsigned[16]) -> unsigned[7] {
+fn low7(x: unsigned<16>) -> unsigned<7> {
     return x[HI..0];
 }
 
@@ -95,9 +95,9 @@ fn low7(x: unsigned[16]) -> unsigned[7] {
 entity TB {}
 impl TB {
     run: process {
-        let x: unsigned[16] = 0x00ff;
-        let y: unsigned[7] = low7(x);
-        let z: unsigned[7] = x[..HI];
+        let x: unsigned<16> = 0x00ff;
+        let y: unsigned<7> = low7(x);
+        let z: unsigned<7> = x[..HI];
         assert!(y == 127 and z == 127, "y {} z {}", y, z);
         print!("done\n");
     }

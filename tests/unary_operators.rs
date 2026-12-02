@@ -74,39 +74,39 @@ fn a_prefix_operator_needs_an_impl() {
 
 const SOURCE: &str = r#"module uop2;
 // precedence 85: the operand takes `*` (90), not `+` (80)
-impl UnaryOperator<"twice", unsigned[8]> for unsigned {
+impl UnaryOperator<"twice", unsigned<8>> for unsigned {
     attr precedence = 85;
-    fn apply() -> unsigned[8] { return unsigned[8](self + self); }
+    fn apply() -> unsigned<8> { return unsigned<8>(self + self); }
 }
 // precedence 100: binds tighter than `*`
-impl UnaryOperator<"inc", unsigned[8]> for unsigned {
+impl UnaryOperator<"inc", unsigned<8>> for unsigned {
     attr precedence = 100;
-    fn apply() -> unsigned[8] { return unsigned[8](self + 1); }
+    fn apply() -> unsigned<8> { return unsigned<8>(self + 1); }
 }
 // punctuation, and the same word both unary and binary
 impl UnaryOperator<"~~", Bit> for Bit {
     attr precedence = 100;
     fn apply() -> Bit { return self; }
 }
-impl UnaryOperator<"fold", unsigned[8]> for unsigned {
+impl UnaryOperator<"fold", unsigned<8>> for unsigned {
     attr precedence = 100;
-    fn apply() -> unsigned[8] { return unsigned[8](self + 100); }
+    fn apply() -> unsigned<8> { return unsigned<8>(self + 100); }
 }
-impl BinaryOperator<"fold", unsigned, unsigned[8]> for unsigned {
+impl BinaryOperator<"fold", unsigned, unsigned<8>> for unsigned {
     attr precedence = 70;
-    fn apply(rhs: unsigned) -> unsigned[8] { return unsigned[8](self + rhs); }
+    fn apply(rhs: unsigned) -> unsigned<8> { return unsigned<8>(self + rhs); }
 }
 #[test] entity Tb {}
 impl Tb {
-    let a: unsigned[8] = 2; let b: unsigned[8] = 3; let c: unsigned[8] = 4;
+    let a: unsigned<8> = 2; let b: unsigned<8> = 3; let c: unsigned<8> = 4;
     let bit: Bit = '1';
     await 1ns;
-    let p: unsigned[8] = twice a * b + c;   // twice(2*3) + 4 = 16
-    let q: unsigned[8] = inc a * b;         // (inc 2) * 3 = 9
-    let r: unsigned[8] = "twice"(a);        // 4
-    let s: unsigned[8] = "fold"(a, b);      // 5
-    let t: unsigned[8] = fold a;            // 102
-    let u: unsigned[8] = a fold b;          // 5
+    let p: unsigned<8> = twice a * b + c;   // twice(2*3) + 4 = 16
+    let q: unsigned<8> = inc a * b;         // (inc 2) * 3 = 9
+    let r: unsigned<8> = "twice"(a);        // 4
+    let s: unsigned<8> = "fold"(a, b);      // 5
+    let t: unsigned<8> = fold a;            // 102
+    let u: unsigned<8> = a fold b;          // 5
     print!("p={} q={} r={} s={} t={} u={} bit={}\n", p, q, r, s, t, u, ~~bit);
 }
 "#;
@@ -119,8 +119,8 @@ impl UnaryOperator<"flip", Bit> for Bit {
 fn flip(x: Bit) -> Bit { return x; }
 #[test] entity Tb {}
 impl Tb {
-    let a: unsigned[8] = 1;
-    let y: unsigned[8] = flip a;
+    let a: unsigned<8> = 1;
+    let y: unsigned<8> = flip a;
     let z: Bit = "flip"('1', '0');
 }
 "#;
@@ -132,7 +132,7 @@ impl UnaryOperator<"flip", Bit> for Bit {
 }
 #[test] entity Tb {}
 impl Tb {
-    let a: unsigned[8] = 1;
-    let y: unsigned[8] = flip a;
+    let a: unsigned<8> = 1;
+    let y: unsigned<8> = flip a;
 }
 "#;

@@ -7,9 +7,9 @@ use super::*;
 /// location a synthesized driver has.
 fn late_ir_lints_point_at_the_signal_declaration() {
     let source = "module m;\n\
-            entity L { c: Logic in, looped: unsigned[8] out, latched: unsigned[8] out, forgotten: unsigned[8] out }\n\
+            entity L { c: Logic in, looped: unsigned<8> out, latched: unsigned<8> out, forgotten: unsigned<8> out }\n\
             impl L {\n\
-              let discarded: unsigned[8];\n\
+              let discarded: unsigned<8>;\n\
               looped = looped;\n\
               if c == '1' { latched = 1; }\n\
               discarded = 2;\n\
@@ -17,7 +17,7 @@ fn late_ir_lints_point_at_the_signal_declaration() {
             entity Top {}\n\
             impl Top {\n\
               let c: Logic = '0';\n\
-              let looped: unsigned[8]; let latched: unsigned[8]; let forgotten: unsigned[8];\n\
+              let looped: unsigned<8>; let latched: unsigned<8>; let forgotten: unsigned<8>;\n\
               let dut: L = { .c = c, .looped = looped, .latched = latched, .forgotten = forgotten };\n\
             }\n";
     let diagnostics = lower_diagnostics(source);
@@ -57,17 +57,17 @@ fn late_ir_lints_point_at_the_signal_declaration() {
 fn late_ir_errors_keep_stable_codes_and_source_spans() {
     let cases = [
             (
-                "module m;\nentity E {}\nimpl E { let data: unsigned[8][2] = read<unsigned[8]>(\"__siox_missing_span_fixture__.bin\"); }\n",
+                "module m;\nentity E {}\nimpl E { let data: unsigned<8>[2] = read<unsigned<8>>(\"__siox_missing_span_fixture__.bin\"); }\n",
                 crate::diag::codes::COMPILE_TIME_IO,
                 "let data:",
             ),
             (
-                "module m;\nfn recurse(v: unsigned[8]) -> unsigned[8] { return recurse(v); }\nentity E { a: unsigned[8] in, y: unsigned[8] out }\nimpl E { y = recurse(a); }\n",
+                "module m;\nfn recurse(v: unsigned<8>) -> unsigned<8> { return recurse(v); }\nentity E { a: unsigned<8> in, y: unsigned<8> out }\nimpl E { y = recurse(a); }\n",
                 crate::diag::codes::UNBOUNDED_RECURSION,
                 "recurse",
             ),
             (
-                "module m;\nentity E { a: unsigned[8] in, y: unsigned[8] out }\nimpl E { y = a after 1; }\n",
+                "module m;\nentity E { a: unsigned<8> in, y: unsigned<8> out }\nimpl E { y = a after 1; }\n",
                 crate::diag::codes::TYPE_MISMATCH,
                 "y = a after 1",
             ),
@@ -101,9 +101,9 @@ fn generated_dead_assignments_warn_after_specialization() {
             .count()
     };
     let overlapping = "module m;
-             entity E { y: unsigned[8] out, }
+             entity E { y: unsigned<8> out, }
              impl E {
-                 let values: unsigned[8][4];
+                 let values: unsigned<8>[4];
                  process {
                      for i in 0..2 { values[i] = 11; }
                      for i in 2..3 { values[i] = 22; }
@@ -117,16 +117,16 @@ fn generated_dead_assignments_warn_after_specialization() {
     );
 
     let repeated_instance = "module m;
-             entity E { y: unsigned[8] out, }
+             entity E { y: unsigned<8> out, }
              impl E {
-                 let values: unsigned[8][4];
+                 let values: unsigned<8>[4];
                  process {
                      for i in 0..2 { values[i] = 11; }
                      for i in 2..3 { values[i] = 22; }
                  }
                  y = values[2];
              }
-             entity H { a: unsigned[8] out, b: unsigned[8] out, }
+             entity H { a: unsigned<8> out, b: unsigned<8> out, }
              impl H {
                  let first: E = { .y = a };
                  let second: E = { .y = b };
@@ -138,7 +138,7 @@ fn generated_dead_assignments_warn_after_specialization() {
     );
 
     let direct = "module m;
-             entity E { y: unsigned[8] out, }
+             entity E { y: unsigned<8> out, }
              impl E { process { y = 1; y = 2; } }";
     assert_eq!(
         warning_count(direct),
@@ -147,7 +147,7 @@ fn generated_dead_assignments_warn_after_specialization() {
     );
 
     let selected_block = "module m;
-             entity E { y: unsigned[8] out, }
+             entity E { y: unsigned<8> out, }
              impl E { process { if true { y = 1; y = 2; } } }";
     assert_eq!(
         warning_count(selected_block),
@@ -156,9 +156,9 @@ fn generated_dead_assignments_warn_after_specialization() {
     );
 
     let disjoint = "module m;
-             entity E { y: unsigned[8] out, }
+             entity E { y: unsigned<8> out, }
              impl E {
-                 let values: unsigned[8][4];
+                 let values: unsigned<8>[4];
                  process {
                      for i in 0..1 { values[i] = 11; }
                      for i in 2..3 { values[i] = 22; }
@@ -178,7 +178,7 @@ fn generated_dead_assignments_warn_after_specialization() {
 fn integer_literals_keep_all_words() {
     let d = lower_src(
         "module m;
-             entity E { y: unsigned[192] out, }
+             entity E { y: unsigned<192> out, }
              impl E { y = 1020847100762815390427017310442723737601; }",
     );
     assert!(matches!(
@@ -196,7 +196,7 @@ fn signals_retain_kernel_integer_identity() {
              entity E {
                  plain: integer out,
                  constrained: integer<-10..10> out,
-                 bits: unsigned[8] out,
+                 bits: unsigned<8> out,
              }
              impl E { plain = -8; constrained = -3; bits = 255; }",
     );
@@ -233,10 +233,10 @@ fn deep_acyclic_type_derivation_has_no_magic_depth_limit() {
 #[test]
 fn struct_literal_initializer_seeds_field_inits() {
     let d = lower_src(
-        "module m; struct P { a: unsigned[8], b: unsigned[8] }\n\
-             entity E { x: unsigned[8] out, y: unsigned[8] out }\n\
+        "module m; struct P { a: unsigned<8>, b: unsigned<8> }\n\
+             entity E { x: unsigned<8> out, y: unsigned<8> out }\n\
              impl E { let p: P = { .a = 11, .b = 22 }; x = p.a; y = p.b; }\n\
-             entity H { x: unsigned[8] out, y: unsigned[8] out, }\n\
+             entity H { x: unsigned<8> out, y: unsigned<8> out, }\n\
              impl H { let d: E = { .x = x, .y = y }; }",
     );
     let init = |suffix: &str| {
@@ -259,9 +259,9 @@ fn struct_literal_initializer_seeds_field_inits() {
 fn concat_assignment_target_width_must_match() {
     let src = |rhs: &str| {
         format!(
-                "module m;\nentity E {{ a: unsigned[8] in, y: unsigned[4] out, z: unsigned[4] out, }}\n\
+                "module m;\nentity E {{ a: unsigned<8> in, y: unsigned<4> out, z: unsigned<4> out, }}\n\
                  impl E {{ {{y, z}} = {rhs}; }}\n\
-                 entity H {{ a: unsigned[8] in, y: unsigned[4] out, z: unsigned[4] out, }}\n\
+                 entity H {{ a: unsigned<8> in, y: unsigned<4> out, z: unsigned<4> out, }}\n\
                  impl H {{ let d: E = {{ .a = a, .y = y, .z = z }}; }}\n"
             )
     };
@@ -286,11 +286,11 @@ fn concat_assignment_target_width_must_match() {
 #[test]
 fn conflicting_drivers_name_the_conflict_and_its_sites() {
     let src = "module m;\n\
-            struct Stream { valid: Bit, data: unsigned[8] }\n\
+            struct Stream { valid: Bit, data: unsigned<8> }\n\
             view Source for Stream { valid out, data out }\n\
-            entity Producer { bus: Stream Source, value: unsigned[8] in }\n\
+            entity Producer { bus: Stream Source, value: unsigned<8> in }\n\
             impl Producer { bus.valid = '1'; bus.data = value; }\n\
-            entity BadLink { a: unsigned[8] in, b: unsigned[8] in }\n\
+            entity BadLink { a: unsigned<8> in, b: unsigned<8> in }\n\
             impl BadLink {\n\
               let wire: Stream;\n\
               let p1: Producer = { .bus = wire, .value = a };\n\
@@ -444,23 +444,23 @@ fn generic_trait_functions_access_applied_view_backing_fields() {
              trait Writable<T> { fn write(value: T); }\n\
              fn read<Bus: Readable, Value>(bus: Bus) -> Value { return bus.read(); }\n\
              fn write<Bus: Writable, Value>(bus: Bus, value: Value) { bus.write(value); }\n\
-             struct Spi { tx: unsigned[8], rx: unsigned[8] }\n\
+             struct Spi { tx: unsigned<8>, rx: unsigned<8> }\n\
              view Controller for Spi { tx out, rx in }\n\
-             impl Readable<unsigned[8]> for Spi Controller {\n\
-               fn read() -> unsigned[8] { return self.rx; }\n\
+             impl Readable<unsigned<8>> for Spi Controller {\n\
+               fn read() -> unsigned<8> { return self.rx; }\n\
              }\n\
-             impl Writable<unsigned[8]> for Spi Controller {\n\
-               fn write(value: unsigned[8]) { self.tx = value; }\n\
+             impl Writable<unsigned<8>> for Spi Controller {\n\
+               fn write(value: unsigned<8>) { self.tx = value; }\n\
              }\n\
              entity Device {\n\
-               bus: Spi Controller, source: unsigned[8] in, sampled: unsigned[8] out,\n\
+               bus: Spi Controller, source: unsigned<8> in, sampled: unsigned<8> out,\n\
              }\n\
              impl Device { write(bus, source); sampled = read(bus); }\n\
              entity Link {}\n\
              impl Link {\n\
                let wire: Spi;\n\
-               let source: unsigned[8];\n\
-               let sampled: unsigned[8];\n\
+               let source: unsigned<8>;\n\
+               let sampled: unsigned<8>;\n\
                let device: Device = { .bus = wire, .source = source, .sampled = sampled };\n\
              }",
     );
@@ -551,8 +551,8 @@ fn nullary_constructor_lowers_to_default() {
     let d = lower_src(
         "module m;\n\
              enum Phase { Idle = 2, Run = 3 }\n\
-             entity E { y: Phase out, z: unsigned[8] out }\n\
-             impl E { y = Phase(); z = unsigned[8](); }\n",
+             entity E { y: Phase out, z: unsigned<8> out }\n\
+             impl E { y = Phase(); z = unsigned<8>(); }\n",
     );
     let drv = |suffix: &str| -> u64 {
         let sig = d
@@ -571,7 +571,7 @@ fn nullary_constructor_lowers_to_default() {
         }
     };
     assert_eq!(drv(".y"), 2, "Phase() == first variant Idle = 2");
-    assert_eq!(drv(".z"), 0, "unsigned[8]() == 0");
+    assert_eq!(drv(".z"), 0, "unsigned<8>() == 0");
 }
 
 #[test]
@@ -584,7 +584,7 @@ fn nullary_constructor_defaults_struct_fields() {
         "module m;\n\
              enum Phase { Idle = 2, Run = 3 }\n\
              struct Header { flag: Bit, ph: Phase }\n\
-             struct Packet { header: Header, data: unsigned[8] }\n\
+             struct Packet { header: Header, data: unsigned<8> }\n\
              entity E { o: Packet out }\n\
              impl E { o = Packet::new(); }\n",
     );
@@ -621,9 +621,9 @@ fn range_attributes_read_declared_bounds() {
     let d = lower_src(
         "module m;\n\
              entity E {\n\
-               dn: unsigned[7..0] in, up: unsigned[8] in,\n\
-               a: unsigned[8] out, b: unsigned[8] out, c: unsigned[8] out, e: unsigned[8] out,\n\
-               f: unsigned[8] out, g: unsigned[8] out, h: unsigned[8] out,\n\
+               dn: unsigned<7..0> in, up: unsigned<8> in,\n\
+               a: unsigned<8> out, b: unsigned<8> out, c: unsigned<8> out, e: unsigned<8> out,\n\
+               f: unsigned<8> out, g: unsigned<8> out, h: unsigned<8> out,\n\
              }\n\
              impl E {\n\
                a = dn'left; b = dn'right; c = dn'high; e = dn'low;\n\
@@ -661,10 +661,10 @@ fn undriven_output_port_warns() {
     // `forgotten` is never assigned; `driven` is. Only the former warns.
     let diags = lower_diags(
         "module m;\n\
-             entity E { a: unsigned[8] in, driven: unsigned[8] out, forgotten: unsigned[8] out }\n\
+             entity E { a: unsigned<8> in, driven: unsigned<8> out, forgotten: unsigned<8> out }\n\
              impl E { driven = a + 1; }\n\
              entity T {}\n\
-             impl T { let a: unsigned[8]; let d: unsigned[8]; let f: unsigned[8];\n\
+             impl T { let a: unsigned<8>; let d: unsigned<8>; let f: unsigned<8>;\n\
                let dut: E = { .a = a, .driven = d, .forgotten = f }; }\n",
     );
     let undriven: Vec<&String> = diags.iter().filter(|d| d.contains("W-P011")).collect();
@@ -686,11 +686,11 @@ fn undriven_internal_signal_warns() {
     // `konst` has an initializer, so neither does.
     let diags = lower_diags(
             "module m;\n\
-             entity E { a: unsigned[8] in, y: unsigned[8] out }\n\
-             impl E {\n  let used: unsigned[8];\n  let dead: unsigned[8];\n  let konst: unsigned[8] = 5;\n\
+             entity E { a: unsigned<8> in, y: unsigned<8> out }\n\
+             impl E {\n  let used: unsigned<8>;\n  let dead: unsigned<8>;\n  let konst: unsigned<8> = 5;\n\
                used = a + 1;\n  y = used + konst;\n }\n\
              entity T {}\n\
-             impl T { let a: unsigned[8]; let y: unsigned[8]; let dut: E = { .a = a, .y = y }; }\n",
+             impl T { let a: unsigned<8>; let y: unsigned<8>; let dut: E = { .a = a, .y = y }; }\n",
         );
     let undriven: Vec<&String> = diags
         .iter()
@@ -706,10 +706,10 @@ fn undriven_internal_signal_warns() {
 fn unused_internal_signal_warns_without_runner_false_positives() {
     let diags = lower_diags(
         "module m;\n\
-             entity E { a: unsigned[8] in, y: unsigned[8] out }\n\
-             impl E { let dead: unsigned[8]; dead = a + 1; y = a; }\n\
+             entity E { a: unsigned<8> in, y: unsigned<8> out }\n\
+             impl E { let dead: unsigned<8>; dead = a + 1; y = a; }\n\
              #[test] entity T {}\n\
-             impl T { let a: unsigned[8]; let observed: unsigned[8];\n\
+             impl T { let a: unsigned<8>; let observed: unsigned<8>;\n\
                let dut: E = { .a = a, .y = observed }; assert!(observed == a); }\n",
     );
     let unused: Vec<&String> = diags.iter().filter(|d| d.contains("W-P003")).collect();
@@ -724,11 +724,11 @@ fn if_else_mux_is_not_a_latch() {
     // no possible-latch warning — but one assigned only in the `if` is.
     let covered = lower_diags(
         "module m;\n\
-             entity M { c: Bit in, a: unsigned[8] in, b: unsigned[8] in, y: unsigned[8] out }\n\
+             entity M { c: Bit in, a: unsigned<8> in, b: unsigned<8> in, y: unsigned<8> out }\n\
              impl M { if c { y = a; } else { y = b; } }\n\
              #[test] entity Tb {}\n\
              impl Tb {\n\
-               let c: Bit; let a: unsigned[8]; let b: unsigned[8]; let y: unsigned[8];\n\
+               let c: Bit; let a: unsigned<8>; let b: unsigned<8>; let y: unsigned<8>;\n\
                let dut: M = { .c = c, .a = a, .b = b, .y = y };\n\
              }\n",
     );
@@ -739,11 +739,11 @@ fn if_else_mux_is_not_a_latch() {
 
     let latch = lower_diags(
         "module m;\n\
-             entity M { c: Bit in, a: unsigned[8] in, y: unsigned[8] out }\n\
+             entity M { c: Bit in, a: unsigned<8> in, y: unsigned<8> out }\n\
              impl M { if c { y = a; } }\n\
              #[test] entity Tb {}\n\
              impl Tb {\n\
-               let c: Bit; let a: unsigned[8]; let y: unsigned[8];\n\
+               let c: Bit; let a: unsigned<8>; let y: unsigned<8>;\n\
                let dut: M = { .c = c, .a = a, .y = y };\n\
              }\n",
     );
@@ -757,16 +757,16 @@ fn if_else_mux_is_not_a_latch() {
 /// Assignment widths are strict: a mismatch is reported rather than
 /// silently resized.
 fn strict_assignment_width_mismatch() {
-    // A parameterized width (`unsigned[W]`) the type checker can't see resolves
+    // A parameterized width (`unsigned<W>`) the type checker can't see resolves
     // at elaboration; assigning a 16-bit signal to an 8-bit target is then a
     // width mismatch surfaced by IR lowering.
     let bad = lower_diags(
         "module m;\n\
-             entity E { b: unsigned[W] in, y: unsigned[8] out }\n\
+             entity E { b: unsigned<W> in, y: unsigned<8> out }\n\
              impl E { y = b; }\n\
              #[test] entity Tb {}\n\
              impl Tb {\n\
-               let b: unsigned[16]; let y: unsigned[8];\n\
+               let b: unsigned<16>; let y: unsigned<8>;\n\
                let dut: E<W=16> = { .b = b, .y = y };\n\
              }\n",
     );
@@ -776,11 +776,11 @@ fn strict_assignment_width_mismatch() {
     // (8) equals the target (8).
     let ok = lower_diags(
         "module m;\n\
-             entity E { b: unsigned[W] in, y: unsigned[8] out }\n\
+             entity E { b: unsigned<W> in, y: unsigned<8> out }\n\
              impl E { y = b[7..0]; }\n\
              #[test] entity Tb {}\n\
              impl Tb {\n\
-               let b: unsigned[16]; let y: unsigned[8];\n\
+               let b: unsigned<16>; let y: unsigned<8>;\n\
                let dut: E<W=16> = { .b = b, .y = y };\n\
              }\n",
     );
@@ -790,7 +790,7 @@ fn strict_assignment_width_mismatch() {
     // wide. Retained checker types keep it distinct from the vector.
     let one = lower_diags(
         "module m;\n\
-             entity E { b: unsigned[1] in, y: Bit out }\n\
+             entity E { b: unsigned<1> in, y: Bit out }\n\
              impl E { y = b[0]; }\n",
     );
     assert!(!one.iter().any(|d| d.contains("width mismatch")), "{one:?}");
@@ -803,10 +803,10 @@ fn combinational_loop_lint() {
     // (`y = x + 1`) is not.
     let diags = lower_diags(
         "module m;\n\
-             entity L { a: unsigned[8] in, y: unsigned[8] out }\n\
-             impl L { let t: unsigned[8]; t = t + a; y = t; }\n\
+             entity L { a: unsigned<8> in, y: unsigned<8> out }\n\
+             impl L { let t: unsigned<8>; t = t + a; y = t; }\n\
              entity Top {}\n\
-             impl Top { let a: unsigned[8]; let y: unsigned[8]; let d: L = { .a = a, .y = y }; }\n",
+             impl Top { let a: unsigned<8>; let y: unsigned<8>; let d: L = { .a = a, .y = y }; }\n",
     );
     let loops: Vec<&String> = diags.iter().filter(|d| d.contains("W-P010")).collect();
     assert!(!loops.is_empty(), "self-cycle flagged: {diags:?}");
@@ -814,10 +814,10 @@ fn combinational_loop_lint() {
 
     let ok = lower_diags(
         "module m;\n\
-             entity C { x: unsigned[8] in, y: unsigned[8] out }\n\
+             entity C { x: unsigned<8> in, y: unsigned<8> out }\n\
              impl C { y = x + 1; }\n\
              entity Top {}\n\
-             impl Top { let x: unsigned[8]; let y: unsigned[8]; let d: C = { .x = x, .y = y }; }\n",
+             impl Top { let x: unsigned<8>; let y: unsigned<8>; let d: C = { .x = x, .y = y }; }\n",
     );
     assert!(
         !ok.iter().any(|d| d.contains("W-P010")),
@@ -832,10 +832,10 @@ fn possible_latch_lint() {
     // unconditional default and must not be flagged.
     let diags = lower_diags(
         "module m;\n\
-             entity L { c: Logic in, a: unsigned[8] in, y: unsigned[8] out, z: unsigned[8] out }\n\
+             entity L { c: Logic in, a: unsigned<8> in, y: unsigned<8> out, z: unsigned<8> out }\n\
              impl L { if c == '1' { y = a; } z = a; }\n\
              entity Top {}\n\
-             impl Top { let c: Logic; let a: unsigned[8]; let y: unsigned[8]; let z: unsigned[8];\n\
+             impl Top { let c: Logic; let a: unsigned<8>; let y: unsigned<8>; let z: unsigned<8>;\n\
                let d: L = { .c = c, .a = a, .y = y, .z = z }; }\n",
     );
     let latch: Vec<&String> = diags.iter().filter(|d| d.contains("W-P002")).collect();

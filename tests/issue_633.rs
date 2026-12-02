@@ -52,7 +52,7 @@ const OUTSIDE: &str = r#"module test_static_method_outside;
 use std::bits::unsigned;
 
 pub struct Counter {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 impl Counter {
     pub fn inc() {
@@ -61,7 +61,7 @@ impl Counter {
 }
 
 entity Top {
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl Top {
     process {
@@ -74,7 +74,7 @@ impl Top {
 
 #[test] entity T {}
 impl T {
-    let out_v: unsigned[8];
+    let out_v: unsigned<8>;
     let top: Top = { .out_v = out_v };
     process {
         await 1ns;
@@ -89,7 +89,7 @@ const INSIDE: &str = r#"module p633;
 use std::bits::unsigned;
 
 pub struct Counter {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 impl Counter {
     pub fn inc() {
@@ -99,7 +99,7 @@ impl Counter {
 
 entity Top {
     clk: Bit in,
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl Top {
     process {
@@ -114,7 +114,7 @@ impl Top {
 #[test] entity T {}
 impl T {
     let clk: Bit;
-    let out_v: unsigned[8];
+    let out_v: unsigned<8>;
     let top: Top = { .clk = clk, .out_v = out_v };
     process {
         clk = '0'; await 1ns; clk = '1'; await 1ns;

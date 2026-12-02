@@ -1,6 +1,6 @@
 //! Regression for sioxc #606: a type attribute is read on a type name
 //! (`Packet'total_bytes`) and sizes a vector, by type name or by instance
-//! (`unsigned[p'total_bytes]`). A type name had no value type, so the read
+//! (`unsigned<p'total_bytes>`). A type name had no value type, so the read
 //! was an "unknown system attribute"; in a width it was never recorded, so
 //! hardware had an unresolved width and a testbench read it as 64.
 
@@ -52,8 +52,8 @@ fn type_attributes_read_on_types_and_size_vectors() {
 const NAME: &str = r#"module test_attr;
 
 struct Packet {
-    pub header: unsigned[8],
-    pub payload: unsigned[16]
+    pub header: unsigned<8>,
+    pub payload: unsigned<16>
 }
 
 impl Packet {
@@ -75,8 +75,8 @@ impl Tb {
 const INSTANCE: &str = r#"module test_attr_width;
 
 struct Packet {
-    pub header: unsigned[8],
-    pub payload: unsigned[16]
+    pub header: unsigned<8>,
+    pub payload: unsigned<16>
 }
 
 impl Packet {
@@ -89,7 +89,7 @@ entity Tb {}
 impl Tb {
     run: process {
         let p: Packet;
-        let data: unsigned[p'total_bytes] = 5;
+        let data: unsigned<p'total_bytes> = 5;
         // Expected: data'length == 3.
         // Actual: data'length == 64 (assertion fails).
         assert!(data'length == 3);
@@ -100,8 +100,8 @@ impl Tb {
 const NAMED_WIDTH: &str = r#"module named606;
 
 struct Packet {
-    pub header: unsigned[8],
-    pub payload: unsigned[16]
+    pub header: unsigned<8>,
+    pub payload: unsigned<16>
 }
 
 impl Packet {
@@ -114,7 +114,7 @@ entity Tb {}
 impl Tb {
     run: process {
         let p: Packet;
-        let data: unsigned[Packet'total_bytes] = 5;
+        let data: unsigned<Packet'total_bytes> = 5;
         // Expected: data'length == 3.
         // Actual: data'length == 64 (assertion fails).
         assert!(data'length == 3);
@@ -125,8 +125,8 @@ impl Tb {
 const HARDWARE: &str = r#"module test_attr_hw;
 
 struct Packet {
-    pub header: unsigned[8],
-    pub payload: unsigned[16]
+    pub header: unsigned<8>,
+    pub payload: unsigned<16>
 }
 
 impl Packet {
@@ -137,6 +137,6 @@ entity Top {}
 
 impl Top {
     let p: Packet;
-    let data: unsigned[p'total_bytes];
+    let data: unsigned<p'total_bytes>;
 }
 "#;

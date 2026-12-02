@@ -93,11 +93,11 @@ fn a_hardware_static_is_written_only_under_a_clock_edge() {
 
 const HARDWARE: &str = r#"module probe;
 
-entity Counter { clk: Bit in, rst: Bit in, q: unsigned[8] out, twice: unsigned[8] out }
+entity Counter { clk: Bit in, rst: Bit in, q: unsigned<8> out, twice: unsigned<8> out }
 
 impl Counter {
     tick: process {
-        static let count: unsigned[8] = 5;
+        static let count: unsigned<8> = 5;
         if rst == '1' {
             count = 5;
         } else if clk.rising() {
@@ -114,10 +114,10 @@ entity Hw {}
 impl Hw {
     let clk: Bit;
     let rst: Bit = '0';
-    let q: unsigned[8];
-    let twice: unsigned[8];
-    let q2: unsigned[8];
-    let t2: unsigned[8];
+    let q: unsigned<8>;
+    let twice: unsigned<8>;
+    let q2: unsigned<8>;
+    let t2: unsigned<8>;
     let a: Counter = { .clk = clk, .rst = rst, .q = q, .twice = twice };
     let b: Counter = { .clk = clk, .rst = rst, .q = q2, .twice = t2 };
     clock: process { clk = not clk after 5ns; }
@@ -142,10 +142,10 @@ impl Hw {
 "#;
 
 const UNCLOCKED: &str = r#"module probe;
-entity Bad { clk: Bit in, y: unsigned[8] out }
+entity Bad { clk: Bit in, y: unsigned<8> out }
 impl Bad {
     p: process {
-        static let n: unsigned[8] = 0;
+        static let n: unsigned<8> = 0;
         n = n + 1;
         y = n;
     }
@@ -226,7 +226,7 @@ fn holds() {
     static let cell: Cell;
 }
 
-fn generic<W: integer>(v: unsigned[W]) -> integer {
+fn generic<W: integer>(v: unsigned<W>) -> integer {
     static let g: integer = 0;
     return g;
 }

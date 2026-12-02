@@ -103,11 +103,11 @@ impl T {
             r#"module m;
 use std::logic::Logic;
 use std::bits::unsigned;
-entity Top { c: Logic[2] in, d: unsigned[2] in, x: Logic out, y: Logic out, p: Logic out, q: Logic out, }
+entity Top { c: Logic[2] in, d: unsigned<2> in, x: Logic out, y: Logic out, p: Logic out, q: Logic out, }
 impl Top { process { {x, y} = c; {p, q} = d; } }
 #[test] entity T {}
 impl T {
-    let c: Logic[2]; let d: unsigned[2]; let x: Logic; let y: Logic; let p: Logic; let q: Logic;
+    let c: Logic[2]; let d: unsigned<2>; let x: Logic; let y: Logic; let p: Logic; let q: Logic;
     let dut: Top = { .c = c, .d = d, .x = x, .y = y, .p = p, .q = q };
     process {
         c = "10"; d = 2;

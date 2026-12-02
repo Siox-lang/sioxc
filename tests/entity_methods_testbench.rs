@@ -42,12 +42,12 @@ const SOURCE: &str = r#"module tb_methods;
 entity Fifo { clk: Bit in }
 
 impl Fifo {
-    let buf: unsigned[8][4];
-    let wp: unsigned[2];
-    let rp: unsigned[2];
-    let count: unsigned[3];
+    let buf: unsigned<8>[4];
+    let wp: unsigned<2>;
+    let rp: unsigned<2>;
+    let count: unsigned<3>;
     let wr_en: Bit;
-    let din: unsigned[8];
+    let din: unsigned<8>;
     let rd_en: Bit;
 
     store: process {
@@ -65,8 +65,8 @@ impl Fifo {
     }
 
     pub fn is_empty() -> Bit { return if count == 0 { '1' } else { '0' }; }
-    pub fn push(v: unsigned[8]) { wr_en = '1'; din = v; }
-    pub fn pop() -> unsigned[8] { rd_en = '1'; return buf[rp]; }
+    pub fn push(v: unsigned<8>) { wr_en = '1'; din = v; }
+    pub fn pop() -> unsigned<8> { rd_en = '1'; return buf[rp]; }
 }
 
 #[test]
@@ -85,10 +85,10 @@ impl Tb {
         await clk.rising();
         await clk.falling();
         let e1: Bit = fifo.is_empty();
-        let a: unsigned[8] = fifo.pop();
+        let a: unsigned<8> = fifo.pop();
         await clk.rising();
         await clk.falling();
-        let b: unsigned[8] = fifo.pop();
+        let b: unsigned<8> = fifo.pop();
         await clk.rising();
         await clk.falling();
         let e2: Bit = fifo.is_empty();

@@ -537,8 +537,8 @@ impl<'a> Checker<'a> {
     /// Reject a type whose layout cannot be computed, such as an unconstrained
     /// array in a position that needs a width.
     /// A trait is implemented for a named type, a vector family
-    /// (`unsigned`, even written `unsigned[8]`), or every array (`impl<T> ..
-    /// for T[]`). A tuple or one concrete array (`(unsigned[8], unsigned[8])`,
+    /// (`unsigned`, even written `unsigned<8>`), or every array (`impl<T> ..
+    /// for T[]`). A tuple or one concrete array (`(unsigned<8>, unsigned<8>)`,
     /// `integer[2]`) has no key to hold the impl: the tuple's registered
     /// nowhere and the array's as one for all of `integer`, so its operator
     /// was rejected at the use (#150, #162). Say so at the impl.
@@ -759,7 +759,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a field is an array with no length (`unsigned[8][]`). A
+    /// Whether a field is an array with no length (`unsigned<8>[]`). A
     /// string (`Char[]`, an array of them) is a testbench runtime value.
     fn unsized_field(ty: &Type) -> bool {
         matches!(ty, Type::Indexed { index: None, base, .. }
@@ -790,11 +790,31 @@ impl<'a> Checker<'a> {
     pub(super) fn check_type_layout(&mut self, ty: &Type) {
         match ty {
             Type::Path(_) => {}
-            Type::Indexed { base, index, .. } => {
+            Type::Indexed { base, index, span } => {
                 self.check_type_layout(base);
                 let Some(index) = index.as_deref() else {
                     return;
                 };
+                // `signed<1>` is a sign bit and nothing else: a one-bit value
+                // is a `Bit`.
+                let one_bit = match index {
+                    Expr::Range { lo, hi, .. } => self
+                        .const_int(lo)
+                        .zip(self.const_int(hi))
+                        .is_some_and(|(left, right)| left == right),
+                    _ => self.const_int(index) == Some(1),
+                };
+                if one_bit
+                    && matches!(base.as_ref(), Type::Path(path)
+                        if path.segments.last().is_some_and(|last| last.text == "signed"))
+                {
+                    self.error_with_help(
+                        codes::TYPE_MISMATCH,
+                        *span,
+                        "a one-bit `signed` holds only its sign bit".to_string(),
+                        "use `Bit` for one bit, or give `signed` two bits or more".to_string(),
+                    );
+                }
                 match index {
                     // A named constant or constant expression is checked as
                     // its value, as a literal is (#453).
@@ -890,8 +910,8 @@ impl<'a> Checker<'a> {
     }
 
     /// A width or argument that is not a constant still has to name values
-    /// that exist and not divide by zero: `unsigned[nonexistent]` and
-    /// `unsigned[10 / 0]` passed and broke lowering (#526).
+    /// that exist and not divide by zero: `unsigned<nonexistent>` and
+    /// `unsigned<10 / 0>` passed and broke lowering (#526).
     fn check_type_index_expr(&mut self, index: &Expr) {
         let mut problems: Vec<(Span, String, &'static str)> = Vec::new();
         let mut visit = |e: &Expr, problems: &mut Vec<(Span, String, &'static str)>| match e {
@@ -952,8 +972,8 @@ impl<'a> Checker<'a> {
         self.record_type_attr_reads(index, &HashMap::new());
     }
 
-    /// A type attribute sizing a type (`unsigned[Packet'total_bytes]`, or
-    /// `unsigned[p'total_bytes]` with `p` in `sym`) is a read like any
+    /// A type attribute sizing a type (`unsigned<Packet'total_bytes>`, or
+    /// `unsigned<p'total_bytes>` with `p` in `sym`) is a read like any
     /// other, expanded before lowering: unrecorded, the width stayed
     /// unresolved and a testbench read it as 64 (#606).
     pub(super) fn record_type_attr_reads(&mut self, index: &Expr, sym: &HashMap<String, Ty>) {
@@ -978,7 +998,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `MyVec<0>` for `struct MyVec<N: integer>(unsigned[N])`: the struct's
+    /// `MyVec<0>` for `struct MyVec<N: integer>(unsigned<N>)`: the struct's
     /// layout with the value arguments substituted is checked as written
     /// types are, reported at the instantiation; a zero or negative width
     /// passed and crashed lowering (#533).
@@ -1121,8 +1141,8 @@ impl<'a> Checker<'a> {
                     }
                     // A newtype over an array is a packed vector family: one
                     // index over single-bit (enum) elements, or over another
-                    // family (`struct Byte(unsigned[8])`). Over `Point[]` or
-                    // `unsigned[8][4]` its elements read as single bits: a
+                    // family (`struct Byte(unsigned<8>)`). Over `Point[]` or
+                    // `unsigned<8>[4]` its elements read as single bits: a
                     // 4-bit `PointList[4]` (#206, #176).
                     if let (true, Type::Indexed { base: inner, .. }) =
                         (structure.fields.is_empty(), base)
@@ -1176,7 +1196,7 @@ impl<'a> Checker<'a> {
                 }
                 for field in &structure.fields {
                     self.check_type_layout(&field.ty);
-                    // `data: unsigned[8][]` sizes no field: the struct had
+                    // `data: unsigned<8>[]` sizes no field: the struct had
                     // no layout, and its signals were dropped (#212).
                     if Self::unsized_field(&field.ty) {
                         self.error_with_help(

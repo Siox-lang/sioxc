@@ -202,7 +202,7 @@ impl Tb {
     process {
         let c: Counter = { .step = 10 };
         let s: integer = c.sum_down(3);
-        let a: unsigned[8] = Counter::bounce<unsigned[8]>(42);
+        let a: unsigned<8> = Counter::bounce<unsigned<8>>(42);
         assert!(s == 60 and a == 42);
     }
 }

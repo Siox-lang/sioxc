@@ -39,13 +39,13 @@ fn nested_view_fields_are_connected() {
 const SOURCE: &str = r#"module p495;
 
 struct Inner {
-    pub x: unsigned[8],
+    pub x: unsigned<8>,
 }
 
 struct Outer {
     pub inner: Inner,
-    pub data: unsigned[8][2],
-    pub ack: unsigned[8],
+    pub data: unsigned<8>[2],
+    pub ack: unsigned<8>,
 }
 
 view Master for Outer {
@@ -65,9 +65,9 @@ impl Worker {
 }
 
 entity Top {
-    x: unsigned[8] out,
-    d0: unsigned[8] out,
-    d1: unsigned[8] out,
+    x: unsigned<8> out,
+    d0: unsigned<8> out,
+    d1: unsigned<8> out,
 }
 impl Top {
     let bus: Outer;
@@ -81,9 +81,9 @@ impl Top {
 #[test]
 entity TestBench {}
 impl TestBench {
-    let x: unsigned[8];
-    let d0: unsigned[8];
-    let d1: unsigned[8];
+    let x: unsigned<8>;
+    let d0: unsigned<8>;
+    let d1: unsigned<8>;
     let top: Top = { .x = x, .d0 = d0, .d1 = d1 };
     check: process {
         await 1ns;

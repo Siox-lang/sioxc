@@ -37,7 +37,7 @@ fn derived_comparisons_run() {
         r#"module d;
 use std::bits::unsigned;
 #[derive(Eq, Ord)]
-struct Version { pub major: unsigned[4], pub minor: unsigned[4], pub patch: unsigned[8] }
+struct Version { pub major: unsigned<4>, pub minor: unsigned<4>, pub patch: unsigned<8> }
 #[derive(Eq)]
 struct Flags { pub a: Bit, pub b: Logic }
 entity Cmp { x: Version in, y: Version in, eq: Bool out, lt: Bool out, ge: Bool out }
@@ -75,9 +75,9 @@ fn derived_impls_nest() {
         r#"module d4;
 use std::bits::unsigned;
 #[derive(Eq, Ord)]
-struct Inner { pub a: unsigned[4] }
+struct Inner { pub a: unsigned<4> }
 #[derive(Eq, Ord)]
-struct Outer { pub i: Inner, pub b: unsigned[4] }
+struct Outer { pub i: Inner, pub b: unsigned<4> }
 #[test] entity T {}
 impl T { process {
     let x: Outer = Outer { .i = Inner { .a = 1 }, .b = 9 };
@@ -104,11 +104,11 @@ use std::bits::unsigned;
 #[derive(Eq, Ord)]
 struct Pair<A, B> { pub a: A, pub b: B }
 #[derive(Eq)]
-struct Word<W: integer> { pub v: unsigned[W] }
+struct Word<W: integer> { pub v: unsigned<W> }
 #[test] entity T {}
 impl T { process {
-    let x: Pair<unsigned[4], unsigned[2]> = Pair { .a = 3, .b = 1 };
-    let y: Pair<unsigned[4], unsigned[2]> = Pair { .a = 3, .b = 0 };
+    let x: Pair<unsigned<4>, unsigned<2>> = Pair { .a = 3, .b = 1 };
+    let y: Pair<unsigned<4>, unsigned<2>> = Pair { .a = 3, .b = 0 };
     let p: Word<8> = Word { .v = 200 };
     let q: Word<8> = Word { .v = 200 };
     print!("{} {} {} {}\n", x == y, y < x, x >= y, p == q);

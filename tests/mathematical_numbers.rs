@@ -98,7 +98,7 @@ fn an_unselected_branch_does_not_fail_and_vectors_wrap() {
             "let z: integer = 0; let r: real = 0.0;\n\
              let q: integer = if z != 0 { 7 / z } else { -1 };\n\
              let f: real = if r != 0.0 { 1.0 / r + 1.0 } else { 2.0 };\n\
-             let v: unsigned[8] = 255; let w: unsigned[8] = v + 1;\n\
+             let v: unsigned<8> = 255; let w: unsigned<8> = v + 1;\n\
              print!(\"ok {} {} {}\\n\", q, f, w);",
         ),
     );

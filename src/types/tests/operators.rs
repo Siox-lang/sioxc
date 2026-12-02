@@ -9,7 +9,7 @@ fn numeric_separators_and_based_type_indices_are_checked_at_full_width() {
     let errors = check_src(
         "module m;\n\
              entity E {\n\
-               a: unsigned[1_28] in,\n\
+               a: unsigned<1_28> in,\n\
                b: Logic[0x3..0b0] in,\n\
                y: Logic out,\n\
              }\n\
@@ -37,7 +37,7 @@ fn suspicious_logic_compare_warns_on_integer_literal() {
         );
     // Numeric vector vs integer, and Bit vs a value literal → no warning.
     assert!(
-            !warns("module m;\nentity E { a: unsigned[8] in, y: Bit out, }\nimpl E { y = if a == 5 { '1' } else { '0' }; }\n"),
+            !warns("module m;\nentity E { a: unsigned<8> in, y: Bit out, }\nimpl E { y = if a == 5 { '1' } else { '0' }; }\n"),
             "unsigned == 5 must not warn"
         );
     assert!(
@@ -54,7 +54,7 @@ fn decimal_literals_require_real_context_or_explicit_conversion() {
              entity E { y: Bit out }\n\
              impl E {\n\
                let i: integer = 1.5;\n\
-               let bits: unsigned[8] = 1.5;\n\
+               let bits: unsigned<8> = 1.5;\n\
                let r: real = 1.5;\n\
                let converted: integer = integer(r);\n\
                y = '0';\n\
@@ -143,8 +143,8 @@ fn intrinsic_arithmetic_requires_numeric_operands() {
                let bad_sub: Char = 'a' - 'b';\n\
                let bad_shift: integer = 1 << r;\n\
                let promoted: real = 1 + r;\n\
-               let bits: unsigned[8] = 3;\n\
-               let incremented: unsigned[8] = bits + 1;\n\
+               let bits: unsigned<8> = 3;\n\
+               let incremented: unsigned<8> = bits + 1;\n\
              }\n",
     );
     assert_eq!(
@@ -213,7 +213,7 @@ fn compared_logic_and_bit_conditions_are_fine() {
 fn integer_and_logic_literals_are_polymorphic() {
     // signed literal -> any unsigned; '1' -> Bit or Logic. No conversions needed.
     let errors = check_src(
-            "module m;\nentity E { count: unsigned[8] out, q: Bit out, clk: Bit out, }\nimpl E {\n  let value: unsigned[8] = 0;\n  count = value;\n  q = '1';\n  clk = '0';\n}\n",
+            "module m;\nentity E { count: unsigned<8> out, q: Bit out, clk: Bit out, }\nimpl E {\n  let value: unsigned<8> = 0;\n  count = value;\n  q = '1';\n  clk = '0';\n}\n",
         );
     assert_eq!(errors, 0);
 }
@@ -398,7 +398,7 @@ fn struct_equality_comes_from_an_eq_impl() {
 #[test]
 /// Suffix traits define the literal forms and disambiguate between them.
 fn suffix_traits_define_and_disambiguate_literals() {
-    let time = "struct Time { fs: unsigned[48] }\nimpl Suffix<\"s\", integer> for Time {}\n";
+    let time = "struct Time { fs: unsigned<48> }\nimpl Suffix<\"s\", integer> for Time {}\n";
     // A Suffix impl's symbol defines the literal's type: Time = 5s passes.
     assert_eq!(
             check_src(&format!(
@@ -408,7 +408,7 @@ fn suffix_traits_define_and_disambiguate_literals() {
         );
     // Two types defining the same suffix is an ambiguity error (the
     // cascading init mismatch is separate).
-    let score = "struct Score { p: unsigned[8] }\nimpl Suffix<\"s\", integer> for Score {}\n";
+    let score = "struct Score { p: unsigned<8> }\nimpl Suffix<\"s\", integer> for Score {}\n";
     let src = format!(
             "module m;\n{time}{score}entity E {{ y: Bit out, }}\nimpl E {{\n  let t: Time = 5s;\n  y = '0';\n}}\n"
         );
@@ -421,7 +421,7 @@ fn suffix_and_bitstring_literals_are_checked() {
     // Known unit suffixes and valid bit-strings pass.
     assert_eq!(
             check_src(
-                "module m;\nentity E { y: unsigned[8] out, }\nimpl E {\n  let t: integer = 10ns;\n  let f: integer = 100MHz;\n  y = x\"AB\";\n}\n"
+                "module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  let t: integer = 10ns;\n  let f: integer = 100MHz;\n  y = x\"AB\";\n}\n"
             ),
             0
         );
@@ -432,12 +432,12 @@ fn suffix_and_bitstring_literals_are_checked() {
         );
     // Bad digits for the base are an error (`G` is not a hex digit).
     assert_eq!(
-        check_src("module m;\nentity E { y: unsigned[8] out, }\nimpl E {\n  y = x\"1G\";\n}\n"),
+        check_src("module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  y = x\"1G\";\n}\n"),
         1
     );
     // An unknown prefix (no `impl Prefix` declares `q`) is an error.
     assert_eq!(
-        check_src("module m;\nentity E { y: unsigned[8] out, }\nimpl E {\n  y = q\"1010\";\n}\n"),
+        check_src("module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  y = q\"1010\";\n}\n"),
         1
     );
 }
@@ -530,7 +530,7 @@ fn boolean_ops_reject_non_bit_types() {
             "`and` on real is rejected"
         );
     assert_eq!(
-            check_src("module m;\nentity E { a: unsigned[8] in, b: unsigned[8] in, y: unsigned[8] out, }\nimpl E { y = a and b; }\n"),
+            check_src("module m;\nentity E { a: unsigned<8> in, b: unsigned<8> in, y: unsigned<8> out, }\nimpl E { y = a and b; }\n"),
             0,
             "`and` on a bit array is fine (per-bit, returns the array)"
         );
@@ -542,13 +542,13 @@ fn boolean_ops_reject_non_bit_types() {
         );
     // ...but a literal mask coerces to the bit operand's width.
     assert_eq!(
-            check_src("module m;\nentity E { a: unsigned[8] in, y: unsigned[8] out, }\nimpl E { y = a and 15; }\n"),
+            check_src("module m;\nentity E { a: unsigned<8> in, y: unsigned<8> out, }\nimpl E { y = a and 15; }\n"),
             0,
             "`b and 15` (literal mask) is fine"
         );
     // comparison results are Bool, so boolean ops chain them.
     assert_eq!(
-            check_src("module m;\nentity E { a: unsigned[8] in, b: unsigned[8] in, y: Bool out, }\nimpl E { y = (a > b) and (a != b); }\n"),
+            check_src("module m;\nentity E { a: unsigned<8> in, b: unsigned<8> in, y: Bool out, }\nimpl E { y = (a > b) and (a != b); }\n"),
             0,
             "boolean ops on comparison results are fine"
         );
@@ -596,15 +596,15 @@ fn custom_operator_selects_input_and_output_templates() {
 }
 
 /// A literal that cannot fit the operand width made the comparison mask it
-/// (600 -> 88 on a `unsigned[8]`), so the guard compared the wrong value and
+/// (600 -> 88 on a `unsigned<8>`), so the guard compared the wrong value and
 /// silently passed. The wrapped-expression case must still be allowed.
 #[test]
 fn out_of_range_comparison_literal_is_rejected() {
-    let ent = "module m;\nentity E { q: unsigned[8] in, y: unsigned[8] out, }\nimpl E { y = ";
+    let ent = "module m;\nentity E { q: unsigned<8> in, y: unsigned<8> out, }\nimpl E { y = ";
     assert_eq!(
         check_src(&format!("{ent}if q == 600 {{ 1 }} else {{ 0 }}; }}\n")),
         1,
-        "600 cannot be a unsigned[8]"
+        "600 cannot be a unsigned<8>"
     );
     assert_eq!(
         check_src(&format!("{ent}if q == 0 - 3 {{ 1 }} else {{ 0 }}; }}\n")),
@@ -630,8 +630,8 @@ fn out_of_range_comparison_literal_is_rejected() {
 #[test]
 fn overflowing_conversion_constant_does_not_panic() {
     let src = "module m;\n\
-            entity E { y: unsigned[64] out }\n\
-            impl E { y = unsigned[64](9223372036854775807 + 1); }\n";
+            entity E { y: unsigned<64> out }\n\
+            impl E { y = unsigned<64>(9223372036854775807 + 1); }\n";
     let _ = check_src(src);
 }
 
@@ -640,9 +640,9 @@ fn overflowing_conversion_constant_does_not_panic() {
 #[test]
 fn constant_zero_divisor_is_rejected() {
     let src =
-        "module m;\nentity E { a: unsigned[8] in, y: unsigned[8] out, }\nimpl E { y = a / 0; }\n";
+        "module m;\nentity E { a: unsigned<8> in, y: unsigned<8> out, }\nimpl E { y = a / 0; }\n";
     assert_eq!(check_src(src), 1);
-    let ok = "module m;\nentity E { a: unsigned[8] in, b: unsigned[8] in, y: unsigned[8] out, }\nimpl E { y = a / b; }\n";
+    let ok = "module m;\nentity E { a: unsigned<8> in, b: unsigned<8> in, y: unsigned<8> out, }\nimpl E { y = a / b; }\n";
     assert_eq!(check_src(ok), 0, "a runtime divisor is fine");
 }
 

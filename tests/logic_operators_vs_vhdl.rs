@@ -112,7 +112,7 @@ fn computed_operands_and_two_element_reads() {
         r#"module g;
 use std::bits::unsigned;
 use std::logic::{Logic, Bit};
-entity E { a: unsigned[4] in, b: unsigned[4] in, m: unsigned[4] in, x: Logic in, y: Logic in, q: Bit[3] out, o: unsigned[2] out }
+entity E { a: unsigned<4> in, b: unsigned<4> in, m: unsigned<4> in, x: Logic in, y: Logic in, q: Bit[3] out, o: unsigned<2> out }
 impl E {
     q[0] = if (a or b) != a { '1' } else { '0' };
     q[1] = if (a and b) == (a and b) { '1' } else { '0' };
@@ -121,7 +121,7 @@ impl E {
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned[4] = "0011"; let b: unsigned[4] = "0UU1"; let m: unsigned[4] = "0000";
+    let a: unsigned<4> = "0011"; let b: unsigned<4> = "0UU1"; let m: unsigned<4> = "0000";
     let x: Logic = 'X'; let y: Logic = '1';
     let e: E = { .a = a, .b = b, .m = m, .x = x, .y = y };
     check: process {

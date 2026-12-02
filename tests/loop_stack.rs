@@ -13,7 +13,7 @@ fn a_long_printing_loop_keeps_a_constant_stack() {
     let binary = dir.join("loop");
     let source = "module l;\nuse std::bits::unsigned;\n#[test] entity T {}\n\
         impl T { check: process {\n\
-            let v: unsigned[100] = 5; let n: integer = 0;\n\
+            let v: unsigned<100> = 5; let n: integer = 0;\n\
             for i in 0..1999999 { print!(\"{}\", v); n = n + 1; }\n\
             print!(\"|n={}\", n);\n\
         } }\n";

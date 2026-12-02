@@ -5,11 +5,11 @@ module aot_counter;
 entity Counter {
     clk: Bit in,
     rst: Logic in,
-    n: unsigned[8] out
+    n: unsigned<8> out
 }
 
 impl Counter {
-    let v: unsigned[8] = 0;
+    let v: unsigned<8> = 0;
     update: process {
         if clk.rising() {
             if rst == '1' {

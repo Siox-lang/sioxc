@@ -42,7 +42,7 @@ fn a_conditional_recursive_vector_call_builds() {
 
 const ISSUE: &str = r#"module probe_recursive_u8;
 
-fn count(x: unsigned[8]) -> integer {
+fn count(x: unsigned<8>) -> integer {
     if x == 0 {
         return 0;
     }
@@ -54,7 +54,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let a: unsigned[8] = 0;
+        let a: unsigned<8> = 0;
         let c: integer = count(a);
         assert!(c == 0);
     }

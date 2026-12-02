@@ -2,7 +2,7 @@
 //!
 //! - An entity instantiated inside a `process` was accepted and never
 //!   elaborated (a `match` arm and a function already were E-P020).
-//! - `[1, 20]` into `unsigned[4][2]` stored 4: an array literal's elements
+//! - `[1, 20]` into `unsigned<4>[2]` stored 4: an array literal's elements
 //!   skipped the constant-fit check a single value gets.
 //! - `p = { .x = 3 }` warned that `y` keeps its default (W-P016), then failed
 //!   with E-P017; the missing field now takes its default.
@@ -49,7 +49,7 @@ fn an_entity_cannot_be_instantiated_in_a_process() {
 fn array_literal_elements_must_fit() {
     let program = |values: &str| {
         format!(
-            "module m;\nuse std::bits::unsigned;\nentity E {{ y: unsigned[4][2] out }}\n\
+            "module m;\nuse std::bits::unsigned;\nentity E {{ y: unsigned<4>[2] out }}\n\
              impl E {{ y = [{values}]; }}\n"
         )
     };
@@ -68,7 +68,7 @@ fn a_partial_struct_literal_defaults_the_rest() {
     let (ok, text, binary) = compile(
         "partial",
         "module m;\nuse std::bits::unsigned;\nuse std::logic::Bit;\nenum K { A = 5, B = 9 }\n\
-         struct P { pub x: unsigned[4], pub y: Bit, pub k: K }\n\
+         struct P { pub x: unsigned<4>, pub y: Bit, pub k: K }\n\
          entity E { p: P out }\nimpl E { p = { .x = 3 }; }\n\
          #[test] entity T {}\nimpl T { let p: P; let e: E = { .p = p }; \
          check: process { await 1ns; print!(\"|{} {} {:?}\\n\", p.x, p.y, p.k); } }\n",
@@ -84,7 +84,7 @@ fn a_partial_struct_literal_defaults_the_rest() {
 fn a_register_clocked_from_two_processes_conflicts() {
     for (ty, help) in [
         ("Bit", "only one source may drive"),
-        ("unsigned[8]", "do not resolve across"),
+        ("unsigned<8>", "do not resolve across"),
     ] {
         let body = if ty == "Bit" {
             "pa: process { if clk.rising() { v = a; } }\npb: process { if clk.rising() { v = a; } }"

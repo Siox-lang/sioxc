@@ -70,8 +70,8 @@ fn a_match_in_a_loop_and_a_void_procedure() {
 const MATCH_ARMS: &str = r#"module tb;
 use std::sim::*;
 
-fn decode_scalar(sel: unsigned[2]) -> unsigned[8] {
-    let m: unsigned[8] = 99;
+fn decode_scalar(sel: unsigned<2>) -> unsigned<8> {
+    let m: unsigned<8> = 99;
     match sel {
         0 => { m = 10; }
         1 => { m = 20; }
@@ -82,8 +82,8 @@ fn decode_scalar(sel: unsigned[2]) -> unsigned[8] {
 }
 
 entity Top {
-    sel: unsigned[2] in,
-    y: unsigned[8] out,
+    sel: unsigned<2> in,
+    y: unsigned<8> out,
 }
 
 impl Top {
@@ -96,13 +96,13 @@ impl Top {
 entity Tb {}
 
 impl Tb {
-    let sel: unsigned[2] = 0;
-    let y: unsigned[8];
+    let sel: unsigned<2> = 0;
+    let y: unsigned<8>;
     let dut: Top = { .sel = sel, .y = y };
 
     process {
         for i in 0..3 {
-            sel = unsigned[2](i);
+            sel = unsigned<2>(i);
             await 1ns;
             print!("sel={} y={} expected={}", sel, y, decode_scalar(sel));
         }
@@ -114,13 +114,13 @@ impl Tb {
 const SHADOW: &str = r#"module tb;
 use std::sim::*;
 
-fn shadow_if(cond: Bool, early: Bool) -> unsigned[8] {
-    let x: unsigned[8] = 99;
+fn shadow_if(cond: Bool, early: Bool) -> unsigned<8> {
+    let x: unsigned<8> = 99;
     if cond {
         if early {
             return 0;
         }
-        let x: unsigned[8] = 10;
+        let x: unsigned<8> = 10;
     }
     return x;
 }
@@ -128,7 +128,7 @@ fn shadow_if(cond: Bool, early: Bool) -> unsigned[8] {
 entity Top {
     cond: Bool in,
     early: Bool in,
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 
 impl Top {
@@ -143,7 +143,7 @@ entity Tb {}
 impl Tb {
     let cond: Bool = true;
     let early: Bool = false;
-    let y: unsigned[8];
+    let y: unsigned<8>;
     let dut: Top = { .cond = cond, .early = early, .y = y };
 
     process {
@@ -158,25 +158,25 @@ const METHOD_PARAM: &str = r#"module tb;
 use std::sim::*;
 
 struct Acc {
-    pub val: unsigned[8],
+    pub val: unsigned<8>,
 }
 
 impl Acc {
-    pub fn add_into(dst: unsigned[8]) {
+    pub fn add_into(dst: unsigned<8>) {
         dst = dst + self.val;
     }
 }
 
-fn compute_with_method(a: unsigned[8]) -> unsigned[8] {
+fn compute_with_method(a: unsigned<8>) -> unsigned<8> {
     let acc: Acc = { .val = a };
-    let out_val: unsigned[8] = 10;
+    let out_val: unsigned<8> = 10;
     acc.add_into(out_val);
     return out_val;
 }
 
 entity Top {
-    a: unsigned[8] in,
-    y: unsigned[8] out,
+    a: unsigned<8> in,
+    y: unsigned<8> out,
 }
 
 impl Top {
@@ -189,8 +189,8 @@ impl Top {
 entity Tb {}
 
 impl Tb {
-    let a: unsigned[8] = 5;
-    let y: unsigned[8];
+    let a: unsigned<8> = 5;
+    let y: unsigned<8>;
     let dut: Top = { .a = a, .y = y };
 
     process {
@@ -204,12 +204,12 @@ impl Tb {
 const LOOP_MATCH: &str = r#"module tb;
 use std::sim::*;
 
-fn bump(x: unsigned[8]) {
+fn bump(x: unsigned<8>) {
     x = x + 1;
 }
 
-fn count_ones(v: unsigned[4]) -> unsigned[8] {
-    let n: unsigned[8] = 0;
+fn count_ones(v: unsigned<4>) -> unsigned<8> {
+    let n: unsigned<8> = 0;
     for i in 0..3 {
         match v[i] {
             '1' => { n = n + 1; }
@@ -221,8 +221,8 @@ fn count_ones(v: unsigned[4]) -> unsigned[8] {
 }
 
 entity Top {
-    v: unsigned[4] in,
-    y: unsigned[8] out,
+    v: unsigned<4> in,
+    y: unsigned<8> out,
 }
 
 impl Top {
@@ -235,8 +235,8 @@ impl Top {
 entity Tb {}
 
 impl Tb {
-    let v: unsigned[4] = "1011";
-    let y: unsigned[8];
+    let v: unsigned<4> = "1011";
+    let y: unsigned<8>;
     let dut: Top = { .v = v, .y = y };
 
     process {

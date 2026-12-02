@@ -1,6 +1,6 @@
 //! Regression for sioxc #449: an array or vector field of a generic struct
 //! keeps its declared labels once its parameters are substituted
-//! (`data: integer[5..N]`, a `T = unsigned[7..4]` field), so a valid label
+//! (`data: integer[5..N]`, a `T = unsigned<7..4>` field), so a valid label
 //! reads and one outside them is reported.
 
 use std::process::Command;
@@ -85,8 +85,8 @@ struct Reg<T> {
 entity Top {}
 impl Top {
     check: process {
-        let r: Reg<unsigned[7..4]> = Reg { .bits = 0 };
-        // Index 7 is the MSB of unsigned[7..4], but compiler rejects it:
+        let r: Reg<unsigned<7..4>> = Reg { .bits = 0 };
+        // Index 7 is the MSB of unsigned<7..4>, but compiler rejects it:
         print!("r.bits[7] = {}\n", r.bits[7]);
     }
 }

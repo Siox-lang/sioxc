@@ -353,7 +353,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Whether `value` calls a declared function anywhere in it. A type's
-    /// constructor or conversion (`ufixed(3)`, `unsigned[8](x)`) is no such
+    /// constructor or conversion (`ufixed(3)`, `unsigned<8>(x)`) is no such
     /// call: a constant built by one may fold where the testbench reads it
     /// and not in these tables, and is not "a call that never returned".
     fn calls_a_function(&self, value: &ast::Expr) -> bool {

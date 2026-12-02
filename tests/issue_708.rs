@@ -85,7 +85,7 @@ fn newtype_signals_take_their_default() {
 
 const SOURCE: &str = r#"module p708;
 
-struct Score(unsigned[8]);
+struct Score(unsigned<8>);
 
 impl Default for Score {
     static fn default() -> Score {
@@ -112,8 +112,8 @@ impl Tb {
     process {
         await 1ns;
         let tb_sc: Score;
-        print!("hw={} tb={}\n", unsigned[8](hw_score), unsigned[8](tb_sc));
-        assert!(unsigned[8](hw_score) == 42 and unsigned[8](tb_sc) == 42);
+        print!("hw={} tb={}\n", unsigned<8>(hw_score), unsigned<8>(tb_sc));
+        assert!(unsigned<8>(hw_score) == 42 and unsigned<8>(tb_sc) == 42);
     }
 }
 "#;
@@ -152,8 +152,8 @@ fn an_undriven_defaulted_struct_is_reported() {
 const NESTED: &str = r#"module repro;
 
 struct Pt {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
 impl Default for Pt {
@@ -162,7 +162,7 @@ impl Default for Pt {
     }
 }
 
-struct Score(unsigned[8]);
+struct Score(unsigned<8>);
 
 impl Default for Score {
     static fn default() -> Score {
@@ -176,8 +176,8 @@ struct Outer {
 }
 
 entity Hw {
-    pt_arr0_x: unsigned[8] out,
-    outer_px: unsigned[8] out,
+    pt_arr0_x: unsigned<8> out,
+    outer_px: unsigned<8> out,
     score_out: Score out,
 }
 
@@ -195,8 +195,8 @@ impl Hw {
 entity Tb {}
 
 impl Tb {
-    let hw_arr0_x: unsigned[8];
-    let hw_outer_px: unsigned[8];
+    let hw_arr0_x: unsigned<8>;
+    let hw_outer_px: unsigned<8>;
     let hw_score: Score;
 
     let dut: Hw = {
@@ -213,9 +213,9 @@ impl Tb {
         let tb_sc: Score;
 
         print!("hw: arr0_x={} outer_px={} score={}\n",
-            hw_arr0_x, hw_outer_px, unsigned[8](hw_score));
+            hw_arr0_x, hw_outer_px, unsigned<8>(hw_score));
         print!("tb: ps[0].x={} o.p.x={} o2.p.x={} sc={}\n",
-            tb_ps[0].x, tb_o.p.x, tb_o2.p.x, unsigned[8](tb_sc));
+            tb_ps[0].x, tb_o.p.x, tb_o2.p.x, unsigned<8>(tb_sc));
     }
 }
 "#;
@@ -223,8 +223,8 @@ impl Tb {
 const UNDRIVEN: &str = r#"module w708;
 
 struct Pt {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
 impl Default for Pt {
@@ -234,7 +234,7 @@ impl Default for Pt {
 }
 
 entity Hw {
-    o: unsigned[8] out,
+    o: unsigned<8> out,
 }
 
 impl Hw {
@@ -248,7 +248,7 @@ impl Hw {
 #[test]
 entity Tb {}
 impl Tb {
-    let o: unsigned[8];
+    let o: unsigned<8>;
     let dut: Hw = { .o = o };
     process {
         await 1ns;

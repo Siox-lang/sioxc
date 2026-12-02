@@ -303,7 +303,7 @@ impl<'a> Lowering<'a> {
                                     .at(*span)
                                     .help(
                                         "widths must match; use a conversion \
-                                           (`unsigned[N](x)` / `resize(x, N)`) to change width",
+                                           (`unsigned<N>(x)` / `resize(x, N)`) to change width",
                                     ),
                                 );
                             }
@@ -723,7 +723,7 @@ impl<'a> Lowering<'a> {
         //
         // This was computed from enum variants alone, so the exhaustive
         // spelling of a *numeric* match — `0 | 1 => a, 2..3 => b` on
-        // `unsigned[2]`, and even `0..3 => a` — lowered to an expression that
+        // `unsigned<2>`, and even `0..3 => a` — lowered to an expression that
         // could not execute, while the same shape over an enum was fine.
         let exhaustive = !arms.iter().any(|a| pattern_has_wildcard(&a.pattern));
         let mut result: Option<Expr> = None;

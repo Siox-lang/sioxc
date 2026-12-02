@@ -103,12 +103,12 @@ Variants retain their existing `::` spelling. No payload-enum feature is added.
 
 ```siox
 pub entity Encoder<W: integer> {
-    result: unsigned[W] out
+    result: unsigned<W> out
 }
 
 impl<W: integer> Encoder<W> {
-    pub static fn encode(value: integer) -> unsigned[W] {
-        return unsigned[W](value);
+    pub static fn encode(value: integer) -> unsigned<W> {
+        return unsigned<W>(value);
     }
 
     pub fn clear() {
@@ -200,7 +200,7 @@ there is no implicit conversion or compiler-owned truth table added here.
 ```siox
 impl CounterDevice {
     counting: process {
-        static let count: unsigned[8] = 0;
+        static let count: unsigned<8> = 0;
 
         if clk.rising() {
             count = count + 1;

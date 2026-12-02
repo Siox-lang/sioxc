@@ -57,7 +57,7 @@ impl<'a> Checker<'a> {
 
     /// A literal or named integer constant's value (`300`, `OFFSET + 1`):
     /// the width, bound and division checks read named constants too, and
-    /// `let k: unsigned[8] = LIMIT` with `LIMIT = 300` stored 44 (#233).
+    /// `let k: unsigned<8> = LIMIT` with `LIMIT = 300` stored 44 (#233).
     pub(super) fn constant_value(&self, e: &Expr) -> Option<i64> {
         Self::const_literal(e).or_else(|| self.const_int(e).and_then(|n| i64::try_from(n).ok()))
     }

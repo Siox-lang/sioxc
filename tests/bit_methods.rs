@@ -41,12 +41,12 @@ fn bit_methods_agree_in_hardware_and_testbench() {
         r#"
 module bit_methods;
 use std::math::{clamp, cmp};
-entity Dut { a: unsigned[8] in, b: unsigned[8] in, s: signed[8] in, t: signed[8] in,
+entity Dut { a: unsigned<8> in, b: unsigned<8> in, s: signed<8> in, t: signed<8> in,
     co: integer out, lz: integer out, tz: integer out, lo: integer out, to: integer out,
-    rev: unsigned[8] out, rl: unsigned[8] out, rr: unsigned[8] out, p2: Bool out,
-    np: unsigned[8] out, pw: unsigned[8] out, ad: unsigned[8] out, sa: unsigned[8] out,
-    ss: unsigned[8] out, sco: integer out, slz: integer out, ssa: signed[8] out,
-    sss: signed[8] out, spw: signed[8] out, cl: integer out }
+    rev: unsigned<8> out, rl: unsigned<8> out, rr: unsigned<8> out, p2: Bool out,
+    np: unsigned<8> out, pw: unsigned<8> out, ad: unsigned<8> out, sa: unsigned<8> out,
+    ss: unsigned<8> out, sco: integer out, slz: integer out, ssa: signed<8> out,
+    sss: signed<8> out, spw: signed<8> out, cl: integer out }
 impl Dut {
     co = a.count_ones(); lz = a.leading_zeros(); tz = a.trailing_zeros();
     lo = a.leading_ones(); to = a.trailing_ones();
@@ -59,12 +59,12 @@ impl Dut {
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8] = 0; let b: unsigned[8] = 0; let s: signed[8] = 0; let t: signed[8] = 0;
+    let a: unsigned<8> = 0; let b: unsigned<8> = 0; let s: signed<8> = 0; let t: signed<8> = 0;
     let co: integer; let lz: integer; let tz: integer; let lo: integer; let to: integer;
-    let rev: unsigned[8]; let rl: unsigned[8]; let rr: unsigned[8]; let p2: Bool;
-    let np: unsigned[8]; let pw: unsigned[8]; let ad: unsigned[8]; let sa: unsigned[8];
-    let ss: unsigned[8]; let sco: integer; let slz: integer; let ssa: signed[8];
-    let sss: signed[8]; let spw: signed[8]; let cl: integer;
+    let rev: unsigned<8>; let rl: unsigned<8>; let rr: unsigned<8>; let p2: Bool;
+    let np: unsigned<8>; let pw: unsigned<8>; let ad: unsigned<8>; let sa: unsigned<8>;
+    let ss: unsigned<8>; let sco: integer; let slz: integer; let ssa: signed<8>;
+    let sss: signed<8>; let spw: signed<8>; let cl: integer;
     let d: Dut = { .a = a, .b = b, .s = s, .t = t, .co = co, .lz = lz, .tz = tz, .lo = lo,
         .to = to, .rev = rev, .rl = rl, .rr = rr, .p2 = p2, .np = np, .pw = pw, .ad = ad,
         .sa = sa, .ss = ss, .sco = sco, .slz = slz, .ssa = ssa, .sss = sss, .spw = spw,
@@ -74,19 +74,19 @@ impl T {
         await 1ns;
         print!("hw {} {} {} {} {} {:08b} {:08b} {:08b} {} {} {} {} {} {} {} {} {} {} {} {}",
             co, lz, tz, lo, to, rev, rl, rr, p2, np, pw, ad, sa, ss, sco, slz, ssa, sss, spw, cl);
-        let x: unsigned[8] = 200; let y: unsigned[8] = 5;
-        let u: signed[8] = 0 - 100; let v: signed[8] = 0 - 50;
+        let x: unsigned<8> = 200; let y: unsigned<8> = 5;
+        let u: signed<8> = 0 - 100; let v: signed<8> = 0 - 50;
         print!("tb {} {} {} {} {} {:08b} {:08b} {:08b} {} {} {} {} {} {} {} {} {} {} {} {}",
             x.count_ones(), x.leading_zeros(), x.trailing_zeros(), x.leading_ones(),
             x.trailing_ones(), x.reverse_bits(), x.rotate_left(3), x.rotate_right(3),
             y.is_power_of_two(), y.next_power_of_two(), y.pow(3), x.abs_diff(y),
             x.saturating_add(y), y.saturating_sub(x), u.count_ones(), u.leading_zeros(),
             u.saturating_add(v), u.saturating_sub(v), v.pow(3), clamp(integer(y), 10, 20));
-        let big: unsigned[8] = 129; let one: unsigned[8] = 64; let z: unsigned[8] = 0;
+        let big: unsigned<8> = 129; let one: unsigned<8> = 64; let z: unsigned<8> = 0;
         print!("edge {} {} {} {} {} {} {}", big.next_power_of_two(), one.next_power_of_two(),
             z.next_power_of_two(), z.leading_zeros(), one.is_power_of_two(),
             x.saturating_add(x), u.saturating_sub(0 - v - v));
-        let w: unsigned[80] = 1;
+        let w: unsigned<80> = 1;
         print!("wide {} {} {}", w.leading_zeros(), w.rotate_right(1), w.rotate_left(79));
         print!("cmp {} {} {} {}", cmp(1, 2), cmp(2.5, 2.5), cmp(u, v), clamp(0 - 5, 0, 9));
     }
@@ -127,18 +127,18 @@ fn ones(v: unsigned) -> integer {
     for k in 0..v'length - 1 { if v[v'low + k] == '1' { n = n + 1; } }
     return n;
 }
-entity Dut { a: unsigned[8] in, r: integer out }
+entity Dut { a: unsigned<8> in, r: integer out }
 impl Dut { r = ones(a); }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8] = 0; let r: integer;
+    let a: unsigned<8> = 0; let r: integer;
     let d: Dut = { .a = a, .r = r };
     check: process {
         a = 200;
         await 1ns;
-        let x: unsigned[8] = 200;
-        let five: signed[8] = 5;
-        let u: signed[8] = 0 - 100;
+        let x: unsigned<8> = 200;
+        let five: signed<8> = 5;
+        let u: signed<8> = 0 - 100;
         print!("bodies {} {} {} {} {}", set_low(x), dec(five), u.count_ones(), r, ones(x));
     }
 }
@@ -171,23 +171,23 @@ fn reversed(v: unsigned) -> unsigned {
 }
 fn as_unsigned(v: signed) -> unsigned { return unsigned(v); }
 fn ones(v: signed) -> integer { return unsigned(v).count_ones(); }
-entity Dut { s: signed[8] in, a: unsigned[8] in,
-    b: integer out, w: integer out, l: unsigned[8] out, r: unsigned[8] out,
-    c: unsigned[8] out, o: integer out }
+entity Dut { s: signed<8> in, a: unsigned<8> in,
+    b: integer out, w: integer out, l: unsigned<8> out, r: unsigned<8> out,
+    c: unsigned<8> out, o: integer out }
 impl Dut {
     b = below(s); w = wrap(integer(a)); l = set_low(a); r = reversed(a);
     c = as_unsigned(s); o = ones(s);
 }
 #[test] entity T {}
 impl T {
-    let s: signed[8] = 0; let a: unsigned[8] = 0;
-    let b: integer; let w: integer; let l: unsigned[8]; let r: unsigned[8];
-    let c: unsigned[8]; let o: integer;
+    let s: signed<8> = 0; let a: unsigned<8> = 0;
+    let b: integer; let w: integer; let l: unsigned<8>; let r: unsigned<8>;
+    let c: unsigned<8>; let o: integer;
     let d: Dut = { .s = s, .a = a, .b = b, .w = w, .l = l, .r = r, .c = c, .o = o };
     check: process {
         s = 0 - 100; a = 200;
         await 1ns;
-        let u: signed[8] = 0 - 100; let x: unsigned[8] = 200;
+        let u: signed<8> = 0 - 100; let x: unsigned<8> = 200;
         print!("hw {} {} {} {} {} {}", b, w, l, r, c, o);
         print!("tb {} {} {} {} {} {}", below(u), wrap(integer(x)), set_low(x), reversed(x),
             as_unsigned(u), ones(u));
@@ -213,25 +213,25 @@ fn remainder_takes_the_dividends_sign() {
         "remainder",
         r#"
 module remainder;
-entity Dut { a: unsigned[8] in, b: unsigned[8] in, s: signed[8] in, t: signed[8] in,
-    i: integer in, ur: unsigned[8] out, sr: signed[8] out, ir: integer out }
+entity Dut { a: unsigned<8> in, b: unsigned<8> in, s: signed<8> in, t: signed<8> in,
+    i: integer in, ur: unsigned<8> out, sr: signed<8> out, ir: integer out }
 impl Dut { ur = a % b; sr = s % t; ir = i % 4 + 1; }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8] = 0; let b: unsigned[8] = 1; let s: signed[8] = 0; let t: signed[8] = 1;
+    let a: unsigned<8> = 0; let b: unsigned<8> = 1; let s: signed<8> = 0; let t: signed<8> = 1;
     let i: integer = 0;
-    let ur: unsigned[8]; let sr: signed[8]; let ir: integer;
+    let ur: unsigned<8>; let sr: signed<8>; let ir: integer;
     let d: Dut = { .a = a, .b = b, .s = s, .t = t, .i = i, .ur = ur, .sr = sr, .ir = ir };
     check: process {
         a = 200; b = 7; s = 0 - 7; t = 2; i = 0 - 9;
         await 1ns;
         print!("hw {} {} {}", ur, sr, ir);
-        s = 7; t = 0 - 2; await 1ns; let p: signed[8] = sr;
-        s = 0 - 128; t = 0 - 1; await 1ns; let q: signed[8] = sr;
+        s = 7; t = 0 - 2; await 1ns; let p: signed<8> = sr;
+        s = 0 - 128; t = 0 - 1; await 1ns; let q: signed<8> = sr;
         print!("hw signs {} {}", p, q);
-        let x: unsigned[8] = 200; let u: signed[8] = 0 - 7; let v: signed[8] = 2;
+        let x: unsigned<8> = 200; let u: signed<8> = 0 - 7; let v: signed<8> = 2;
         let n: integer = 0 - 9;
-        let w: signed[8] = 7; let m: signed[8] = 0 - 2;
+        let w: signed<8> = 7; let m: signed<8> = 0 - 2;
         let k: integer = 17;
         k %= 5;
         print!("tb {} {} {} {} {} {} {}", x % 7, u % v, n % 4 + 1, w % m, 7.5 % 2.0,
@@ -345,23 +345,23 @@ fn copies(v: unsigned) -> unsigned {
 }
 fn states(v: State[]) -> State[] { let r: State[3..0] = v; r[0] = State::Done; r[3] = State::Run; return r; }
 fn logics(v: Logic[]) -> Logic[] { let r: Logic[3..0] = v; r[2] = 'W'; r[0] = '-'; return r; }
-entity Dut { a: unsigned[8] in, z: unsigned[8] in, st: State[3..0] in, lg: Logic[3..0] in,
-    m: unsigned[8] out, c: unsigned[8] out, so: State[3..0] out, lo: Logic[3..0] out }
+entity Dut { a: unsigned<8> in, z: unsigned<8> in, st: State[3..0] in, lg: Logic[3..0] in,
+    m: unsigned<8> out, c: unsigned<8> out, so: State[3..0] out, lo: Logic[3..0] out }
 impl Dut { m = marks(a); c = copies(z); so = states(st); lo = logics(lg); }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8] = 0; let z: unsigned[8] = "ZH000000";
+    let a: unsigned<8> = 0; let z: unsigned<8> = "ZH000000";
     let st: State[3..0] = [State::Idle, State::Idle, State::Idle, State::Idle];
     let lg: Logic[3..0] = "1010";
-    let m: unsigned[8]; let c: unsigned[8]; let so: State[3..0]; let lo: Logic[3..0];
+    let m: unsigned<8>; let c: unsigned<8>; let so: State[3..0]; let lo: Logic[3..0];
     let d: Dut = { .a = a, .z = z, .st = st, .lg = lg, .m = m, .c = c, .so = so, .lo = lo };
     check: process {
         await 1ns;
         print!("hw {}{}{}{} {}{} {} {}", m[3], m[2], m[1], m[0], c[1], c[0], so, lo);
-        let x: unsigned[8] = 0; let y: unsigned[8] = "ZH000000";
+        let x: unsigned<8> = 0; let y: unsigned<8> = "ZH000000";
         let s: State[3..0] = [State::Idle, State::Idle, State::Idle, State::Idle];
         let g: Logic[3..0] = "1010";
-        let mm: unsigned[8] = marks(x); let cc: unsigned[8] = copies(y);
+        let mm: unsigned<8> = marks(x); let cc: unsigned<8> = copies(y);
         print!("tb {}{}{}{} {}{} {} {}", mm[3], mm[2], mm[1], mm[0], cc[1], cc[0], states(s), logics(g));
         let e: Logic = mm[0];
         print!("read {}", e);
@@ -395,7 +395,7 @@ fn bit_patterns_match_like_std_match_and_ranges_take_expressions() {
         r#"
 module match_patterns;
 const DEPTH: integer = 8;
-fn decode(op: unsigned[4]) -> integer {
+fn decode(op: unsigned<4>) -> integer {
     match op {
         "00--" => { return 1; }
         "01-1" => { return 2; }
@@ -410,7 +410,7 @@ fn bucket(n: integer) -> integer {
     }
     return 9;
 }
-entity Dut { op: unsigned[4] in, n: integer in, d: integer out, b: integer out, e: integer out,
+entity Dut { op: unsigned<4> in, n: integer in, d: integer out, b: integer out, e: integer out,
     w: integer out }
 impl Dut {
     d = decode(op);
@@ -420,7 +420,7 @@ impl Dut {
 }
 #[test] entity T {}
 impl T {
-    let op: unsigned[4] = 0; let n: integer = 0;
+    let op: unsigned<4> = 0; let n: integer = 0;
     let d: integer; let b: integer; let e: integer; let w: integer;
     let dut: Dut = { .op = op, .n = n, .d = d, .b = b, .e = e, .w = w };
     check: process {
@@ -428,7 +428,7 @@ impl T {
         op = "0H11"; n = 5; await 1ns; print!("hw {} {} {} {}", d, b, e, w);
         op = "0X11"; n = 12; await 1ns; print!("hw {} {} {} {}", d, b, e, w);
         op = "0LH1"; n = 8; await 1ns; print!("hw {} {} {} {}", d, b, e, w);
-        let a: unsigned[4] = "0011"; let h: unsigned[4] = "0H11"; let x: unsigned[4] = "0X11";
+        let a: unsigned<4> = "0011"; let h: unsigned<4> = "0H11"; let x: unsigned<4> = "0X11";
         print!("tb {} {} {} {} {} {} {}", decode(a), decode(h), decode(x), bucket(0 - 5),
             bucket(5), bucket(12), bucket(8));
         let t: time = 15ns;
@@ -729,7 +729,7 @@ fn newtype_testbench_locals_take_the_wrapped_range() {
 module newtype_locals;
 struct W(Logic[7..0]);
 struct H(Logic[8]);
-struct Word(unsigned[16]);
+struct Word(unsigned<16>);
 fn top(v: W) -> Logic { return v[7]; }
 entity Dut { a: W in, y: W out }
 impl Dut { y = a; }
@@ -863,12 +863,12 @@ module numeric_promotion;
 use std::fixed::sfixed;
 use std::float::float;
 use std::math::sqrt;
-entity Dut { r: real in, u: unsigned[8] in, s: sfixed<8, 4> in, v: signed[8] in, f: float<32, 23> in,
+entity Dut { r: real in, u: unsigned<8> in, s: sfixed<8, 4> in, v: signed<8> in, f: float<32, 23> in,
     y: real out, z: real out, lt: Bool out }
 impl Dut { y = r + u - s; z = v * r + f; lt = s < r; }
 #[test] entity T {}
 impl T {
-    let r: real; let u: unsigned[8]; let s: sfixed<8, 4>; let v: signed[8]; let f: float<32, 23>;
+    let r: real; let u: unsigned<8>; let s: sfixed<8, 4>; let v: signed<8>; let f: float<32, 23>;
     let y: real; let z: real; let lt: Bool;
     let dut: Dut = { .r = r, .u = u, .s = s, .v = v, .f = f, .y = y, .z = z, .lt = lt };
     check: process {
@@ -877,7 +877,7 @@ impl T {
         print!("hw {} {} {}", y, z, lt);
         let i: integer = 3;
         let tr: real = 2.5;
-        let tu: unsigned[8] = 4;
+        let tu: unsigned<8> = 4;
         let ts: sfixed<8, 4> = sfixed<8, 4>(1.5);
         print!("tb {} {} {} {}", sqrt(i + tr + tu - ts), tr * ts, ts - tr, tu > tr);
     }
@@ -907,9 +907,9 @@ module numeric_ladder;
 use std::fixed::{ufixed, sfixed};
 use std::float::float;
 entity Dut {
-    u: unsigned[8] in, v: signed[8] in, a: ufixed<8, 4> in, s: sfixed<8, 4> in, p: sfixed<12, 6> in,
+    u: unsigned<8> in, v: signed<8> in, a: ufixed<8, 4> in, s: sfixed<8, 4> in, p: sfixed<12, 6> in,
     f: float<32, 23> in,
-    uv: signed[9] out, as_: sfixed<9, 4> out, su: sfixed<13, 4> out, sp: sfixed<12, 6> out,
+    uv: signed<9> out, as_: sfixed<9, 4> out, su: sfixed<13, 4> out, sp: sfixed<12, 6> out,
     fs: float<32, 23> out, s1: sfixed<8, 4> out, lt: Bool out,
 }
 impl Dut {
@@ -923,9 +923,9 @@ impl Dut {
 }
 #[test] entity T {}
 impl T {
-    let u: unsigned[8]; let v: signed[8]; let a: ufixed<8, 4>; let s: sfixed<8, 4>; let p: sfixed<12, 6>;
+    let u: unsigned<8>; let v: signed<8>; let a: ufixed<8, 4>; let s: sfixed<8, 4>; let p: sfixed<12, 6>;
     let f: float<32, 23>;
-    let uv: signed[9]; let as_: sfixed<9, 4>; let su: sfixed<13, 4>; let sp: sfixed<12, 6>;
+    let uv: signed<9>; let as_: sfixed<9, 4>; let su: sfixed<13, 4>; let sp: sfixed<12, 6>;
     let fs: float<32, 23>; let s1: sfixed<8, 4>; let lt: Bool;
     let dut: Dut = { .u = u, .v = v, .a = a, .s = s, .p = p, .f = f, .uv = uv, .as_ = as_, .su = su,
         .sp = sp, .fs = fs, .s1 = s1, .lt = lt };
@@ -1002,15 +1002,15 @@ fn sum_to(n: integer) -> integer {
     return s;
 }
 
-entity Dut<W: integer> { clk: Bit in, a: unsigned[4] in, y: unsigned[W] out, q: unsigned[W] out, z: unsigned[4] out }
+entity Dut<W: integer> { clk: Bit in, a: unsigned<4> in, y: unsigned<W> out, q: unsigned<W> out, z: unsigned<4> out }
 impl<W: integer> Dut<W> {
-    y = unsigned[W](sum_to(integer(a)));
+    y = unsigned<W>(sum_to(integer(a)));
     z = a;
     reg: process {
         if clk.rising() {
             let s: integer = 0;
             for k in 0..integer(a) { s = s + 2; }
-            q = unsigned[W](s);
+            q = unsigned<W>(s);
         }
     }
 }
@@ -1019,8 +1019,8 @@ impl<W: integer> Dut<W> {
 entity T {}
 impl T {
     let clk: Bit = '0';
-    let a: unsigned[4] = 4;
-    let y: unsigned[8]; let q: unsigned[8]; let z: unsigned[4];
+    let a: unsigned<4> = 4;
+    let y: unsigned<8>; let q: unsigned<8>; let z: unsigned<4>;
     let dut: Dut<8> = { .clk = clk, .a = a, .y = y, .q = q, .z = z };
     await 1ns;
     print!("{} {} {}\n", y, q, z);
@@ -1057,8 +1057,8 @@ fn a_non_constant_hardware_loop_bound_warns() {
             for k in 0..n { s = s + k; }\n\
             return s;\n\
         }\n\
-        entity Dut { a: unsigned[4] in, y: unsigned[8] out }\n\
-        impl Dut { y = unsigned[8](sum_to(integer(a))); }\n";
+        entity Dut { a: unsigned<4> in, y: unsigned<8> out }\n\
+        impl Dut { y = unsigned<8>(sum_to(integer(a))); }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory(dir.join("loop_bound.siox"), source),
@@ -1085,11 +1085,11 @@ fn a_generic_entity_checks_clean_without_its_parameters() {
     let dir = std::env::temp_dir().join(format!("siox_parametric_{}", std::process::id()));
     let source = "module parametric;\n\
         pub entity Pick<N: integer, SHIFT: integer> {\n\
-            sel: unsigned[8] in, xs: unsigned[8][N] in, y: unsigned[8] out, clk: Bit in\n\
+            sel: unsigned<8> in, xs: unsigned<8>[N] in, y: unsigned<8> out, clk: Bit in\n\
         }\n\
         impl<N: integer, SHIFT: integer> Pick<N, SHIFT> {\n\
-            let held: unsigned[8][N];\n\
-            let index: unsigned[8];\n\
+            let held: unsigned<8>[N];\n\
+            let index: unsigned<8>;\n\
             index = sel >> SHIFT;\n\
             for i in 0..N - 1 { if clk.rising() { held[i] = xs[i]; } }\n\
             y = if index >= N { 0 } else { held[index] };\n\

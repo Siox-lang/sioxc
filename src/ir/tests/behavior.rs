@@ -111,7 +111,7 @@ fn source_process_owner_is_its_container_not_its_first_child_target() {
 fn lowers_signals_driver_and_event_block() {
     let d = lower_src(COUNTER);
     // Counter signals: clk, rst, en, count, value. The instance's `W = 8`
-    // makes the parametric `unsigned[W]` widths concrete.
+    // makes the parametric `unsigned<W>` widths concrete.
     let count = d.signals.iter().find(|s| s.path == "H.dut.count").unwrap();
     assert_eq!(count.width, 8);
     assert!(d.signals.iter().any(|s| s.path == "H.dut.value"));
@@ -128,18 +128,18 @@ fn lowers_nested_instances_with_connections() {
     // Add2 instantiates two Add1s wired through `mid`. Each instance must
     // get its own signals, and every port connection must become a driver.
     let src = "module m;\n\
-            entity Add1 { a: unsigned[8] in, y: unsigned[8] out }\n\
+            entity Add1 { a: unsigned<8> in, y: unsigned<8> out }\n\
             impl Add1 { y = a + 1; }\n\
-            entity Add2 { a: unsigned[8] in, y: unsigned[8] out }\n\
+            entity Add2 { a: unsigned<8> in, y: unsigned<8> out }\n\
             impl Add2 {\n\
-              let mid: unsigned[8];\n\
+              let mid: unsigned<8>;\n\
               let s1: Add1 = { .a = a, .y = mid };\n\
               let s2: Add1 = { .a = mid, .y = y };\n\
             }\n\
             #[test] entity T {}\n\
             impl T {\n\
-              let a: unsigned[8] = 10;\n\
-              let y: unsigned[8];\n\
+              let a: unsigned<8> = 10;\n\
+              let y: unsigned<8>;\n\
               let dut: Add2 = { .a = a, .y = y };\n\
             }\n";
     let d = lower_src(src);
@@ -171,12 +171,12 @@ fn lowers_nested_instances_with_connections() {
 /// semantics, not private setup performed by one native-test backend.
 fn testbench_value_connections_become_canonical_drivers() {
     let source = "module m;
-         entity Echo { input: unsigned[12] in, output: unsigned[12] out }
+         entity Echo { input: unsigned<12> in, output: unsigned<12> out }
          impl Echo { output = input; }
          #[test] entity T {}
          impl T {
-           let source: unsigned[12] = 7;
-           let observed: unsigned[12];
+           let source: unsigned<12> = 7;
+           let observed: unsigned<12>;
            let dut: Echo = { .input = 0xA5C, .output = observed };
            let dynamic: Echo = { .input = source + 1 };
          }";
@@ -216,10 +216,10 @@ fn testbench_value_connections_become_canonical_drivers() {
 fn if_expression_lowers_to_select() {
     let d = lower_src(
         "module m;\n\
-             entity Mux { sel: Bit in, a: unsigned[8] in, b: unsigned[8] in, y: unsigned[8] out }\n\
+             entity Mux { sel: Bit in, a: unsigned<8> in, b: unsigned<8> in, y: unsigned<8> out }\n\
              impl Mux { y = if sel { a } else { b }; }\n\
              #[test] entity T {}\n\
-             impl T { let sel: Bit; let a: unsigned[8]; let b: unsigned[8]; let y: unsigned[8];\n\
+             impl T { let sel: Bit; let a: unsigned<8>; let b: unsigned<8>; let y: unsigned<8>;\n\
                let dut: Mux = { .sel = sel, .a = a, .b = b, .y = y }; }\n",
     );
     let y = d
@@ -241,8 +241,8 @@ fn if_expression_lowers_to_select() {
 fn a_bad_assignment_target_says_which_kind_it_is() {
     let not_a_place = lower_diags(
         "module m;
-             fn f(x: unsigned[8]) -> unsigned[8] { return x; }
-             entity E { a: unsigned[8] in, y: unsigned[8] out }
+             fn f(x: unsigned<8>) -> unsigned<8> { return x; }
+             entity E { a: unsigned<8> in, y: unsigned<8> out }
              impl E { f(a) = a; y = a; }",
     );
     assert!(
@@ -259,11 +259,11 @@ fn a_bad_assignment_target_says_which_kind_it_is() {
 fn chained_runtime_indices_lower_to_muxes_and_gated_writes() {
     let source = "module m;
              entity E {
-               a: unsigned[8] in, row: integer in, col: integer in,
-               y: unsigned[8] out
+               a: unsigned<8> in, row: integer in, col: integer in,
+               y: unsigned<8> out
              }
              impl E {
-               let mm: unsigned[8][2][2];
+               let mm: unsigned<8>[2][2];
                mm[row][col] = a;
                y = mm[row][col];
              }";
@@ -311,9 +311,9 @@ fn chained_runtime_indices_lower_to_muxes_and_gated_writes() {
 /// A runtime index followed by a struct field reaches the right scalar leaf.
 fn runtime_index_then_struct_field_reaches_the_scalar_leaf() {
     let source = "module m;
-             struct Packet { data: unsigned[8], tag: unsigned[4] }
+             struct Packet { data: unsigned<8>, tag: unsigned<4> }
              entity E {
-               a: unsigned[8] in, slot: integer in, y: unsigned[8] out
+               a: unsigned<8> in, slot: integer in, y: unsigned<8> out
              }
              impl E {
                let packets: Packet[2];
@@ -337,8 +337,8 @@ fn packed_vector_indices_use_declared_labels_and_storage_offsets() {
     let design = lower_src(
         "module m; use std::bits::unsigned; use std::logic::Logic;
              entity E {
-               value: unsigned[15..8] in,
-               high: Logic out, low: Logic out, whole: unsigned[8] out
+               value: unsigned<15..8> in,
+               high: Logic out, low: Logic out, whole: unsigned<8> out
              }
              impl E { high = value[15]; low = value[8]; whole = value[15..8]; }",
     );
@@ -371,10 +371,10 @@ fn packed_vector_indices_use_declared_labels_and_storage_offsets() {
 fn runtime_packed_bit_read_write_updates_value_and_metavalue_planes() {
     let source = "module m; use std::bits::unsigned; use std::logic::{Bit, Logic};
              entity E {
-               clk: Bit in, index: unsigned[5] in, data: Logic in, q: Logic out
+               clk: Bit in, index: unsigned<5> in, data: Logic in, q: Logic out
              }
              impl E {
-               let word: unsigned[15..8] = \"00000000\";
+               let word: unsigned<15..8> = \"00000000\";
                if clk.rising() { word[index] = data; }
                q = word[index];
              }";
@@ -440,7 +440,7 @@ fn contiguous_packed_reads_do_not_expand_per_label() {
         let initial = format!("X{}", "0".repeat(width - 1));
         let design = lower_src(&format!(
             "module compact; entity E {{ index: integer in, q: Logic out }}
-             impl E {{ let word: unsigned[{width}] = \"{initial}\"; q = word[index]; }}"
+             impl E {{ let word: unsigned<{width}> = \"{initial}\"; q = word[index]; }}"
         ));
         assert!(design.validate().is_empty(), "{:#?}", design.validate());
         let values = &design.process_ir.values;
@@ -1033,7 +1033,7 @@ fn packed_logic_tables_are_interned_as_compact_lookups() {
 /// The persisted leaf layout, not the source type, is what the backend
 /// treats as authoritative for width.
 fn persisted_leaf_layout_is_the_backend_width_authority() {
-    let mut design = lower_src("module m; entity E { value: unsigned[8] in } impl E {}");
+    let mut design = lower_src("module m; entity E { value: unsigned<8> in } impl E {}");
     let id = SignalId(
         design
             .signals
@@ -1100,7 +1100,7 @@ fn resolved_process_keeps_every_contributing_label() {
                  return self;\n\
                }\n\
              }\n\
-             entity E { q: unsigned[8] out }\n\
+             entity E { q: unsigned<8> out }\n\
              impl E {\n\
                bit_one: process { q[1] = '1'; }\n\
                bit_three: process { q[3] = '1'; }\n\
@@ -1132,7 +1132,7 @@ fn composite_and_enum_signals_flatten_with_widths() {
     let d = lower_src(
             "module m;\n\
              enum S { A, B, C }\n\
-             struct P { flag: Bit, val: unsigned[8] }\n\
+             struct P { flag: Bit, val: unsigned<8> }\n\
              entity E { p: P in, a: Bit[3] in, s: S out }\n\
              impl E {}\n\
              entity H {}\n\
@@ -1152,10 +1152,10 @@ fn partial_bit_slice_write() {
     // `y = 0; y[3..0] = a` merges: low nibble = a, high bits held from 0.
     let d = lower_src(
         "module m;\n\
-             entity E { a: unsigned[4] in, y: unsigned[8] out }\n\
+             entity E { a: unsigned<4> in, y: unsigned<8> out }\n\
              impl E { process { y = 0; y[3..0] = a; } }\n\
              entity H {}\n\
-             impl H { let a: unsigned[4]; let y: unsigned[8]; let dut: E = { .a = a, .y = y }; }\n",
+             impl H { let a: unsigned<4>; let y: unsigned<8>; let dut: E = { .a = a, .y = y }; }\n",
     );
     // The y driver should be a read-modify-write (an Or of a masked base
     // and a shifted value), not a bare assignment.
@@ -1191,7 +1191,7 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
                  return 'X';\n\
                }\n\
              }\n\
-             entity E { q: unsigned[8] out }\n\
+             entity E { q: unsigned<8> out }\n\
              impl E { q[1] = '1'; q[3] = '1'; q[5] = '1'; }\n",
     );
     assert!(d.validate().is_empty());
@@ -1284,7 +1284,7 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
 /// A derived enum width has to hold every *value*, not one code per
 /// variant. `Hi = 9` in a two-variant enum needs four bits; counting
 /// variants alone gave one, silently truncating the value to 1. The old
-/// `: unsigned[4]` repr annotation used to paper over this.
+/// `: unsigned<4>` repr annotation used to paper over this.
 #[test]
 fn enum_width_covers_explicit_discriminants() {
     let d = lower_src(

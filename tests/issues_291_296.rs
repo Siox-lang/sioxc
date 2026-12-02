@@ -80,14 +80,14 @@ impl S {
 struct Box<T> { pub val: T, }
 impl<T> Box<T> { pub static fn make(v: T) -> Box<T> { return Box { .val = v }; } }
 entity Top {
-    x: unsigned[8] in, i: integer in,
-    y: unsigned[x'length] out, h: integer out,
+    x: unsigned<8> in, i: integer in,
+    y: unsigned<x'length> out, h: integer out,
     d: integer out, s1: integer out, s2: integer out, b1: integer out,
-    tail: unsigned[8][2] out, head: unsigned[8][2] out, rows: integer[2][2] out,
+    tail: unsigned<8>[2] out, head: unsigned<8>[2] out, rows: integer[2][2] out,
 }
 impl Top {
     pub static fn double(v: integer) -> integer { return v * 2; }
-    let tmp: unsigned[x'length];
+    let tmp: unsigned<x'length>;
     tmp = x;
     y = tmp;
     h = x'high;
@@ -95,7 +95,7 @@ impl Top {
     let s: S; s = S::make(i); s1 = s.val;
     let c: S; c = S::create(i); s2 = c.val;
     let b: Box<integer>; b = Box<integer>::make(i); b1 = b.val;
-    let arr: unsigned[8][4];
+    let arr: unsigned<8>[4];
     for k in 0..3 { arr[k] = x + k; }
     tail = arr[2..];
     head = arr[..1];
@@ -106,9 +106,9 @@ impl Top {
 #[test] entity T {}
 impl T {
     pub static fn triple(v: integer) -> integer { return v * 3; }
-    let x: unsigned[8] = 10; let i: integer = 7;
-    let y: unsigned[8]; let h: integer; let d: integer; let s1: integer; let s2: integer; let b1: integer;
-    let tail: unsigned[8][2]; let head: unsigned[8][2]; let rows: integer[2][2];
+    let x: unsigned<8> = 10; let i: integer = 7;
+    let y: unsigned<8>; let h: integer; let d: integer; let s1: integer; let s2: integer; let b1: integer;
+    let tail: unsigned<8>[2]; let head: unsigned<8>[2]; let rows: integer[2][2];
     let t: Top = { .x = x, .i = i, .y = y, .h = h, .d = d, .s1 = s1, .s2 = s2, .b1 = b1, .tail = tail, .head = head, .rows = rows };
     let z: integer = triple(14);
     process {
@@ -202,8 +202,8 @@ impl Top {
 use std::bits::unsigned;
 
 entity Top {
-    x: unsigned[8] in,
-    y: unsigned[x'length] out,
+    x: unsigned<8> in,
+    y: unsigned<x'length> out,
 }
 
 impl Top {
@@ -218,12 +218,12 @@ impl Top {
 use std::bits::unsigned;
 
 entity Top {
-    x: unsigned[8] in,
-    y: unsigned[8] out,
+    x: unsigned<8> in,
+    y: unsigned<8> out,
 }
 
 impl Top {
-    let grid: unsigned[8][3][2];
+    let grid: unsigned<8>[3][2];
     grid[0][0] = x;
     grid[0][1] = x + 1;
     grid[0][2] = x + 2;
@@ -231,7 +231,7 @@ impl Top {
     grid[1][1] = x + 4;
     grid[1][2] = x + 5;
 
-    let sub_grid: unsigned[8][3][1];
+    let sub_grid: unsigned<8>[3][1];
     sub_grid = grid[1..];
     y = sub_grid[0][2];
 }
@@ -239,8 +239,8 @@ impl Top {
 #[test]
 entity TestTop {}
 impl TestTop {
-    let x: unsigned[8] = 10;
-    let y: unsigned[8];
+    let x: unsigned<8> = 10;
+    let y: unsigned<8>;
     let t: Top = { .x = x, .y = y };
     check: process {
         await 1ns;

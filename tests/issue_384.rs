@@ -53,18 +53,18 @@ fn stop_finish_and_a_checking_helper_are_testbench_only() {
 const I384_METHODS: &str = r#"module test_hw_reaches_method;
 
 pub struct Counter {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 
 impl Counter {
-    pub fn next_with_static() -> unsigned[8] {
-        static let s: unsigned[8] = 1;
+    pub fn next_with_static() -> unsigned<8> {
+        static let s: unsigned<8> = 1;
         s = s + 1;
         return self.v + s;
     }
 
-    pub fn spin_while() -> unsigned[8] {
-        let k: unsigned[8] = self.v;
+    pub fn spin_while() -> unsigned<8> {
+        let k: unsigned<8> = self.v;
         while k > 0 {
             k = k - 1;
         }
@@ -77,8 +77,8 @@ impl Counter {
 }
 
 entity Top {
-    y1: unsigned[8] out,
-    y2: unsigned[8] out,
+    y1: unsigned<8> out,
+    y2: unsigned<8> out,
     y3: integer out,
 }
 

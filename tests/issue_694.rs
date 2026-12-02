@@ -37,20 +37,20 @@ const UNCLOCKED: &str = r#"module test_static_unclocked;
 use std::bits::unsigned;
 
 pub struct Counter {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 
 fn inc_free(c: Counter) {
     c.v = c.v + 1;
 }
 
-fn make_pair() -> (unsigned[8], unsigned[8]) {
+fn make_pair() -> (unsigned<8>, unsigned<8>) {
     return (1, 2);
 }
 
 entity TopFreeProc {
     clk: Bit in,
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl TopFreeProc {
     process {
@@ -62,12 +62,12 @@ impl TopFreeProc {
 
 entity TopTuple {
     clk: Bit in,
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl TopTuple {
     process {
-        static let a: unsigned[8] = 0;
-        let b: unsigned[8] = 0;
+        static let a: unsigned<8> = 0;
+        let b: unsigned<8> = 0;
         (a, b) = make_pair();
         out_v = a;
     }
@@ -79,30 +79,30 @@ const CLOCKED: &str = r#"module p694;
 use std::bits::unsigned;
 
 pub struct Counter {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 
 fn inc_free(c: Counter) {
     c.v = c.v + 1;
 }
 
-fn read_only(c: Counter) -> unsigned[8] {
+fn read_only(c: Counter) -> unsigned<8> {
     return c.v;
 }
 
 fn peek(c: Counter) {
-    let seen: unsigned[8] = c.v;
+    let seen: unsigned<8> = c.v;
 }
 
 entity Top {
     clk: Bit in,
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl Top {
     process {
         static let c: Counter = { .v = 0 };
-        static let a: unsigned[8] = 0;
-        let b: unsigned[8] = 0;
+        static let a: unsigned<8> = 0;
+        let b: unsigned<8> = 0;
         if clk.rising() {
             inc_free(c);
             (a, b) = (c.v, c.v);

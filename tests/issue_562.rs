@@ -1,5 +1,5 @@
 //! Regression for sioxc #562: a process local of a value-generic newtype
-//! (`let v: MyVec<4>;` of `struct MyVec<N: integer>(unsigned[N])`) is laid
+//! (`let v: MyVec<4>;` of `struct MyVec<N: integer>(unsigned<N>)`) is laid
 //! out as its base with the arguments put in; it had no layout and the
 //! test did not lower.
 
@@ -46,7 +46,7 @@ const UNSET: &str = r#"module generic_newtype_local;
 
 use std::bits::unsigned;
 
-struct MyVec<N: integer>(unsigned[N]);
+struct MyVec<N: integer>(unsigned<N>);
 
 #[test]
 entity TB {}
@@ -62,7 +62,7 @@ const ASSIGNED: &str = r#"module p562;
 
 use std::bits::unsigned;
 
-struct MyVec<N: integer>(unsigned[N]);
+struct MyVec<N: integer>(unsigned<N>);
 
 #[test]
 entity TB {}
@@ -71,8 +71,8 @@ impl TB {
         let v: MyVec<4>;
         let w: MyVec<4> = MyVec(9);
         v = w;
-        print!("v={}\n", unsigned[4](v));
-        assert!(unsigned[4](v) == 9);
+        print!("v={}\n", unsigned<4>(v));
+        assert!(unsigned<4>(v) == 9);
     }
 }
 "#;

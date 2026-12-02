@@ -48,12 +48,12 @@ pub enum Result<T, E> { Ok(T), Err(E) }
 
 enum Command {
     Idle,
-    Write { addr: unsigned[16], data: unsigned[32] },
-    Read(unsigned[16]),
+    Write { addr: unsigned<16>, data: unsigned<32> },
+    Read(unsigned<16>),
 }
 
 let c: Command = Command::Write { .addr = 0x10, .data = word };
-let x: Option<unsigned[8]> = Option::Some(3);
+let x: Option<unsigned<8>> = Option::Some(3);
 
 match c {
     Command::Idle => ready = '1',
@@ -136,9 +136,9 @@ explicitly numbered variant has no payload, and a payload variant has no
 discriminant:
 
 ```siox
-enum A { '0', '1'(unsigned[4]) }         // a character variant has no payload
-enum B { Add = 0, Jmp(unsigned[8]) }     // an enum with an explicit discriminant has no payloads
-enum C { Idle, Read(unsigned[16]) = 2 }  // a payload variant has no discriminant
+enum A { '0', '1'(unsigned<4>) }         // a character variant has no payload
+enum B { Add = 0, Jmp(unsigned<8>) }     // an enum with an explicit discriminant has no payloads
+enum C { Idle, Read(unsigned<16>) = 2 }  // a payload variant has no discriminant
 ```
 
 So `Bit`, `ULogic`, `Logic` and every user character enum keep their

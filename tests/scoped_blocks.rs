@@ -87,15 +87,15 @@ fn pub_let_is_rejected() {
 
 const GOOD: &str = r#"module probe;
 
-entity Cpu { clk: Bit in, count: unsigned[8] out, overflow: Bit out, deep: unsigned[8] out,
+entity Cpu { clk: Bit in, count: unsigned<8> out, overflow: Bit out, deep: unsigned<8> out,
              flag: Bit out }
 
 impl Cpu {
     let wrapped: Bit = '0';                // shared: declared outside, driven inside
-    let twice: unsigned[8];
+    let twice: unsigned<8>;
 
     counter: {
-        let n: unsigned[8] = 250;          // a register, private to the block
+        let n: unsigned<8> = 250;          // a register, private to the block
 
         step: process {
             if clk.rising() {
@@ -107,7 +107,7 @@ impl Cpu {
         count = n;                         // outer names are visible inside
 
         inner: {
-            let doubled: unsigned[8];
+            let doubled: unsigned<8>;
             doubled = n + n;               // the enclosing block's n
             twice = doubled;
         }
@@ -128,9 +128,9 @@ entity T {}
 
 impl T {
     let clk: Bit;
-    let count: unsigned[8];
+    let count: unsigned<8>;
     let overflow: Bit;
-    let deep: unsigned[8];
+    let deep: unsigned<8>;
     let flag: Bit;
     let cpu: Cpu = { .clk = clk, .count = count, .overflow = overflow, .deep = deep, .flag = flag };
     clock: process { clk = not clk after 5ns; }

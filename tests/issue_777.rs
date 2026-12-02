@@ -130,14 +130,14 @@ impl<T: Eq<T>> Eq<T> for Pair<T> {
 
 
 entity Top {
-    a: unsigned[8] in,
-    n: unsigned[8] in,
+    a: unsigned<8> in,
+    n: unsigned<8> in,
     eq_out: Bool out,
     lt_out: Bool out,
 }
 
 impl Top {
-    let b: Box<unsigned[8]>;
+    let b: Box<unsigned<8>>;
     b.val = a;
     eq_out = (b == n);   // Bug 1: fails with E-P001: no value named `b` is in scope
     lt_out = (b < n);    // Bug 1: fails with E-P001: no value named `b` is in scope
@@ -146,12 +146,12 @@ impl Top {
 #[test]
 entity Tb {}
 impl Tb {
-    let ha: unsigned[8] = 5; let hn: unsigned[8] = 9;
+    let ha: unsigned<8> = 5; let hn: unsigned<8> = 9;
     let eq: Bool; let lt: Bool;
     let top: Top = { .a = ha, .n = hn, .eq_out = eq, .lt_out = lt };
     process {
-        let a: unsigned[8] = 7;
-        let tb_p: Pair<unsigned[8]> = Pair<unsigned[8]> { .hi = 1, .lo = a };
+        let a: unsigned<8> = 7;
+        let tb_p: Pair<unsigned<8>> = Pair<unsigned<8>> { .hi = 1, .lo = a };
         let tb_peq: Bool = (tb_p == a); // Bug 2: evaluates to false (0x0107 == 0x07) instead of calling Pair::eq (true)!
         assert!(tb_peq, "expected Pair::eq to return true");
         await 1ns;
@@ -201,34 +201,34 @@ impl<T> Into<T> for Box<T> {
 }
 
 entity Top {
-    a: unsigned[8] in,
-    n: unsigned[8] in,
+    a: unsigned<8> in,
+    n: unsigned<8> in,
     eq_out: Bool out,
     lt_out: Bool out,
-    into_out: unsigned[8] out,
+    into_out: unsigned<8> out,
 }
 
 impl Top {
-    let b: Box<unsigned[8]>;
+    let b: Box<unsigned<8>>;
     b.val = a;
     eq_out = (b == n);   // Bug 1: fails with E-P001: no value named `b` is in scope
     lt_out = (b < n);    // Bug 1: fails with E-P001: no value named `b` is in scope
-    into_out = b;        // Bug 3: fails with E-P003: cannot assign Box to unsigned[8]
+    into_out = b;        // Bug 3: fails with E-P003: cannot assign Box to unsigned<8>
 }
 
 #[test]
 entity Tb {}
 impl Tb {
-    let ha: unsigned[8] = 5; let hn: unsigned[8] = 9;
-    let eq: Bool; let lt: Bool; let into_out: unsigned[8];
+    let ha: unsigned<8> = 5; let hn: unsigned<8> = 9;
+    let eq: Bool; let lt: Bool; let into_out: unsigned<8>;
     let top: Top = { .a = ha, .n = hn, .eq_out = eq, .lt_out = lt, .into_out = into_out };
     process {
-        let a: unsigned[8] = 7;
-        let tb_p: Pair<unsigned[8]> = Pair<unsigned[8]> { .hi = 1, .lo = a };
+        let a: unsigned<8> = 7;
+        let tb_p: Pair<unsigned<8>> = Pair<unsigned<8>> { .hi = 1, .lo = a };
         let tb_peq: Bool = (tb_p == a); // Bug 2: evaluates to false (0x0107 == 0x07) instead of calling Pair::eq (true)!
         assert!(tb_peq, "expected Pair::eq to return true");
-        let tb_b: Box<unsigned[8]> = Box<unsigned[8]> { .val = 42 };
-        let tb_u: unsigned[8] = tb_b;
+        let tb_b: Box<unsigned<8>> = Box<unsigned<8>> { .val = 42 };
+        let tb_u: unsigned<8> = tb_b;
         await 1ns;
         print!("tb_u={} into_out={}\n", tb_u, into_out);
     }
@@ -242,7 +242,7 @@ impl<T> Into<T> for Box<T> { fn into() -> T { return self.val; } }
 #[test] entity Tb {}
 impl Tb {
     process {
-        let b: Box<unsigned[8]> = Box<unsigned[8]> { .val = 1 };
+        let b: Box<unsigned<8>> = Box<unsigned<8>> { .val = 1 };
         let x: Bool = b;
     }
 }
@@ -257,8 +257,8 @@ impl<T> From<Box<T>> for T {
 #[test] entity Tb {}
 impl Tb {
     process {
-        let b: Box<unsigned[8]> = Box<unsigned[8]> { .val = 3 };
-        let u: unsigned[8] = unsigned[8](b);
+        let b: Box<unsigned<8>> = Box<unsigned<8>> { .val = 3 };
+        let u: unsigned<8> = unsigned<8>(b);
     }
 }
 "#;

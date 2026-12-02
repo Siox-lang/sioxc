@@ -680,6 +680,9 @@ pub mod codes {
     /// construction and no port write reaches: it is built, and simulates on
     /// its default inputs.
     pub const UNWIRED_INSTANCE: &str = "W-P021";
+    /// A retired spelling that still means what it did: `unsigned<8>` for
+    /// `unsigned<8>`.
+    pub const DEPRECATED_SYNTAX: &str = "W-P022";
     }
 }
 

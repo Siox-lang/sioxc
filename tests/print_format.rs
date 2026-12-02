@@ -41,7 +41,7 @@ impl T {
         let word: integer = 31;
         let n: integer = 42;
         let neg: integer = 0 - 42;
-        let u: unsigned[8] = 200;
+        let u: unsigned<8> = 200;
         print!("t = {:.3} s", t);
         print!("{:.2e} {:e} {:E} {:.1e}", big, big, small, small);
         print!("0x{:x} {:#x} {:#X} {:b} {:#o}", word, word, word, word, word);

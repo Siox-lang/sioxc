@@ -54,7 +54,7 @@ fn a_struct_newtype_converts_in_hardware() {
 const TUPLE: &str = r#"module test_derive_tuple_more;
 
 #[derive(Eq, Ord)]
-pub struct Pair((unsigned[8], unsigned[8]));
+pub struct Pair((unsigned<8>, unsigned<8>));
 
 #[test]
 entity Tb {}
@@ -74,14 +74,14 @@ const STRUCT: &str = r#"module test_struct_newtype_probe;
 
 #[derive(Eq, Ord)]
 pub struct Pair {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
 #[derive(Eq, Ord)]
 pub struct WrappedPair(Pair);
 
-fn sum_pair(p: Pair) -> unsigned[8] {
+fn sum_pair(p: Pair) -> unsigned<8> {
     return p.a + p.b;
 }
 
@@ -110,19 +110,19 @@ const HARDWARE: &str = r#"module test_struct_newtype_hw;
 use std::sim::*;
 
 pub struct Pair {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
 pub struct WrappedPair(Pair);
 
-fn sum_pair(p: Pair) -> unsigned[8] {
+fn sum_pair(p: Pair) -> unsigned<8> {
     return p.a + p.b;
 }
 
 entity Top {
     w: WrappedPair in,
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 
 impl Top {
@@ -136,7 +136,7 @@ entity Tb {}
 
 impl Tb {
     let w: WrappedPair = WrappedPair(Pair { .a = 4, .b = 5 });
-    let y: unsigned[8];
+    let y: unsigned<8>;
     let dut: Top = { .w = w, .y = y };
 
     process {

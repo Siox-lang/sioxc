@@ -47,8 +47,8 @@ impl<'a> Lowering<'a> {
         out
     }
 
-    /// Type-parameter bindings for a generic entity instance (`Buf<unsigned[8]>` ->
-    /// `T -> unsigned[8]`): the entity's bare type params (bound `None`), matched to
+    /// Type-parameter bindings for a generic entity instance (`Buf<unsigned<8>>` ->
+    /// `T -> unsigned<8>`): the entity's bare type params (bound `None`), matched to
     /// the construct's generic args positionally or by name.
     pub(super) fn construct_type_params(
         &self,

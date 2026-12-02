@@ -25,10 +25,10 @@ fn programs_that_failed_now_run() {
             "block_local_element_slices",
             r#"module v340;
 use std::bits::unsigned;
-entity Top { x: unsigned[4] in, a_read: unsigned[4] out, whole: unsigned[8] out }
+entity Top { x: unsigned<4> in, a_read: unsigned<4> out, whole: unsigned<8> out }
 impl Top {
     process {
-        let tarr: unsigned[8][2] = [0xAA, 0x55];
+        let tarr: unsigned<8>[2] = [0xAA, 0x55];
         a_read = tarr[1][7..4];
         tarr[1][7..4] = x;
         whole = tarr[1];
@@ -36,7 +36,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let x: unsigned[4] = 0xC; let a_read: unsigned[4]; let whole: unsigned[8];
+    let x: unsigned<4> = 0xC; let a_read: unsigned<4>; let whole: unsigned<8>;
     let t: Top = { .x = x, .a_read = a_read, .whole = whole };
     process { await 1ns; print!("{:x} {:x}\n", a_read, whole); assert!(a_read == 0x5 and whole == 0xC5); }
 }
@@ -47,16 +47,16 @@ impl T {
             "nested_instance_array",
             r#"module v341;
 use std::bits::unsigned;
-entity Cell { din: unsigned[8] in, dout: unsigned[8] out }
+entity Cell { din: unsigned<8> in, dout: unsigned<8> out }
 impl Cell { dout = not din; }
-entity Top { a: unsigned[8][2][2] in, y: unsigned[8][2][2] out }
+entity Top { a: unsigned<8>[2][2] in, y: unsigned<8>[2][2] out }
 impl Top {
     let grid: Cell[2][2];
     for r in 0..1 { for c in 0..1 { grid[r][c].din = a[r][c]; y[r][c] = grid[r][c].dout; } }
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8][2][2] = [[1, 2], [3, 4]]; let y: unsigned[8][2][2];
+    let a: unsigned<8>[2][2] = [[1, 2], [3, 4]]; let y: unsigned<8>[2][2];
     let t: Top = { .a = a, .y = y };
     process { await 1ns; print!("{} {} {} {}\n", y[0][0], y[0][1], y[1][0], y[1][1]); assert!(y[0][0] == 254 and y[1][1] == 251 and y[1][0] == 252); }
 }
@@ -68,8 +68,8 @@ impl T {
             r#"module test_neg_slice_bench;
 
 entity Top {
-    a: unsigned[8][-4..0] in,
-    y: unsigned[8][3] out,
+    a: unsigned<8>[-4..0] in,
+    y: unsigned<8>[3] out,
 }
 
 impl Top {
@@ -80,8 +80,8 @@ impl Top {
 entity TestBench {}
 
 impl TestBench {
-    let a: unsigned[8][-4..0] = [10, 20, 30, 40, 50];
-    let y: unsigned[8][3];
+    let a: unsigned<8>[-4..0] = [10, 20, 30, 40, 50];
+    let y: unsigned<8>[3];
     let dut: Top = { .a = a, .y = y };
 
     process {
@@ -122,7 +122,7 @@ enum Mode { X, Y }
 entity Top {
     s: State in,
     m: Mode in,
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 
 impl Top {
@@ -150,7 +150,7 @@ enum Mode { X, Y }
 entity Top {
     s: State in,
     m: Mode in,
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 
 impl Top {

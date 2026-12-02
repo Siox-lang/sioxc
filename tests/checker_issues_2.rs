@@ -50,24 +50,24 @@ fn late_failures_are_diagnosed() {
     for (issue, source, message) in [
         (
             "172",
-            format!("module m;\nuse std::bits::unsigned;\n{TB}let x: integer = 1; let y: unsigned[8] = resize(x, -5); }} }}\n"),
+            format!("module m;\nuse std::bits::unsigned;\n{TB}let x: integer = 1; let y: unsigned<8> = resize(x, -5); }} }}\n"),
             "a width must be at least 1, not -5",
         ),
         (
             "174",
             "module m;\nuse std::bits::unsigned;\nfn f(x: integer) -> integer { return f(x + 1); }\n\
-             const X: integer = f(1);\nentity H { o: unsigned[X] out, }\nimpl H {}\n"
+             const X: integer = f(1);\nentity H { o: unsigned<X> out, }\nimpl H {}\n"
                 .to_string(),
             "the value of `X` could not be computed",
         ),
         (
             "177_struct",
-            format!("module m;\nuse std::bits::unsigned;\nstruct P<W: integer> {{ pub d: unsigned[W], }}\n{TB}let p: P<-4>; }} }}\n"),
+            format!("module m;\nuse std::bits::unsigned;\nstruct P<W: integer> {{ pub d: unsigned<W>, }}\n{TB}let p: P<-4>; }} }}\n"),
             "these arguments give `P` a width of -4",
         ),
         (
             "177_entity",
-            "module m;\nuse std::bits::unsigned;\nentity R<W: integer> { d: unsigned[W] in, q: unsigned[W] out, }\n\
+            "module m;\nuse std::bits::unsigned;\nentity R<W: integer> { d: unsigned<W> in, q: unsigned<W> out, }\n\
              impl<W: integer> R<W> { q = d; }\n#[test] entity T {}\nimpl T { let dut: R<0> = {}; }\n"
                 .to_string(),
             "these arguments give `R` a width of 0",
@@ -89,24 +89,24 @@ fn late_failures_are_diagnosed() {
         ),
         (
             "180_array",
-            format!("module m;\nuse std::bits::unsigned;\n{TB}let a: unsigned[8][2] = (unsigned[8][2])([1, 2]); }} }}\n"),
+            format!("module m;\nuse std::bits::unsigned;\n{TB}let a: unsigned<8>[2] = (unsigned<8>[2])([1, 2]); }} }}\n"),
             "an array type cannot be called",
         ),
         (
             "183_local",
-            format!("module m;\nuse std::bits::unsigned;\n{TB}let x: unsigned[10] = {{ unsigned[4](0xA), unsigned[8](0xBC) }}; }} }}\n"),
-            "cannot initialize unsigned[10] with unsigned[12]",
+            format!("module m;\nuse std::bits::unsigned;\n{TB}let x: unsigned<10> = {{ unsigned<4>(0xA), unsigned<8>(0xBC) }}; }} }}\n"),
+            "cannot initialize unsigned<10> with unsigned<12>",
         ),
         (
             "183_port",
-            "module m;\nuse std::bits::unsigned;\nentity E { a: unsigned[4] in, b: unsigned[8] in, y: unsigned[10] out, }\n\
+            "module m;\nuse std::bits::unsigned;\nentity E { a: unsigned<4> in, b: unsigned<8> in, y: unsigned<10> out, }\n\
              impl E { y = { a, b }; }\n"
                 .to_string(),
-            "cannot assign unsigned[12] to unsigned[10]",
+            "cannot assign unsigned<12> to unsigned<10>",
         ),
         (
             "183_empty",
-            format!("module m;\nuse std::bits::unsigned;\n{TB}let x: unsigned[8] = {{}}; }} }}\n"),
+            format!("module m;\nuse std::bits::unsigned;\n{TB}let x: unsigned<8> = {{}}; }} }}\n"),
             "an empty concatenation has no bits",
         ),
         (
@@ -117,10 +117,10 @@ fn late_failures_are_diagnosed() {
         (
             "186",
             "module m;\nuse std::bits::unsigned;\n\
-             struct P { pub x: unsigned[8], pub y: unsigned[8], }\n\
-             struct V { pub vx: unsigned[8], pub vy: unsigned[8], }\n\
-             entity Sub { p: P in, o: unsigned[8] out, }\nimpl Sub { o = p.x; }\n\
-             entity Top { v: V in, o: unsigned[8] out, }\nimpl Top { let sub: Sub = { .p = v, .o = o }; }\n"
+             struct P { pub x: unsigned<8>, pub y: unsigned<8>, }\n\
+             struct V { pub vx: unsigned<8>, pub vy: unsigned<8>, }\n\
+             entity Sub { p: P in, o: unsigned<8> out, }\nimpl Sub { o = p.x; }\n\
+             entity Top { v: V in, o: unsigned<8> out, }\nimpl Top { let sub: Sub = { .p = v, .o = o }; }\n"
                 .to_string(),
             "type mismatch on port `p`: the port is `P` but `v` is `V`",
         ),

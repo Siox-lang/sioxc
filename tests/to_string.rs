@@ -46,7 +46,7 @@ enum Mode { Idle, Run }
 #[test] entity Tb {}
 impl Tb { process {
     let n: integer = -42;
-    let u: unsigned[8] = 7;
+    let u: unsigned<8> = 7;
     let w: Char[3] = "abc";
     let a: integer[2] = [4, 5];
     let l: Logic = '1';
@@ -82,7 +82,7 @@ impl<T> Tagged for T {
 }
 #[test] entity Tb {}
 impl Tb { process {
-    let u: unsigned[4] = 3;
+    let u: unsigned<4> = 3;
     print!("<{} {} {}>\n", u.tag(), 5.tag(), "x".tag());
 } }
 "#,

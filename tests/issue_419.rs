@@ -50,7 +50,7 @@ fn a_peer_struct_port_drives_each_leaf() {
 const SCALAR: &str = r#"module m;
 
 entity Producer {
-    data: unsigned[8] out,
+    data: unsigned<8> out,
 }
 impl Producer {
     run: process {
@@ -59,7 +59,7 @@ impl Producer {
 }
 
 entity Consumer {
-    data: unsigned[8] in,
+    data: unsigned<8> in,
 }
 impl Consumer {
     // consumes data
@@ -81,12 +81,12 @@ impl Top {
 const STRUCT: &str = r#"module m419v;
 
 struct Pair {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
 entity Producer {
-    data: unsigned[8] out,
+    data: unsigned<8> out,
     pair: Pair out,
 }
 impl Producer {
@@ -95,7 +95,7 @@ impl Producer {
 }
 
 entity Consumer {
-    data: unsigned[8] in,
+    data: unsigned<8> in,
     pair: Pair in,
 }
 impl Consumer {}

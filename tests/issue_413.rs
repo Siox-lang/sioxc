@@ -1,5 +1,5 @@
 //! Regression for sioxc #413: a process local declared through a view over
-//! a generic struct (`let s: Stream<unsigned[8]> Source;`) is laid out as
+//! a generic struct (`let s: Stream<unsigned<8>> Source;`) is laid out as
 //! the struct it views; it had no layout and did not build.
 
 use std::process::Command;
@@ -62,7 +62,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let s: Stream<unsigned[8]> Source;
+        let s: Stream<unsigned<8>> Source;
         s.send(42);
         print!("data = {}\n", s.data);
         assert!(s.data == 42);

@@ -31,7 +31,7 @@ struct Pt {
 }
 
 entity Dut {
-    q: unsigned[8] out,
+    q: unsigned<8> out,
     pt: Pt out,
 }
 
@@ -48,7 +48,7 @@ impl Tb {
 
     process {
         await 1ns;
-        let x: unsigned[8];
+        let x: unsigned<8>;
         // 1. Indexed write to `out` port `u.q`:
         u.q[0] = '1';
         // 2. Subfield write to struct `out` port `u.pt`:

@@ -138,15 +138,15 @@ impl TB { let a: (Logic, Logic) = ('Z', '1'); let y: Logic; let dut: Top = { .a 
             "261",
             r#"module m;
 use std::bits::unsigned;
-const TABLE: unsigned[8][4] = [10, 20, 30, 40];
-const COPY: unsigned[8][4] = TABLE;
-const SUB: unsigned[8][2] = TABLE[1..2];
-const X: unsigned[8] = TABLE[1];
-entity Top { y: unsigned[8][2] out, y1: unsigned[8][4] out, y2: unsigned[8][2] out, y3: unsigned[8] out, }
+const TABLE: unsigned<8>[4] = [10, 20, 30, 40];
+const COPY: unsigned<8>[4] = TABLE;
+const SUB: unsigned<8>[2] = TABLE[1..2];
+const X: unsigned<8> = TABLE[1];
+entity Top { y: unsigned<8>[2] out, y1: unsigned<8>[4] out, y2: unsigned<8>[2] out, y3: unsigned<8> out, }
 impl Top { y = TABLE[1..2]; y1 = COPY; y2 = SUB; y3 = X; }
 #[test] entity T {}
 impl T {
-    let y: unsigned[8][2]; let y1: unsigned[8][4]; let y2: unsigned[8][2]; let y3: unsigned[8];
+    let y: unsigned<8>[2]; let y1: unsigned<8>[4]; let y2: unsigned<8>[2]; let y3: unsigned<8>;
     let dut: Top = { .y = y, .y1 = y1, .y2 = y2, .y3 = y3 };
     process { await 1ns; print!("{} {} {} {} {} {}\n", y[0], y[1], y1[3], y2[0], y2[1], y3); }
 }
@@ -157,16 +157,16 @@ impl T {
             "262",
             r#"module m;
 use std::bits::unsigned;
-entity Top { arr: unsigned[8][4] in, y: unsigned[8] out, z: unsigned[8][2] out, }
+entity Top { arr: unsigned<8>[4] in, y: unsigned<8> out, z: unsigned<8>[2] out, }
 impl Top { y = arr[1..3][0]; z = arr[1..3][1..2]; }
 #[test] entity T {}
 impl T {
-    let arr: unsigned[8][4] = [10, 20, 30, 40];
-    let y: unsigned[8]; let z: unsigned[8][2];
+    let arr: unsigned<8>[4] = [10, 20, 30, 40];
+    let y: unsigned<8>; let z: unsigned<8>[2];
     let dut: Top = { .arr = arr, .y = y, .z = z };
     process {
         await 1ns;
-        let a: unsigned[8][4] = [10, 20, 30, 40];
+        let a: unsigned<8>[4] = [10, 20, 30, 40];
         a[1..3][0] = 99;
         print!("{} {} {} {} {}\n", y, z[0], z[1], a[1], a[3..1][0]);
     }

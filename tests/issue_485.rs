@@ -46,16 +46,16 @@ fn a_label_outside_the_instance_range_is_reported() {
 const CHAIN: &str = r#"module p485;
 
 entity Sub {
-    in_val: unsigned[8] in,
-    out_val: unsigned[8] out,
+    in_val: unsigned<8> in,
+    out_val: unsigned<8> out,
 }
 impl Sub {
     out_val = in_val + 1;
 }
 
 entity Top {
-    x: unsigned[8] in,
-    y: unsigned[8] out,
+    x: unsigned<8> in,
+    y: unsigned<8> out,
 }
 
 impl Top {
@@ -69,8 +69,8 @@ impl Top {
 #[test]
 entity Tb {}
 impl Tb {
-    let x: unsigned[8] = 4;
-    let y: unsigned[8];
+    let x: unsigned<8> = 4;
+    let y: unsigned<8>;
     let dut: Top = { .x = x, .y = y };
     check: process {
         await 1ns;
@@ -82,15 +82,15 @@ impl Tb {
 const OUTSIDE: &str = r#"module p485_oob;
 
 entity Sub {
-    in_val: unsigned[8] in,
-    out_val: unsigned[8] out,
+    in_val: unsigned<8> in,
+    out_val: unsigned<8> out,
 }
 impl Sub {
     out_val = in_val;
 }
 
 entity Top {
-    x: unsigned[8] in,
+    x: unsigned<8> in,
 }
 
 impl Top {

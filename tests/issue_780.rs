@@ -1,6 +1,6 @@
 //! #780: 64-bit `std::fixed` formats. A negative `sfixed<64, F>` product or
 //! quotient lost bit 63, `F = 63` formats flipped sign through `1 << 63`, and
-//! an `unsigned[64]` at or above 2^63 read negative.
+//! an `unsigned<64>` at or above 2^63 read negative.
 
 #![cfg(feature = "llvm")]
 
@@ -83,7 +83,7 @@ impl Tb {
         print!("f63={} (sf63 < sf63_pos)={}\n", f63, sf63 < sf63_pos);
 
         // Bug 3: prints uf64_from_u=-9223372036854776000 sf64_from_u=0!
-        let u64_val: unsigned[64] = 0x8000_0000_0000_0000;
+        let u64_val: unsigned<64> = 0x8000_0000_0000_0000;
         let uf64_from_u: ufixed<64, 0> = ufixed<64, 0>(u64_val);
         let sf64_from_u: sfixed<64, 4> = sfixed<64, 4>(u64_val);
         print!("uf64_from_u={} sf64_from_u={}\n", uf64_from_u, sf64_from_u);

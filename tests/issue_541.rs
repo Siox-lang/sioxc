@@ -51,17 +51,17 @@ const VECTOR: &str = r#"module c541;
 
 use std::bits::unsigned;
 
-impl BinaryOperator<"^^", unsigned[8], unsigned[8]> for unsigned[8] {
+impl BinaryOperator<"^^", unsigned<8>, unsigned<8>> for unsigned<8> {
     attr precedence = 40;
-    fn apply(rhs: unsigned[8]) -> unsigned[8] {
+    fn apply(rhs: unsigned<8>) -> unsigned<8> {
         return self xor rhs;
     }
 }
 
 entity Foo {
-    a: unsigned[8] in,
-    b: unsigned[8] in,
-    c: unsigned[8] out,
+    a: unsigned<8> in,
+    b: unsigned<8> in,
+    c: unsigned<8> out,
 }
 
 impl Foo {
@@ -71,9 +71,9 @@ impl Foo {
 #[test]
 entity Tb {}
 impl Tb {
-    let a: unsigned[8] = 12;
-    let b: unsigned[8] = 10;
-    let c: unsigned[8];
+    let a: unsigned<8> = 12;
+    let b: unsigned<8> = 10;
+    let c: unsigned<8>;
     let f: Foo = { .a = a, .b = b, .c = c };
     check: process {
         await 1ns;

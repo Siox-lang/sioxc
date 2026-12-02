@@ -12,11 +12,11 @@ fn compile(name: &str, declaration: &str, test: bool) -> (String, std::path::Pat
     let src = format!(
         "module m;\n\
          use std::bits::unsigned;\n\
-         const K: unsigned[3][3] = [1, 2, 6];\n\
-         fn table() -> unsigned[3][3] {{ return [1, 2, 6]; }}\n\
-         fn scaled(n: integer) -> unsigned[3][3] {{ return [n, n + 1, 2 * n]; }}\n\
-         entity E {{ c: unsigned[3] out }}\n\
-         impl E {{ let v: unsigned[3][3] = [1, 2, 6]; {declaration} c = w[2]; }}\n\
+         const K: unsigned<3>[3] = [1, 2, 6];\n\
+         fn table() -> unsigned<3>[3] {{ return [1, 2, 6]; }}\n\
+         fn scaled(n: integer) -> unsigned<3>[3] {{ return [n, n + 1, 2 * n]; }}\n\
+         entity E {{ c: unsigned<3> out }}\n\
+         impl E {{ let v: unsigned<3>[3] = [1, 2, 6]; {declaration} c = w[2]; }}\n\
          #[test] entity T {{}}\n\
          impl T {{ let dut: E = {{}}; check: process {{ await 1ns; print!(\"|{{}}\\n\", dut.c); }} }}\n"
     );
@@ -46,7 +46,7 @@ fn constant_array_initializers_fold() {
         ("literal_call", "table()"),
         ("argument_call", "scaled(3)"),
     ] {
-        let (out, binary) = compile(name, &format!("let w: unsigned[3][3] = {value};"), true);
+        let (out, binary) = compile(name, &format!("let w: unsigned<3>[3] = {value};"), true);
         assert!(!out.contains("error"), "{value}: {out}");
         let report = Command::new(&binary).output().unwrap();
         assert!(
@@ -59,7 +59,7 @@ fn constant_array_initializers_fold() {
 
 #[test]
 fn a_copy_from_another_array_is_reported() {
-    let (out, _) = compile("copy", "let w: unsigned[3][3] = v;", false);
+    let (out, _) = compile("copy", "let w: unsigned<3>[3] = v;", false);
     assert!(
         out.contains("E-P021") && out.contains("the initializer for `w` is not a constant"),
         "{out}"

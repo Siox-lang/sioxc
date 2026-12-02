@@ -40,7 +40,7 @@ pub fn array_families(
     fns: &FunctionIndex<'_>,
 ) -> std::collections::HashSet<String> {
     // A nominal newtype directly over `T[]` is an array family. Compute
-    // inheritance to a fixpoint so `struct Byte(unsigned[8])` joins it too,
+    // inheritance to a fixpoint so `struct Byte(unsigned<8>)` joins it too,
     // without a representation marker trait.
     let structs: Vec<&ast::StructDecl> = modules
         .iter()

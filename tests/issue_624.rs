@@ -42,17 +42,17 @@ const SOURCE: &str = r#"module test_mask_elab;
 
 use std::bits::unsigned;
 
-pub const MASK: unsigned[64] = 0x8000_0000_0000_0000;
+pub const MASK: unsigned<64> = 0x8000_0000_0000_0000;
 
 entity Leaf {
-    val: unsigned[64] out,
+    val: unsigned<64> out,
 }
 impl Leaf {
     val = 42;
 }
 
 entity Top {
-    out_val: unsigned[64] out,
+    out_val: unsigned<64> out,
 }
 impl Top {
     if MASK > 0 {
@@ -65,7 +65,7 @@ impl Top {
 
 #[test] entity T {}
 impl T {
-    let out_val: unsigned[64];
+    let out_val: unsigned<64>;
     let top: Top = { .out_val = out_val };
     process {
         await 1ns;

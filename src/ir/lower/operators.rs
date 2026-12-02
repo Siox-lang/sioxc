@@ -195,7 +195,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// One concatenation part's width: a `Logic` scalar is one element, not
-    /// its 4-bit discriminant (`{l, n}` of an `unsigned[3]` was 7 bits).
+    /// its 4-bit discriminant (`{l, n}` of an `unsigned<3>` was 7 bits).
     pub(super) fn concat_part_width(&self, part: &ast::Expr) -> u32 {
         if self.is_logic_scalar(part) {
             1
@@ -603,7 +603,7 @@ impl<'a> Lowering<'a> {
         }
         // Generic/library impl bodies can leave their parameter expressions
         // typed as the kernel default even after substitution. The concrete
-        // lowered signal is authoritative: a `signed[N]`, `unsigned[N]`, Bit,
+        // lowered signal is authoritative: a `signed<N>`, `unsigned<N>`, Bit,
         // enum, or user-newtype signal must keep the implementation's raw
         // vector operations rather than inherit kernel-integer signedness.
         // A declared kernel-integer operand overrides the signal test: what
@@ -694,9 +694,9 @@ impl<'a> Lowering<'a> {
     /// representation of the signals inside it says nothing about the
     /// operation's signedness.
     ///
-    /// `sext(x)` exists to turn a `signed[8]` into a negative kernel value,
+    /// `sext(x)` exists to turn a `signed<8>` into a negative kernel value,
     /// and `integer(r)` to truncate a `real` to one. Both are inlined, so the
-    /// `signed[8]` (or `real`) signal they read is still visible in the
+    /// `signed<8>` (or `real`) signal they read is still visible in the
     /// lowered tree — and the guard below, seeing a non-integer signal, forced
     /// the comparison unsigned. `if sext(x) < 0` was therefore false for every
     /// negative `x`, and `abs(sext(x))` returned 251 for -5.
@@ -713,7 +713,7 @@ impl<'a> Lowering<'a> {
             return true;
         }
         // A parameter of the function being inlined, declared `integer`. The
-        // value bound to it may read a `signed[N]` signal (`abs(sext(x))`),
+        // value bound to it may read a `signed<N>` signal (`abs(sext(x))`),
         // and that must not decide the body's signedness either.
         if expr_path(e).is_some_and(|n| self.param_integers.borrow().contains(&n)) {
             return true;

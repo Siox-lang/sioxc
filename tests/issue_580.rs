@@ -1,6 +1,6 @@
 //! Regression for sioxc #580: a system attribute in a type width names a
-//! port or signal: an unknown one (`unsigned[nonexistent'length]`) is
-//! reported, and a single-bit scalar's (`x: Bit`, `unsigned[x'length]`)
+//! port or signal: an unknown one (`unsigned<nonexistent'length>`) is
+//! reported, and a single-bit scalar's (`x: Bit`, `unsigned<x'length>`)
 //! folds to its one element. Both left the width unknown for lowering.
 
 use std::process::Command;
@@ -52,7 +52,7 @@ fn a_bit_ports_length_sizes_a_width() {
 const UNKNOWN: &str = r#"module m;
 
 entity Dut {
-    y: unsigned[nonexistent'length] out,
+    y: unsigned<nonexistent'length> out,
 }
 
 impl Dut {
@@ -66,18 +66,18 @@ use std::bits::unsigned;
 
 entity Dut {
     x: Bit in,
-    y: unsigned[x'length] out,
+    y: unsigned<x'length> out,
 }
 
 impl Dut {
-    y = unsigned[1](1);
+    y = unsigned<1>(1);
 }
 
 #[test]
 entity TB {}
 impl TB {
     let x: Bit;
-    let y: unsigned[1];
+    let y: unsigned<1>;
     let dut: Dut = { .x = x, .y = y };
     process {
         await 1ns;

@@ -39,18 +39,18 @@ fn array_elements_take_method_calls() {
 }
 
 const SOURCE: &str = r#"module m;
-entity Cell { clk: Bit in, q: unsigned[8] out }
+entity Cell { clk: Bit in, q: unsigned<8> out }
 impl Cell {
-    let v: unsigned[8] = 0;
+    let v: unsigned<8> = 0;
     let we: Bit;
-    let din: unsigned[8];
-    pub fn get() -> unsigned[8] { return v; }
-    pub fn load(n: unsigned[8]) { we = '1'; din = n; }
+    let din: unsigned<8>;
+    pub fn get() -> unsigned<8> { return v; }
+    pub fn load(n: unsigned<8>) { we = '1'; din = n; }
     store: process { if clk.rising() { if we == '1' { v = din; } } }
     q = v;
 }
 // A constant index: element 1 is loaded and read.
-entity Fixed { clk: Bit in, o: unsigned[8] out }
+entity Fixed { clk: Bit in, o: unsigned<8> out }
 impl Fixed {
     let cells: Cell[3];
     for i in 0..2 { cells[i] = { .clk = clk }; }
@@ -58,7 +58,7 @@ impl Fixed {
     o = cells[1].get();
 }
 // A runtime index, in a process under a condition and at the root.
-entity Picked { clk: Bit in, sel: integer<0..2> in, o: unsigned[8] out, q0: unsigned[8] out, q2: unsigned[8] out }
+entity Picked { clk: Bit in, sel: integer<0..2> in, o: unsigned<8> out, q0: unsigned<8> out, q2: unsigned<8> out }
 impl Picked {
     let cells: Cell[3];
     for i in 0..2 { cells[i] = { .clk = clk }; }
@@ -70,7 +70,7 @@ impl Picked {
     q2 = cells[2].q;
 }
 // A call statement at the root of a single instance's parent.
-entity One { clk: Bit in, o: unsigned[8] out }
+entity One { clk: Bit in, o: unsigned<8> out }
 impl One {
     let c: Cell = { .clk = clk, .q = o };
     c.load(9);
@@ -79,7 +79,7 @@ impl One {
 impl Tb {
     let clk: Bit = '0';
     let sel: integer<0..2> = 2;
-    let f: unsigned[8]; let p: unsigned[8]; let q0: unsigned[8]; let q2: unsigned[8]; let o: unsigned[8];
+    let f: unsigned<8>; let p: unsigned<8>; let q0: unsigned<8>; let q2: unsigned<8>; let o: unsigned<8>;
     let a: Fixed = { .clk = clk, .o = f };
     let b: Picked = { .clk = clk, .sel = sel, .o = p, .q0 = q0, .q2 = q2 };
     let c: One = { .clk = clk, .o = o };

@@ -67,19 +67,19 @@ entity TB {}
 impl TB {
     process {
         // 1. Unsigned right shift preserves 'X':
-        let u: unsigned[8] = "0000X100";
-        let res_u: unsigned[8] = u >> 1;
+        let u: unsigned<8> = "0000X100";
+        let res_u: unsigned<8> = u >> 1;
         print!("res_u[2] = {:?}\n", res_u[2]); // Prints 'X' (correct)
 
         // 2. Signed right shift drops metavalues:
-        let s: signed[8] = "0000X100";
-        let res_s: signed[8] = s >> 1;
+        let s: signed<8> = "0000X100";
+        let res_s: signed<8> = s >> 1;
         print!("res_s[2] = {:?}\n", res_s[2]); // Prints '0' (BUG: should be 'X')
         assert!(res_s[2] == 'X');
 
         // 3. Sign-extending 'X' drops metavalues:
-        let s2: signed[8] = "X0000100";
-        let res_s2: signed[8] = s2 >> 1;
+        let s2: signed<8> = "X0000100";
+        let res_s2: signed<8> = s2 >> 1;
         print!("res_s2[7] = {:?}, res_s2[6] = {:?}\n", res_s2[7], res_s2[6]); // Prints '0', '0' (BUG: should be 'X', 'X')
         assert!(res_s2[7] == 'X');
     }
@@ -91,8 +91,8 @@ const HARDWARE: &str = r#"module p641;
 use std::bits::signed;
 
 entity Top {
-    s: signed[8] in,
-    r: signed[8] out,
+    s: signed<8> in,
+    r: signed<8> out,
 }
 
 impl Top {
@@ -102,8 +102,8 @@ impl Top {
 #[test]
 entity TB {}
 impl TB {
-    let s: signed[8] = "X0000100";
-    let r: signed[8];
+    let s: signed<8> = "X0000100";
+    let r: signed<8>;
     let dut: Top = { .s = s, .r = r };
     process {
         await 1ns;
@@ -120,11 +120,11 @@ use std::bits::signed;
 use std::bits::unsigned;
 
 entity Top {
-    s: signed[64] in,
-    t: signed[40] in,
-    k: unsigned[7] in,
-    a: signed[64] out,
-    b: signed[40] out,
+    s: signed<64> in,
+    t: signed<40> in,
+    k: unsigned<7> in,
+    a: signed<64> out,
+    b: signed<40> out,
 }
 
 impl Top {
@@ -135,11 +135,11 @@ impl Top {
 #[test]
 entity TB {}
 impl TB {
-    let s: signed[64] = 0 - 1000;
-    let t: signed[40] = 0 - 1000;
-    let k: unsigned[7] = 0;
-    let a: signed[64];
-    let b: signed[40];
+    let s: signed<64> = 0 - 1000;
+    let t: signed<40> = 0 - 1000;
+    let k: unsigned<7> = 0;
+    let a: signed<64>;
+    let b: signed<40>;
     let dut: Top = { .s = s, .t = t, .k = k, .a = a, .b = b };
     process {
         await 1ns;

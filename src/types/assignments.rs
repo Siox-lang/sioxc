@@ -144,7 +144,7 @@ impl<'a> Checker<'a> {
         };
         let value_ty = self.type_kind_name(&self.type_of(value, sym));
         // An integer literal reads through a vector contract (`g[1] = 50`
-        // into `IndexAssign<integer, unsigned[8]>`), as into a vector.
+        // into `IndexAssign<integer, unsigned<8>>`), as into a vector.
         let literal = matches!(value, Expr::Int { text, .. } if !text.contains('.'));
         let found = self
             .index_sigs
@@ -372,7 +372,7 @@ impl<'a> Checker<'a> {
         );
         // Only a target written with a range, as a format (`ufixed<8, 4>` is
         // `ufixed[3..-4]` by here): std reads a value's raw bits as
-        // `let bits: unsigned[N] = unsigned(value);`, an unsized constructor
+        // `let bits: unsigned<N> = unsigned(value);`, an unsized constructor
         // into a width that must stay a reinterpretation.
         let ranged = matches!(index.as_ref(), Expr::Range { .. });
         let family_key = self
@@ -484,7 +484,7 @@ impl<'a> Checker<'a> {
 
     /// A constant that a sized vector cannot hold is an error in an
     /// initializer or assignment, as it already is in a conversion or a
-    /// comparison: `let k: unsigned[8] = 300;` stored 44 in silence.
+    /// comparison: `let k: unsigned<8> = 300;` stored 44 in silence.
     pub(super) fn check_literal_fit(&mut self, lhs: &Ty, value: &Expr) {
         match (lhs, value) {
             (
@@ -504,7 +504,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // Each element of an array literal, too: `[1, 20]` into
-            // `unsigned[4][2]` stored 4 in silence.
+            // `unsigned<4>[2]` stored 4 in silence.
             (
                 Ty::Array {
                     elem, family: None, ..
@@ -516,7 +516,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // And each element of a tuple literal: `(1, 20)` into
-            // `(unsigned[4], unsigned[4])` stored 4 (#489).
+            // `(unsigned<4>, unsigned<4>)` stored 4 (#489).
             (Ty::Tuple(types), Expr::Tuple { elems, .. }) => {
                 for (ty, element) in types.iter().zip(elems) {
                     self.check_literal_fit(ty, element);
@@ -979,7 +979,7 @@ impl<'a> Checker<'a> {
                     crate::syntax::pretty::expr_string(part),
                     self.ty_display(&ty)
                 ),
-                "convert it to a bit vector first, e.g. `unsigned[8](x)`".to_string(),
+                "convert it to a bit vector first, e.g. `unsigned<8>(x)`".to_string(),
             );
             reported = true;
         }

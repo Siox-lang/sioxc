@@ -13,25 +13,25 @@ fn programs_that_failed_now_run() {
             "local_and_port_slices",
             r#"module v;
 use std::bits::unsigned;
-entity Top { clk: Bit in, row: unsigned[2] in, mat_in: unsigned[8][4] in, s0: unsigned[8] out, s1: unsigned[8] out, l1: unsigned[8] out, mem: unsigned[8][2][3] out }
+entity Top { clk: Bit in, row: unsigned<2> in, mat_in: unsigned<8>[4] in, s0: unsigned<8> out, s1: unsigned<8> out, l1: unsigned<8> out, mem: unsigned<8>[2][3] out }
 impl Top {
     p: process {
-        let s: unsigned[8][2] = mat_in[1..2];
-        let loc: unsigned[8][3] = [5, 6, 7];
-        let t: unsigned[8][2] = loc[1..];
+        let s: unsigned<8>[2] = mat_in[1..2];
+        let loc: unsigned<8>[3] = [5, 6, 7];
+        let t: unsigned<8>[2] = loc[1..];
         s0 = s[0]; s1 = s[1]; l1 = t[1];
     }
     q: process {
         if clk.rising() {
-            let other: unsigned[8][2] = [mat_in[0], mat_in[3]];
+            let other: unsigned<8>[2] = [mat_in[0], mat_in[3]];
             mem[row][0..1] = other;
         }
     }
 }
 #[test] entity T {}
 impl T {
-    let clk: Bit; let row: unsigned[2] = 2; let mat_in: unsigned[8][4] = [10, 20, 30, 40];
-    let s0: unsigned[8]; let s1: unsigned[8]; let l1: unsigned[8]; let mem: unsigned[8][2][3];
+    let clk: Bit; let row: unsigned<2> = 2; let mat_in: unsigned<8>[4] = [10, 20, 30, 40];
+    let s0: unsigned<8>; let s1: unsigned<8>; let l1: unsigned<8>; let mem: unsigned<8>[2][3];
     let d: Top = { .clk = clk, .row = row, .mat_in = mat_in, .s0 = s0, .s1 = s1, .l1 = l1, .mem = mem };
     process {
         clk = '1'; await 1ns;
@@ -49,12 +49,12 @@ impl T {
 use std::bits::unsigned;
 
 struct Bundle {
-    pub arr: unsigned[8][2],
+    pub arr: unsigned<8>[2],
 }
 
 entity Top2D {
-    mat_in: unsigned[8][2][3] in,
-    out_val: unsigned[8] out,
+    mat_in: unsigned<8>[2][3] in,
+    out_val: unsigned<8> out,
 }
 
 impl Top2D {
@@ -63,7 +63,7 @@ impl Top2D {
 
 entity TopBundle {
     b_in: Bundle in,
-    out_val: unsigned[8] out,
+    out_val: unsigned<8> out,
 }
 
 impl TopBundle {
@@ -103,14 +103,14 @@ impl TestTop {
             "nested_literals_and_slice_ports",
             r#"module v;
 use std::bits::unsigned;
-struct Point { pub x: unsigned[8], pub y: unsigned[8] }
-entity Sub { inp: unsigned[8][2] in, outp: unsigned[8][2] out }
+struct Point { pub x: unsigned<8>, pub y: unsigned<8> }
+entity Sub { inp: unsigned<8>[2] in, outp: unsigned<8>[2] out }
 impl Sub { outp[0] = inp[0] + 1; outp[1] = inp[1] + 1; }
-entity Pts { pts: Point[2] in, s: unsigned[8] out }
+entity Pts { pts: Point[2] in, s: unsigned<8> out }
 impl Pts { s = pts[1].x + pts[0].y; }
-entity Grid { m: unsigned[8][2][3] in, c: unsigned[8] out }
+entity Grid { m: unsigned<8>[2][3] in, c: unsigned<8> out }
 impl Grid { c = m[2][1]; }
-entity Top { arr_in: unsigned[8][4] in, arr_out: unsigned[8][4] out, s: unsigned[8] out, c: unsigned[8] out }
+entity Top { arr_in: unsigned<8>[4] in, arr_out: unsigned<8>[4] out, s: unsigned<8> out, c: unsigned<8> out }
 impl Top {
     let sub: Sub = { .inp = arr_in[1..2], .outp = arr_out[1..2] };
     arr_out[0] = arr_in[0];
@@ -120,7 +120,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let ai: unsigned[8][4] = [10, 20, 30, 40]; let ao: unsigned[8][4]; let s: unsigned[8]; let c: unsigned[8];
+    let ai: unsigned<8>[4] = [10, 20, 30, 40]; let ao: unsigned<8>[4]; let s: unsigned<8>; let c: unsigned<8>;
     let dut: Top = { .arr_in = ai, .arr_out = ao, .s = s, .c = c };
     let sub2: Sub = { .inp = ai[2..] };
     process {
@@ -139,8 +139,8 @@ impl T {
 use std::bits::unsigned;
 
 entity Sub {
-    inp: unsigned[8][2] in,
-    outp: unsigned[8][2] out,
+    inp: unsigned<8>[2] in,
+    outp: unsigned<8>[2] out,
 }
 
 impl Sub {
@@ -149,8 +149,8 @@ impl Sub {
 }
 
 entity Top {
-    arr_in: unsigned[8][4] in,
-    arr_out: unsigned[8][4] out,
+    arr_in: unsigned<8>[4] in,
+    arr_out: unsigned<8>[4] out,
 }
 
 impl Top {
@@ -166,8 +166,8 @@ impl Top {
 entity TestTop {}
 
 impl TestTop {
-    let ai: unsigned[8][4];
-    let ao: unsigned[8][4];
+    let ai: unsigned<8>[4];
+    let ao: unsigned<8>[4];
     let dut: Top = { .arr_in = ai, .arr_out = ao };
 
     ai[0] = 10;
@@ -189,15 +189,15 @@ impl TestTop {
 
 use std::bits::unsigned;
 
-const TABLE: unsigned[8][4] = [10, 20, 30, 40];
+const TABLE: unsigned<8>[4] = [10, 20, 30, 40];
 
 entity Top {
-    val_out: unsigned[8] out,
+    val_out: unsigned<8> out,
 }
 
 impl Top {
-    let x: unsigned[8] = TABLE[1];
-    let sub: unsigned[8][2] = TABLE[1..2];
+    let x: unsigned<8> = TABLE[1];
+    let sub: unsigned<8>[2] = TABLE[1..2];
     val_out = x + sub[1];
 }
 
@@ -220,17 +220,17 @@ impl TopTB {
             "const_table_parts",
             r#"module v357;
 use std::bits::unsigned;
-const TABLE: unsigned[8][4] = [10, 20, 30, 40];
-entity Top { a: unsigned[8] out, b: unsigned[8] out, c: unsigned[8] out }
+const TABLE: unsigned<8>[4] = [10, 20, 30, 40];
+entity Top { a: unsigned<8> out, b: unsigned<8> out, c: unsigned<8> out }
 impl Top {
-    let x: unsigned[8] = TABLE[1];
-    let sub: unsigned[8][2] = TABLE[1..2];
-    let tail: unsigned[8][2] = TABLE[2..];
+    let x: unsigned<8> = TABLE[1];
+    let sub: unsigned<8>[2] = TABLE[1..2];
+    let tail: unsigned<8>[2] = TABLE[2..];
     a = x; b = sub[1]; c = tail[1];
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned[8]; let b: unsigned[8]; let c: unsigned[8];
+    let a: unsigned<8>; let b: unsigned<8>; let c: unsigned<8>;
     let d: Top = { .a = a, .b = b, .c = c };
     process { await 1ns; print!("{} {} {}\n", a, b, c); assert!(a == 20 and b == 30 and c == 40); }
 }

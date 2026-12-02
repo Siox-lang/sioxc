@@ -1,5 +1,5 @@
 //! Regression for sioxc #500: an array of packed vectors keeps its declared
-//! labels (`unsigned[8][10..13]`), so a partial range (`arr[..12]`,
+//! labels (`unsigned<8>[10..13]`), so a partial range (`arr[..12]`,
 //! `arr[11..]`) is filled from them, in a process and in hardware.
 
 use std::process::Command;
@@ -39,8 +39,8 @@ fn partial_ranges_use_the_declared_labels() {
 const SOURCE: &str = r#"module p500;
 
 entity Top {
-    arr: unsigned[8][10..13] in,
-    outp: unsigned[8][3] out,
+    arr: unsigned<8>[10..13] in,
+    outp: unsigned<8>[3] out,
 }
 impl Top {
     outp = arr[..12];
@@ -49,13 +49,13 @@ impl Top {
 #[test]
 entity TestBench {}
 impl TestBench {
-    let hw_in: unsigned[8][10..13] = [10, 20, 30, 40];
-    let hw_out: unsigned[8][3];
+    let hw_in: unsigned<8>[10..13] = [10, 20, 30, 40];
+    let hw_out: unsigned<8>[3];
     let top: Top = { .arr = hw_in, .outp = hw_out };
     run: process {
-        let arr: unsigned[8][10..13] = [10, 20, 30, 40];
-        let sub1: unsigned[8][3] = arr[..12];
-        let sub2: unsigned[8][3] = arr[11..];
+        let arr: unsigned<8>[10..13] = [10, 20, 30, 40];
+        let sub1: unsigned<8>[3] = arr[..12];
+        let sub2: unsigned<8>[3] = arr[11..];
         assert!(sub1[0] == 10 and sub1[1] == 20 and sub1[2] == 30, "sub1");
         assert!(sub2[0] == 20 and sub2[1] == 30 and sub2[2] == 40, "sub2");
         assert!(arr[11] == 20, "index");

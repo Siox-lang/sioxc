@@ -8,7 +8,7 @@ use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 fn scheduler_views_cannot_override_canonical_cfgs_through_the_public_api() {
     use siox::ir::Expr;
     let source = r#"module canonical_api;
-entity Dut { clock: Bit in, enabled: Bool in, a: unsigned[8] out, b: unsigned[8] out, c: unsigned[8] out }
+entity Dut { clock: Bit in, enabled: Bool in, a: unsigned<8> out, b: unsigned<8> out, c: unsigned<8> out }
 impl Dut {
     a = 1;
     b = 2;
@@ -70,7 +70,7 @@ impl Dut {
 fn aggregate_history_reads_old_leaves_with_current_selectors() {
     let source = r#"module aggregate_history;
 use std::bits::unsigned;
-pub struct Packet { pub mark: Logic, pub data: unsigned[128] }
+pub struct Packet { pub mark: Logic, pub data: unsigned<128> }
 entity Dut {
     packets: Packet[3..2] in, index: integer in, tick: Bit in,
     previous: Packet out, history: Packet[-1..0] out
@@ -134,7 +134,7 @@ impl Dut {
 #[test]
 fn concatenation_parts_keep_their_source_anchors() {
     let source = "module concat_anchors; use std::bits::unsigned;\n\
-        entity Dut { a: unsigned[4] in, b: unsigned[4] in, y: unsigned[8] out }\n\
+        entity Dut { a: unsigned<4> in, b: unsigned<4> in, y: unsigned<8> out }\n\
         impl Dut { y = {a, b}; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -181,7 +181,7 @@ fn concatenation_parts_keep_their_source_anchors() {
 #[test]
 fn if_expression_operands_keep_their_own_source_spans() {
     let source = "module if_anchors; use std::bits::unsigned;\n\
-        entity Dut { flag: Bit in, y: unsigned[4] out }\n\
+        entity Dut { flag: Bit in, y: unsigned<4> out }\n\
         impl Dut { y = if flag { 3 } else { 7 }; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -223,9 +223,9 @@ fn if_expression_operands_keep_their_own_source_spans() {
 #[test]
 fn negative_packed_read_offsets_keep_integer_evaluation_boundaries() {
     let source = "module negative_read_boundaries; use std::bits::unsigned;\n\
-        entity Dut { a: unsigned[63..-64] in, index: integer in,\n\
+        entity Dut { a: unsigned<63..-64> in, index: integer in,\n\
           ascending: Logic out, descending: Logic out }\n\
-        impl Dut { let reverse: unsigned[-64..63]; reverse = a;\n\
+        impl Dut { let reverse: unsigned<-64..63>; reverse = a;\n\
           ascending = reverse[index]; descending = a[index]; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -265,8 +265,8 @@ fn negative_packed_read_offsets_keep_integer_evaluation_boundaries() {
 #[test]
 fn source_selection_nodes_retain_access_and_index_spans() {
     let source = "module selection_anchors; use std::bits::unsigned;\n\
-        entity Dut { a: unsigned[16] in, index: integer in,\n\
-          y: unsigned[4] out, element: Logic out }\n\
+        entity Dut { a: unsigned<16> in, index: integer in,\n\
+          y: unsigned<4> out, element: Logic out }\n\
         impl Dut { y = a[11..8]; element = a[index]; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -316,7 +316,7 @@ fn source_selection_nodes_retain_access_and_index_spans() {
 fn packed_runtime_writes_have_one_update_per_storage_plane() {
     let source = "module compact_writes; use std::bits::unsigned;\n\
         entity Dut { clk: Bit in, index: integer in, data: Logic in, q: Logic out }\n\
-        impl Dut { let word: unsigned[128] = 0;\n\
+        impl Dut { let word: unsigned<128> = 0;\n\
           if clk.rising() { word[index] = data; } q = word[index]; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -353,9 +353,9 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
     let source = "module operator_sharing;\n\
         use std::bits::unsigned;\n\
         extern \"C\" { fn labs(value: integer) -> integer; }\n\
-        fn supply(a: integer) -> unsigned[64][-1..0] {\n\
-          let value: unsigned[64] = unsigned[64](labs(a)); return [value, value]; }\n\
-        entity E { a: integer in, b: unsigned[64][7..6] in, y: unsigned[64][2..3] out }\n\
+        fn supply(a: integer) -> unsigned<64>[-1..0] {\n\
+          let value: unsigned<64> = unsigned<64>(labs(a)); return [value, value]; }\n\
+        entity E { a: integer in, b: unsigned<64>[7..6] in, y: unsigned<64>[2..3] out }\n\
         impl E { y = supply(a) and b; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -386,11 +386,11 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
 #[test]
 fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering() {
     let source = "module connected_planes;\nuse std::bits::unsigned;\n\
-        entity Dut { a: unsigned[4][2] in, b: Bit in, y: unsigned[4][2] out }\n\
+        entity Dut { a: unsigned<4>[2] in, b: Bit in, y: unsigned<4>[2] out }\n\
         impl Dut { y = not a; }\n\
         impl Dut { y = [\"ZZZZ\", \"ZZZZ\"]; }\n\
         #[test] entity Test {}\n\
-        impl Test { let a: unsigned[4][2] = [0, 0]; let b: Bit = '0';\n\
+        impl Test { let a: unsigned<4>[2] = [0, 0]; let b: Bit = '0';\n\
           let dut: Dut = { .a = a, .b = b }; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -459,9 +459,9 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
 #[test]
 fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
     let source = "module literal_planes;\nuse std::bits::unsigned;\n\
-        struct Record { pub bits: unsigned[4] }\n\
-        entity E { y: unsigned[4] out }\n\
-        impl E { let a: unsigned[4][-1..0] = [\"1XZ0\", \"0ZX1\"];\n\
+        struct Record { pub bits: unsigned<4> }\n\
+        entity E { y: unsigned<4> out }\n\
+        impl E { let a: unsigned<4>[-1..0] = [\"1XZ0\", \"0ZX1\"];\n\
           let r: Record = Record { .bits = \"1XZ0\" }; y = a[-1]; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -546,7 +546,7 @@ fn procedure_arguments_share_foreign_values_without_caller_name_capture() {
 #[test]
 fn complete_aggregate_stores_cover_all_leaves_without_hiding_partial_latches() {
     for (alternative, expected_latch) in [("else { y = [3, 4]; }", false), ("", true)] {
-        let source = format!("module aggregate_coverage;\nuse std::bits::unsigned;\nentity E {{ c: Bool in, y: unsigned[8][2] out }}\nimpl E {{ if c {{ y = [1, 2]; }} {alternative} }}\n");
+        let source = format!("module aggregate_coverage;\nuse std::bits::unsigned;\nentity E {{ c: Bool in, y: unsigned<8>[2] out }}\nimpl E {{ if c {{ y = [1, 2]; }} {alternative} }}\n");
         let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
             CompileRequest::new(
                 SourceInput::memory("/virtual/aggregate_coverage.siox", source),
@@ -615,7 +615,7 @@ fn alias_source(count: usize) -> String {
 
 #[test]
 fn repeated_block_local_updates_keep_linear_graphs_and_declared_widths() {
-    let mut source = "module updates;\nuse std::bits::unsigned;\nentity E { a: unsigned[8] in, s: unsigned[8] out }\nimpl E { if a != 0 { let x: unsigned[8] = a;\n".to_owned();
+    let mut source = "module updates;\nuse std::bits::unsigned;\nentity E { a: unsigned<8> in, s: unsigned<8> out }\nimpl E { if a != 0 { let x: unsigned<8> = a;\n".to_owned();
     for _ in 0..1_000 {
         source.push_str("x = x + x;\n");
     }

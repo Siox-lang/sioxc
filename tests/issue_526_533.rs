@@ -1,7 +1,7 @@
 //! Regression for sioxc #526 and #533: a type's index that is not a
 //! constant is checked (an unknown name, a division by a constant zero), and
 //! a value-generic type is checked with its arguments (`MyVec<0>` of
-//! `unsigned[N]` is a zero width), reported at the use.
+//! `unsigned<N>` is a zero width), reported at the use.
 
 use std::process::Command;
 
@@ -74,7 +74,7 @@ const ZERO: &str = r#"module repro_divzero_tb;
 entity TB {}
 impl TB {
     run: process {
-        let x: unsigned[10 / 0];
+        let x: unsigned<10 / 0>;
     }
 }
 "#;
@@ -85,7 +85,7 @@ const UNKNOWN: &str = r#"module repro_unknown_tb;
 entity TB {}
 impl TB {
     run: process {
-        let x: unsigned[nonexistent_identifier];
+        let x: unsigned<nonexistent_identifier>;
     }
 }
 "#;
@@ -94,7 +94,7 @@ const PORT: &str = r#"module repro_hw_port;
 
 entity Top {
     clk: Bit in,
-    data: unsigned[nonexistent_identifier] in
+    data: unsigned<nonexistent_identifier> in
 }
 "#;
 
@@ -102,7 +102,7 @@ const GENERIC: &str = r#"module test_generic_hw;
 
 use std::bits::unsigned;
 
-struct MyVec<N: integer>(unsigned[N]);
+struct MyVec<N: integer>(unsigned<N>);
 
 entity Top {
     p_in: MyVec<0> in,
@@ -120,9 +120,9 @@ const VALID_GENERIC: &str = r#"module p526_ok;
 use std::bits::unsigned;
 
 const W: integer = 8;
-struct MyVec<N: integer>(unsigned[N]);
+struct MyVec<N: integer>(unsigned<N>);
 
-fn width_of<N: integer>(v: unsigned[N]) -> integer {
+fn width_of<N: integer>(v: unsigned<N>) -> integer {
     return N;
 }
 
@@ -130,9 +130,9 @@ fn width_of<N: integer>(v: unsigned[N]) -> integer {
 entity TB {}
 impl TB {
     run: process {
-        let x: unsigned[W * 2 / 4];
+        let x: unsigned<W * 2 / 4>;
         let v: MyVec<4>;
-        let u: unsigned[8] = 3;
+        let u: unsigned<8> = 3;
         assert!(x'length == 4 and width_of(u) == 8, "widths");
         print!("done\n");
     }
@@ -144,9 +144,9 @@ const VALID: &str = r#"module p526_a;
 use std::bits::unsigned;
 
 const W: integer = 8;
-struct MyVec<N: integer>(unsigned[N]);
+struct MyVec<N: integer>(unsigned<N>);
 
-fn width_of<N: integer>(v: unsigned[N]) -> integer {
+fn width_of<N: integer>(v: unsigned<N>) -> integer {
     return N;
 }
 
@@ -154,9 +154,9 @@ fn width_of<N: integer>(v: unsigned[N]) -> integer {
 entity TB {}
 impl TB {
     run: process {
-        let x: unsigned[W * 2 / 4];
+        let x: unsigned<W * 2 / 4>;
 
-        let u: unsigned[8] = 3;
+        let u: unsigned<8> = 3;
         assert!(x'length == 4 and width_of(u) == 8, "widths");
         print!("done\n");
     }

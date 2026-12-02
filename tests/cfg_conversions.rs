@@ -26,7 +26,7 @@ impl From<unsigned> for Count {
 #[test] entity T {}
 impl T {
     check: process {
-        let v: unsigned[8] = 0xB5;
+        let v: unsigned<8> = 0xB5;
         await 1ns;
         let c: Count = Count(v);
         print!("ones={} nested={}", c.n, Count(v + 1).n);

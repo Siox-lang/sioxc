@@ -38,19 +38,19 @@ fn composite_conversions_without_a_route_are_rejected() {
 use std::bits::unsigned;
 
 struct Packet {
-    pub id: unsigned[4],
+    pub id: unsigned<4>,
 }
 
 entity Top {
     pkt: Packet in,
-    dout: unsigned[4] out,
+    dout: unsigned<4> out,
 }
 
 impl Top {
-    dout = unsigned[4](pkt);
+    dout = unsigned<4>(pkt);
 }
 "#,
-            "no conversion from `Packet` to `unsigned[4]`",
+            "no conversion from `Packet` to `unsigned<4>`",
         ),
         (
             "struct_to_kernel",
@@ -58,7 +58,7 @@ impl Top {
 use std::bits::unsigned;
 
 struct Packet {
-    pub id: unsigned[4],
+    pub id: unsigned<4>,
 }
 
 entity Top {
@@ -78,15 +78,15 @@ impl Top {
 use std::bits::unsigned;
 
 entity Top {
-    arr: unsigned[4][2] in,
-    dout: unsigned[8] out,
+    arr: unsigned<4>[2] in,
+    dout: unsigned<8> out,
 }
 
 impl Top {
-    dout = unsigned[8](arr);
+    dout = unsigned<8>(arr);
 }
 "#,
-            "no conversion from `unsigned[4][2]` to `unsigned[8]`",
+            "no conversion from `unsigned<4>[2]` to `unsigned<8>`",
         ),
     ];
     for (name, source, message) in cases {
@@ -108,7 +108,7 @@ use std::fixed::ufixed;
 #[test] entity T {}
 impl T { process {
     let arr: Logic[8] = "00011000";
-    let u: unsigned[8] = unsigned[8](arr);
+    let u: unsigned<8> = unsigned<8>(arr);
     let f: ufixed<8, 4> = ufixed<8, 4>(arr);
     print!("{} {}\n", u, real(f));
 } }

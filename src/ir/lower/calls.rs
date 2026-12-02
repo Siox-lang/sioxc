@@ -902,7 +902,7 @@ impl<'a> Lowering<'a> {
                 return Some(Val::Scalar(Expr::Const(v as u64)));
             }
         }
-        // `fn widen<W: integer>(x: unsigned[W]) -> unsigned[W + 4]`: a generic
+        // `fn widen<W: integer>(x: unsigned<W>) -> unsigned<W + 4>`: a generic
         // integer is the length of the argument whose type it sizes. The body
         // inlines with it written in, as rustc monomorphizes; read as a name,
         // its types, slices and constructors had no size (#349).
@@ -1461,8 +1461,8 @@ impl<'a> Lowering<'a> {
         self.lower_source_procedure(None, callee, args, cond, None)
     }
 
-    /// Lower a conversion expression (spec 3.17): `unsigned[16](x)` resizes,
-    /// `signed[8](x)` truncates, `integer(x)` crosses to the kernel word, and
+    /// Lower a conversion expression (spec 3.17): `unsigned<16>(x)` resizes,
+    /// `signed<8>(x)` truncates, `integer(x)` crosses to the kernel word, and
     /// `resize(x, n)` is the family-preserving spelling (n const-evaluable —
     /// the language is static, so a value argument in width position is a
     /// generic argument). Semantics on the word IR: an `signed`-family source
@@ -1528,7 +1528,7 @@ impl<'a> Lowering<'a> {
                 if scalar_newtype {
                     return Some(self.lower_scalar_env(args.first()?, env));
                 }
-                // A field-less struct over a *vector* (`struct Byte(unsigned[8])`)
+                // A field-less struct over a *vector* (`struct Byte(unsigned<8>)`)
                 // is the same idea at a width: the constructor keeps the value
                 // and the type fixes how many bits of it there are. Without
                 // this `Byte(200)` matched no conversion shape at all and
@@ -1749,7 +1749,7 @@ impl<'a> Lowering<'a> {
             //
             // Without this a binary expression had no family at all, so
             // `print!("{}", a / b)` rendered a `signed` result as unsigned
-            // (-3 came out as 253) while `let q: signed[8] = a / b;` — the
+            // (-3 came out as 253) while `let q: signed<8> = a / b;` — the
             // same value, merely bound first — printed correctly.
             // `not x` is whatever `x` is, in hardware as in the testbench.
             ast::Expr::Unary { rhs, .. } => self.operand_type_name(rhs),
@@ -1793,7 +1793,7 @@ impl<'a> Lowering<'a> {
                 .get(&suffix.text)
                 .map(|(ty, _)| ty.clone()),
             // A conversion expression `F[N](x)` / `F(x)` reads as its target
-            // family, so operators on it dispatch correctly (`signed[32](a) < ..`
+            // family, so operators on it dispatch correctly (`signed<32>(a) < ..`
             // uses signed's signed Ord).
             ast::Expr::Call { callee, args, .. } => {
                 // A generic call is its argument's type: `rem(a, m)` on
@@ -1835,7 +1835,7 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 }?;
                 // A conversion reads as its target: a nominal array family
-                // (`signed[32](a)`) or an enum (`ULogic(b)` inside
+                // (`signed<32>(a)`) or an enum (`ULogic(b)` inside
                 // `Logic(ULogic(b))`).
                 if self.array_families.contains(&head) || self.enum_variants.contains_key(&head) {
                     return Some(head);
@@ -2887,7 +2887,7 @@ impl<'a> Lowering<'a> {
 
     /// `cur_env` with the constant attributes an inlined body has bound
     /// (`value::length`), so a type can size itself by an argument:
-    /// `let r: unsigned[value'length]`.
+    /// `let r: unsigned<value'length>`.
     pub(super) fn attribute_env(&self, env: &HashMap<String, Val>) -> HashMap<String, i64> {
         let mut out = self.cur_env.clone();
         for (name, value) in env {
@@ -3034,7 +3034,7 @@ impl<'a> Lowering<'a> {
                         .filter(|layout| layout.bit_width().is_some())
                         .or_else(|| self.source_operand_layout(value, scoped.as_ref()));
                 // A vector literal is shaped too, which keeps its metavalue
-                // companion: `let p: unsigned[4] = "00--";` holds `'-'`s.
+                // companion: `let p: unsigned<4> = "00--";` holds `'-'`s.
                 let literal = matches!(
                     value,
                     ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. }
@@ -3329,9 +3329,9 @@ fn branch_then_rest(branch: &[ast::Stmt], rest: &[ast::Stmt]) -> Vec<ast::Stmt> 
     all
 }
 
-/// `fn slice_lo<W: integer>(v: unsigned[64]) -> unsigned[W]`: a generic
+/// `fn slice_lo<W: integer>(v: unsigned<64>) -> unsigned<W>`: a generic
 /// integer only the result is sized by takes the call's checked length,
-/// `let lo: unsigned[16] = slice_lo(v)` binding `W = 16`. Bound from the
+/// `let lo: unsigned<16> = slice_lo(v)` binding `W = 16`. Bound from the
 /// arguments alone it stayed a free name (#564).
 pub(super) fn return_length(
     function: &ast::FnDecl,

@@ -1552,7 +1552,7 @@ fn derive_text(
         );
         return None;
     }
-    // ponytail: a generic newtype reads its value as `unsigned[W](self)`,
+    // ponytail: a generic newtype reads its value as `unsigned<W>(self)`,
     // which a testbench cannot lower yet (the generic-integer gap on the
     // board); its forwarded base operators usually cover it meanwhile.
     if declaration.base.is_some() && !declaration.params.params.is_empty() {
@@ -1725,7 +1725,7 @@ fn derive_text(
 
 /// The indices of a plain array of a kernel or logic element with a literal
 /// size (`Bit[8]`, `Logic[3..0]`), in declared order; `None` for anything
-/// else, a vector family (`unsigned[8]`) among them.
+/// else, a vector family (`unsigned<8>`) among them.
 fn plain_array_positions(base: &crate::syntax::ast::Type, names: &Names) -> Option<Vec<i64>> {
     use crate::syntax::ast::{Expr, Type};
     let Type::Indexed {

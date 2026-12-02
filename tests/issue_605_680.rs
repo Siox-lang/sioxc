@@ -71,12 +71,12 @@ const LOCAL: &str = r#"module test_local;
 
 entity Top {
     clk: Bit in,
-    q: unsigned[8] out
+    q: unsigned<8> out
 }
 
 impl Top {
     p: process {
-        let x: unsigned[8] = 0;
+        let x: unsigned<8> = 0;
         if clk.rising() {
             x = 42;
         }
@@ -89,7 +89,7 @@ entity Tb {}
 
 impl Tb {
     let clk: Bit = '0';
-    let q: unsigned[8];
+    let q: unsigned<8>;
     let dut: Top = { .clk = clk, .q = q };
 
     run: process {
@@ -106,7 +106,7 @@ const REGISTER: &str = r#"module r633;
 use std::bits::unsigned;
 
 pub struct Counter {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 impl Counter {
     pub fn inc() {
@@ -116,11 +116,11 @@ impl Counter {
 
 entity Top {
     clk: Bit in,
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl Top {
     process {
-        static let n: unsigned[8] = 0;
+        static let n: unsigned<8> = 0;
         if clk.rising() {
             n = n + 1;
         }
@@ -131,7 +131,7 @@ impl Top {
 #[test] entity T {}
 impl T {
     let clk: Bit;
-    let out_v: unsigned[8];
+    let out_v: unsigned<8>;
     let top: Top = { .clk = clk, .out_v = out_v };
     process {
         await 1ns;
@@ -148,7 +148,7 @@ const CALL: &str = r#"module test_edge_proc_local;
 use std::bits::unsigned;
 
 pub struct Counter {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 impl Counter {
     pub fn inc() {
@@ -158,7 +158,7 @@ impl Counter {
 
 entity TopProcLocal {
     clk: Bit in,
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl TopProcLocal {
     process {
@@ -172,7 +172,7 @@ impl TopProcLocal {
 
 entity TopStaticMethod {
     clk: Bit in,
-    out_v: unsigned[8] out,
+    out_v: unsigned<8> out,
 }
 impl TopStaticMethod {
     process {
@@ -188,8 +188,8 @@ impl TopStaticMethod {
 entity Tb {}
 impl Tb {
     let clk: Bit = '0';
-    let v1: unsigned[8];
-    let v2: unsigned[8];
+    let v1: unsigned<8>;
+    let v2: unsigned<8>;
     let d1: TopProcLocal = { .clk = clk, .out_v = v1 };
     let d2: TopStaticMethod = { .clk = clk, .out_v = v2 };
 
@@ -214,13 +214,13 @@ use std::bits::unsigned;
 entity TopEnLocal {
     clk: Bit in,
     en: Bit in,
-    out_v: unsigned[8] out,
-    out_else: unsigned[8] out,
+    out_v: unsigned<8> out,
+    out_else: unsigned<8> out,
 }
 impl TopEnLocal {
     process {
-        let x: unsigned[8] = 10;
-        let y: unsigned[8] = 10;
+        let x: unsigned<8> = 10;
+        let y: unsigned<8> = 10;
         if en == '1' {
             if clk.rising() {
                 x = 42;
@@ -241,8 +241,8 @@ entity Tb {}
 impl Tb {
     let clk: Bit = '0';
     let en: Bit = '0';
-    let v3: unsigned[8];
-    let v4: unsigned[8];
+    let v3: unsigned<8>;
+    let v4: unsigned<8>;
     let d3: TopEnLocal = { .clk = clk, .en = en, .out_v = v3, .out_else = v4 };
 
     run: process {
@@ -263,18 +263,18 @@ const TUPLE: &str = r#"module test_tuple_edge;
 
 use std::bits::unsigned;
 
-fn make_pair() -> (unsigned[8], unsigned[8]) {
+fn make_pair() -> (unsigned<8>, unsigned<8>) {
     return (11, 22);
 }
 
 entity TopTupleEdge {
     clk: Bit in,
-    out_a: unsigned[8] out,
+    out_a: unsigned<8> out,
 }
 impl TopTupleEdge {
     process {
-        let a: unsigned[8] = 0;
-        let b: unsigned[8] = 0;
+        let a: unsigned<8> = 0;
+        let b: unsigned<8> = 0;
         if clk.rising() {
             (a, b) = make_pair();
         }
@@ -286,7 +286,7 @@ impl TopTupleEdge {
 entity Tb {}
 impl Tb {
     let clk: Bit = '0';
-    let v1: unsigned[8];
+    let v1: unsigned<8>;
     let d1: TopTupleEdge = { .clk = clk, .out_a = v1 };
     process {
         await 1ns;

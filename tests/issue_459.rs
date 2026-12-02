@@ -66,8 +66,8 @@ struct Config {
 const CFG: Config = Config { .width = 8 };
 
 entity Dut {
-    a: unsigned[WIDTHS[0]] in,     // or unsigned[CFG.width] in
-    y: unsigned[WIDTHS[0]] out,
+    a: unsigned<WIDTHS[0]> in,     // or unsigned<CFG.width> in
+    y: unsigned<WIDTHS[0]> out,
 }
 
 impl Dut {
@@ -102,7 +102,7 @@ const RANGE: integer[1..2] = [4, 7];
 entity Tb {}
 impl Tb {
     check: process {
-        let a: unsigned[CFG.width] = 40;
+        let a: unsigned<CFG.width> = 40;
         let b: integer[RANGE[2]];
         assert!(a'length == 6 and b'length == 7, "a={} b={}", a'length, b'length);
     }

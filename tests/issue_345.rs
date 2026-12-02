@@ -24,7 +24,7 @@ fn run(name: &str, source: &str) -> String {
     String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).to_string()
 }
 
-/// `arr[i]` with `i: signed[4] = -2` on `T[-2..0]` is the first element, in
+/// `arr[i]` with `i: signed<4> = -2` on `T[-2..0]` is the first element, in
 /// a function, a process and hardware, read and written.
 #[test]
 fn a_signed_index_reaches_negative_labels() {
@@ -34,7 +34,7 @@ fn a_signed_index_reaches_negative_labels() {
 
 use std::bits::signed;
 
-fn get(arr: unsigned[8][-2..0], i: signed[4]) -> unsigned[8] {
+fn get(arr: unsigned<8>[-2..0], i: signed<4>) -> unsigned<8> {
     return arr[i];
 }
 
@@ -43,13 +43,13 @@ entity TestBench {}
 
 impl TestBench {
     process {
-        let arr: unsigned[8][-2..0] = [10, 20, 30];
-        let i_m2: signed[4] = -2;
-        let i_m1: signed[4] = -1;
-        let i_0: signed[4] = 0;
-        let v_m2: unsigned[8] = get(arr, i_m2);
-        let v_m1: unsigned[8] = get(arr, i_m1);
-        let v_0: unsigned[8] = get(arr, i_0);
+        let arr: unsigned<8>[-2..0] = [10, 20, 30];
+        let i_m2: signed<4> = -2;
+        let i_m1: signed<4> = -1;
+        let i_0: signed<4> = 0;
+        let v_m2: unsigned<8> = get(arr, i_m2);
+        let v_m1: unsigned<8> = get(arr, i_m1);
+        let v_0: unsigned<8> = get(arr, i_0);
         assert!(v_m2 == 10, "v_m2 == 10");
         assert!(v_m1 == 20, "v_m1 == 20");
         assert!(v_0 == 30, "v_0 == 30");
@@ -62,19 +62,19 @@ impl TestBench {
         "both",
         r#"module v345;
 use std::bits::{unsigned, signed};
-entity Top { i: signed[4] in, arr: unsigned[8][-2..0] in, y: unsigned[8] out, w: unsigned[8][-2..0] out }
+entity Top { i: signed<4> in, arr: unsigned<8>[-2..0] in, y: unsigned<8> out, w: unsigned<8>[-2..0] out }
 impl Top {
     y = arr[i];
     process { w = [0, 0, 0]; w[i] = 99; }
 }
 #[test] entity T {}
 impl T {
-    let i: signed[4] = -2; let arr: unsigned[8][-2..0] = [10, 20, 30]; let y: unsigned[8]; let w: unsigned[8][-2..0];
+    let i: signed<4> = -2; let arr: unsigned<8>[-2..0] = [10, 20, 30]; let y: unsigned<8>; let w: unsigned<8>[-2..0];
     let t: Top = { .i = i, .arr = arr, .y = y, .w = w };
     process {
         await 1ns;
-        let local: unsigned[8][-2..0] = [10, 20, 30];
-        let k: signed[4] = -1;
+        let local: unsigned<8>[-2..0] = [10, 20, 30];
+        let k: signed<4> = -1;
         local[k] = 77;
         print!("{} {} {} {} {}\n", y, w[-2], w[-1], local[k], local[-2]);
         assert!(y == 10 and w[-2] == 99 and w[-1] == 0 and local[-1] == 77 and local[-2] == 10);

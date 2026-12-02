@@ -84,7 +84,7 @@ struct Box<T> {
 }
 
 struct Reg<W: integer> {
-    pub v: unsigned[W],
+    pub v: unsigned<W>,
 }
 
 #[test]
@@ -106,7 +106,7 @@ struct Box<T> {
 }
 
 struct Reg<W: integer> {
-    pub v: unsigned[W],
+    pub v: unsigned<W>,
 }
 
 #[test]

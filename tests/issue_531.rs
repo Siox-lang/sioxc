@@ -42,7 +42,7 @@ use std::logic::ULogic;
 
 entity Counter {
     clk: ULogic in,
-    count: unsigned[4] out,
+    count: unsigned<4> out,
 }
 impl Counter {
     tick: process {
@@ -54,7 +54,7 @@ impl Counter {
 entity TB {}
 impl TB {
     let clk: ULogic = '0';
-    let count: unsigned[4];
+    let count: unsigned<4>;
     let c: Counter = { .clk = clk, .count = count };
     run: process {
         let a: ULogic = '1';

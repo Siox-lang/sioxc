@@ -40,7 +40,7 @@ fn nested_generic_struct_literal_runs() {
 const SOURCE: &str = r#"module test_nested_generic;
 
 struct Packet<N: integer> {
-    pub data: unsigned[N],
+    pub data: unsigned<N>,
 }
 
 struct Outer<T> {

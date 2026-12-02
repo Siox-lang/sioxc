@@ -12,13 +12,13 @@ fn issue_199_a_one_element_slice_is_a_vector() {
         &file,
         r#"module m;
 use std::bits::unsigned;
-entity Low<W: integer> { v: unsigned[8] in, y: unsigned[W] out, }
+entity Low<W: integer> { v: unsigned<8> in, y: unsigned<W> out, }
 impl<W: integer> Low<W> { y = v[W - 1..0]; }
 #[test] entity T {}
 impl T {
-    let v: unsigned[8] = 0b1010_0101;
-    let one: unsigned[1];
-    let two: unsigned[2];
+    let v: unsigned<8> = 0b1010_0101;
+    let one: unsigned<1>;
+    let two: unsigned<2>;
     let narrow: Low<1> = { .v = v, .y = one };
     let wide: Low<2> = { .v = v, .y = two };
     process {
@@ -27,7 +27,7 @@ impl T {
         let first: integer[1] = arr[0..0];
         let rows: integer[2][2] = [[1, 2], [3, 4]];
         let row: integer[2][1] = rows[1..1];
-        let bit: unsigned[1] = v[2..2];
+        let bit: unsigned<1> = v[2..2];
         print!("{} {} {} {} {} {}\n", one, two, first[0], row[0][1], bit, v[2]);
     }
 }

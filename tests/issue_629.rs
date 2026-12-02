@@ -41,22 +41,22 @@ const SOURCE: &str = r#"module e629;
 
 use std::bits::unsigned;
 
-fn get_a() -> unsigned[4] {
-    let v: unsigned[4] = "0UX1";
+fn get_a() -> unsigned<4> {
+    let v: unsigned<4> = "0UX1";
     return v;
 }
 
-fn get_c() -> unsigned[4] {
-    let v: unsigned[4] = "0101";
+fn get_c() -> unsigned<4> {
+    let v: unsigned<4> = "0101";
     return v;
 }
 
 #[test] entity T {}
 impl T {
     process {
-        let a: unsigned[4] = "0UX1";
-        let c: unsigned[4] = "0101";
-        let x: unsigned[4] = get_a();
+        let a: unsigned<4> = "0UX1";
+        let c: unsigned<4> = "0101";
+        let x: unsigned<4> = get_a();
         print!("{} {} {} {} {} {}\n", get_a() == c, get_a() == a, get_a() != c, get_c() == c, x == a, get_a() == get_a());
     }
 }

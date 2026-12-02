@@ -16,21 +16,21 @@ use std::logic::Logic;
 pub struct unsigned(Logic[]);
 pub struct signed(Logic[]);
 
-//   unsigned[N]  N bits, wrapping on overflow           (VHDL `unsigned`)
-//   signed[N]    N bits, two's complement               (VHDL `signed`)
+//   unsigned<N>  N bits, wrapping on overflow           (VHDL `unsigned`)
+//   signed<N>    N bits, two's complement               (VHDL `signed`)
 //
 // Both are newtypes over `Logic[]`: a vector of Logic with a numeric
 // interpretation, whose assignment accepts the kernel base type `integer`
-// (`let x: unsigned[8] = 42;`). Only the kernel types `integer` and `real`
+// (`let x: unsigned<8> = 42;`). Only the kernel types `integer` and `real`
 // have built-in operators; these get theirs HERE, as Rust-style trait impls
 // (spec 3.25). Inside an operator impl the operands read as kernel words, so
 // `self + rhs` below is the built-in integer add — results wrap to the
-// target's width when stored, which is what makes `unsigned[N]` modular.
+// target's width when stored, which is what makes `unsigned<N>` modular.
 // Comparisons on `unsigned` use kernel unsigned semantics; the explicit
 // `Eq`/`Ord` impls below expose them through the comparison traits, and
 // `signed` declares its own sign-aware `Ord` further down.
 
-// --- unsigned[N]: modular unsigned arithmetic -------------------------------
+// --- unsigned<N>: modular unsigned arithmetic -------------------------------
 
 impl Add<unsigned, unsigned> for unsigned {
     fn add(rhs: unsigned) -> unsigned { return self + rhs; }
@@ -129,12 +129,12 @@ impl BinaryOperator<"xnor", signed, signed> for signed {
     }
 }
 
-// --- signed[N]: two's-complement signed --------------------------------------
+// --- signed<N>: two's-complement signed --------------------------------------
 
 // Sign-extension is a library operation now that the compiler tracks no
 // signedness: `integer(x)` reads the raw (unsigned) bits, so `sext` recovers
 // the signed value by subtracting 2^width when the sign bit is set. Widen a
-// signed vector with `signed[N](sext(x))`.
+// signed vector with `signed<N>(sext(x))`.
 pub fn sext(x: signed) -> integer {
     // Test the sign bit on the RAW value: `x >> ..` would use signed's own
     // (arithmetic) shift, but here we want the plain top bit.
@@ -312,8 +312,8 @@ impl From<signed> for real {
     }
 }
 
-// `signed[16](s)` sign-extends, as VHDL's `resize`; narrowing keeps the low
-// bits. `signed[9](u)` zero-extends: every `unsigned[8]` value fits.
+// `signed<16>(s)` sign-extends, as VHDL's `resize`; narrowing keeps the low
+// bits. `signed<9>(u)` zero-extends: every `unsigned<8>` value fits.
 impl From<signed> for signed {
     static fn from(value: signed) -> signed {
         let w: integer = integer(value) - ((integer(value) >> value'length) << value'length);
@@ -584,7 +584,7 @@ impl signed {
 // elements in order, the leftmost most significant, metavalues kept.
 impl From<Logic[]> for unsigned {
     static fn from(value: Logic[]) -> unsigned {
-        let r: unsigned[value'length] = 0;
+        let r: unsigned<value'length> = 0;
         // One write per element: a branch around each would select between
         // two versions of `r` at every step.
         let step: integer = if value'ascending { 1 } else { 0 - 1 };
@@ -597,7 +597,7 @@ impl From<Logic[]> for unsigned {
 
 impl From<Logic[]> for signed {
     static fn from(value: Logic[]) -> signed {
-        let r: signed[value'length] = 0;
+        let r: signed<value'length> = 0;
         // One write per element: a branch around each would select between
         // two versions of `r` at every step.
         let step: integer = if value'ascending { 1 } else { 0 - 1 };

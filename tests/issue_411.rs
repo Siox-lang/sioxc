@@ -39,7 +39,7 @@ fn an_alias_to_a_generic_struct_lowers() {
 const SOURCE: &str = r#"module test_type_alias_generic;
 
 struct Packet<N: integer> {
-    pub data: unsigned[N],
+    pub data: unsigned<N>,
 }
 
 type BytePacket = Packet<8>;

@@ -107,7 +107,7 @@ entity Tb {}
 impl Tb {
     process {
         let v: Vec<integer>;
-        let vu: Vec<unsigned[8]>;
+        let vu: Vec<unsigned<8>>;
         v.push(10);
         let top_i: integer = v.pop();
         print!("v top={}\n", top_i);

@@ -71,7 +71,7 @@ fn get_b(x: integer) -> integer {
 #[test]
 entity Tb {}
 impl Tb {
-    let o: unsigned[WIDTHS[1]];
+    let o: unsigned<WIDTHS[1]>;
     let h: integer;
     let holder: Holder = { .o = h };
     process {

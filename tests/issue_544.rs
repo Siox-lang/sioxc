@@ -47,11 +47,11 @@ impl Tb {
         assert!(rem(a, 2.0) == 1.5 and rem(n, 2.0) == 0.0 - 1.5, "real rem");
         assert!(mod(a, 2.0) == 1.5 and mod(n, 2.0) == 0.5, "real mod");
         assert!(rem(0 - 7, 2) == 0 - 1 and mod(0 - 7, 2) == 1, "integer");
-        let s: signed[8] = 0 - 7;
-        let two: signed[8] = 2;
+        let s: signed<8> = 0 - 7;
+        let two: signed<8> = 2;
         assert!(rem(s, two) == 0 - 1 and mod(s, two) == 1, "signed");
-        let u: unsigned[8] = 7;
-        let three: unsigned[8] = 3;
+        let u: unsigned<8> = 7;
+        let three: unsigned<8> = 3;
         assert!(rem(u, three) == 1 and mod(u, three) == 1, "unsigned");
         print!("done\n");
     }

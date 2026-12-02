@@ -1849,7 +1849,7 @@ pub fn lower(
             continue;
         };
         let id = ProcessId(process_ir.processes.len() as u32);
-        // The instance's parameters fold as constants (`unsigned[W]`).
+        // The instance's parameters fold as constants (`unsigned<W>`).
         let mut instance_integers = constant_integers.clone();
         for (name, value) in &hierarchy.instance(owner).params {
             if let crate::elab::ParamValue::Int(value) = value {
@@ -1986,7 +1986,7 @@ fn register_test_storages(
         let id = ProcessStorageId(process_ir.storages.len() as u32);
         // The initializer's type stands in for an unsized declaration, but a
         // kernel `integer` initializer (`0 - 5`) does not retype a declared
-        // vector: a `signed[65]` stored as `integer` read its initializer at
+        // vector: a `signed<65>` stored as `integer` read its initializer at
         // 64 bits.
         let from_layout = process_type_from_layout(layout, resolved);
         let ty = declared_nominal_type(declaration.ty.as_ref(), resolved)
@@ -4824,7 +4824,7 @@ fn assign_construct_fields(
         );
         context.process_ir.value_layouts[place.0 as usize] = Some(field_layout.clone());
         // A struct literal nested in one (`(Node { .data = [10, 20]
-        // }, 3)` of `(Node<unsigned[8], 2>, integer)`) is written
+        // }, 3)` of `(Node<unsigned<8>, 2>, integer)`) is written
         // field by field into its place as well: lowered whole, its
         // generic fields had no types, and `[10, 20]` no width (#408).
         if let (
@@ -4959,7 +4959,7 @@ fn capture_into_local(
     let node = context.process_ir.values[value.0 as usize].clone();
     let local = ProcessLocalId(process.locals.len() as u32);
     // A checked runtime index is the label it passed with, a plain word: as
-    // the index's own `unsigned[2]` it needed metavalue planes it has none
+    // the index's own `unsigned<2>` it needed metavalue planes it has none
     // of, and `swap(arr[i], arr[j])` did not lower (#348).
     let checked = matches!(node.kind, ProcessValueKind::CheckedIndex { .. });
     let layout = process_value_source_layout(value, context.process_ir)
@@ -5693,7 +5693,7 @@ fn field_layout<'a>(
 
 /// The layout of a `Vec` or `String` field read (`q.items`): its runtime
 /// handle, an unranged array. A field typed as an unsized array but laid out
-/// with a length (`payload: unsigned[8][N]` at `N = 3`) is not one.
+/// with a length (`payload: unsigned<8>[N]` at `N = 3`) is not one.
 fn store_field_layout<'a>(
     value: ProcessValueId,
     process: &'a ProcessCfg,
@@ -6310,7 +6310,7 @@ fn widen_operand(
     let owner = context.functions.canonical_type_key(family);
     let Some(function) = context.functions.get_conversion(&owner, &source) else {
         // Within one family with no `From` of its own (`unsigned`), widening
-        // is the kernel's raw resize, as `unsigned[32](x)` is: `total +
+        // is the kernel's raw resize, as `unsigned<32>(x)` is: `total +
         // arr[0]` took the wider type with the element's layout (#407).
         if owner != source {
             return None;
@@ -8020,7 +8020,7 @@ fn lower_packed_for(
     let elem = (**elem).clone();
     // An operator's result (`v and 15`) has no layout of its own: it runs
     // up from its low label, as a vector declared with a count
-    // (`unsigned[8]`) does.
+    // (`unsigned<8>`) does.
     let typed_range = crate::ir::LayoutRange {
         left: *low,
         right: low + i64::from(*len) - 1,
@@ -8273,7 +8273,7 @@ fn process_local_layout(
     ty: Option<&crate::types::Ty>,
     context: &LoweringContext<'_>,
 ) -> Option<crate::ir::SourceLayout> {
-    // A view over a generic struct (`let s: Stream<unsigned[8]> Source;`)
+    // A view over a generic struct (`let s: Stream<unsigned<8>> Source;`)
     // is laid out as the struct it views (#413).
     let generic = match declaration.ty.as_ref() {
         Some(ast::Type::View { target, .. }) => Some(target.as_ref()),
@@ -8304,7 +8304,7 @@ fn generic_struct_layout(
     span: crate::diag::Span,
     context: &LoweringContext<'_>,
 ) -> Option<crate::ir::SourceLayout> {
-    // `type BytePacket = Packet<unsigned[8]>;`: the alias's written type,
+    // `type BytePacket = Packet<unsigned<8>>;`: the alias's written type,
     // whose arguments its `Ty` no longer carries (#411).
     if let ast::Type::Path(path) = declared {
         let aliased = context
@@ -8403,7 +8403,7 @@ fn generic_struct_layout(
             }
         }
     }
-    // A generic newtype (`struct MyVec<N: integer>(unsigned[N])`) is laid
+    // A generic newtype (`struct MyVec<N: integer>(unsigned<N>)`) is laid
     // out as its base with the arguments put in (#562).
     if declaration.fields.is_empty() {
         let base = crate::ir::subst_type_values(
@@ -8549,7 +8549,7 @@ fn apply_process_declared_ranges(
 }
 
 /// A declaration whose width reads a bound value (`let r:
-/// unsigned[value'length]` in an inlined body), with that width folded to a
+/// unsigned<value'length>` in an inlined body), with that width folded to a
 /// literal: declared types evaluate only module constants.
 fn sized_by_value(
     declaration: &ast::LetDecl,
@@ -8743,8 +8743,8 @@ fn push_local(
         .ty
         .as_ref()
         .and_then(|ty| process_declared_type(ty, context));
-    // A sized declaration is the local's type: `let u: signed[8] = 0 - 100;`
-    // is a `signed[8]`, not the `integer` its initializer computes in. A
+    // A sized declaration is the local's type: `let u: signed<8> = 0 - 100;`
+    // is a `signed<8>`, not the `integer` its initializer computes in. A
     // width-generic one (`let r: unsigned = v;`) takes the initializer's.
     // A `String` is growable whatever initializes it (alloc proposal).
     let ty = declared
@@ -9437,7 +9437,7 @@ fn lower_process_named_conversion(
 }
 
 /// Lower a value-transparent conversion to the language's explicit raw resize
-/// operation. Packed families (`unsigned[N](value)`), nominal one-field
+/// operation. Packed families (`unsigned<N>(value)`), nominal one-field
 /// newtypes (`Byte(value)`), and the family-preserving `resize(value, width)`
 /// intrinsic all preserve the operand's bits while changing its declared
 /// type/width; resizing itself always truncates or zero-extends.
@@ -9586,7 +9586,7 @@ fn lower_process_raw_resize(
                 return None;
             }
             // A bound is a constant, or a function's value parameter bound
-            // at its call (`unsigned[W](v)` of `slice_lo<W>` with `W` taken
+            // at its call (`unsigned<W>(v)` of `slice_lo<W>` with `W` taken
             // from the result, #564), which lowers to one.
             let mut eval = |bound: &ast::Expr| {
                 crate::ir::eval_const_fns(bound, context.constant_integers, context.functions, 0)
@@ -9742,7 +9742,7 @@ fn lower_process_raw_resize(
         _ => None,
     };
     // An untyped aggregate literal, which a tuple (`Pair((1, 2))` of
-    // `struct Pair((unsigned[8], unsigned[8]))`) is after checking, takes
+    // `struct Pair((unsigned<8>, unsigned<8>))`) is after checking, takes
     // its fields' widths from the newtype: on its own it typed as plain
     // integers (#383).
     let tuple_literal = matches!(
@@ -9786,7 +9786,7 @@ fn lower_process_raw_resize(
     Some(push_converted(*span, target, width, kind, context))
 }
 
-/// `unsigned[8](3.7)`: a real converts to a vector by value, as hardware
+/// `unsigned<8>(3.7)`: a real converts to a vector by value, as hardware
 /// does, not as its f64 bit pattern (#568); `core::intrinsics::to_bits`
 /// reads the bits.
 fn numeric_operand(
@@ -9818,7 +9818,7 @@ fn numeric_operand(
 }
 
 /// A conversion's result with its target's vector layout, which a method on
-/// it reads (`unsigned[8](x).reverse_bits()` slices `self[self'low..]`).
+/// it reads (`unsigned<8>(x).reverse_bits()` slices `self[self'low..]`).
 fn push_converted(
     span: crate::diag::Span,
     target: crate::types::Ty,
@@ -10021,9 +10021,9 @@ fn lower_process_family_from(
         let target_type = return_type
             .filter(|ty| !matches!(ty, crate::types::Ty::Error))
             .cloned()?;
-        // The body builds the operand's own width (`unsigned[value'length]`);
+        // The body builds the operand's own width (`unsigned<value'length>`);
         // a wider or narrower format resizes that, as `resize(unsigned(a), 8)`
-        // does. Typed as the format, `unsigned[8](a)` of a `Logic[4]` did
+        // does. Typed as the format, `unsigned<8>(a)` of a `Logic[4]` did
         // not lower.
         let natural = match (&target_type, process_value_type(operand, context)) {
             (
@@ -10101,10 +10101,10 @@ pub(super) fn single_bit_words(bit: u32) -> Vec<u64> {
     words
 }
 
-/// `signed[N](x)` / `unsigned[N](x)` for a packed `signed`/`unsigned` `x`
+/// `signed<N>(x)` / `unsigned<N>(x)` for a packed `signed`/`unsigned` `x`
 /// when either side is wider than the 64-bit kernel word. std's `From`
 /// bodies read their operand through `integer(..)`, which keeps only 64
-/// bits, so `signed[129](signed[81] ..)` lost every bit above 63. Resize the
+/// bits, so `signed<129>(signed<81> ..)` lost every bit above 63. Resize the
 /// word itself instead: zero-extend (or truncate), and sign-extend a
 /// `signed` source as `(x ^ s) - s` evaluated at the target width, `s`
 /// being the source's sign bit.
@@ -11502,7 +11502,7 @@ fn runtime_array_copy(
     )
 }
 
-/// The element type of a runtime-sized array request (`unsigned[16][]`), not
+/// The element type of a runtime-sized array request (`unsigned<16>[]`), not
 /// a string: `Char[]` is read as UTF-8.
 fn runtime_array_element(ty: Option<&crate::types::Ty>) -> Option<&crate::types::Ty> {
     match ty? {
@@ -11804,7 +11804,7 @@ fn inline_process_call(
     }
     // `y.negate().to_real()`: a method returning its receiver's type keeps
     // the receiver's format, as an operator does.
-    // Its width too: `a.rem(m)` on a `signed[8]` is a `signed[8]`, so a
+    // Its width too: `a.rem(m)` on a `signed<8>` is a `signed<8>`, so a
     // comparison on it reads `self'length` as 8 rather than the word's 64.
     if let (Some(result), Some(receiver)) = (result, receiver) {
         if returns_receiver_type(function, receiver, context) {
@@ -12378,7 +12378,7 @@ fn expand_process_function(
     let generic_return =
         generic_argument.and_then(|argument| process_value_type(argument, context));
 
-    // `fn width<W: integer>(x: unsigned[W])`: `W` is the argument's length,
+    // `fn width<W: integer>(x: unsigned<W>)`: `W` is the argument's length,
     // as a statement-body call already binds it. Unbound, `return W;` read
     // the parameter's definition and did not lower (#415).
     let lengths = cfg_calls::length_generics(
@@ -12935,7 +12935,7 @@ fn inline_process_binary_operator(
     // Operator selection lets a kernel integer adopt the receiver family.
     // Bind the value under that same contextual type: source implementations
     // legitimately inspect `rhs'length`, and keeping a literal/expression as
-    // an unbounded integer here would make the selected `signed[N]` contract
+    // an unbounded integer here would make the selected `signed<N>` contract
     // disappear between overload resolution and body inlining.
     // Not where the selected impl declares the operand `integer`
     // (`impl Add<integer, Complex> for Complex`): `z + 2` bound `2` as a
@@ -12985,7 +12985,7 @@ fn inline_process_binary_operator(
     })
 }
 
-/// An operator impl that writes its result's range (`-> unsigned[6..4]`, or
+/// An operator impl that writes its result's range (`-> unsigned<6..4>`, or
 /// an alias of one) labels the result so: the checked type carries only the
 /// width, and `(a clip b)'left` read 0 where hardware read 6 (#144).
 fn label_declared_result(
@@ -13051,7 +13051,7 @@ fn inline_process_comparison(
         right_type.or(Some(left_type))
     };
     let right = value_ref_with_type(rhs, process, context, right_context);
-    // An operand computed wider than its type (`min - 1` on `signed[8]`)
+    // An operand computed wider than its type (`min - 1` on `signed<8>`)
     // wraps to the type first, as the built-in comparison would.
     let left = narrow_to_type(left, Some(left_type), context);
     let right = narrow_to_type(right, right_context, context);
@@ -13119,10 +13119,10 @@ fn inline_process_comparison(
     // saturating_sub(100)`, `-> signed`) keeps the plain comparison: the
     // CFG expands that call once, for the inner comparison, and the rule's
     // second reference had no layout to read its companion through. A call
-    // with a sized result (`-> unsigned[4]`) takes the rule (#629); giving
+    // with a sized result (`-> unsigned<4>`) takes the rule (#629); giving
     // the unsized one its receiver's layout would retire this.
     // A call with an unsized family result whose width is known (`s.
-    // saturating_sub(0)` of a `signed[4]`) is that sized family, laid out
+    // saturating_sub(0)` of a `signed<4>`) is that sized family, laid out
     // as one, so the rule can read its companion (#709).
     for root in [left, right] {
         let mut seen = std::collections::HashSet::new();
@@ -14026,7 +14026,7 @@ fn value_ref_with_type(
         return value;
     }
     // Arithmetic on literals alone is exact in the vector it fills, as a
-    // literal is: `0 - 17262465143367426459` into `signed[65]` wrapped in
+    // literal is: `0 - 17262465143367426459` into `signed<65>` wrapped in
     // the 64-bit kernel (also when promoted there) and came out positive.
     if !matches!(expression, ast::Expr::Int { .. }) {
         let span = ast::expr_span(expression);
@@ -14372,7 +14372,7 @@ fn value_ref_with_type_inner(
                     let value = value_ref_with_type(initializer, process, context, ty.as_ref());
                     context.constant_stack.remove(&definition);
                     // A table keeps its declared labels: `const UP:
-                    // unsigned[8][1..4]` is indexed from 1, which its
+                    // unsigned<8>[1..4]` is indexed from 1, which its
                     // literal, labelled from 0, does not say (#619).
                     if let Some(declared) = constant_declared_type(definition, context) {
                         if let Some(mut layout) =
@@ -14411,7 +14411,7 @@ fn value_ref_with_type_inner(
             return push_value(span, ty, width, kind, context);
         }
         // A family's `From` impl for the argument's type comes before the
-        // kernel's raw resize (spec 3.17): `signed[16](s)` sign-extends.
+        // kernel's raw resize (spec 3.17): `signed<16>(s)` sign-extends.
         if let Some(value) = lower_process_family_from(expression, process, context, ty.as_ref()) {
             return value;
         }
@@ -15257,7 +15257,7 @@ fn value_ref_with_type_inner(
                         .filter(|parameter| !parameter.is_self)
                         .map(|parameter| {
                             let ty = parameter.ty.as_ref()?;
-                            // `bounce<unsigned[8]>(42)`: a parameter of type
+                            // `bounce<unsigned<8>>(42)`: a parameter of type
                             // `T` takes the written type argument (#389).
                             let explicit = match ty {
                                 ast::Type::Path(path) if path.segments.len() == 1 => function
@@ -15282,7 +15282,7 @@ fn value_ref_with_type_inner(
             };
             let arguments = lower_call_arguments(args, &declared, receiver, process, context);
             // A Siox function inlines with the call's checked type, so its
-            // explicit type arguments (`Helper::bounce<unsigned[8]>(42)`)
+            // explicit type arguments (`Helper::bounce<unsigned<8>>(42)`)
             // are already applied; kept, they stopped the inlining (#389).
             let siox_body = function.is_some_and(|function| function.body.is_some());
             let type_arguments = if type_args.is_empty() || siox_body {
@@ -15659,9 +15659,9 @@ fn element_array_concat(
         return None;
     };
     // Any element with a packed form: a nominal one (`Bit`), a kernel one
-    // (`integer[4]`, #158) or a vector (`unsigned[8][4]`).
+    // (`integer[4]`, #158) or a vector (`unsigned<8>[4]`).
     let element_layout = process_layout_for_type(elem, ast::expr_span(&parts[0]), context);
-    // A struct or array element too (`Pair[4]`, `unsigned[8][4][4]`, #182):
+    // A struct or array element too (`Pair[4]`, `unsigned<8>[4][4]`, #182):
     // anything with a packed width.
     let element_width = match element_layout.as_ref().map(|layout| &layout.kind) {
         Some(
@@ -16651,7 +16651,7 @@ fn lower_binary_operator(
         .flatten()
         .any(|ty| matches!(ty, crate::types::Ty::Real));
     // A contextual integer literal adopts the numeric vector family beside
-    // it. `unsigned[4] * 2` is therefore unsigned even though the standalone
+    // it. `unsigned<4> * 2` is therefore unsigned even though the standalone
     // literal's fallback type is the signed kernel integer; a `signed`
     // family beside that same literal selects signed operations, and a
     // `natural` unsigned ones (`n + 1`).

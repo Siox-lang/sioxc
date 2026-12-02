@@ -49,7 +49,7 @@ fn a_named_struct_argument_survives_hygiene() {
 const ENTITY: &str = r#"module m;
 
 entity Cell<W: integer> {
-    out_sig: unsigned[W] out,
+    out_sig: unsigned<W> out,
 }
 impl<W: integer> Cell<W> {
     out_sig = 0;
@@ -78,7 +78,7 @@ impl Test {
 const STRUCT: &str = r#"module m;
 
 struct Buffer<W: integer> {
-    pub data: unsigned[W],
+    pub data: unsigned<W>,
 }
 
 macro test_macro() {
@@ -88,7 +88,7 @@ macro test_macro() {
 }
 
 entity Top {
-    out_data: unsigned[8] out,
+    out_data: unsigned<8> out,
 }
 impl Top {
     test_macro!();
@@ -97,7 +97,7 @@ impl Top {
 #[test]
 entity Test {}
 impl Test {
-    let out_data: unsigned[8];
+    let out_data: unsigned<8>;
     let dut: Top = { .out_data = out_data };
 
     check: process {

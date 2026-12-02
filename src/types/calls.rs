@@ -50,7 +50,7 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// `unsigned[4](pkt)`, `integer(arr)`: a vector family or kernel type
+    /// `unsigned<4>(pkt)`, `integer(arr)`: a vector family or kernel type
     /// built from a struct or an unpacked array needs a `From` for that pair,
     /// as a struct or enum target does; without one it passed the checker
     /// and had no hardware form, or reread the bytes in a test (#327).
@@ -259,7 +259,7 @@ impl<'a> Checker<'a> {
                 if !head.is_some_and(|key| self.array_families.contains(&key)) {
                     return;
                 }
-                // A named constant or constant expression (`unsigned[W]`)
+                // A named constant or constant expression (`unsigned<W>`)
                 // is checked as its value is: only a literal was (#438).
                 match self.const_int(index).and_then(|w| i64::try_from(w).ok()) {
                     Some(w) => w,
@@ -501,7 +501,11 @@ impl<'a> Checker<'a> {
                 len,
                 family: Some(name),
                 ..
-            } => format!("{}[{len}]", self.key_leaf(name)),
+            } => match self.key_leaf(name) {
+                // A vector family's width is written `unsigned<8>`.
+                leaf @ ("unsigned" | "signed") => format!("{leaf}<{len}>"),
+                leaf => format!("{leaf}[{len}]"),
+            },
             Ty::Array {
                 elem,
                 len,
@@ -586,7 +590,7 @@ impl<'a> Checker<'a> {
                     },
                 }
             }
-            // `-> unsigned[W]` of `fn id<W: integer>(x: unsigned[W])`: `W`
+            // `-> unsigned<W>` of `fn id<W: integer>(x: unsigned<W>)`: `W`
             // is the length of the argument declared with it (#386).
             Type::Indexed {
                 base,
@@ -649,7 +653,7 @@ impl<'a> Checker<'a> {
                     _ => self.ast_ty(declared),
                 }
             }
-            // `-> Option<unsigned[W]>`, `-> Option<T>`: each type argument
+            // `-> Option<unsigned<W>>`, `-> Option<T>`: each type argument
             // bound as a bare return type is. Unbound, `W` was left open,
             // and the result had no width.
             Type::Generic { args: written, .. } => {
@@ -810,7 +814,7 @@ impl<'a> Checker<'a> {
             }
         }
         let Some(function) = self.function_id(p) else {
-            // No declaration here is normal for a conversion (`unsigned[8](x)`,
+            // No declaration here is normal for a conversion (`unsigned<8>(x)`,
             // `Logic(b)`) and for the runtime-provided std functions, and a
             // mistake for anything else — but the two were indistinguishable,
             // so a misspelled or unimported call passed every stage and failed
@@ -911,7 +915,7 @@ impl<'a> Checker<'a> {
     /// Each argument must be assignable to its parameter, by the same rule an
     /// assignment uses. Only the count was checked, so a `real` handed to an
     /// `integer` parameter passed its f64 bits through as an integer, and a
-    /// `signed[8]` passed its raw bit pattern — `abs(-5)` returned 251.
+    /// `signed<8>` passed its raw bit pattern — `abs(-5)` returned 251.
     pub(super) fn check_call_arg_types(
         &mut self,
         function: DefId,
@@ -1043,7 +1047,7 @@ impl<'a> Checker<'a> {
                 }
                 let requested = runtime_view(&declared);
                 // A runtime array's element: `integer`, a sized packed
-                // numeric, or a fixed array of them (`unsigned[8][4][]`).
+                // numeric, or a fixed array of them (`unsigned<8>[4][]`).
                 fn element(ty: &Ty) -> bool {
                     match ty {
                         Ty::Integer => true,
@@ -1082,7 +1086,7 @@ impl<'a> Checker<'a> {
                             ..
                         } if len > 0
                     )
-                    // `read<Vec<unsigned[16]>>`: as many elements as the file holds.
+                    // `read<Vec<unsigned<16>>>`: as many elements as the file holds.
                     || matches!(
                         &requested,
                         Ty::Array {

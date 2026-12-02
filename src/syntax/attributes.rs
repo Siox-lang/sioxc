@@ -592,7 +592,7 @@ impl Reads<'_> {
         }
     }
 
-    /// Fold the reads inside a type: `unsigned[w'speed]` sizes by the
+    /// Fold the reads inside a type: `unsigned<w'speed>` sizes by the
     /// attribute (#697), as a value read does.
     fn fold_type(&self, ty: &mut Type, scope: &Scope, sink: &mut DiagnosticSink) {
         match ty {
@@ -1007,10 +1007,10 @@ mod tests {
              entity Pll {}\n\
              impl Pll { attr speed = 250; }\n\
              entity Other {}\n\
-             entity Top { y: unsigned[8] out }\n\
+             entity Top { y: unsigned<8> out }\n\
              impl Top {\n\
                attr speed for fast = 7;\n\
-               let fast: unsigned[8];\n\
+               let fast: unsigned<8>;\n\
                let p: Pll = {};\n\
                let o: Other = {};\n\
                y = fast'speed + p'speed + o'speed + Pll'speed;\n\
@@ -1030,7 +1030,7 @@ mod tests {
         let (modules, diags) = attached(&[
             "module vendor; pub attr speed: integer for let = 5; pub attr hidden: integer for let = 6;",
             "module std::prelude; pub use vendor::speed;",
-            "module m; entity T { y: unsigned[8] out } impl T { let s: unsigned[8]; y = s'speed + s'hidden; }",
+            "module m; entity T { y: unsigned<8> out } impl T { let s: unsigned<8>; y = s'speed + s'hidden; }",
         ]);
         assert!(diags.is_empty(), "{diags:#?}");
         let ImplItem::Stmt(Stmt::Assign { value, .. }) =
@@ -1048,12 +1048,12 @@ mod tests {
         let (_, diags) = attached(&["module m;\n\
              attr speed: integer for let;\n\
              attr flag: Bool for let = false;\n\
-             entity T { y: unsigned[8] out }\n\
+             entity T { y: unsigned<8> out }\n\
              impl T {\n\
                attr speed for ghost = 1;\n\
                attr flag for v = true;\n\
                attr flag for v = false;\n\
-               let v: unsigned[8];\n\
+               let v: unsigned<8>;\n\
                y = v'speed;\n\
              }\n\
              attr speed = 3;\n\

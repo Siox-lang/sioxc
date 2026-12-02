@@ -39,16 +39,16 @@ fn a_generate_index_is_a_generic_argument() {
 const SOURCE: &str = r#"module test_generate_generic_sub;
 
 entity Sub<N: integer> {
-    val: unsigned[8] in,
-    res: unsigned[8] out,
+    val: unsigned<8> in,
+    res: unsigned<8> out,
 }
 impl<N: integer> Sub<N> {
-    res = val + unsigned[8](N);
+    res = val + unsigned<8>(N);
 }
 
 entity Top {
-    ins: unsigned[8][3] in,
-    outs: unsigned[8][3] out,
+    ins: unsigned<8>[3] in,
+    outs: unsigned<8>[3] out,
 }
 impl Top {
     gen: for i in 0..2 {
@@ -59,8 +59,8 @@ impl Top {
 #[test]
 entity Test {}
 impl Test {
-    let ins: unsigned[8][3];
-    let outs: unsigned[8][3];
+    let ins: unsigned<8>[3];
+    let outs: unsigned<8>[3];
     let dut: Top = { .ins = ins, .outs = outs };
 
     check: process {

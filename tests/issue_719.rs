@@ -28,7 +28,7 @@ fn port_connections_compare_elements_enums_and_newtypes() {
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{text}");
     for wired in [
-        "`v4` is `unsigned[4]`",
+        "`v4` is `unsigned<4>`",
         "`col` is `Color`",
         "`st` is `State`",
         "`sc` is `Score`",
@@ -59,7 +59,7 @@ fn a_two_dimensional_element_connection_is_checked() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("`mat[0][1]` is `unsigned[16]`"), "{text}");
+    assert!(text.contains("`mat[0][1]` is `unsigned<16>`"), "{text}");
     assert!(!text.contains("ok[1][0]"), "{text}");
 }
 
@@ -84,30 +84,30 @@ fn a_struct_field_connection_is_checked() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("`pkt.a` is `unsigned[16]`"), "{text}");
+    assert!(text.contains("`pkt.a` is `unsigned<16>`"), "{text}");
     assert!(!text.contains("pkt.b"), "{text}");
 }
 
 const SOURCE: &str = r#"module test_elab_conn_bugs;
 
 struct Pt {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
 struct Other {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
 enum Color { R, G, B }
 enum State { Idle, Run, Stop }
 
-struct Score(unsigned[8]);
+struct Score(unsigned<8>);
 
 entity SubArr {
-    arr: unsigned[16][4] in,
-    y: unsigned[8] out,
+    arr: unsigned<16>[4] in,
+    y: unsigned<8> out,
 }
 impl SubArr {
     y = arr[0][0..7];
@@ -115,7 +115,7 @@ impl SubArr {
 
 entity SubPt {
     p: Pt in,
-    q: unsigned[8] out,
+    q: unsigned<8> out,
 }
 impl SubPt {
     q = p.x;
@@ -123,23 +123,23 @@ impl SubPt {
 
 entity SubColor {
     c: Color in,
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 impl SubColor {
     y = 1;
 }
 
 entity Hw {
-    o1: unsigned[8] out,
-    o3: unsigned[8] out,
-    o4: unsigned[8] out,
-    o5: unsigned[8] out,
-    o6: unsigned[8] out,
+    o1: unsigned<8> out,
+    o3: unsigned<8> out,
+    o4: unsigned<8> out,
+    o5: unsigned<8> out,
+    o6: unsigned<8> out,
 }
 
 impl Hw {
-    // 1. `unsigned[4]` wired to `unsigned[16][4]` port (both have outer `len == Some(4)`)
-    let v4: unsigned[4] = 9;
+    // 1. `unsigned<4>` wired to `unsigned<16>[4]` port (both have outer `len == Some(4)`)
+    let v4: unsigned<4> = 9;
     let u1: SubArr = { .arr = v4, .y = o1 };
 
     // 2. Enum `Color` wired to struct `Pt` port, and `State` wired to `Color` port
@@ -148,7 +148,7 @@ impl Hw {
     let st: State = State::Run;
     let u4: SubColor = { .c = st, .y = o4 };
 
-    // 3. Newtype `Score(unsigned[8])` wired to `Pt` port
+    // 3. Newtype `Score(unsigned<8>)` wired to `Pt` port
     let sc: Score;
     let u5: SubPt = { .p = sc, .q = o5 };
 
@@ -161,17 +161,17 @@ impl Hw {
 const MATRIX: &str = r#"module m719;
 use std::bits::unsigned;
 entity Sub {
-    x: unsigned[8] in,
-    y: unsigned[8] out,
+    x: unsigned<8> in,
+    y: unsigned<8> out,
 }
 impl Sub { y = x; }
 entity Hw {
-    o: unsigned[8] out,
-    p: unsigned[8] out,
+    o: unsigned<8> out,
+    p: unsigned<8> out,
 }
 impl Hw {
-    let mat: unsigned[16][2][2];
-    let ok: unsigned[8][2][2];
+    let mat: unsigned<16>[2][2];
+    let ok: unsigned<8>[2][2];
     let u: Sub = { .x = mat[0][1], .y = o };
     let v: Sub = { .x = ok[1][0], .y = p };
 }
@@ -180,17 +180,17 @@ impl Hw {
 const FIELD: &str = r#"module f719;
 use std::bits::unsigned;
 struct Pkt {
-    pub a: unsigned[16],
-    pub b: unsigned[8],
+    pub a: unsigned<16>,
+    pub b: unsigned<8>,
 }
 entity Sub {
-    x: unsigned[8] in,
-    y: unsigned[8] out,
+    x: unsigned<8> in,
+    y: unsigned<8> out,
 }
 impl Sub { y = x; }
 entity Hw {
-    o: unsigned[8] out,
-    p: unsigned[8] out,
+    o: unsigned<8> out,
+    p: unsigned<8> out,
 }
 impl Hw {
     let pkt: Pkt;

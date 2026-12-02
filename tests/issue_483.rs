@@ -41,7 +41,7 @@ fn packed_expressions_are_iterated_once_each() {
 
 const SOURCE: &str = r#"module p483;
 
-fn get_val() -> unsigned[8] {
+fn get_val() -> unsigned<8> {
     print!("call\n");
     return 42;
 }
@@ -56,7 +56,7 @@ impl Top {
         }
         assert!(ones == 3, "call ones={}", ones);
 
-        let v: unsigned[8] = 42;
+        let v: unsigned<8> = 42;
         let low: integer = 0;
         for b in v[3..0] {
             if b == '1' { low = low + 1; }
@@ -78,7 +78,7 @@ impl Top {
         }
         let named: integer = 0;
         at = 0;
-        let w: unsigned[8] = v and 15;
+        let w: unsigned<8> = v and 15;
         for b in w {
             if b == '1' { named = named + at; }
             at = at * 10 + 1;

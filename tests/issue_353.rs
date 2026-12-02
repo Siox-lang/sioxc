@@ -34,10 +34,10 @@ fn partial_range_slices_of_ports_lower() {
 use std::bits::unsigned;
 
 entity Top {
-    a: unsigned[8][4] in,
-    x: unsigned[8][2] out,
-    y: unsigned[8][3] out,
-    z: unsigned[8][4] out,
+    a: unsigned<8>[4] in,
+    x: unsigned<8>[2] out,
+    y: unsigned<8>[3] out,
+    z: unsigned<8>[4] out,
 }
 
 impl Top {
@@ -48,7 +48,7 @@ impl Top {
 
 #[test] entity TopTB {}
 impl TopTB {
-    let a: unsigned[8][4] = [10, 20, 30, 40];
+    let a: unsigned<8>[4] = [10, 20, 30, 40];
     let dut: Top = { .a = a };
     check: process {
         await 1ns;
@@ -70,7 +70,7 @@ impl TopTB {
         "all",
         r#"module v353;
 use std::bits::unsigned;
-entity Top { clk: Bit in, a: unsigned[8][4] in, x: unsigned[8][2] out, y: unsigned[8][3] out, z: unsigned[8][4] out, r: unsigned[8][2] out, t: unsigned[8][4] out }
+entity Top { clk: Bit in, a: unsigned<8>[4] in, x: unsigned<8>[2] out, y: unsigned<8>[3] out, z: unsigned<8>[4] out, r: unsigned<8>[2] out, t: unsigned<8>[4] out }
 impl Top {
     x = a[..1]; y = a[1..]; z = a[..];
     p: process { if clk.rising() { r = a[2..]; } }
@@ -78,12 +78,12 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let clk: Bit; let a: unsigned[8][4] = [10, 20, 30, 40];
-    let x: unsigned[8][2]; let y: unsigned[8][3]; let z: unsigned[8][4]; let r: unsigned[8][2]; let t: unsigned[8][4];
+    let clk: Bit; let a: unsigned<8>[4] = [10, 20, 30, 40];
+    let x: unsigned<8>[2]; let y: unsigned<8>[3]; let z: unsigned<8>[4]; let r: unsigned<8>[2]; let t: unsigned<8>[4];
     let d: Top = { .clk = clk, .a = a, .x = x, .y = y, .z = z, .r = r, .t = t };
     process {
         clk = '1'; await 1ns;
-        let w: unsigned[8][3] = a[..2];
+        let w: unsigned<8>[3] = a[..2];
         print!("{} {} | {} {} {} | {} {} | {} {} | {} {} {} | {}\n", x[0], x[1], y[0], y[1], y[2], z[0], z[3], r[0], r[1], t[0], t[1], t[2], w[2]);
         assert!(x[1] == 20 and y[0] == 20 and y[2] == 40 and z[3] == 40 and r[0] == 30 and t[0] == 7 and t[1] == 8 and t[2] == 0 and w[2] == 30);
     }
