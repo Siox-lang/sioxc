@@ -62,11 +62,11 @@ use std::logic::{Bit, Logic};
 entity Counter {
     clk: Bit in,
     rst: Logic in,
-    count: unsigned[8] out,
+    count: unsigned<8> out,
 }
 
 impl Counter {
-    let value: unsigned[8] = 0;
+    let value: unsigned<8> = 0;
 
     update: process {
         if clk.rising() {            // runs only on a rising clock edge
@@ -84,7 +84,7 @@ entity CounterTest {}
 impl CounterTest {
     let clk: Bit = '0';
     let rst: Logic = '1';
-    let count: unsigned[8];
+    let count: unsigned<8>;
     let dut: Counter = { .clk = clk, .rst = rst, .count = count };
 
     clock: process {

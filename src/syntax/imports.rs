@@ -113,7 +113,7 @@ struct Index {
     decls: HashMap<(String, String), Decl>,
     public: HashMap<String, Vec<String>>,
     generic: HashMap<(String, String), GenericAlias>,
-    /// Non-generic aliases (`type Word = unsigned[8];`) and what they name,
+    /// Non-generic aliases (`type Word = unsigned<8>;`) and what they name,
     /// for their use as a constructor (`Word(x)`).
     plain: HashMap<(String, String), Type>,
     /// `pub use a::b;` where `a::b` is a module: `(module, local) -> a::b`.
@@ -1203,8 +1203,8 @@ impl Rewriter<'_> {
                     }
                     _ => None,
                 };
-                // ...and `Word(x)` for `type Word = unsigned[8];` as
-                // `unsigned[8](x)`: an alias is transparent.
+                // ...and `Word(x)` for `type Word = unsigned<8>;` as
+                // `unsigned<8>(x)`: an alias is transparent.
                 let plain = match callee.as_ref() {
                     Expr::Path(p) if type_args.is_empty() => self.plain_alias(p, env, sink),
                     _ => None,
@@ -1670,7 +1670,7 @@ pub(crate) fn substitute_type(ty: &mut Type, bindings: &HashMap<String, GenericA
         Type::Path(p) => {
             if let [only] = &p.segments[..] {
                 // A type argument, also one spelled as an expression
-                // (`unsigned[8]`), takes the parameter's place.
+                // (`unsigned<8>`), takes the parameter's place.
                 if let Some(argument) = bindings.get(&only.text).and_then(GenericArg::as_type) {
                     *ty = argument;
                 }
@@ -1704,7 +1704,7 @@ pub(crate) fn substitute_type(ty: &mut Type, bindings: &HashMap<String, GenericA
     }
 }
 
-/// Replace value parameters (`W` in `unsigned[W]`) with the arguments.
+/// Replace value parameters (`W` in `unsigned<W>`) with the arguments.
 fn substitute_expr(expression: &mut Expr, bindings: &HashMap<String, GenericArg>) {
     match expression {
         Expr::Path(p) => {
@@ -1716,6 +1716,21 @@ fn substitute_expr(expression: &mut Expr, bindings: &HashMap<String, GenericArg>
                     // A call's name argument (`float<W, M>(x)`) parses as a type.
                     Some(GenericArg::PositionalType(Type::Path(path))) => {
                         *expression = Expr::Path(path.clone());
+                    }
+                    // `unsigned<8>` parses as a type too; in an expression
+                    // position it is the indexed form, `unsigned` at `8`.
+                    Some(GenericArg::PositionalType(Type::Indexed {
+                        base,
+                        index: Some(index),
+                        span,
+                    })) => {
+                        if let Type::Path(path) = base.as_ref() {
+                            *expression = Expr::Index {
+                                base: Box::new(Expr::Path(path.clone())),
+                                index: index.clone(),
+                                span: *span,
+                            };
+                        }
                     }
                     _ => {}
                 }

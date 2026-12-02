@@ -42,8 +42,8 @@ use std::bits::unsigned;
 pub enum Maybe<T> { Nothing, Just(T) }
 enum Command {
     Idle,
-    Write { addr: unsigned[16], data: unsigned[32] },
-    Read(unsigned[16]),
+    Write { addr: unsigned<16>, data: unsigned<32> },
+    Read(unsigned<16>),
 }
 fn half(n: integer) -> Maybe<integer> {
     if n % 2 == 0 { return Maybe::Just(n / 2); }
@@ -132,10 +132,10 @@ fn a_sum_type_is_hardware_state() {
         "hardware",
         r#"module m;
 use std::bits::unsigned;
-pub enum Op { Nop, Add(unsigned[8]), Set { value: unsigned[8] } }
-pub entity Acc { clk: Bit in, op: Op in, total: unsigned[8] out, }
+pub enum Op { Nop, Add(unsigned<8>), Set { value: unsigned<8> } }
+pub entity Acc { clk: Bit in, op: Op in, total: unsigned<8> out, }
 impl Acc {
-    let sum: unsigned[8] = 0;
+    let sum: unsigned<8> = 0;
     process {
         if clk.rising() {
             match op {
@@ -151,7 +151,7 @@ impl Acc {
 impl Tb {
     let clk: Bit = '0';
     let op: Op = Op::Nop;
-    let total: unsigned[8];
+    let total: unsigned<8>;
     let dut: Acc = Acc { .clk = clk, .op = op, .total = total };
     process {
         op = Op::Set { .value = 5 };
@@ -201,7 +201,7 @@ fn a_sum_type_prints_its_variant() {
         "printing",
         r#"module m;
 use std::bits::unsigned;
-enum Command { Idle, Write { addr: unsigned[16], data: unsigned[32] }, Read(unsigned[16]) }
+enum Command { Idle, Write { addr: unsigned<16>, data: unsigned<32> }, Read(unsigned<16>) }
 #[test] entity Tb {}
 impl Tb { process {
     let a: Option<integer> = Some(3);
@@ -224,7 +224,7 @@ fn a_field_takes_a_nested_pattern() {
         "nested",
         r#"module m;
 use std::bits::unsigned;
-enum Command { Idle, Write { addr: unsigned[16], data: unsigned[32] }, Read(unsigned[16]) }
+enum Command { Idle, Write { addr: unsigned<16>, data: unsigned<32> }, Read(unsigned<16>) }
 #[test] entity Tb {}
 impl Tb { process {
     print!("<");
@@ -303,9 +303,9 @@ fn checked_arithmetic_returns_an_option() {
 use std::bits::unsigned;
 #[test] entity Tb {}
 impl Tb { process {
-    let a: unsigned[8] = 200;
-    let b: unsigned[8] = 100;
-    let c: unsigned[8] = 20;
+    let a: unsigned<8> = 200;
+    let b: unsigned<8> = 100;
+    let c: unsigned<8> = 20;
     print!("<{} {} {} {} {} {}>", a.checked_add(b), a.checked_add(c),
         c.checked_sub(a), a.checked_sub(c), c.checked_mul(c), c.checked_mul(b));
     match a.checked_add(c) {

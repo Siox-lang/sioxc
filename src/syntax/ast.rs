@@ -222,7 +222,7 @@ pub enum Item {
     },
 }
 
-/// `use std::logic::{Bit, ...};` or `type Word = unsigned[32];` (spec 3.4).
+/// `use std::logic::{Bit, ...};` or `type Word = unsigned<32>;` (spec 3.4).
 #[derive(Clone, Debug)]
 pub struct Using {
     /// `pub use ...` re-exports the names; `pub type ...` exports the alias.
@@ -244,7 +244,7 @@ pub enum UsingKind {
         /// Names taken from `base`. A single-name import has one entry.
         names: Vec<ImportName>,
     },
-    /// `type Word = unsigned[32];`, or generic `type Pair<T> = Packet<T>;`
+    /// `type Word = unsigned<32>;`, or generic `type Pair<T> = Packet<T>;`
     Alias {
         /// The new name introduced in this module.
         name: Ident,
@@ -401,7 +401,7 @@ pub struct Field {
     pub span: Span,
 }
 
-/// `enum State: unsigned[2] { Idle = 0, ... }` (spec 3.8). No payloads in Phase 1.
+/// `enum State: unsigned<2> { Idle = 0, ... }` (spec 3.8). No payloads in Phase 1.
 #[derive(Clone, Debug)]
 pub struct EnumDecl {
     /// Whether the enum is visible outside its module.
@@ -412,7 +412,7 @@ pub struct EnumDecl {
     pub params: Params,
     /// The `: Type` after the name. When it resolves to an enum this is a
     /// nominal derivation BASE (`enum Logic : ULogic` inherits its variants);
-    /// when numeric it is the discriminant representation (`enum S : unsigned[2]`).
+    /// when numeric it is the discriminant representation (`enum S : unsigned<2>`).
     pub repr: Option<Type>,
     /// The declared variants in source order. Empty when every variant is
     /// inherited from a derivation base.
@@ -438,9 +438,9 @@ pub enum VariantPatterns {
 /// What a sum type's variant carries: `Some(T)` or `Write { addr: A }`.
 #[derive(Clone, Debug)]
 pub enum VariantPayload {
-    /// Positional: `Read(unsigned[16])`.
+    /// Positional: `Read(unsigned<16>)`.
     Tuple(Vec<Type>),
-    /// Named: `Write { addr: unsigned[16], data: unsigned[32] }`.
+    /// Named: `Write { addr: unsigned<16>, data: unsigned<32> }`.
     Struct(Vec<(Ident, Type)>),
 }
 
@@ -459,7 +459,7 @@ pub struct EnumVariant {
     pub span: Span,
 }
 
-/// `entity Counter<W: integer> { clk: Bit in, count: unsigned[W] out, }`.
+/// `entity Counter<W: integer> { clk: Bit in, count: unsigned<W> out, }`.
 ///
 /// Entity bodies are interface-only (spec 3.1): ports and bus/interface
 /// fields, never state or behavior.
@@ -564,7 +564,7 @@ pub enum ImplItem {
         /// `type` through `;`.
         span: Span,
     },
-    /// Persistent state / signal: `let value: unsigned[W] = 0;`
+    /// Persistent state / signal: `let value: unsigned<W> = 0;`
     Let(LetDecl),
     /// Method / function: `fn send(self, value: T) { ... }`
     Fn(FnDecl),
@@ -585,7 +585,7 @@ pub enum ImplItem {
     /// `attr precedence = 40;` binds the enclosing implementation (or, for an
     /// attribute declared `for entity`, the entity it implements).
     AttrBinding(AttrBinding),
-    /// `counter: { let n: unsigned[8] = 0; step: process { .. } }` — a
+    /// `counter: { let n: unsigned<8> = 0; step: process { .. } }` — a
     /// scoped block of members, flattened by `syntax::blocks` right after
     /// macro expansion, so no later stage sees one.
     Block(ImplBlock),
@@ -1324,7 +1324,7 @@ impl BinOp {
 pub enum Type {
     /// `Bit`, `Logic`, `State`, or a path like `std::logic::Bit`.
     Path(Path),
-    /// `unsigned[W]`, `signed[8]` — a parameterized builtin width type.
+    /// `unsigned<W>`, `signed<8>` — a parameterized builtin width type.
     /// Also covers array/slice types `Logic[31..0]` (spec 3.23); the bracket
     /// content is an expression (a width or a range). `None` is the
     /// unconstrained form `Char[]` — the range is set at use (spec 3.23).
@@ -1336,7 +1336,7 @@ pub enum Type {
         /// Base type through the closing bracket.
         span: Span,
     },
-    /// `Counter<W = 8>`, `Stream<unsigned[32]>` — generic application.
+    /// `Counter<W = 8>`, `Stream<unsigned<32>>` — generic application.
     Generic {
         /// The parameterized type being applied.
         base: Box<Type>,
@@ -1400,7 +1400,7 @@ impl GenericArg {
     }
 
     /// The argument read as a type: a type-shaped one as is, a bare or
-    /// indexed name (`string`, `unsigned[8]`) as the type it spells. `None`
+    /// indexed name (`string`, `unsigned<8>`) as the type it spells. `None`
     /// for a value such as `32`.
     pub fn as_type(&self) -> Option<Type> {
         fn expr_type(expression: &Expr) -> Option<Type> {

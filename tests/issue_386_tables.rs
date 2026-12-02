@@ -52,8 +52,8 @@ const TABLES: &str = r#"module t386_2;
 use std::sim::*;
 
 struct Pair {
-    pub a: unsigned[4],
-    pub b: unsigned[8],
+    pub a: unsigned<4>,
+    pub b: unsigned<8>,
 }
 
 impl Pair {
@@ -64,8 +64,8 @@ fn read_attr_in_generic<T>(dummy: T, p: Pair) -> integer {
     return p'total_bits;
 }
 
-fn decode_pair_in_generic<T>(dummy: T, sel: (Bit, Bit)) -> unsigned[8] {
-    let m: unsigned[8] = 99;
+fn decode_pair_in_generic<T>(dummy: T, sel: (Bit, Bit)) -> unsigned<8> {
+    let m: unsigned<8> = 99;
     match sel {
         ('0', '0') => { m = 1; }
         ('0', '1') => { m = 2; }
@@ -81,8 +81,8 @@ entity Tb {}
 impl Tb {
     process {
         let p: Pair = { .a = 3, .b = 10 };
-        let bits: integer = read_attr_in_generic(unsigned[8](0), p);
-        let d: unsigned[8] = decode_pair_in_generic(unsigned[8](0), ('1', '1'));
+        let bits: integer = read_attr_in_generic(unsigned<8>(0), p);
+        let d: unsigned<8> = decode_pair_in_generic(unsigned<8>(0), ('1', '1'));
         print!("bits={} d={}", bits, d);
         stop();
     }
@@ -99,8 +99,8 @@ fn width<T>(x: T) -> integer {
 entity Tb {}
 impl Tb {
     process {
-        let a: unsigned[8] = 1;
-        let b: unsigned[16] = 2;
+        let a: unsigned<8> = 1;
+        let b: unsigned<16> = 2;
         assert!(width(a) == 8 and width(b) == 16, "{} {}", width(a), width(b));
         stop();
     }

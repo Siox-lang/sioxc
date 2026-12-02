@@ -50,8 +50,8 @@ const ARRAY: &str = r#"module test_generic_array_struct;
 use std::sim::*;
 
 struct Packet<N: integer> {
-    pub id: unsigned[8],
-    pub payload: unsigned[8][N],
+    pub id: unsigned<8>,
+    pub payload: unsigned<8>[N],
 }
 
 #[test]
@@ -72,7 +72,7 @@ const WIDTH: &str = r#"module test_generic_vec_struct;
 use std::sim::*;
 
 struct Reg<W: integer> {
-    pub val: unsigned[W],
+    pub val: unsigned<W>,
 }
 
 #[test]

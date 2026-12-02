@@ -185,7 +185,7 @@ pub(super) fn is_liftable_array_key(key: &str) -> bool {
     )
 }
 
-/// Width of a bracketed type index when it is a literal (`unsigned[8]` -> 8);
+/// Width of a bracketed type index when it is a literal (`unsigned<8>` -> 8);
 /// otherwise `0`, meaning "parametric / not yet known".
 pub(super) fn width_of(index: &Expr) -> u32 {
     // A declared range states a length too: `Bit[3..0]` is four elements, in
@@ -267,7 +267,7 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
     match (lhs, rhs) {
         (Real, Real) | (Char, Char) | (Natural, Natural) => true,
         // `integer` is the number kernel; it coerces to/from any bit vector
-        // (a unsigned[8] accepts `42`, and a vector's value is an integer).
+        // (a unsigned<8> accepts `42`, and a vector's value is an integer).
         (Integer, Integer) => true,
         (
             Integer,
@@ -299,7 +299,7 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
         // A binary point does: a fixed or float format keeps its fraction at
         // negative indices, so `ufixed<8, 4>` (`3..-4`) into `ufixed<8, 2>`
         // (`5..-2`) would reread every bit at another weight. Other ranges are
-        // labels (`unsigned[15..8]` into `unsigned[8]` is the same number).
+        // labels (`unsigned<15..8>` into `unsigned<8>` is the same number).
         (
             Array {
                 elem: ea,
@@ -370,7 +370,11 @@ pub(super) fn ty_name(t: &Ty) -> String {
             family: Some(name),
             len,
             ..
-        } => format!("{name}[{len}]"),
+        } => match name.rsplit("::").next().unwrap_or(name) {
+            // A vector family's width is written `unsigned<8>`.
+            leaf @ ("unsigned" | "signed") => format!("{leaf}<{len}>"),
+            _ => format!("{name}[{len}]"),
+        },
         Ty::Array { .. } => "an array".to_string(),
         Ty::Tuple(elems) => format!(
             "({})",

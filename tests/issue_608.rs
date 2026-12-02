@@ -135,7 +135,7 @@ impl Top {
 
 const BYPASS: &str = r#"module repro_index_bypass;
 
-struct Point { pub x: unsigned[8], pub y: unsigned[8] }
+struct Point { pub x: unsigned<8>, pub y: unsigned<8> }
 struct MyVec<T> { pub elem: T }
 
 impl<T> Index<integer, T> for MyVec<T> {
@@ -172,11 +172,11 @@ impl<T> From<T> for Box<T> {
 entity Tb {}
 impl Tb {
     process {
-        let v: MyVec<unsigned[8]> = MyVec { .elem = 1 };
-        let x: unsigned[8] = 42;
+        let v: MyVec<unsigned<8>> = MyVec { .elem = 1 };
+        let x: unsigned<8> = 42;
         v[0] = x;
-        let y: unsigned[8] = v[0];
-        let b: Box<unsigned[8]> = Box(x);
+        let y: unsigned<8> = v[0];
+        let b: Box<unsigned<8>> = Box(x);
         print!("{} {} {}\n", v.elem, y, b.val);
         assert!(y == 42 and b.val == 42);
     }
@@ -199,10 +199,10 @@ impl<T> From<T> for Box<T> {
 entity Tb {}
 impl Tb {
     process {
-        let a: unsigned[8] = 7;
-        let b: Box<unsigned[8]> = Box { .val = a };
-        let n: unsigned[8] = 9;
-        let c: Box<unsigned[8]> = b + n;
+        let a: unsigned<8> = 7;
+        let b: Box<unsigned<8>> = Box { .val = a };
+        let n: unsigned<8> = 9;
+        let c: Box<unsigned<8>> = b + n;
         print!("{} {}\n", b.val, c.val);
         assert!(b.val == 7 and c.val == 9);
     }
@@ -222,14 +222,14 @@ impl<T> From<T> for Box<T> {
 }
 
 entity Top {
-    a: unsigned[8] in,
-    n: unsigned[8] in,
-    from_out: unsigned[8] out,
-    add_out: unsigned[8] out,
+    a: unsigned<8> in,
+    n: unsigned<8> in,
+    from_out: unsigned<8> out,
+    add_out: unsigned<8> out,
 }
 impl Top {
-    let b: Box<unsigned[8]>;
-    let res: Box<unsigned[8]>;
+    let b: Box<unsigned<8>>;
+    let res: Box<unsigned<8>>;
     b = Box(a);
     res = b + n;
     from_out = b.val;
@@ -239,10 +239,10 @@ impl Top {
 #[test]
 entity Tb {}
 impl Tb {
-    let a: unsigned[8] = 7;
-    let n: unsigned[8] = 9;
-    let from_out: unsigned[8];
-    let add_out: unsigned[8];
+    let a: unsigned<8> = 7;
+    let n: unsigned<8> = 9;
+    let from_out: unsigned<8>;
+    let add_out: unsigned<8>;
     let dut: Top = { .a = a, .n = n, .from_out = from_out, .add_out = add_out };
     process {
         await 1ns;

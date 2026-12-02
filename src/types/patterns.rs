@@ -163,7 +163,7 @@ impl<'a> Checker<'a> {
 
     /// A signal's initializer is its **reset value** (spec 3.4), so it has to
     /// be a constant. A runtime expression there was silently dropped — the
-    /// signal simply kept its default, and `let v: unsigned[8] = if c { 7 }
+    /// signal simply kept its default, and `let v: unsigned<8> = if c { 7 }
     /// else { 9 };` read 0 with nothing said. A testbench `let` is sequential
     /// storage, where a computed initial value is meaningful and is evaluated.
     pub(super) fn check_signal_reset_value(&mut self, l: &LetDecl) {
@@ -470,7 +470,7 @@ impl<'a> Checker<'a> {
         let Ty::Named(id, ..) = ty else {
             // A numeric scrutinee has a domain rather than a variant list.
             // Only enums were ever checked, so `match s { 0 => .. }` on an
-            // `unsigned[2]` passed silently while the same hole over an enum
+            // `unsigned<2>` passed silently while the same hole over an enum
             // was reported.
             self.check_numeric_arms_exhaustive(&ty, arms, span, value);
             return;
@@ -980,7 +980,7 @@ impl<'a> Checker<'a> {
         self.has_impl("Boolean", name)
     }
 
-    /// The name a type is keyed by in the trait-impl table (`unsigned[8]` and
+    /// The name a type is keyed by in the trait-impl table (`unsigned<8>` and
     /// `unsigned` share `unsigned`). `Void`/`Error`/array types have no name.
     pub(super) fn type_kind_name(&self, t: &Ty) -> Option<String> {
         match t {

@@ -1,5 +1,5 @@
 //! Regression for sioxc #493: a sized vector type argument of `Index` or
-//! `IndexAssign` (`unsigned[8]`) is recorded, so a value of another type is
+//! `IndexAssign` (`unsigned<8>`) is recorded, so a value of another type is
 //! rejected on write and the read is typed; it recorded nothing and accepted
 //! any value.
 
@@ -37,7 +37,7 @@ fn sized_index_contracts_are_checked() {
     );
     let (ok, text, _) = compile("read", READ);
     assert!(!ok, "{text}");
-    assert!(text.contains("cannot assign unsigned[8] to real"), "{text}");
+    assert!(text.contains("cannot assign unsigned<8> to real"), "{text}");
 }
 
 #[cfg(feature = "llvm")]
@@ -58,11 +58,11 @@ const WRITE: &str = r#"module test_index_assign_bypass;
 use std::ops::IndexAssign;
 
 struct MyMem {
-    pub data: unsigned[8][4],
+    pub data: unsigned<8>[4],
 }
 
-impl IndexAssign<integer, unsigned[8]> for MyMem {
-    fn index_assign(idx: integer, val: unsigned[8]) {
+impl IndexAssign<integer, unsigned<8>> for MyMem {
+    fn index_assign(idx: integer, val: unsigned<8>) {
         data[idx] = val;
     }
 }
@@ -72,7 +72,7 @@ entity Top {}
 impl Top {
     check: process {
         let m: MyMem = { .data = [0, 0, 0, 0] };
-        // val is declared unsigned[8], but 3.14 is a real float!
+        // val is declared unsigned<8>, but 3.14 is a real float!
         // Stage 4 typechecking passes with 0 diagnostics!
         m[0] = 3.14;
         // Prints: data[0] = 31 (raw IEEE-754 float bits 0x1f!)
@@ -86,11 +86,11 @@ const READ: &str = r#"module test_index_read_bypass;
 use std::ops::Index;
 
 struct MyMem {
-    pub data: unsigned[8][4],
+    pub data: unsigned<8>[4],
 }
 
-impl Index<integer, unsigned[8]> for MyMem {
-    fn index(idx: integer) -> unsigned[8] {
+impl Index<integer, unsigned<8>> for MyMem {
+    fn index(idx: integer) -> unsigned<8> {
         return data[idx];
     }
 }
@@ -100,7 +100,7 @@ entity Top {
 }
 impl Top {
     let m: MyMem = { .data = [10, 20, 30, 40] };
-    // m[0] is unsigned[8], but outp is real!
+    // m[0] is unsigned<8>, but outp is real!
     // Stage 4 typechecking passes with 0 diagnostics!
     outp = m[0];
 }
@@ -112,17 +112,17 @@ use std::ops::Index;
 use std::ops::IndexAssign;
 
 struct MyMem {
-    pub data: unsigned[8][4],
+    pub data: unsigned<8>[4],
 }
 
-impl Index<integer, unsigned[8]> for MyMem {
-    fn index(idx: integer) -> unsigned[8] {
+impl Index<integer, unsigned<8>> for MyMem {
+    fn index(idx: integer) -> unsigned<8> {
         return data[idx];
     }
 }
 
-impl IndexAssign<integer, unsigned[8]> for MyMem {
-    fn index_assign(idx: integer, val: unsigned[8]) {
+impl IndexAssign<integer, unsigned<8>> for MyMem {
+    fn index_assign(idx: integer, val: unsigned<8>) {
         data[idx] = val;
     }
 }
@@ -132,9 +132,9 @@ entity Top {}
 impl Top {
     check: process {
         let m: MyMem = { .data = [0, 0, 0, 0] };
-        let v: unsigned[8] = 7;
+        let v: unsigned<8> = 7;
         m[1] = v;
-        let r: unsigned[8] = m[1];
+        let r: unsigned<8> = m[1];
         assert!(r == 7 and m.data[1] == 7, "index contract");
     }
 }

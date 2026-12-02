@@ -15,7 +15,7 @@ module embedded;
 use std::bits::unsigned;
 
 entity Pass {
-    value: unsigned[8] out
+    value: unsigned<8> out
 }
 
 impl Pass {

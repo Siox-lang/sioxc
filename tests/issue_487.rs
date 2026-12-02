@@ -78,7 +78,7 @@ impl Top {
 
 const OVERFLOW: &str = r#"module test_const_width_overflow;
 
-const K: unsigned[8] = 300;
+const K: unsigned<8> = 300;
 
 #[test]
 entity Top {}
@@ -92,7 +92,7 @@ impl Top {
 const MIXED: &str = r#"module i487_mixed;
 
 const A: real = "a string";
-const B: unsigned[8] = 3.14;
+const B: unsigned<8> = 3.14;
 const C: Char = 1000;
 const D: (integer, integer) = 42;
 
@@ -108,7 +108,7 @@ impl Top {
 const VALID: &str = r#"module p487_ok;
 
 const W: integer = 8;
-const K: unsigned[8] = 200;
+const K: unsigned<8> = 200;
 const R: real = 1.5;
 const T: (integer, integer) = (3, 4);
 const NAME: Char[3] = "abc";
@@ -116,7 +116,7 @@ const NAME: Char[3] = "abc";
 #[test]
 entity Top {}
 impl Top {
-    const LOCAL: unsigned[W] = 0xff;
+    const LOCAL: unsigned<W> = 0xff;
     check: process {
         assert!(K == 200 and LOCAL == 255 and T.1 == 4, "consts");
         print!("{} {}\n", R, NAME);

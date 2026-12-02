@@ -807,7 +807,7 @@ pub(super) fn latch_range_failure<'ctx>(
 }
 
 /// A constant inside `low..=high`, or an unsigned vector whose every value is:
-/// `unsigned[3]` indexing eight labels from 0.
+/// `unsigned<3>` indexing eight labels from 0.
 fn index_never_fails(design: &Design, index: ProcessValueId, low: i64, high: i64) -> bool {
     let Some(value) = design.process_ir.values.get(index.0 as usize) else {
         return false;

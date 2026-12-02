@@ -67,10 +67,10 @@ impl Cell {
 }
 
 pub entity Sub {
-    count: unsigned[4] out,
+    count: unsigned<4> out,
 }
 impl Sub {
-    let ones: unsigned[4];
+    let ones: unsigned<4>;
     for i in 0..N {
         let c: Cell = {};
         ones[i] = '1';
@@ -87,14 +87,14 @@ use m1::Sub;
 pub const N: integer = 5;
 
 entity Wide<W: integer> {
-    v: unsigned[W] out,
+    v: unsigned<W> out,
 }
 impl<W: integer> Wide<W> {
     v = 0;
 }
 
 entity Top {
-    count: unsigned[4] out,
+    count: unsigned<4> out,
     width: integer out,
 }
 impl Top {
@@ -107,7 +107,7 @@ impl Top {
 #[test]
 entity TB {}
 impl TB {
-    let count: unsigned[4];
+    let count: unsigned<4>;
     let width: integer;
     let dut: Top = { .count = count, .width = width };
     process {

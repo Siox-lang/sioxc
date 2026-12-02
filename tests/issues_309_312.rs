@@ -45,8 +45,8 @@ fn programs_that_failed_to_lower_now_run() {
 use std::bits::unsigned;
 
 entity Cell {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 impl Cell {
     dout = not din;
@@ -62,7 +62,7 @@ impl TestTop {
         }
         await 1ns;
         for i in 0..1 {
-            let v: unsigned[8] = stage[i].dout;
+            let v: unsigned<8> = stage[i].dout;
             assert!(v == 213);
         }
     }
@@ -75,7 +75,7 @@ impl TestTop {
 use std::bits::unsigned;
 
 entity Receiver {
-    data: unsigned[8][4] in
+    data: unsigned<8>[4] in
 }
 impl Receiver {}
 
@@ -84,7 +84,7 @@ entity TestInstDynWrite {}
 impl TestInstDynWrite {
     let rx: Receiver;
     run: process {
-        let i: unsigned[2] = 2;
+        let i: unsigned<2> = 2;
         rx.data[i] = 42;
         assert!(rx.data[2] == 42);
     }
@@ -97,8 +97,8 @@ impl TestInstDynWrite {
 use std::bits::unsigned;
 
 entity Receiver {
-    data: unsigned[8] in,
-    out_val: unsigned[8] out,
+    data: unsigned<8> in,
+    out_val: unsigned<8> out,
 }
 impl Receiver {
     out_val = data;
@@ -112,8 +112,8 @@ impl TestInstDynRead {
         rxs[0].data = 42;
         rxs[1].data = 99;
         await 1ns;
-        let idx: unsigned[8] = 1;
-        let val: unsigned[8] = rxs[idx].out_val;
+        let idx: unsigned<8> = 1;
+        let val: unsigned<8> = rxs[idx].out_val;
         assert!(val == 99);
     }
 }
@@ -125,8 +125,8 @@ impl TestInstDynRead {
 use std::bits::unsigned;
 
 entity Receiver {
-    data: unsigned[8] in,
-    out_val: unsigned[8] out,
+    data: unsigned<8> in,
+    out_val: unsigned<8> out,
 }
 impl Receiver {
     out_val = data;
@@ -137,10 +137,10 @@ entity TestInstDynWrite {}
 impl TestInstDynWrite {
     let rxs: Receiver[2];
     run: process {
-        let idx: unsigned[8] = 0;
+        let idx: unsigned<8> = 0;
         rxs[idx].data = 42;
         await 1ns;
-        let val: unsigned[8] = rxs[0].out_val;
+        let val: unsigned<8> = rxs[0].out_val;
         assert!(val == 42);
     }
 }
@@ -165,15 +165,15 @@ fn designs_compile() {
             r#"module test;
 use std::bits::unsigned;
 
-fn calc(a: unsigned[8]) -> unsigned[8] {
-    let x: unsigned[8];
+fn calc(a: unsigned<8>) -> unsigned<8> {
+    let x: unsigned<8>;
     x = a + 1;
     return x * 2;
 }
 
 entity Top {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 impl Top {
     dout = calc(din);
@@ -186,11 +186,11 @@ impl Top {
 use std::bits::unsigned;
 
 struct Point {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
-fn make_point(a: unsigned[8]) -> Point {
+fn make_point(a: unsigned<8>) -> Point {
     let p: Point;
     p.x = a;
     p.y = a + 1;
@@ -198,8 +198,8 @@ fn make_point(a: unsigned[8]) -> Point {
 }
 
 entity Top {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 impl Top {
     let pt: Point;
@@ -213,8 +213,8 @@ impl Top {
             r#"module test;
 use std::bits::unsigned;
 
-fn table() -> unsigned[8][4] {
-    let t: unsigned[8][4];
+fn table() -> unsigned<8>[4] {
+    let t: unsigned<8>[4];
     t[0] = 10;
     t[1] = 20;
     t[2] = 30;
@@ -223,7 +223,7 @@ fn table() -> unsigned[8][4] {
 }
 
 entity Top {
-    dout: unsigned[8] out,
+    dout: unsigned<8> out,
 }
 impl Top {
     dout = table()[0];

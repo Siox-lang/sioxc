@@ -461,7 +461,7 @@ impl<'a> Checker<'a> {
                         body_dirs.consts.extend(dirs.consts.iter().cloned());
                         let mut body_ranged = ranged.clone();
                         // A parameter shadows the impl-level name it repeats,
-                        // so `fn twice(a: unsigned[8]) { a = a + a; }` writes
+                        // so `fn twice(a: unsigned<8>) { a = a + a; }` writes
                         // its own argument, not the entity's `in` port `a`.
                         let params: HashSet<&str> = f
                             .params

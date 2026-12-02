@@ -140,11 +140,11 @@ const I381_OUT_PORT_STROBES: &str = r#"module test_entity_method_out_port;
 
 entity Sender {
     en: Bit out,
-    dout: unsigned[8] out,
+    dout: unsigned<8> out,
 }
 
 impl Sender {
-    pub fn fire(v: unsigned[8]) {
+    pub fn fire(v: unsigned<8>) {
         en = '1';
         dout = v;
     }
@@ -152,9 +152,9 @@ impl Sender {
 
 entity Top {
     go: Bit in,
-    din: unsigned[8] in,
+    din: unsigned<8> in,
     en: Bit out,
-    dout: unsigned[8] out,
+    dout: unsigned<8> out,
 }
 
 impl Top {
@@ -172,9 +172,9 @@ entity Tb {}
 
 impl Tb {
     let go: Bit = '0';
-    let din: unsigned[8] = 0;
+    let din: unsigned<8> = 0;
     let en: Bit;
-    let dout: unsigned[8];
+    let dout: unsigned<8>;
     let dut: Top = { .go = go, .din = din, .en = en, .dout = dout };
 
     check: process {
@@ -224,12 +224,12 @@ impl<T> Slot<T> {
 pub entity Holder {
     clk: Bit in,
     valid: Bit in,
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 
 impl Holder {
-    let slot: Slot<unsigned[8]> = { .clk = clk };
+    let slot: Slot<unsigned<8>> = { .clk = clk };
 
     run: process {
         if valid == '1' {
@@ -242,20 +242,20 @@ impl Holder {
 
 const I382_NESTED_CALL: &str = r#"module test_entity_method_nested;
 
-entity Source { rd_count: unsigned[8] out }
+entity Source { rd_count: unsigned<8> out }
 impl Source {
     let rd_en: Bit;
-    pub fn pop() -> unsigned[8] { rd_en = '1'; return 42; }
+    pub fn pop() -> unsigned<8> { rd_en = '1'; return 42; }
 }
 
-entity Sink { got: unsigned[8] out }
+entity Sink { got: unsigned<8> out }
 impl Sink {
-    let din: unsigned[8];
+    let din: unsigned<8>;
     drive: process { got = din; }
-    pub fn push(v: unsigned[8]) { din = v; }
+    pub fn push(v: unsigned<8>) { din = v; }
 }
 
-entity Bridge { go: Bit in, got: unsigned[8] out }
+entity Bridge { go: Bit in, got: unsigned<8> out }
 impl Bridge {
     let src: Source = {};
     let snk: Sink = { .got = got };
@@ -271,17 +271,17 @@ const I382_CALL_IN_IF_EXPRESSION: &str = r#"module test_entity_method_if_expr;
 
 entity Fifo { clk: Bit in }
 impl Fifo {
-    let count: unsigned[8];
+    let count: unsigned<8>;
     let rd_en: Bit;
     store: process {
         if clk.rising() {
             if rd_en == '1' { count = count + 1; }
         }
     }
-    pub fn pop() -> unsigned[8] { rd_en = '1'; return count; }
+    pub fn pop() -> unsigned<8> { rd_en = '1'; return count; }
 }
 
-entity Pipe { clk: Bit in, take: Bit in, q: unsigned[8] out }
+entity Pipe { clk: Bit in, take: Bit in, q: unsigned<8> out }
 impl Pipe {
     let fifo: Fifo = { .clk = clk };
     drain: process {
@@ -294,7 +294,7 @@ entity Tb {}
 impl Tb {
     let clk: Bit = '0';
     let take: Bit = '0';
-    let q: unsigned[8];
+    let q: unsigned<8>;
     let pipe: Pipe = { .clk = clk, .take = take, .q = q };
     clock: process { clk = not clk after 5ns; }
     check: process {
@@ -313,19 +313,19 @@ const I382_CALL_UNDER_CLOCK_EDGE: &str = r#"module test_entity_method_clocked_ca
 
 entity Fifo { clk: Bit in }
 impl Fifo {
-    let count: unsigned[8];
+    let count: unsigned<8>;
     let wr_en: Bit;
-    let din: unsigned[8];
+    let din: unsigned<8>;
     store: process {
         if clk.rising() {
             if wr_en == '1' { count = count + din; }
         }
     }
-    pub fn push(v: unsigned[8]) { wr_en = '1'; din = v; }
-    pub fn total() -> unsigned[8] { return count; }
+    pub fn push(v: unsigned<8>) { wr_en = '1'; din = v; }
+    pub fn total() -> unsigned<8> { return count; }
 }
 
-entity Parent { clk: Bit in, valid: Bit in, data: unsigned[8] in, tot: unsigned[8] out }
+entity Parent { clk: Bit in, valid: Bit in, data: unsigned<8> in, tot: unsigned<8> out }
 impl Parent {
     let fifo: Fifo = { .clk = clk };
     feed: process {
@@ -343,8 +343,8 @@ entity Tb {}
 impl Tb {
     let clk: Bit = '0';
     let valid: Bit = '0';
-    let data: unsigned[8] = 0;
-    let tot: unsigned[8];
+    let data: unsigned<8> = 0;
+    let tot: unsigned<8>;
     let dut: Parent = { .clk = clk, .valid = valid, .data = data, .tot = tot };
     clock: process { clk = not clk after 5ns; }
     check: process {
@@ -366,11 +366,11 @@ use std::sim::*;
 
 entity Sub {
     clk: Bit in,
-    q: unsigned[8] out,
+    q: unsigned<8> out,
 }
 
 impl Sub {
-    pub fn bump(v: unsigned[8]) {
+    pub fn bump(v: unsigned<8>) {
         if clk.rising() {
             q = q + v;
         }
@@ -380,8 +380,8 @@ impl Sub {
 entity Top {
     clk: Bit in,
     en: Bit in,
-    q_sub: unsigned[8] out,
-    q_if: unsigned[8] out,
+    q_sub: unsigned<8> out,
+    q_if: unsigned<8> out,
 }
 
 impl Top {
@@ -402,8 +402,8 @@ entity Tb {}
 impl Tb {
     let clk: Bit = '0';
     let en: Bit = '1';
-    let q_sub: unsigned[8];
-    let q_if: unsigned[8];
+    let q_sub: unsigned<8>;
+    let q_if: unsigned<8>;
     let dut: Top = { .clk = clk, .en = en, .q_sub = q_sub, .q_if = q_if };
 
     process {
@@ -423,11 +423,11 @@ use std::sim::*;
 
 entity Sub {
     clk: Bit in,
-    q: unsigned[8] out,
+    q: unsigned<8> out,
 }
 
 impl Sub {
-    pub fn bump(v: unsigned[8]) {
+    pub fn bump(v: unsigned<8>) {
         if clk.rising() {
             q = q + v;
         }
@@ -437,8 +437,8 @@ impl Sub {
 entity Top {
     clk: Bit in,
     en: Bit in,
-    q_sub: unsigned[8] out,
-    q_if: unsigned[8] out,
+    q_sub: unsigned<8> out,
+    q_if: unsigned<8> out,
 }
 
 impl Top {
@@ -465,8 +465,8 @@ entity Tb {}
 impl Tb {
     let clk: Bit = '0';
     let en: Bit = '1';
-    let q_sub: unsigned[8];
-    let q_if: unsigned[8];
+    let q_sub: unsigned<8>;
+    let q_if: unsigned<8>;
     let dut: Top = { .clk = clk, .en = en, .q_sub = q_sub, .q_if = q_if };
 
     process {
@@ -484,13 +484,13 @@ const I388_GENERATE_PROCESS_CHECKS: &str = r#"module test_gen_process_bugs;
 use std::bits::unsigned;
 
 struct S {
-    x: unsigned[8],
+    x: unsigned<8>,
 }
 
 impl S {
     if true {
         process {
-            let y: unsigned[8] = 1;
+            let y: unsigned<8> = 1;
         }
     }
 }
@@ -498,7 +498,7 @@ impl S {
 const R: integer = 0..1;
 
 entity Top {
-    out1: unsigned[8] out,
+    out1: unsigned<8> out,
 }
 
 impl Top {

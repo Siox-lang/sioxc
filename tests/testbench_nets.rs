@@ -87,14 +87,14 @@ fn unresolved_outputs_on_a_testbench_name_conflict() {
 #[test]
 fn unsigned_tristate_outputs_resolve() {
     let drv = "module g;\nuse std::bits::unsigned;\nuse std::logic::Bit;\n\
-               entity Drv { oe: Bit in, d: unsigned[4] in, bus: unsigned[4] out }\n\
+               entity Drv { oe: Bit in, d: unsigned<4> in, bus: unsigned<4> out }\n\
                impl Drv { bus = if oe == '1' { d } else { \"ZZZZ\" }; }\n";
     let print = "print!(\"|{} {} {} {} {}\\n\", bus, bus[3], bus[2], bus[1], bus[0]);";
     let (ok, text, binary) = build(
         "unsigned",
         &format!(
             "{drv}#[test] entity T {{}}\nimpl T {{ let oe1: Bit = '1'; let oe2: Bit = '0'; \
-             let d1: unsigned[4] = 10; let d2: unsigned[4] = 6; let bus: unsigned[4];\n\
+             let d1: unsigned<4> = 10; let d2: unsigned<4> = 6; let bus: unsigned<4>;\n\
              let a: Drv = {{ .oe = oe1, .d = d1, .bus = bus }}; let b: Drv = {{ .oe = oe2, .d = d2, .bus = bus }};\n\
              check: process {{ await 1ns; {print} oe1 = '0'; await 1ns; {print} oe2 = '1'; await 1ns; {print} \
              oe1 = '1'; await 1ns; {print} }} }}\n"

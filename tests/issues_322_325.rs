@@ -44,11 +44,11 @@ fn programs_that_failed_to_lower_now_run() {
             r#"module v;
 use std::bits::unsigned;
 entity Top {
-    idx: unsigned[3] in, i: unsigned[2] in,
-    m: unsigned[8][2][4] in, a: unsigned[8] in, b: unsigned[4] in,
+    idx: unsigned<3> in, i: unsigned<2> in,
+    m: unsigned<8>[2][4] in, a: unsigned<8> in, b: unsigned<4> in,
     c1: Char out, c2: Char out, s: Char[3] out,
-    row: unsigned[8][2] out,
-    x: unsigned[8] out, o: unsigned[8] out,
+    row: unsigned<8>[2] out,
+    x: unsigned<8> out, o: unsigned<8> out,
 }
 impl Top {
     c1 = "hello"[1];
@@ -60,14 +60,14 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let idx: unsigned[3] = 4; let i: unsigned[2] = 2;
-    let m: unsigned[8][2][4] = [[1, 2], [3, 4], [5, 6], [7, 8]];
-    let a: unsigned[8] = 0xF5; let b: unsigned[4] = 0x5;
-    let c1: Char; let c2: Char; let s: Char[3]; let row: unsigned[8][2]; let x: unsigned[8]; let o: unsigned[8];
+    let idx: unsigned<3> = 4; let i: unsigned<2> = 2;
+    let m: unsigned<8>[2][4] = [[1, 2], [3, 4], [5, 6], [7, 8]];
+    let a: unsigned<8> = 0xF5; let b: unsigned<4> = 0x5;
+    let c1: Char; let c2: Char; let s: Char[3]; let row: unsigned<8>[2]; let x: unsigned<8>; let o: unsigned<8>;
     let t: Top = { .idx = idx, .i = i, .m = m, .a = a, .b = b, .c1 = c1, .c2 = c2, .s = s, .row = row, .x = x, .o = o };
     process {
         await 1ns;
-        let y: unsigned[8] = a xor b;
+        let y: unsigned<8> = a xor b;
         print!("{} {} {}{}{} {} {} {:x} {:x} {:x}\n", c1, c2, s[0], s[1], s[2], row[0], row[1], x, o, y);
         assert!(c1 == 'e' and c2 == 'o' and s[0] == 'e' and s[2] == 'l', "strings");
         assert!(row[0] == 5 and row[1] == 6, "row slice");
@@ -89,9 +89,9 @@ entity TestAnd {
 
 impl TestAnd {
     main: process {
-        let a: unsigned[8] = 0xF5;
-        let b: unsigned[4] = 0x5;
-        let c: unsigned[8] = a and b;
+        let a: unsigned<8> = 0xF5;
+        let b: unsigned<4> = 0x5;
+        let c: unsigned<8> = a and b;
         assert!(c == 0x5);
     }
 }
@@ -115,7 +115,7 @@ impl TestStrLit {
         assert!(sub[1] == 'l');
         assert!(sub[2] == 'l');
 
-        let idx: unsigned[2] = 1;
+        let idx: unsigned<2> = 1;
         let d: Char = "hello"[idx];
         assert!(d == 'e');
     }
@@ -142,9 +142,9 @@ fn designs_compile() {
 use std::bits::unsigned;
 
 entity Top {
-    din: unsigned[8][4][4] in,
-    idx: unsigned[2] in,
-    dout: unsigned[8][2] out,
+    din: unsigned<8>[4][4] in,
+    idx: unsigned<2> in,
+    dout: unsigned<8>[2] out,
 }
 
 impl Top {
@@ -160,9 +160,9 @@ use std::bits::unsigned;
 
 entity Top {
     clk: Logic in,
-    din: unsigned[8][4][4] in,
-    idx: unsigned[2] in,
-    dout: unsigned[8][2] out,
+    din: unsigned<8>[4][4] in,
+    idx: unsigned<2> in,
+    dout: unsigned<8>[2] out,
 }
 
 impl Top {
@@ -206,7 +206,7 @@ impl Top {
 use std::bits::unsigned;
 
 entity Top {
-    idx: unsigned[2] in,
+    idx: unsigned<2> in,
     dout: Char out,
 }
 
@@ -251,7 +251,7 @@ use std::logic::Bit;
 use std::bits::unsigned;
 
 entity Top {
-    din: unsigned[4] in,
+    din: unsigned<4> in,
     dout: Bit[4] out,
 }
 

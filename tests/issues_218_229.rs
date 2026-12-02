@@ -179,7 +179,7 @@ fn programs_that_passed_wrongly_are_diagnosed() {
 
 use std::bits::unsigned;
 
-fn check_bits(x: unsigned[128]) -> unsigned[128] {
+fn check_bits(x: unsigned<128>) -> unsigned<128> {
     return x + 1;
 }
 
@@ -189,7 +189,7 @@ entity Top {}
 impl Top {
     p: process {
         let a: integer[2] = [1, 2];
-        let res: unsigned[128] = check_bits({ a, a });
+        let res: unsigned<128> = check_bits({ a, a });
     }
 }
 "#,
@@ -202,13 +202,13 @@ impl Top {
 
 use std::bits::unsigned;
 
-fn check_bits(x: unsigned[128]) -> unsigned[128] {
+fn check_bits(x: unsigned<128>) -> unsigned<128> {
     return x + 1;
 }
 
 entity Top {
     a: integer[2] in,
-    y: unsigned[128] out,
+    y: unsigned<128> out,
 }
 
 impl Top {
@@ -269,8 +269,8 @@ entity Top {}
 
 impl Top {
     p: process {
-        let b: Box<unsigned[8]> = { 42 };
-        let v: unsigned[8] = b.0;
+        let b: Box<unsigned<8>> = { 42 };
+        let v: unsigned<8> = b.0;
         print!("v = {}\n", v);
     }
 }

@@ -207,7 +207,7 @@ pub struct Signal {
     pub char: bool,
     /// A ranged numeric's value domain (`integer<left..right>`, spec 3.26): the
     /// simulation checks every settled value against it — a dynamic range
-    /// assert. Plain `unsigned[N]`/`signed[N]` wrap instead (documented semantics).
+    /// assert. Plain `unsigned<N>`/`signed<N>` wrap instead (documented semantics).
     pub range: Option<(i64, i64)>,
     /// The declared initial value's bit pattern (`let v: T = 1;`), stored as
     /// low-word-first 64-bit chunks. Engines reset signals to it (VHDL-style

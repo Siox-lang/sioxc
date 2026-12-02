@@ -68,33 +68,33 @@ const LOGIC: &str = r#"module p625;
 
 use std::bits::unsigned;
 
-impl BinaryOperator<"^~", unsigned[8], unsigned[8]> for unsigned[8] {
+impl BinaryOperator<"^~", unsigned<8>, unsigned<8>> for unsigned<8> {
     attr precedence = 40;
-    fn apply(rhs: unsigned[8]) -> unsigned[8] {
+    fn apply(rhs: unsigned<8>) -> unsigned<8> {
         return self xnor rhs;
     }
 }
 
-impl BinaryOperator<"~&", unsigned[8], unsigned[8]> for unsigned[8] {
+impl BinaryOperator<"~&", unsigned<8>, unsigned<8>> for unsigned<8> {
     attr precedence = 40;
-    fn apply(rhs: unsigned[8]) -> unsigned[8] {
+    fn apply(rhs: unsigned<8>) -> unsigned<8> {
         return self nand rhs;
     }
 }
 
-impl BinaryOperator<"~|", unsigned[8], unsigned[8]> for unsigned[8] {
+impl BinaryOperator<"~|", unsigned<8>, unsigned<8>> for unsigned<8> {
     attr precedence = 40;
-    fn apply(rhs: unsigned[8]) -> unsigned[8] {
+    fn apply(rhs: unsigned<8>) -> unsigned<8> {
         return self nor rhs;
     }
 }
 
 entity Foo {
-    a: unsigned[8] in,
-    b: unsigned[8] in,
-    x: unsigned[8] out,
-    n: unsigned[8] out,
-    o: unsigned[8] out,
+    a: unsigned<8> in,
+    b: unsigned<8> in,
+    x: unsigned<8> out,
+    n: unsigned<8> out,
+    o: unsigned<8> out,
     same: Bool out,
 }
 
@@ -108,11 +108,11 @@ impl Foo {
 #[test]
 entity Tb {}
 impl Tb {
-    let a: unsigned[8] = 12;
-    let b: unsigned[8] = 10;
-    let x: unsigned[8];
-    let n: unsigned[8];
-    let o: unsigned[8];
+    let a: unsigned<8> = 12;
+    let b: unsigned<8> = 10;
+    let x: unsigned<8>;
+    let n: unsigned<8>;
+    let o: unsigned<8>;
     let same: Bool;
     let f: Foo = { .a = a, .b = b, .x = x, .n = n, .o = o, .same = same };
     process {

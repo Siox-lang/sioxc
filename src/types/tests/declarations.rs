@@ -38,7 +38,7 @@ fn a_bus_port_accepts_real_fields_and_struct_methods() {
 /// one up by span.
 fn typed_records_expression_types() {
     let src = format!(
-        "module m;\nentity E {{ a: unsigned[8] in, y: Logic out, }}\n\
+        "module m;\nentity E {{ a: unsigned<8> in, y: Logic out, }}\n\
              impl E {{ y = a[0]; }}\n{VEC}"
     );
     let mut sink = DiagnosticSink::new();
@@ -102,7 +102,7 @@ fn chained_struct_aliases_still_validate_literals() {
 fn struct_literal_fields_are_checked_in_every_value_context() {
     let errors = check_src(
         "module m;\n\
-             struct Packet { pub data: unsigned[8] }\n\
+             struct Packet { pub data: unsigned<8> }\n\
              fn consume(packet: Packet) {}\n\
              fn make_bad(r: real) -> Packet { return { .data = r }; }\n\
              entity E { y: Bit out }\n\
@@ -147,7 +147,7 @@ fn vector_names_its_real_family() {
         len: 8,
         low: 0,
     };
-    assert_eq!(ty_name(&int8), "signed[8]");
+    assert_eq!(ty_name(&int8), "signed<8>");
     let byte = Ty::Array {
         elem: Box::new(Ty::Named(crate::resolve::DefId(0), Vec::new())),
         family: Some("Byte".to_string()),
@@ -161,8 +161,8 @@ fn vector_names_its_real_family() {
         len: 4,
         low: 0,
     };
-    assert_eq!(ty_name(&anon), "unsigned[4]");
-    // Width still ignores the family: unsigned[8] and signed[8] stay compatible.
+    assert_eq!(ty_name(&anon), "unsigned<4>");
+    // Width still ignores the family: unsigned<8> and signed<8> stay compatible.
     assert!(compatible(
         &int8,
         &Ty::Array {
@@ -336,12 +336,12 @@ fn unrepresentable_type_layouts_are_rejected_before_lowering() {
     assert_eq!(check_src(range), 1, "the range length exceeds u32");
 
     let width = "module m;\n\
-            entity E { y: unsigned[4294967296] out }\n\
+            entity E { y: unsigned<4294967296> out }\n\
             impl E {}\n";
     assert_eq!(check_src(width), 1, "the width exceeds u32");
 
     let negative = "module m;\n\
-            entity E { y: unsigned[-1] out }\n\
+            entity E { y: unsigned<-1> out }\n\
             impl E {}\n";
     assert_eq!(check_src(negative), 1, "negative widths are invalid");
 }
@@ -396,7 +396,7 @@ fn duplicate_literal_field_and_named_type_rendering() {
 fn struct_literal_values_use_their_field_types() {
     let direct = check_src(
         "module m;\n\
-             struct Packet { pub data: unsigned[8], pub valid: Bit }\n\
+             struct Packet { pub data: unsigned<8>, pub valid: Bit }\n\
              entity E { y: Bit out }\n\
              impl E {\n\
                let logic: Logic = 'X';\n\
@@ -408,7 +408,7 @@ fn struct_literal_values_use_their_field_types() {
 
     let nested = check_src(
         "module m;\n\
-             struct Inner { pub data: unsigned[8] }\n\
+             struct Inner { pub data: unsigned<8> }\n\
              struct Outer { pub inner: Inner, pub valid: Bit }\n\
              entity E { y: Bit out }\n\
              impl E {\n\
@@ -433,7 +433,7 @@ fn struct_literal_values_use_their_field_types() {
 
     let wrong_spread = check_src(
         "module m;\n\
-             struct Packet { pub data: unsigned[8], pub valid: Bit }\n\
+             struct Packet { pub data: unsigned<8>, pub valid: Bit }\n\
              entity E { y: Bit out }\n\
              impl E {\n\
                let logic: Logic = 'X';\n\
@@ -456,7 +456,7 @@ fn struct_literal_values_use_their_field_types() {
 
     let unknown_field_once = check_src(
         "module m;\n\
-             struct Packet { pub data: unsigned[8] }\n\
+             struct Packet { pub data: unsigned<8> }\n\
              entity E { y: Bit out }\n\
              impl E { let packet: Packet = { .missing = 1 }; y = '1'; }\n",
     );
@@ -560,7 +560,7 @@ fn newtype_variant_has_the_named_enums_type() {
 fn signal_width_has_no_global_word_limit() {
     let at = |w: u32| {
         check_src(&format!(
-            "module m;\nentity E {{ y: unsigned[{w}] out, }}\nimpl E {{ y = 1; }}\n"
+            "module m;\nentity E {{ y: unsigned<{w}> out, }}\nimpl E {{ y = 1; }}\n"
         ))
     };
     assert_eq!(at(129), 0);
@@ -576,7 +576,7 @@ fn signal_width_has_no_global_word_limit() {
 fn literal_width_bounds_do_not_overflow_at_the_top_widths() {
     let cmp = |w: u32, v: &str| {
         check_src(&format!(
-                "module m;\nentity E {{ a: unsigned[{w}] in, y: unsigned[8] out, }}\nimpl E {{ if a == {v} {{ y = 1; }} }}\n"
+                "module m;\nentity E {{ a: unsigned<{w}> in, y: unsigned<8> out, }}\nimpl E {{ if a == {v} {{ y = 1; }} }}\n"
             ))
     };
     // Reaching these at all is the regression: they used to panic. `1`
@@ -624,13 +624,13 @@ fn struct_newtype_and_composition_are_the_two_shapes() {
 }
 
 /// `enum B(A);` is a newtype over `A`'s variants, so `A` must be an enum.
-/// The old `enum S : unsigned[2]` storage annotation is gone: an enum's
+/// The old `enum S : unsigned<2>` storage annotation is gone: an enum's
 /// width is derived from its variants and discriminants.
 #[test]
 fn enum_newtype_base_must_be_an_enum() {
     let newtype = check_src("module m;\nenum A { X, Y }\nenum B(A);\n");
     assert_eq!(newtype, 0, "an enum base is a newtype");
-    let non_enum = check_src("module m;\nenum S(unsigned[2]);\n");
+    let non_enum = check_src("module m;\nenum S(unsigned<2>);\n");
     assert_eq!(non_enum, 1, "a non-enum base is not a derivation");
     let plain = check_src("module m;\nenum S { Idle = 0, Run = 1 }\n");
     assert_eq!(plain, 0, "the width comes from the variants");
@@ -648,7 +648,7 @@ fn a_binary_point_is_part_of_a_family_type() {
     assert_eq!(same_point, 0);
     let labels = check_src(&base.replace(
         "DECLS",
-        "let a: unsigned[15..8];\n  let b: unsigned[8] = a;\n  let c: Logic[7..0];\n  let d: Logic[8..1] = c;",
+        "let a: unsigned<15..8>;\n  let b: unsigned<8> = a;\n  let c: Logic[7..0];\n  let d: Logic[8..1] = c;",
     ));
     assert_eq!(labels, 0);
 }

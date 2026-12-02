@@ -179,7 +179,7 @@ fn frames_save_x_z_planes() {
         "module r;\nuse std::bits::unsigned;\n\
          fn ones(n: integer) -> integer {\n\
              if n <= 0 { return 0; }\n\
-             let v: unsigned[8] = 3;\n\
+             let v: unsigned<8> = 3;\n\
              for i in 0..1 { v = v + 1; }\n\
              return integer(v) + ones(n - 1);\n\
          }\n\

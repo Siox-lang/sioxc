@@ -75,7 +75,7 @@ const LONGER: &str = r#"module test_pattern_longer;
 entity Top {}
 impl Top {
     check: process {
-        let v: unsigned[8] = 0xFA;
+        let v: unsigned<8> = 0xFA;
         // x"1FA" is a 12-bit pattern (value 0x1FA = 506).
         // v is an 8-bit vector with value 0xFA = 250.
         // Stage 4 typechecking passes with 0 diagnostics!
@@ -93,7 +93,7 @@ const SHORTER: &str = r#"module test_pattern_shorter;
 entity Top {}
 impl Top {
     check: process {
-        let v: unsigned[8] = 0xFA; // binary 1111_1010
+        let v: unsigned<8> = 0xFA; // binary 1111_1010
         // "1010" is a 4-bit pattern.
         // v is an 8-bit vector with 0xFA.
         // Stage 4 typechecking passes with 0 diagnostics!
@@ -111,7 +111,7 @@ const OVERHANG: &str = r#"module i494_more;
 entity Top {}
 impl Top {
     check: process {
-        let s: unsigned[6] = 0x3A;
+        let s: unsigned<6> = 0x3A;
         match s {
             x"7A" => print!("bad\n"),
             "10" => print!("bad\n"),
@@ -127,7 +127,7 @@ const FITS: &str = r#"module p494_ok;
 entity Top {}
 impl Top {
     check: process {
-        let v: unsigned[8] = 0xFA;
+        let v: unsigned<8> = 0xFA;
         let hits: integer = 0;
         match v {
             x"FA" => { hits = hits + 1; }
@@ -141,7 +141,7 @@ impl Top {
             x"F?" => { hits = hits + 1; }
             _ => {}
         }
-        let s: unsigned[6] = 0x3A;
+        let s: unsigned<6> = 0x3A;
         match s {
             x"3A" => { hits = hits + 1; }
             _ => {}

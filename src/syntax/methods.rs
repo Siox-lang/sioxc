@@ -668,7 +668,7 @@ pub fn format_constructors(modules: &mut [Module]) {
         else {
             return;
         };
-        // Only a range, as a format is by here: `let bits: unsigned[N] =
+        // Only a range, as a format is by here: `let bits: unsigned<N> =
         // unsigned(value)` reads raw bits and stays as written.
         if !matches!(index.as_ref(), Expr::Range { .. }) {
             return;

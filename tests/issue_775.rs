@@ -82,7 +82,7 @@ const DISJOINT: &str = r#"module i775b;
 enum State { Idle, Run, Done }
 struct States(State[2]);
 struct Bits(Bit[3]);
-entity Top { o: State out, p: State out, b0: Bit out, n: unsigned[4] out }
+entity Top { o: State out, p: State out, b0: Bit out, n: unsigned<4> out }
 impl Top {
     let s: States;
     s[0] = State::Done;
@@ -94,7 +94,7 @@ impl Top {
     b[1] = '0';
     b[2] = '1';
     b0 = b[2];
-    let x: unsigned[4];
+    let x: unsigned<4>;
     x[0] = '1';
     x[3] = '1';
     x[1..2] = "00";
@@ -102,7 +102,7 @@ impl Top {
 }
 #[test] entity Tb {}
 impl Tb {
-    let o: State; let p: State; let b0: Bit; let n: unsigned[4];
+    let o: State; let p: State; let b0: Bit; let n: unsigned<4>;
     let dut: Top = { .o = o, .p = p, .b0 = b0, .n = n };
     process { await 1ns; print!("o={} p={} b0={} n={}\n", o == State::Done, p == State::Run, b0, n); }
 }

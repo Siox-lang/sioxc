@@ -1,11 +1,11 @@
 //! Regressions for sioxc #619 and #657: constants keep their declared
 //! shape. A constant table with nonzero or descending labels
-//! (`unsigned[8][1..4]`, `[3..0]`) is indexed by its labels, statically and
+//! (`unsigned<8>[1..4]`, `[3..0]`) is indexed by its labels, statically and
 //! at run time, in hardware and in a testbench; it was read as `0..len`,
 //! off by its low label or reversed (#619). And an impl's own `const` is a
-//! constant to the width check: `let k: unsigned[4] = LIMIT` with `LIMIT =
+//! constant to the width check: `let k: unsigned<4> = LIMIT` with `LIMIT =
 //! 20` is reported, where it truncated (#657), and so is one compared
-//! with a narrower vector (`x == LIMIT`, 600 against `unsigned[8]`, #656).
+//! with a narrower vector (`x == LIMIT`, 600 against `unsigned<8>`, #656).
 
 use std::process::Command;
 
@@ -64,8 +64,8 @@ fn a_named_constant_is_checked_in_a_comparison() {
 const COMPARE: &str = r#"module test_limit;
 
 entity Top {
-    x: unsigned[8] in,
-    y: unsigned[1] out,
+    x: unsigned<8> in,
+    y: unsigned<1> out,
 }
 impl Top {
     const LIMIT: integer = 600;
@@ -76,8 +76,8 @@ impl Top {
 #[test]
 entity Test {}
 impl Test {
-    let x: unsigned[8];
-    let y: unsigned[1];
+    let x: unsigned<8>;
+    let y: unsigned<1>;
     let dut: Top = { .x = x, .y = y };
 
     run: process {
@@ -94,15 +94,15 @@ const TABLES: &str = r#"module p619;
 
 use std::bits::unsigned;
 
-const UP: unsigned[8][1..4] = [10, 20, 30, 40];
-const DOWN: unsigned[8][3..0] = [10, 20, 30, 40];
+const UP: unsigned<8>[1..4] = [10, 20, 30, 40];
+const DOWN: unsigned<8>[3..0] = [10, 20, 30, 40];
 
 entity Top {
     sel: integer in,
-    a: unsigned[8] out,
-    b: unsigned[8] out,
-    c: unsigned[8] out,
-    d: unsigned[8] out,
+    a: unsigned<8> out,
+    b: unsigned<8> out,
+    c: unsigned<8> out,
+    d: unsigned<8> out,
 }
 
 impl Top {
@@ -116,10 +116,10 @@ impl Top {
 entity TB {}
 impl TB {
     let sel: integer = 2;
-    let a: unsigned[8];
-    let b: unsigned[8];
-    let c: unsigned[8];
-    let d: unsigned[8];
+    let a: unsigned<8>;
+    let b: unsigned<8>;
+    let c: unsigned<8>;
+    let d: unsigned<8>;
     let dut: Top = { .sel = sel, .a = a, .b = b, .c = c, .d = d };
     process {
         sel = 2;
@@ -141,7 +141,7 @@ impl Test {
     run: process {
         // Expected: error[E-P003]: `20` does not fit in a 4-bit vector
         // Actual: Compiles with 0 errors! Silently truncates 20 to 4 at runtime!
-        let k: unsigned[4] = LIMIT;
+        let k: unsigned<4> = LIMIT;
         print!("k is: {}\\n", k); // Prints 4
         assert!(k == 4); // Passes!
     }

@@ -4,9 +4,9 @@ use super::*;
 
 /// Substitute a bound integer for a single-segment path variable throughout a
 /// statement (used to unroll generate loops).
-/// Read a generic argument expression as a type: `unsigned[8]` (parsed as an index
-/// expression) becomes the type `unsigned[8]`, a bare name becomes a path type.
-/// Used to substitute a struct's type parameters (`Pair<unsigned[8]>`).
+/// Read a generic argument expression as a type: `unsigned<8>` (parsed as an index
+/// expression) becomes the type `unsigned<8>`, a bare name becomes a path type.
+/// Used to substitute a struct's type parameters (`Pair<unsigned<8>>`).
 pub(in crate::ir) fn expr_to_type(e: &ast::Expr) -> Option<ast::Type> {
     match e {
         ast::Expr::Path(p) => Some(ast::Type::Path(p.clone())),
@@ -25,7 +25,7 @@ pub(in crate::ir) fn expr_to_type(e: &ast::Expr) -> Option<ast::Type> {
     }
 }
 
-/// Substitute type parameters (`T -> unsigned[8]`) in a type, recursing through
+/// Substitute type parameters (`T -> unsigned<8>`) in a type, recursing through
 /// array/generic/mode wrappers.
 pub(in crate::ir) fn subst_type_params(
     ty: &ast::Type,

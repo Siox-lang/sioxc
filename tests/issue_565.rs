@@ -52,7 +52,7 @@ fn a_plain_struct_has_no_view_method() {
 const VIEW: &str = r#"module test_view_tb_call;
 
 struct Stream {
-    pub data: unsigned[8],
+    pub data: unsigned<8>,
     pub valid: Bit,
     pub ready: Bit
 }
@@ -64,11 +64,11 @@ view StreamSource for Stream {
 }
 
 impl Stream StreamSource {
-    pub fn send(val: unsigned[8]) {
+    pub fn send(val: unsigned<8>) {
         self.data = val;
     }
 
-    pub fn get_data() -> unsigned[8] {
+    pub fn get_data() -> unsigned<8> {
         return self.data;
     }
 }
@@ -79,17 +79,17 @@ impl Tb {
     process {
         let bus: Stream StreamSource;
         bus.send(42);
-        let d: unsigned[8] = bus.get_data();
+        let d: unsigned<8> = bus.get_data();
         assert!(d == 42);
     }
 }
 "#;
 
 const PLAIN: &str = r#"module v;
-struct Stream { pub data: unsigned[8], pub valid: Bit, pub ready: Bit }
+struct Stream { pub data: unsigned<8>, pub valid: Bit, pub ready: Bit }
 view StreamSource for Stream { data out, valid out, ready in }
 impl Stream StreamSource {
-    pub fn send(val: unsigned[8]) { self.data = val; }
+    pub fn send(val: unsigned<8>) { self.data = val; }
 }
 #[test] entity Tb {}
 impl Tb { process { let s: Stream; s.send(1); } }

@@ -285,7 +285,7 @@ impl<'a> Checker<'a> {
             }
         }
         // A newtype deriving from another nominal array family is itself one
-        // (`struct Byte : unsigned[8]`); resolve that transitively before typing
+        // (`struct Byte : unsigned<8>`); resolve that transitively before typing
         // ports, so such a type is treated as a numeric vector.
         // A trait's defaulted methods belong to every type that implements it
         // and did not provide its own. Collection order is not guaranteed — a
@@ -382,7 +382,7 @@ impl<'a> Checker<'a> {
             }
             Item::Impl(im) => {
                 // An impl's own constants are constants like a module's: a
-                // value checked against a width (`let k: unsigned[4] =
+                // value checked against a width (`let k: unsigned<4> =
                 // LIMIT` with `LIMIT = 20`) passed and truncated (#657).
                 for item in &im.items {
                     if let ImplItem::Const(constant) = item {
@@ -699,7 +699,7 @@ impl<'a> Checker<'a> {
                                     .push((target_ty, source, !im.params.params.is_empty()));
                             }
                         }
-                        // A sized argument (`From<unsigned[8]>`) parses as an
+                        // A sized argument (`From<unsigned<8>>`) parses as an
                         // expression; `as_type` reads it as the type it spells,
                         // here and for the operator and comparison traits (#334).
                         if t == "From" {
@@ -941,7 +941,7 @@ impl<'a> Checker<'a> {
                             let arg_name = |index: usize| {
                                 im.trait_args.get(index).and_then(|a| match a {
                                     GenericArg::Positional(Expr::Path(p)) => self.path_key(p),
-                                    // `unsigned[8]` in argument position parses as
+                                    // `unsigned<8>` in argument position parses as
                                     // an index of `unsigned`; it recorded nothing,
                                     // and the contract then accepted any value,
                                     // `m[0] = 3.14` included (#493).
@@ -1473,7 +1473,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Fixpoint: a newtype directly over `T[]`, or over an already-known array
-    /// family, is itself an array family. `struct Byte(unsigned[8])` therefore
+    /// family, is itself an array family. `struct Byte(unsigned<8>)` therefore
     /// inherits unsigned's representation without a marker trait.
     pub(super) fn resolve_array_families(&mut self) {
         loop {

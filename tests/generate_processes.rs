@@ -37,11 +37,11 @@ fn processes_are_built_per_iteration_and_branch() {
         "lanes",
         r#"module g1;
 use std::bits::unsigned;
-entity Top { clk: Bit in, en: Bit in, q: unsigned[8][3] out, mode: unsigned[8] out }
+entity Top { clk: Bit in, en: Bit in, q: unsigned<8>[3] out, mode: unsigned<8> out }
 impl Top {
     lanes: for i in 0..2 {
         tick: process {
-            if clk.rising() and en == '1' { q[i] = q[i] + unsigned[8](i + 1); }
+            if clk.rising() and en == '1' { q[i] = q[i] + unsigned<8>(i + 1); }
         }
     }
     sel: if 2 > 1 {
@@ -51,7 +51,7 @@ impl Top {
     }
 }
 #[test] entity T {}
-impl T { let clk: Bit; let en: Bit = '1'; let q: unsigned[8][3]; let mode: unsigned[8];
+impl T { let clk: Bit; let en: Bit = '1'; let q: unsigned<8>[3]; let mode: unsigned<8>;
   let d: Top = { .clk = clk, .en = en, .q = q, .mode = mode };
   process {
     for k in 0..3 { clk = '1'; await 1ns; clk = '0'; await 1ns; }

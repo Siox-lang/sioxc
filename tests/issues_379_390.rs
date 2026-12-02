@@ -81,7 +81,7 @@ fn a_negative_timeout_fails_even_when_the_condition_holds() {
 const I379_RESET: &str = r#"module test_hw_static_reset_method;
 
 struct Counter {
-    pub count: unsigned[8],
+    pub count: unsigned<8>,
 }
 
 impl Counter {
@@ -96,7 +96,7 @@ impl Counter {
 entity Dut {
     clk: Bit in,
     rst: Bit in,
-    c_out: unsigned[8] out,
+    c_out: unsigned<8> out,
 }
 
 impl Dut {
@@ -117,7 +117,7 @@ entity TB {}
 impl TB {
     let clk: Bit;
     let rst: Bit = '0';
-    let c_out: unsigned[8];
+    let c_out: unsigned<8>;
     let dut: Dut = { .clk = clk, .rst = rst, .c_out = c_out };
     clock: process { clk = not clk after 5ns; }
     check: process {
@@ -142,13 +142,13 @@ const I379_UNLABELLED: &str = r#"module test_two_impl_static;
 
 entity Counter {
     clk: Bit in,
-    q1: unsigned[8] out,
-    q2: unsigned[8] out,
+    q1: unsigned<8> out,
+    q2: unsigned<8> out,
 }
 
 impl Counter {
     process {
-        static let count: unsigned[8] = 0;
+        static let count: unsigned<8> = 0;
         if clk.rising() {
             count = count + 1;
             q1 = count;
@@ -158,7 +158,7 @@ impl Counter {
 
 impl Counter {
     process {
-        static let count: unsigned[8] = 10;
+        static let count: unsigned<8> = 10;
         if clk.rising() {
             count = count + 1;
             q2 = count;

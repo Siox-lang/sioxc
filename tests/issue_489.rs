@@ -57,8 +57,8 @@ fn fitting_literals_still_run() {
 const STRUCT: &str = r#"module test_struct_literal_overflow;
 
 struct Point {
-    pub x: unsigned[4],
-    pub y: unsigned[4],
+    pub x: unsigned<4>,
+    pub y: unsigned<4>,
 }
 
 #[test]
@@ -78,7 +78,7 @@ const TUPLE: &str = r#"module test_tuple_literal_overflow;
 entity Top {}
 impl Top {
     check: process {
-        let t: (unsigned[4], unsigned[4]) = (1, 20);
+        let t: (unsigned<4>, unsigned<4>) = (1, 20);
         print!("t.0 = {}, t.1 = {}\n", t.0, t.1);
         assert!(t.1 == 20, "overflow");
     }
@@ -88,8 +88,8 @@ impl Top {
 const HARDWARE: &str = r#"module test_struct_literal_overflow_hw;
 
 struct Point {
-    pub x: unsigned[4],
-    pub y: unsigned[4],
+    pub x: unsigned<4>,
+    pub y: unsigned<4>,
 }
 
 entity Top {
@@ -104,8 +104,8 @@ impl Top {
 const NESTED: &str = r#"module i489_nested;
 
 struct Point {
-    pub x: unsigned[4],
-    pub y: unsigned[4],
+    pub x: unsigned<4>,
+    pub y: unsigned<4>,
 }
 
 struct Line {
@@ -118,7 +118,7 @@ entity Top {}
 impl Top {
     check: process {
         let l: Line = { .a = { .x = 2, .y = 30 }, .b = { .x = 1, .y = 1 } };
-        let n: (Point, unsigned[2]) = ({ .x = 1, .y = 1 }, 7);
+        let n: (Point, unsigned<2>) = ({ .x = 1, .y = 1 }, 7);
         print!("{}\n", l.a.y);
     }
 }
@@ -127,8 +127,8 @@ impl Top {
 const FITS: &str = r#"module p489_ok;
 
 struct Point {
-    pub x: unsigned[4],
-    pub y: unsigned[4],
+    pub x: unsigned<4>,
+    pub y: unsigned<4>,
 }
 
 struct Line {
@@ -141,7 +141,7 @@ entity Top {}
 impl Top {
     check: process {
         let p: Point = { .x = 1, .y = 15 };
-        let t: (unsigned[4], integer) = (15, 300);
+        let t: (unsigned<4>, integer) = (15, 300);
         let l: Line = { .a = { .x = 2, .y = 3 }, .b = p };
         assert!(p.y == 15 and t.0 == 15 and t.1 == 300 and l.a.y == 3, "fits");
     }

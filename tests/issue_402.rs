@@ -65,11 +65,11 @@ entity Tb {}
 
 impl Tb {
     blk: {
-        let temp: unsigned[8] = 0;
-        let i: unsigned[8] = 0;
+        let temp: unsigned<8> = 0;
+        let i: unsigned<8> = 0;
     }
 
-    static fn helper(temp: unsigned[8]) -> unsigned[8] {
+    static fn helper(temp: unsigned<8>) -> unsigned<8> {
         return temp;
     }
 
@@ -79,7 +79,7 @@ impl Tb {
     }
 
     process {
-        let temp: unsigned[8] = 42;
+        let temp: unsigned<8> = 42;
         let total: integer = 0;
         for i in 0..3 {
             total = total + i;
@@ -93,12 +93,12 @@ impl Tb {
 const ERR: &str = r#"module p402_err;
 
 entity Top<N: integer> {
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 
 impl<N: integer> Top<N> {
     blk: {
-        let N: unsigned[8] = 0;
+        let N: unsigned<8> = 0;
     }
     y = 0;
 }
@@ -108,7 +108,7 @@ entity Tb {}
 
 impl Tb {
     counter: {
-        let n: unsigned[8] = 100;
+        let n: unsigned<8> = 100;
         process {
             for n in 0..4 {
                 print!("{}", n);

@@ -51,7 +51,7 @@ fn a_failing_assertion_names_its_line() {
                use std::bits::unsigned;\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let v: unsigned[8] = 1;\n\
+               \x20   let v: unsigned<8> = 1;\n\
                \x20   await 1ns;\n\
                \x20   print!(\"before\");\n\
                \x20   assert!(v == 99, \"v should have been 99\");\n\
@@ -74,7 +74,7 @@ fn failed_cfg_initializer_reads_name_the_read_expression() {
     for (name, ty, constructor) in [
         ("initializer_utf8", "String", "String"),
         ("initializer_fixed_utf8", "Char[4]", "Char[4]"),
-        ("initializer_binary", "unsigned[16]", "unsigned[16]"),
+        ("initializer_binary", "unsigned<16>", "unsigned<16>"),
     ] {
         let declaration = format!(
             "    let payload: {ty} = read<{constructor}>(\"missing_{}_{}.bin\");",
@@ -105,15 +105,15 @@ fn failed_cfg_initializer_reads_name_the_read_expression() {
 fn a_hardware_index_violation_names_the_access_and_declared_direction() {
     let src = "module m;\n\
                use std::bits::unsigned;\n\
-               entity Lookup { index: integer in, value: unsigned[8] out }\n\
+               entity Lookup { index: integer in, value: unsigned<8> out }\n\
                impl Lookup {\n\
-               \x20   let values: unsigned[8][4..2] = [10, 20, 30];\n\
+               \x20   let values: unsigned<8>[4..2] = [10, 20, 30];\n\
                \x20   value = values[index];\n\
                }\n\
                #[test] entity T {}\n\
                impl T {\n\
                \x20   let index: integer = 9;\n\
-               \x20   let value: unsigned[8];\n\
+               \x20   let value: unsigned<8>;\n\
                \x20   let lookup: Lookup = { .index = index, .value = value };\n\
                \x20   await 1ns;\n\
                }\n";
@@ -134,7 +134,7 @@ fn a_native_index_violation_is_not_a_silent_write() {
                use std::bits::unsigned;\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let values: unsigned[8][4..2] = [10, 20, 30];\n\
+               \x20   let values: unsigned<8>[4..2] = [10, 20, 30];\n\
                \x20   let index: integer = 9;\n\
                \x20   values[index] = 99;\n\
                }\n";
@@ -154,9 +154,9 @@ fn a_hardware_packed_write_checks_the_declared_labels() {
     let src = "module m;\n\
                use std::bits::unsigned;\n\
                use std::logic::Bit;\n\
-               entity Register { clk: Bit in, index: integer in, value: unsigned[8] out }\n\
+               entity Register { clk: Bit in, index: integer in, value: unsigned<8> out }\n\
                impl Register {\n\
-               \x20   let data: unsigned[15..8] = 0;\n\
+               \x20   let data: unsigned<15..8> = 0;\n\
                \x20   if clk.rising() { data[index] = '1'; }\n\
                \x20   value = data;\n\
                }\n\
@@ -164,7 +164,7 @@ fn a_hardware_packed_write_checks_the_declared_labels() {
                impl T {\n\
                \x20   let clk: Bit = '0';\n\
                \x20   let index: integer = 7;\n\
-               \x20   let value: unsigned[8];\n\
+               \x20   let value: unsigned<8>;\n\
                \x20   let register: Register = { .clk = clk, .index = index, .value = value };\n\
                \x20   clk = '1'; await 1ns;\n\
                }\n";
@@ -182,7 +182,7 @@ fn a_native_packed_read_is_not_an_implicit_zero() {
                use std::bits::unsigned;\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let data: unsigned[15..8] = 0;\n\
+               \x20   let data: unsigned<15..8> = 0;\n\
                \x20   let index: integer = 7;\n\
                \x20   assert!(data[index] == '0', \"unreachable zero fallback\");\n\
                }\n";
@@ -198,12 +198,12 @@ fn a_native_packed_read_is_not_an_implicit_zero() {
 fn a_hardware_packed_read_checks_wide_and_negative_indices_before_narrowing() {
     for (name, ty, initial, offending) in [
         ("packed_negative", "integer", "-1", "-1"),
-        ("packed_wide", "unsigned[128]", "18446744073709551624", "8"),
+        ("packed_wide", "unsigned<128>", "18446744073709551624", "8"),
     ] {
         let src = format!(
             "module m;\nuse std::bits::unsigned;\nuse std::logic::Logic;\n\
              entity Lookup {{ index: {ty} in, q: Logic out }}\n\
-             impl Lookup {{ let word: unsigned[15..8] = 0; q = word[index]; }}\n\
+             impl Lookup {{ let word: unsigned<15..8> = 0; q = word[index]; }}\n\
              #[test] entity T {{}}\n\
              impl T {{ let index: {ty} = {initial}; let q: Logic;\n\
                let lookup: Lookup = {{ .index = index, .q = q }}; await 1ns; }}\n"
@@ -222,16 +222,16 @@ fn a_hardware_packed_read_checks_wide_and_negative_indices_before_narrowing() {
 fn an_untaken_guard_suppresses_a_dynamic_index_check() {
     let src = "module m;\n\
                use std::bits::unsigned;\n\
-               entity Lookup { index: integer in, value: unsigned[8] out }\n\
+               entity Lookup { index: integer in, value: unsigned<8> out }\n\
                impl Lookup {\n\
-               \x20   let values: unsigned[8][4..2] = [10, 20, 30];\n\
+               \x20   let values: unsigned<8>[4..2] = [10, 20, 30];\n\
                \x20   value = 0;\n\
                \x20   if index >= 2 { if index <= 4 { value = values[index]; } }\n\
                }\n\
                #[test] entity T {}\n\
                impl T {\n\
                \x20   let index: integer = 9;\n\
-               \x20   let value: unsigned[8];\n\
+               \x20   let value: unsigned<8>;\n\
                \x20   let lookup: Lookup = { .index = index, .value = value };\n\
                \x20   await 1ns;\n\
                \x20   assert!(value == 0, \"the fallback branch remains selected\");\n\
@@ -583,7 +583,7 @@ fn a_failure_shows_the_source_line_with_a_caret() {
                use std::bits::unsigned;\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let v: unsigned[8] = 1;\n\
+               \x20   let v: unsigned<8> = 1;\n\
                \x20   await 1ns;\n\
                \x20   assert!(v == 99, \"v should have been 99\");\n\
                }\n";
@@ -614,7 +614,7 @@ fn a_passing_test_reports_no_location() {
                use std::bits::unsigned;\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let v: unsigned[8] = 1;\n\
+               \x20   let v: unsigned<8> = 1;\n\
                \x20   await 1ns;\n\
                \x20   assert!(v == 1, \"v is one\");\n\
                }\n";

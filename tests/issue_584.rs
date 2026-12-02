@@ -52,7 +52,7 @@ impl Sub {
 
 entity Dut {
     on: Logic out,
-    y: unsigned[4] out,
+    y: unsigned<4> out,
 }
 
 impl Dut {
@@ -72,7 +72,7 @@ impl Dut {
 entity TB {}
 impl TB {
     let on: Logic;
-    let y: unsigned[4];
+    let y: unsigned<4>;
     let dut: Dut = { .on = on, .y = y };
     process {
         await 1ns;

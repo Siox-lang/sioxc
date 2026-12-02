@@ -39,7 +39,7 @@ const SOURCE: &str = r#"module p604;
 
 use std::bits::unsigned;
 
-struct Inner(unsigned[8]);
+struct Inner(unsigned<8>);
 struct Outer(Inner);
 
 entity Dut {
@@ -60,7 +60,7 @@ impl Tb {
     run: process {
         await 1ns;
         let o: Outer = Outer(i);
-        assert!(unsigned[8](Inner(b)) == 42 and unsigned[8](Inner(o)) == 42, "values");
+        assert!(unsigned<8>(Inner(b)) == 42 and unsigned<8>(Inner(o)) == 42, "values");
         print!("done\n");
     }
 }

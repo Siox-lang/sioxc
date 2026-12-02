@@ -101,7 +101,7 @@ impl<'a> Lowering<'a> {
             // literal past 64 bits used to lose its top half in driver
             // position while the same literal as an initializer (which
             // already decoded to words) kept it — `w = x"DEADBEEF0123..."`
-            // drove `0x0123...` and `let w: unsigned[96] = x"DEADBEEF0123..."`
+            // drove `0x0123...` and `let w: unsigned<96> = x"DEADBEEF0123..."`
             // did not.
             ast::Expr::BitStrLit { base, digits, .. } => {
                 let value = words_const(self.decode_bit_string_words(*base, digits).0);
@@ -155,7 +155,7 @@ impl<'a> Lowering<'a> {
                 // through an instantiation — `check` roots every
                 // uninstantiated entity so library code is analysed too. That
                 // is parametric, not unknown, and the same parameter in *type*
-                // position (`unsigned[N]`) has always been tolerated this way;
+                // position (`unsigned<N>`) has always been tolerated this way;
                 // only the value position reported the author's own parameter
                 // as an undeclared name.
                 let parametric = self
@@ -534,7 +534,7 @@ impl<'a> Lowering<'a> {
                 .with_code(crate::diag::codes::TYPE_MISMATCH)
                 .at(span)
                 .help(
-                    "widths must match; use a conversion (`unsigned[N](x)` / \
+                    "widths must match; use a conversion (`unsigned<N>(x)` / \
                      `resize(x, N)`) to change width",
                 ),
             );
@@ -689,7 +689,7 @@ impl<'a> Lowering<'a> {
                         .as_deref()
                         .is_some_and(|h| self.array_families.contains(h)) =>
                 {
-                    // A width (`unsigned[8]`) or a range (`sfixed[3..-4]`).
+                    // A width (`unsigned<8>`) or a range (`sfixed[3..-4]`).
                     match index.as_ref() {
                         ast::Expr::Range { lo, hi, .. } => self
                             .eval_const(lo, &self.cur_env)
@@ -742,7 +742,7 @@ impl<'a> Lowering<'a> {
                 }
                 // An ordinary call is as wide as its declared return type. The
                 // 64 below is the kernel-integer default; taking it for a
-                // `signed[8]` result made a nested inline read `self'length`
+                // `signed<8>` result made a nested inline read `self'length`
                 // as 64 and test bit 63 for the sign.
                 _ => self
                     .free_fns
@@ -830,7 +830,7 @@ impl<'a> Lowering<'a> {
             self.operand_type_name(expression)
                 .filter(|family| self.out.array_element_of_family.contains_key(family))
                 .map(|family| (family, self.ast_width(expression)))
-                // In an operator body (`self xnor rhs` of an `unsigned[8]`
+                // In an operator body (`self xnor rhs` of an `unsigned<8>`
                 // impl) the operands are bound words; their checked type
                 // gives the family and width the complement needs (#625).
                 .or_else(|| match self.expr_types.get(&ast::expr_span(expression)) {
@@ -959,7 +959,7 @@ impl<'a> Lowering<'a> {
     ) -> Option<Val> {
         let rhs_family = self.operand_type_name(rhs);
         // A literal on the left takes the right operand's family: `102 / c`
-        // with `c: signed[8]` divided as unsigned kernel words.
+        // with `c: signed<8>` divided as unsigned kernel words.
         let family = match (lhs, self.operand_type_name(lhs), &rhs_family) {
             (ast::Expr::Int { .. }, Some(left), Some(right))
                 if left == "integer" && self.out.array_element_of_family.contains_key(right) =>
@@ -1065,7 +1065,7 @@ impl<'a> Lowering<'a> {
                     .or_else(|| self.persisted_range(&path))
             }
             // A custom operator's impl that writes its result's range gives
-            // that range: `(a clip b)'right` of an `-> unsigned[3]` is 2, not
+            // that range: `(a clip b)'right` of an `-> unsigned<3>` is 2, not
             // the right of `a` (#143), and an alias of one keeps its labels.
             ast::Expr::Binary {
                 op: ast::BinOp::Custom { symbol, .. },
@@ -1098,7 +1098,7 @@ impl<'a> Lowering<'a> {
             },
             // A constructor builds its written format: `sfixed[7..-8](x)`,
             // the expansion of `sfixed<16, 8>(x)`.
-            // A width-only one (`unsigned[8](x)`) is ascending from 0, and a
+            // A width-only one (`unsigned<8>(x)`) is ascending from 0, and a
             // bare family (`unsigned(v)`) keeps its argument's range.
             ast::Expr::Call { callee, args, .. } => match callee.as_ref() {
                 ast::Expr::Index { index, .. } => match index.as_ref() {
@@ -1217,7 +1217,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Map a vector's declared index labels onto its zero-based storage bits.
-    /// A nonzero range keeps numeric significance: `unsigned[15..8]` stores
+    /// A nonzero range keeps numeric significance: `unsigned<15..8>` stores
     /// label 8 in bit 0 and label 15 in bit 7. Direction still controls slice
     /// ordering, but does not waste storage below the declared low bound.
     pub(super) fn packed_positions(&self, path: &str) -> Option<Vec<(i64, u32)>> {

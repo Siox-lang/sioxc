@@ -49,7 +49,7 @@ impl Cpu {
     let wrapped: Bit = '0';              // shared: declared outside, driven inside
 
     counter: {
-        let n: unsigned[8] = 0;          // a register, private to the block
+        let n: unsigned<8> = 0;          // a register, private to the block
 
         step: process {
             if clk.rising() {

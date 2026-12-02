@@ -51,11 +51,11 @@ inherit trait visibility and therefore do not add `pub` to `apply`.
 ### Binary example
 
 ```siox
-impl BinaryOperator<"clip", unsigned, unsigned[3]> for unsigned {
+impl BinaryOperator<"clip", unsigned, unsigned<3>> for unsigned {
     attr precedence = 35;
 
-    fn apply(rhs: unsigned) -> unsigned[3] {
-        return unsigned[3](self + rhs);
+    fn apply(rhs: unsigned) -> unsigned<3> {
+        return unsigned<3>(self + rhs);
     }
 }
 // a clip b

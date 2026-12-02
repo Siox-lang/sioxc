@@ -51,7 +51,7 @@ impl Default for Mode {
 
 pub struct Cfg {
     pub m: Mode,
-    pub v: unsigned[4],
+    pub v: unsigned<4>,
 }
 
 entity Top {

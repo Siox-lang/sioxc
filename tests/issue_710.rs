@@ -50,11 +50,11 @@ impl Foo {
 
 entity Top {
     clk: Bit in,
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 
 impl Top {
-    let r: unsigned[8] = 0;
+    let r: unsigned<8> = 0;
     // 1. Passes typecheck with 0 errors, then fails in hardware lowering with E-P017:
     if rising() {
         r = 1;
@@ -67,11 +67,11 @@ entity Tb {}
 
 impl Tb {
     let clk: Bit;
-    let y: unsigned[8];
+    let y: unsigned<8>;
     let dut: Top = { .clk = clk, .y = y };
     process {
         // 2. Passes typecheck with 0 errors, then aborts at testbench runtime:
-        let x: unsigned[8] = default();
+        let x: unsigned<8> = default();
         // 3. Suggests `5.make()` instead of `Foo::make(5)`:
         let f: Foo = make(5);
         await 1ns;

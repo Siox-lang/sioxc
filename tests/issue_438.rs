@@ -1,5 +1,5 @@
 //! Regression for sioxc #438: a conversion width given as a named constant
-//! or a constant expression (`unsigned[W](100)`, `resize(v, W)`) is checked
+//! or a constant expression (`unsigned<W>(100)`, `resize(v, W)`) is checked
 //! as a literal width is: the value must fit, and the width be at least 1.
 
 use std::process::Command;
@@ -69,10 +69,10 @@ const W: integer = 4;
 entity Top {}
 impl Top {
     check: process {
-        // While literal unsigned[4](100) properly triggers:
+        // While literal unsigned<4>(100) properly triggers:
         // error[E-P003]: `100` does not fit in a 4-bit vector
         // using named const W bypasses check_fits_width and silently truncates 100 to 4:
-        let v: unsigned[W] = unsigned[W](100);
+        let v: unsigned<W> = unsigned<W>(100);
         print!("v = {}\\n", v); // prints "v = 4"
     }
 }
@@ -86,9 +86,9 @@ const W: integer = 0; // or const W: integer = -5;
 entity Top {}
 impl Top {
     check: process {
-        let v: unsigned[16] = 0x1234;
+        let v: unsigned<16> = 0x1234;
         // Bypasses `a width must be at least 1, not 0`
-        let r: unsigned[8] = resize(v, W);
+        let r: unsigned<8> = resize(v, W);
         print!("r = {}\\n", r);
     }
 }
@@ -102,8 +102,8 @@ const W: integer = -5;
 entity Top {}
 impl Top {
     check: process {
-        let v: unsigned[16] = 0x1234;
-        let r: unsigned[8] = unsigned[W](v);
+        let v: unsigned<16> = 0x1234;
+        let r: unsigned<8> = unsigned<W>(v);
     }
 }
 "#;
@@ -116,8 +116,8 @@ const W: integer = 4;
 entity Top {}
 impl Top {
     check: process {
-        let v: unsigned[W] = unsigned[W](9);
-        let r: unsigned[8] = resize(v, W + 4);
+        let v: unsigned<W> = unsigned<W>(9);
+        let r: unsigned<8> = resize(v, W + 4);
         assert!(v == 9 and r == 9, "v={} r={}", v, r);
     }
 }

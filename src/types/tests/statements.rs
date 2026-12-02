@@ -43,12 +43,12 @@ fn data_array_index_is_bound_checked() {
     // an impl-local declaration and a port, whose metadata is collected
     // on different checker paths.
     let packed_local = "module m; use std::bits::unsigned; use std::logic::Logic; \
-            entity E { y: Logic out } impl E { let v: unsigned[15..8]; y = v[IX]; }";
+            entity E { y: Logic out } impl E { let v: unsigned<15..8>; y = v[IX]; }";
     assert!(!oob(&packed_local.replace("IX", "15")));
     assert!(!oob(&packed_local.replace("IX", "8")));
     assert!(oob(&packed_local.replace("IX", "7")));
     let packed_port = "module m; use std::bits::unsigned; use std::logic::Logic; \
-            entity E { v: unsigned[15..8] in, y: Logic out } impl E { y = v[IX]; }";
+            entity E { v: unsigned<15..8> in, y: Logic out } impl E { y = v[IX]; }";
     assert!(!oob(&packed_port.replace("IX", "15")));
     assert!(oob(&packed_port.replace("IX", "16")));
 }
@@ -71,31 +71,31 @@ fn an_entity_cannot_be_instantiated_outside_a_generate() {
             .filter(|d| d.code == Some(codes::INSTANCE_PLACEMENT))
             .count()
     };
-    const CELL: &str = "module m;\nentity Cell { i: unsigned[8] in, o: unsigned[8] out }\n\
+    const CELL: &str = "module m;\nentity Cell { i: unsigned<8> in, o: unsigned<8> out }\n\
                             impl Cell { o = i; }\n";
 
     let in_match = count(&format!(
-            "{CELL}entity E {{ s: unsigned[2] in, y: unsigned[8] out }}\n\
+            "{CELL}entity E {{ s: unsigned<2> in, y: unsigned<8> out }}\n\
              impl E {{ y = 0; match s {{ 0 => {{ let c: Cell = {{ .i = 5 }}; }} _ => {{ y = 1; }} }} }}\n"
         ));
     assert_eq!(in_match, 1, "a `match` arm");
 
     let in_fn = count(&format!(
-            "{CELL}fn helper(x: unsigned[8]) -> unsigned[8] {{ let c: Cell = {{ .i = x }}; return 1; }}\n\
-             entity E {{ y: unsigned[8] out }}\nimpl E {{ y = helper(5); }}\n"
+            "{CELL}fn helper(x: unsigned<8>) -> unsigned<8> {{ let c: Cell = {{ .i = x }}; return 1; }}\n\
+             entity E {{ y: unsigned<8> out }}\nimpl E {{ y = helper(5); }}\n"
         ));
     assert_eq!(in_fn, 1, "a function body");
 
     // The legal placements: root layer, and a generate `for`/`if`. The
     // behavioural-`if` case is elaboration's to report, not this stage's.
     let root = count(&format!(
-        "{CELL}entity E {{ y: unsigned[8] out }}\n\
+        "{CELL}entity E {{ y: unsigned<8> out }}\n\
              impl E {{ let c: Cell = {{ .i = 5 }}; y = c.o; }}\n"
     ));
     assert_eq!(root, 0, "the root layer of an entity body");
 
     let generate = count(&format!(
-        "{CELL}entity E {{ y: unsigned[8] out }}\n\
+        "{CELL}entity E {{ y: unsigned<8> out }}\n\
              impl E {{ let s: Cell[2]; for i in 0..1 {{ s[i] = Cell {{ .i = i }}; }}\n\
              if 1 == 1 {{ let g: Cell = {{ .i = 3 }}; y = g.o; }} else {{ y = 0; }} }}\n"
     ));
@@ -105,15 +105,15 @@ fn an_entity_cannot_be_instantiated_outside_a_generate() {
     // entity happens to share its name. Checking the head against the
     // entity table alone rejected `let held: T` in a generic method.
     let shadowed_method = count(
-        "module m;\nentity T { i: unsigned[8] in, o: unsigned[8] out }\nimpl T { o = i; }\n\
+        "module m;\nentity T { i: unsigned<8> in, o: unsigned<8> out }\nimpl T { o = i; }\n\
              struct Box<T> { v: T }\n\
              impl<T> Box<T> { fn get() -> T { let held: T = self.v; return held; } }\n",
     );
     assert_eq!(shadowed_method, 0, "`T` here is the impl's parameter");
 
     let shadowed_match = count(
-        "module m;\nentity T { i: unsigned[8] in, o: unsigned[8] out }\nimpl T { o = i; }\n\
-             entity Sel<T> { s: unsigned[2] in, d: T in, y: T out }\n\
+        "module m;\nentity T { i: unsigned<8> in, o: unsigned<8> out }\nimpl T { o = i; }\n\
+             entity Sel<T> { s: unsigned<2> in, d: T in, y: T out }\n\
              impl<T> Sel<T> { y = d; match s { 0 => { let a: T; y = d; } _ => { y = d; } } }\n",
     );
     assert_eq!(
@@ -123,8 +123,8 @@ fn an_entity_cannot_be_instantiated_outside_a_generate() {
 
     // The entity is still an entity outside that binder.
     let unshadowed = count(
-        "module m;\nentity T { i: unsigned[8] in, o: unsigned[8] out }\nimpl T { o = i; }\n\
-             entity E { s: unsigned[2] in, y: unsigned[8] out }\n\
+        "module m;\nentity T { i: unsigned<8> in, o: unsigned<8> out }\nimpl T { o = i; }\n\
+             entity E { s: unsigned<2> in, y: unsigned<8> out }\n\
              impl E { y = 0; match s { 0 => { let a: T = { .i = 1 }; } _ => { y = 1; } } }\n",
     );
     assert_eq!(unshadowed, 1, "no binder in scope, so `T` is the entity");
@@ -152,8 +152,8 @@ fn a_statement_with_no_effect_is_reported() {
     };
     let body = |stmts: &str| {
         no_effect(&format!(
-            "module m;\nentity E {{ y: unsigned[8] out }}\n\
-                 impl E {{ let q: unsigned[8] = 3; {stmts} y = q; }}\n"
+            "module m;\nentity E {{ y: unsigned<8> out }}\n\
+                 impl E {{ let q: unsigned<8> = 3; {stmts} y = q; }}\n"
         ))
     };
     assert_eq!(body("zzz_undefined_name;"), 1, "a misspelled bare name");
@@ -169,9 +169,9 @@ fn a_statement_with_no_effect_is_reported() {
     // A call is the one statement shape that does something.
     assert_eq!(body(""), 0, "the same body without the dead statement");
     let call = no_effect(
-        "module m;\nstruct S { v: unsigned[8] }\n\
+        "module m;\nstruct S { v: unsigned<8> }\n\
              impl S { fn bump() { self.v = self.v + 1; } }\n\
-             entity E { y: unsigned[8] out }\n\
+             entity E { y: unsigned<8> out }\n\
              impl E { let s: S = { .v = 3 }; s.bump(); y = s.v; }\n",
     );
     assert_eq!(call, 0, "a method call as a statement");
@@ -184,7 +184,7 @@ fn a_statement_with_no_effect_is_reported() {
 fn stimulus_outside_a_testbench_is_reported() {
     let hw = |body: &str| {
         check_src(&format!(
-            "module m;\nentity E {{ y: unsigned[8] out, }}\nimpl E {{ y = 1; {body} }}\n"
+            "module m;\nentity E {{ y: unsigned<8> out, }}\nimpl E {{ y = 1; {body} }}\n"
         ))
     };
     assert_eq!(hw("await 1ns;"), 1, "await needs simulation time");
@@ -199,7 +199,7 @@ fn stimulus_outside_a_testbench_is_reported() {
     // All of it is exactly what a testbench is for.
     let tb = check_src(
             "module m;\n#[test] entity T {}\n\
-             impl T { let y: unsigned[8] = 1; await 1ns; assert!(y == 1, \"x\"); print!(\"hi\"); }\n",
+             impl T { let y: unsigned<8> = 1; await 1ns; assert!(y == 1, \"x\"); print!(\"hi\"); }\n",
         );
     assert_eq!(tb, 0, "a testbench may drive and check");
 }
@@ -208,11 +208,11 @@ fn stimulus_outside_a_testbench_is_reported() {
 /// `Unknown` and only failed later with a generic engine message.
 #[test]
 fn out_of_bounds_constant_index_is_rejected() {
-    let ent = "module m;\nentity E { a: unsigned[8] in, y: unsigned[8] out, }\nimpl E { y = ";
+    let ent = "module m;\nentity E { a: unsigned<8> in, y: unsigned<8> out, }\nimpl E { y = ";
     assert_eq!(
         check_src(&format!("{ent}a[9]; }}\n")),
         1,
-        "bit 9 of a unsigned[8]"
+        "bit 9 of a unsigned<8>"
     );
     assert_eq!(
         check_src(&format!("{ent}a[15..8]; }}\n")),
@@ -221,7 +221,7 @@ fn out_of_bounds_constant_index_is_rejected() {
     );
     assert_eq!(
         check_src(
-            "module m;\nentity E { a: unsigned[8] in, y: Logic out, }\n\
+            "module m;\nentity E { a: unsigned<8> in, y: Logic out, }\n\
                  impl E { y = a[7]; }\n"
         ),
         0,
@@ -233,15 +233,15 @@ fn out_of_bounds_constant_index_is_rejected() {
         "a full-width slice"
     );
     // A runtime index can't be checked statically and must stay allowed.
-    let dynamic = "module m;\nentity E { a: unsigned[8] in, i: unsigned[8] in, y: Logic out, }\nimpl E { y = a[i]; }\n";
+    let dynamic = "module m;\nentity E { a: unsigned<8> in, i: unsigned<8> in, y: Logic out, }\nimpl E { y = a[i]; }\n";
     assert_eq!(check_src(dynamic), 0);
 
     // An instance array is declared with a plain count, so it is 0-based
     // and checkable the same way.
     let inst = |i: u32| {
         format!(
-                "module m;\nentity Sub {{ a: unsigned[8] in, y: unsigned[8] out, }}\nimpl Sub {{ y = a; }}\n\
-                 entity E {{ a: unsigned[8] in, y: unsigned[8] out, }}\nimpl E {{ let s: Sub[4]; y = s[{i}].y; }}\n"
+                "module m;\nentity Sub {{ a: unsigned<8> in, y: unsigned<8> out, }}\nimpl Sub {{ y = a; }}\n\
+                 entity E {{ a: unsigned<8> in, y: unsigned<8> out, }}\nimpl E {{ let s: Sub[4]; y = s[{i}].y; }}\n"
             )
     };
     assert_eq!(check_src(&inst(9)), 1, "instance 9 of a Sub[4]");
@@ -254,7 +254,7 @@ fn intrinsic_indices_require_numeric_index_values() {
     let tb = |body: &str| {
         format!(
             "module m;\n#[test] entity T {{}}\nimpl T {{\n\
-                 let bits: unsigned[8] = 0;\n{body}\n}}\n"
+                 let bits: unsigned<8> = 0;\n{body}\n}}\n"
         )
     };
     assert_eq!(
@@ -279,7 +279,7 @@ fn intrinsic_indices_require_numeric_index_values() {
     );
     assert_eq!(
         check_src(&tb(
-            "let index: unsigned[3] = 2; let value: Logic = bits[index];"
+            "let index: unsigned<3> = 2; let value: Logic = bits[index];"
         )),
         0,
         "packed numeric values remain valid dynamic indices"

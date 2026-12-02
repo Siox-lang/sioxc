@@ -13,10 +13,10 @@ fn exhaustive_match_expression_needs_no_wildcard() {
     let d = lower_src(
         "module m;\n\
              enum Base { A, B, C }\n\
-             entity E { sel: Base in, y: unsigned[8] out }\n\
+             entity E { sel: Base in, y: unsigned<8> out }\n\
              impl E { y = match sel { Base::A => 1, Base::B => 2, Base::C => 3 }; }\n\
              entity H {}\n\
-             impl H { let sel: Base; let y: unsigned[8]; let e: E = { .sel = sel, .y = y }; }",
+             impl H { let sel: Base; let y: unsigned<8>; let e: E = { .sel = sel, .y = y }; }",
     );
     /// Whether an expression contains an `Unknown`, which validation rejects.
     fn has_unknown(e: &Expr) -> bool {
@@ -47,7 +47,7 @@ fn exhaustive_match_expression_needs_no_wildcard() {
 /// `self'length` as 1 and tested the sign bit with `>> 0`. `abs(-5)`
 /// returned 251.
 /// A call result is a value of its declared return type, so it wraps to
-/// that width. Left unmasked, `neg(x)` on a `signed[8]`-returning function
+/// that width. Left unmasked, `neg(x)` on a `signed<8>`-returning function
 /// carried a full-width `0 - x`, and a nested inline then tested the wrong
 /// bit for the sign. Assigning to a signal masked it anyway, which hid it.
 ///
@@ -58,11 +58,11 @@ fn exhaustive_match_expression_needs_no_wildcard() {
 fn a_call_result_carries_its_return_type() {
     let d = lower_src(
         "module m;\n\
-             fn neg(v: signed[8]) -> signed[8] { return 0 - v; }\n\
-             entity E { s: signed[8] in, lt: unsigned[8] out }\n\
+             fn neg(v: signed<8>) -> signed<8> { return 0 - v; }\n\
+             entity E { s: signed<8> in, lt: unsigned<8> out }\n\
              impl E { lt = if neg(s) < 0 { 1 } else { 0 }; }\n\
              entity H {}\n\
-             impl H { let s: signed[8]; let lt: unsigned[8]; \
+             impl H { let s: signed<8>; let lt: unsigned<8>; \
              let e: E = { .s = s, .lt = lt }; }",
     );
     let text = d.to_ir_string();
@@ -79,10 +79,10 @@ fn an_inlined_parameter_keeps_its_argument_width() {
     let d = lower_src(
         "module m;\n\
              fn width_of(v: integer) -> integer { return v'length; }\n\
-             entity E { s: signed[8] in, y: unsigned[8] out }\n\
+             entity E { s: signed<8> in, y: unsigned<8> out }\n\
              impl E { y = width_of(s); }\n\
              entity H {}\n\
-             impl H { let s: signed[8]; let y: unsigned[8]; let e: E = { .s = s, .y = y }; }",
+             impl H { let s: signed<8>; let y: unsigned<8>; let e: E = { .s = s, .y = y }; }",
     );
     let dr = d
         .drivers
@@ -102,10 +102,10 @@ fn positional_generic_argument_binds_a_value_parameter() {
     let src = |arg: &str| {
         format!(
             "module m;\n\
-                 entity Inc<W: integer> {{ a: unsigned[W] in, y: unsigned[W] out, }}\n\
+                 entity Inc<W: integer> {{ a: unsigned<W> in, y: unsigned<W> out, }}\n\
                  impl<W: integer> Inc<W> {{ y = a + 1; }}\n\
                  entity H {{}}\n\
-                 impl H {{ let a: unsigned[4]; let y: unsigned[4]; \
+                 impl H {{ let a: unsigned<4>; let y: unsigned<4>; \
                  let i: Inc<{arg}> = {{ .a = a, .y = y }}; }}"
         )
     };
@@ -125,9 +125,9 @@ fn positional_generic_argument_binds_a_value_parameter() {
 fn spread_copies_nested_leaves() {
     let d = lower_src(
         "module m;\n\
-             struct A { x: Bit, y: unsigned[4] }\n\
-             struct B { a: A, z: unsigned[4] }\n\
-             entity E { oy: unsigned[4] out }\n\
+             struct A { x: Bit, y: unsigned<4> }\n\
+             struct B { a: A, z: unsigned<4> }\n\
+             entity E { oy: unsigned<4> out }\n\
              impl E {\n\
                let base: B;\n\
                base = B { .a = A { .x = '1', .y = 9 }, .z = 2 };\n\
@@ -136,7 +136,7 @@ fn spread_copies_nested_leaves() {
                oy = upd.a.y;\n\
              }\n\
              entity H {}\n\
-             impl H { let oy: unsigned[4]; let e: E = { .oy = oy }; }",
+             impl H { let oy: unsigned<4>; let e: E = { .oy = oy }; }",
     );
     let driven = |suffix: &str| {
         d.signals
@@ -157,8 +157,8 @@ fn composed_struct_flattens_nested_fields() {
     // another struct flattens to dotted leaf signals.
     let d = lower_src(
         "module m;\n\
-             struct Header { valid: Bit, kind: unsigned[4] }\n\
-             struct Packet { header: Header, data: unsigned[8] }\n\
+             struct Header { valid: Bit, kind: unsigned<4> }\n\
+             struct Packet { header: Header, data: unsigned<8> }\n\
              entity E { p: Packet out }\n\
              impl E {}\n\
              entity H {}\n\
@@ -196,10 +196,10 @@ fn bit_string_decodes_nine_value() {
     // enum discriminant. X normalizes to a low placeholder in the value
     // plane while the companion retains its exact identity.
     let d = lower_src(
-        "module m; entity E { y: unsigned[4] out, z: unsigned[4] out, }\n\
+        "module m; entity E { y: unsigned<4> out, z: unsigned<4> out, }\n\
              impl E { y = \"1010\"; z = \"1X10\"; }\n\
              entity T {}\n\
-             impl T { let y: unsigned[4]; let z: unsigned[4]; let dut: E = { .y = y, .z = z }; }",
+             impl T { let y: unsigned<4>; let z: unsigned<4>; let dut: E = { .y = y, .z = z }; }",
     );
     let s = d.to_ir_string();
     assert!(s.contains("driver T.dut.y = 10"), "2-value unchanged:\n{s}");
@@ -212,13 +212,13 @@ fn bit_string_decodes_nine_value() {
 #[test]
 /// A bit-string initializer sets the signal's init pattern.
 fn bit_string_initializer_sets_init() {
-    // `let v: unsigned[4] = "1010"` seeds the signal init to 10 (was 0 — no
+    // `let v: unsigned<4> = "1010"` seeds the signal init to 10 (was 0 — no
     // string-init arm in const_init_value).
     let d = lower_src(
-        "module m; entity E { y: unsigned[4] out, }\n\
-             impl E { let v: unsigned[4] = \"1010\"; y = v; }\n\
+        "module m; entity E { y: unsigned<4> out, }\n\
+             impl E { let v: unsigned<4> = \"1010\"; y = v; }\n\
              entity T {}\n\
-             impl T { let y: unsigned[4]; let dut: E = { .y = y }; }",
+             impl T { let y: unsigned<4>; let dut: E = { .y = y }; }",
     );
     let v = d
         .signals
@@ -234,10 +234,10 @@ fn metavalue_bit_string_creates_companion() {
     // A metavalue init spawns a `$meta` companion recording the X element;
     // a plain 2-value init does not.
     let d = lower_src(
-            "module m; entity E { y: unsigned[4] out, z: unsigned[4] out, }\n\
-             impl E { let v: unsigned[4] = \"1X10\"; let w: unsigned[4] = \"1010\"; y = v; z = w; }\n\
+            "module m; entity E { y: unsigned<4> out, z: unsigned<4> out, }\n\
+             impl E { let v: unsigned<4> = \"1X10\"; let w: unsigned<4> = \"1010\"; y = v; z = w; }\n\
              entity T {}\n\
-             impl T { let y: unsigned[4]; let z: unsigned[4]; let dut: E = { .y = y, .z = z }; }",
+             impl T { let y: unsigned<4>; let z: unsigned<4>; let dut: E = { .y = y, .z = z }; }",
         );
     let v = d
         .signals
@@ -280,11 +280,11 @@ fn resolved_metavalue_companion_is_terminal() {
                      return self;\n\
                  }\n\
              }\n\
-             entity Driver { y: unsigned[2] out }\n\
+             entity Driver { y: unsigned<2> out }\n\
              impl Driver { y = \"X0\"; }\n\
              impl Driver { y = \"01\"; }\n\
              entity T {}\n\
-             impl T { let y: unsigned[2]; let d: Driver = { .y = y }; }",
+             impl T { let y: unsigned<2>; let d: Driver = { .y = y }; }",
     );
 
     assert!(
@@ -313,7 +313,7 @@ fn wide_metavalue_initializers_have_no_element_limit() {
     let d = lower_src(
         "module m;\n\
              entity T {}\n\
-             impl T { let v: unsigned[17] = \"X0000000000000000\"; }\n",
+             impl T { let v: unsigned<17> = \"X0000000000000000\"; }\n",
     );
     let v = d
         .signals
@@ -330,7 +330,7 @@ fn wide_metavalue_initializers_have_no_element_limit() {
 
     let driven = lower_src(
         "module m;\n\
-             entity E { v: unsigned[17] out, }\n\
+             entity E { v: unsigned<17> out, }\n\
              impl E { v = \"X0000000000000000\"; }\n",
     );
     let cid = *driven.meta_of.values().next().expect("driven companion");
@@ -346,9 +346,9 @@ fn wide_metavalue_initializers_have_no_element_limit() {
 fn clean_combinational_override_clears_metavalue_companion_in_order() {
     let design = lower_src(
         "module m;\n\
-             entity E { clear: Bit in, y: unsigned[4] out, }\n\
+             entity E { clear: Bit in, y: unsigned<4> out, }\n\
              impl E {\n\
-                 let dirty: unsigned[4] = \"X000\";\n\
+                 let dirty: unsigned<4> = \"X000\";\n\
                  y = dirty;\n\
                  if clear { y = \"0000\"; }\n\
              }\n",
@@ -384,9 +384,9 @@ fn clean_combinational_override_clears_metavalue_companion_in_order() {
 fn clean_clocked_override_clears_metavalue_companion_in_order() {
     let design = lower_src(
         "module m;\n\
-             entity E { clk: Bit in, clear: Bit in, y: unsigned[4] out, }\n\
+             entity E { clk: Bit in, clear: Bit in, y: unsigned<4> out, }\n\
              impl E {\n\
-                 let dirty: unsigned[4] = \"X000\";\n\
+                 let dirty: unsigned<4> = \"X000\";\n\
                  if clk.rising() {\n\
                      y = dirty;\n\
                      if clear { y = \"0000\"; }\n\
@@ -427,9 +427,9 @@ fn clean_clocked_override_clears_metavalue_companion_in_order() {
 fn old_vector_read_uses_old_metavalue_companion() {
     let design = lower_src(
         "module m;\n\
-             entity E { y: unsigned[4] out, }\n\
+             entity E { y: unsigned<4> out, }\n\
              impl E {\n\
-                 let v: unsigned[4] = \"X000\";\n\
+                 let v: unsigned<4> = \"X000\";\n\
                  y = v'old;\n\
              }\n",
     );
@@ -453,10 +453,10 @@ fn old_vector_read_uses_old_metavalue_companion() {
 fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
     let design = lower_src(
         "module m;\n\
-             entity E { y: unsigned[4] out, }\n\
+             entity E { y: unsigned<4> out, }\n\
              impl E {\n\
-                 let dirty: unsigned[8] = \"X0000000\";\n\
-                 let zero: unsigned[8] = 0;\n\
+                 let dirty: unsigned<8> = \"X0000000\";\n\
+                 let zero: unsigned<8> = 0;\n\
                  y = (dirty + zero)[3..0];\n\
              }\n",
     );
@@ -493,7 +493,7 @@ fn overflowing_narrow_constant_evaluation_does_not_panic() {
     let design = lower_src(
         "module m;\n\
              const FAR: integer = 1 << 64;\n\
-             entity E { y: unsigned[128] out, }\n\
+             entity E { y: unsigned<128> out, }\n\
              impl E { y = FAR; }\n",
     );
     assert_eq!(design.drivers.len(), 1);
@@ -801,9 +801,9 @@ fn module_constant_expressions_share_their_canonical_root_and_source_span() {
 fn a_hardware_block_local_does_not_leak_out_of_its_block() {
     let diagnostics = lower_diags(
         "module m;\n\
-             entity E { select: Bit in, y: unsigned[8] out }\n\
+             entity E { select: Bit in, y: unsigned<8> out }\n\
              impl E {\n\
-                 if select == '1' { let temporary: unsigned[8] = 3; y = temporary; }\n\
+                 if select == '1' { let temporary: unsigned<8> = 3; y = temporary; }\n\
                  y = temporary;\n\
              }\n",
     );
@@ -822,10 +822,10 @@ fn a_hardware_block_local_does_not_leak_out_of_its_block() {
 fn hardware_block_locals_do_not_allocate_signals_or_leave_unknown_ir() {
     let design = lower_src(
         "module m;\n\
-             entity E { select: Bit in, a: unsigned[8] in, y: unsigned[8] out }\n\
+             entity E { select: Bit in, a: unsigned<8> in, y: unsigned<8> out }\n\
              impl E {\n\
                  if select == '1' {\n\
-                     let temporary: unsigned[8] = a;\n\
+                     let temporary: unsigned<8> = a;\n\
                      temporary = temporary + 1;\n\
                      y = temporary;\n\
                  } else { y = 0; }\n\
@@ -844,11 +844,11 @@ fn nested_runtime_access_on_a_block_local_stays_storage_free() {
     let source = "module m;\n\
              entity E {\n\
                  enable: Bit in, row: integer in, col: integer in,\n\
-                 a: unsigned[8] in, y: unsigned[8] out\n\
+                 a: unsigned<8> in, y: unsigned<8> out\n\
              }\n\
              impl E {\n\
                  if enable == '1' {\n\
-                     let matrix: unsigned[8][2][2] = [[1, 2], [3, 4]];\n\
+                     let matrix: unsigned<8>[2][2] = [[1, 2], [3, 4]];\n\
                      matrix[row][col] = a;\n\
                      y = matrix[row][col];\n\
                  } else { y = 0; }\n\
@@ -874,11 +874,11 @@ fn nested_runtime_access_on_a_block_local_stays_storage_free() {
 fn runtime_packed_index_on_a_block_local_stays_storage_free() {
     let source = "module m; use std::bits::unsigned; use std::logic::{Bit, Logic};
              entity E {
-               enable: Bit in, index: unsigned[5] in, y: Logic out
+               enable: Bit in, index: unsigned<5> in, y: Logic out
              }
              impl E {
                if enable == '1' {
-                 let word: unsigned[15..8] = 0;
+                 let word: unsigned<15..8> = 0;
                  word[index] = '1';
                  y = word[index];
                } else { y = '0'; }
@@ -909,13 +909,13 @@ fn nested_generic_type_arguments_preserve_recursive_layout() {
              entity Pass<T> { input: T in, output: T out }\n\
              impl<T> Pass<T> { output = input; }\n\
              entity E {\n\
-                 nested: Box<Box<unsigned[8]>> in,\n\
-                 named: Pair<U = Box<unsigned[16]>, T = Box<Box<unsigned[8]>>> in,\n\
-                 y: unsigned[8] out,\n\
+                 nested: Box<Box<unsigned<8>>> in,\n\
+                 named: Pair<U = Box<unsigned<16>>, T = Box<Box<unsigned<8>>>> in,\n\
+                 y: unsigned<8> out,\n\
              }\n\
              impl E {\n\
-                 let passed: Box<Box<unsigned[8]>>;\n\
-                 let pass: Pass<Box<Box<unsigned[8]>>> = {\n\
+                 let passed: Box<Box<unsigned<8>>>;\n\
+                 let pass: Pass<Box<Box<unsigned<8>>>> = {\n\
                      .input = nested, .output = passed,\n\
                  };\n\
                  y = passed.value.value;\n\
@@ -952,10 +952,10 @@ fn nested_generic_type_arguments_preserve_recursive_layout() {
 fn design_persists_recursive_concrete_source_layouts() {
     let design = lower_src(
         "module m;\n\
-             struct Header { flag: Bit, code: unsigned[7..0] }\n\
+             struct Header { flag: Bit, code: unsigned<7..0> }\n\
              struct Packet<T> { header: Header, payload: T }\n\
              entity E {\n\
-                 packets: Packet<unsigned[16]>[3..1] in,\n\
+                 packets: Packet<unsigned<16>>[3..1] in,\n\
                  count: integer<-3..4> in,\n\
              }\n\
              impl E {}\n",
@@ -1030,7 +1030,7 @@ fn testbench_locals_persist_layouts_without_becoming_hardware_signals() {
              struct Pair<T> { left: T, right: T }\n\
              #[test] entity T {}\n\
              impl T {\n\
-                 let pairs: Pair<unsigned[8]>[2..1] = [\n\
+                 let pairs: Pair<unsigned<8>>[2..1] = [\n\
                      { .left = 1, .right = 2 },\n\
                      { .left = 3, .right = 4 },\n\
                  ];\n\

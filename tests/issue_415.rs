@@ -1,5 +1,5 @@
 //! Regression for sioxc #415: a function's width parameter
-//! (`fn width<W: integer>(x: unsigned[W])`) is bound from its argument when
+//! (`fn width<W: integer>(x: unsigned<W>)`) is bound from its argument when
 //! the call inlines as a value, so `return W;` and `x[W - 1..0]` lower.
 
 use std::process::Command;
@@ -48,7 +48,7 @@ fn a_width_parameter_bounds_a_slice() {
 
 const VALUE: &str = r#"module test_generic_param_value;
 
-fn get_width<W: integer>(x: unsigned[W]) -> integer {
+fn get_width<W: integer>(x: unsigned<W>) -> integer {
     return W;
 }
 
@@ -57,7 +57,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let a: unsigned[8] = 42;
+        let a: unsigned<8> = 42;
         let w: integer = get_width(a);
         assert!(w == 8);
     }
@@ -66,8 +66,8 @@ impl Tb {
 
 const SLICE: &str = r#"module test_slice_expr;
 
-fn extract<W: integer>(x: unsigned[W]) -> unsigned[W] {
-    let res: unsigned[W] = x[W - 1..0];
+fn extract<W: integer>(x: unsigned<W>) -> unsigned<W> {
+    let res: unsigned<W> = x[W - 1..0];
     return res;
 }
 
@@ -76,8 +76,8 @@ entity Tb {}
 
 impl Tb {
     process {
-        let a: unsigned[4] = 10;
-        let b: unsigned[4] = extract(a);
+        let a: unsigned<4> = 10;
+        let b: unsigned<4> = extract(a);
         assert!(b == 10);
     }
 }

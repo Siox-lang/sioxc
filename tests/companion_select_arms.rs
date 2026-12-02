@@ -18,12 +18,12 @@ fn chained_local_writes_build_companions_once() {
         r#"
 module arms;
 use std::bits::unsigned;
-entity E {{ enable: Bool in, a: unsigned[8] in, index: integer in, word: unsigned[8] out, selected: unsigned[8] out }}
+entity E {{ enable: Bool in, a: unsigned<8> in, index: integer in, word: unsigned<8> out, selected: unsigned<8> out }}
 impl E {{
     if enable {{
-        let local: unsigned[8] = a;
+        let local: unsigned<8> = a;
         {writes}
-        let matrix: unsigned[8][2][2] = [[a, 2], [3, 4]];
+        let matrix: unsigned<8>[2][2] = [[a, 2], [3, 4]];
         matrix[1][index] = local;
         selected = matrix[1][index];
         word = local;
@@ -31,7 +31,7 @@ impl E {{
 }}
 #[test] entity T {{}}
 impl T {{
-    let enable: Bool = true; let a: unsigned[8] = 250; let index: integer = 1;
+    let enable: Bool = true; let a: unsigned<8> = 250; let index: integer = 1;
     let dut: E = {{ .enable = enable, .a = a, .index = index }};
     check: process {{ await 1ns; print!("word={{}} selected={{}}", dut.word, dut.selected); }}
 }}

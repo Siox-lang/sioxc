@@ -88,7 +88,7 @@ const ARRAY: &str = r#"module test_array_generic_struct;
 use std::sim::*;
 
 struct Node<N: integer> {
-    pub val: unsigned[N],
+    pub val: unsigned<N>,
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! - In hardware, a kernel-integer constant index (`v[0 + 1]`, `v[v'low + 1]`)
 //!   was a one-bit signed sum, so `1` sign-extended to 3.
 //! - An inlined body's array argument bound `v'length` to one element's width,
-//!   and a local sized by it (`unsigned[v'length]`) had no width.
+//!   and a local sized by it (`unsigned<v'length>`) had no width.
 //! - An element written from a `Logic` value lost its metavalue.
 //! - A loop of guarded element writes made LLVM lowering exponential.
 
@@ -43,12 +43,12 @@ use std::logic::Logic;
 use std::bits::{unsigned, signed};
 entity E {
     a: Logic[4] in, d: Logic[3 .. 0] in, n: Logic[4] in, w: Logic[70] in, m: Logic[4] in,
-    oa: unsigned[4] out, od: unsigned[4] out, on: signed[4] out, ou: unsigned[4] out,
-    ow: unsigned[70] out, om: unsigned[4] out,
+    oa: unsigned<4> out, od: unsigned<4> out, on: signed<4> out, ou: unsigned<4> out,
+    ow: unsigned<70> out, om: unsigned<4> out,
 }
 impl E {
-    oa = unsigned[4](a); od = unsigned[4](d); on = signed[4](n); ou = unsigned(a);
-    ow = unsigned[70](w); om = unsigned[4](m);
+    oa = unsigned<4>(a); od = unsigned<4>(d); on = signed<4>(n); ou = unsigned(a);
+    ow = unsigned<70>(w); om = unsigned<4>(m);
 }
 #[test] entity T {}
 impl T {
@@ -57,13 +57,13 @@ impl T {
     let w: Logic[70] = "1000000000000000000000000000000000000000000000000000000000000000000011";
     let e: E = { .a = a, .d = d, .n = n, .w = w, .m = m };
     check: process {
-        let ta: unsigned[4] = unsigned[4](a); let td: unsigned[4] = unsigned[4](d);
-        let tn: signed[4] = signed[4](n); let tu: unsigned[4] = unsigned(a);
-        let tw: unsigned[70] = unsigned[70](w); let tm: unsigned[4] = unsigned[4](m);
-        let lm: unsigned[4] = "1X0Z";
+        let ta: unsigned<4> = unsigned<4>(a); let td: unsigned<4> = unsigned<4>(d);
+        let tn: signed<4> = signed<4>(n); let tu: unsigned<4> = unsigned(a);
+        let tw: unsigned<70> = unsigned<70>(w); let tm: unsigned<4> = unsigned<4>(m);
+        let lm: unsigned<4> = "1X0Z";
         await 1ns;
         print!("|TB {} {} {} {} {} {} {}\n", ta, td, tn, tu, tw, tm == lm, tm[2]);
-        let hm: unsigned[4] = e.om;
+        let hm: unsigned<4> = e.om;
         print!("|HW {} {} {} {} {} {} {}\n", e.oa, e.od, e.on, e.ou, e.ow, hm == lm, hm[2]);
     }
 }
@@ -88,14 +88,14 @@ use std::bits::unsigned;
 fn at(v: Logic[]) -> Logic { return v[0 + 1]; }
 fn low(v: Logic[]) -> Logic { return v[v'low + 1]; }
 fn high(v: Logic[]) -> Logic { return v[v'high - 1]; }
-fn reverse(x: Logic[], up: Bool) -> unsigned[24] {
-    let r: unsigned[x'length] = 0;
+fn reverse(x: Logic[], up: Bool) -> unsigned<24> {
+    let r: unsigned<x'length> = 0;
     for k in 0..23 {
         if up { r[k] = x[k]; } else { r[k] = x[23 - k]; }
     }
     return r;
 }
-entity E { v: Logic[4] in, x: Logic[24] in, a: Logic out, b: Logic out, c: Logic out, r: unsigned[24] out }
+entity E { v: Logic[4] in, x: Logic[24] in, a: Logic out, b: Logic out, c: Logic out, r: unsigned<24> out }
 impl E { a = at(v); b = low(v); c = high(v); r = reverse(x, false); }
 #[test] entity T {}
 impl T {

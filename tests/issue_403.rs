@@ -50,8 +50,8 @@ const UNMET: &str = r#"module test_generic_derive_and_impl_bounds;
 use std::sim::*;
 
 struct Uncomparable {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
 // 1. #[derive(Eq, Ord)] on generic struct generates  /  without  / 
@@ -109,8 +109,8 @@ const MET: &str = r#"module p403;
 
 #[derive(Eq, Ord)]
 struct Point {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
 #[derive(Eq, Ord)]
@@ -125,8 +125,8 @@ impl Tb {
     process {
         let c1: Container<Point> = Container { .val = Point { .x = 5, .y = 10 } };
         let c2: Container<Point> = Container { .val = Point { .x = 2, .y = 20 } };
-        let a: Container<unsigned[8]> = Container { .val = 3 };
-        let b: Container<unsigned[8]> = Container { .val = 4 };
+        let a: Container<unsigned<8>> = Container { .val = 3 };
+        let b: Container<unsigned<8>> = Container { .val = 4 };
         assert!(c2 < c1);
         assert!(c1 == c1);
         assert!(a < b);

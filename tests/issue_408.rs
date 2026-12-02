@@ -1,5 +1,5 @@
 //! Regression for sioxc #408: a tuple literal holding a generic struct
-//! literal (`(Node { .data = [10, 20] }, ..)` of `(Node<unsigned[8], 2>,
+//! literal (`(Node { .data = [10, 20] }, ..)` of `(Node<unsigned<8>, 2>,
 //! ..)`) writes the inner literal field by field, as its declared type lays
 //! it out; lowered whole, `[10, 20]` had no element type and the test did
 //! not lower.
@@ -55,7 +55,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let p: (Node<unsigned[8], 2>, Node<unsigned[8], 2>) = (
+        let p: (Node<unsigned<8>, 2>, Node<unsigned<8>, 2>) = (
             Node { .data = [10, 20] },
             Node { .data = [30, 40] }
         );
@@ -72,7 +72,7 @@ struct Node<T, N: integer> {
 entity Tb {}
 impl Tb {
     process {
-        let n: (Node<unsigned[8], 2>, integer) = (Node { .data = [10, 20] }, 3);
+        let n: (Node<unsigned<8>, 2>, integer) = (Node { .data = [10, 20] }, 3);
         assert!(n.0.data[1] == 20);
     }
 }

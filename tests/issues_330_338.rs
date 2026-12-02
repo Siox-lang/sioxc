@@ -81,15 +81,15 @@ impl T {
 use std::bits::unsigned;
 
 struct Point {
-    pub x: unsigned[4],
-    pub y: unsigned[4],
+    pub x: unsigned<4>,
+    pub y: unsigned<4>,
 }
 
 #[test]
 entity TB {}
 impl TB {
     process {
-        let in_val: unsigned[8] = 0xAB;
+        let in_val: unsigned<8> = 0xAB;
         let p: Point = Point { .x = 0, .y = 0 };
         { p.x, p.y } = in_val;
         print!("{:x} {:x}\n", p.x, p.y);
@@ -153,18 +153,18 @@ impl T {
             "sized_trait_args",
             r#"module v334;
 use std::bits::unsigned;
-struct Value { pub v: unsigned[8] }
-impl From<unsigned[8]> for Value { static fn from(v: unsigned[8]) -> Value { return Value { .v = v + 1 }; } }
-impl Ord<unsigned[8]> for Value {
-    fn lt(rhs: unsigned[8]) -> Bool { return self.v < rhs; }
-    fn le(rhs: unsigned[8]) -> Bool { return self.v <= rhs; }
-    fn gt(rhs: unsigned[8]) -> Bool { return self.v > rhs; }
-    fn ge(rhs: unsigned[8]) -> Bool { return self.v >= rhs; }
+struct Value { pub v: unsigned<8> }
+impl From<unsigned<8>> for Value { static fn from(v: unsigned<8>) -> Value { return Value { .v = v + 1 }; } }
+impl Ord<unsigned<8>> for Value {
+    fn lt(rhs: unsigned<8>) -> Bool { return self.v < rhs; }
+    fn le(rhs: unsigned<8>) -> Bool { return self.v <= rhs; }
+    fn gt(rhs: unsigned<8>) -> Bool { return self.v > rhs; }
+    fn ge(rhs: unsigned<8>) -> Bool { return self.v >= rhs; }
 }
-impl Eq<unsigned[8]> for Value { fn eq(rhs: unsigned[8]) -> Bool { return self.v == rhs; } }
-struct Meter { pub count: unsigned[8] }
+impl Eq<unsigned<8>> for Value { fn eq(rhs: unsigned<8>) -> Bool { return self.v == rhs; } }
+struct Meter { pub count: unsigned<8> }
 impl From<Meter> for integer { static fn from(m: Meter) -> integer { return integer(m.count) * 10; } }
-entity Top { a_v: unsigned[8] in, limit: unsigned[8] in, lt: Bool out, gt: Bool out, eq: Bool out, m_in: Meter in, n: integer out }
+entity Top { a_v: unsigned<8> in, limit: unsigned<8> in, lt: Bool out, gt: Bool out, eq: Bool out, m_in: Meter in, n: integer out }
 impl Top {
     let a: Value; a = Value(a_v);
     lt = a < limit; gt = a > limit; eq = a == limit;
@@ -172,7 +172,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let a_v: unsigned[8] = 30; let limit: unsigned[8] = 20; let lt: Bool; let gt: Bool; let eq: Bool;
+    let a_v: unsigned<8> = 30; let limit: unsigned<8> = 20; let lt: Bool; let gt: Bool; let eq: Bool;
     let m: Meter = Meter { .count = 7 }; let n: integer;
     let t: Top = { .a_v = a_v, .limit = limit, .lt = lt, .gt = gt, .eq = eq, .m_in = m, .n = n };
     process {
@@ -288,8 +288,8 @@ fn a_qualified_struct_constant_lowers() {
 use std::bits::unsigned;
 
 pub struct Point {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
 pub const ORIGIN: Point = Point { .x = 10, .y = 20 };
@@ -379,21 +379,21 @@ fn a_cross_type_greater_than_needs_gt() {
 use std::bits::unsigned;
 
 struct Value {
-    pub v: unsigned[8],
+    pub v: unsigned<8>,
 }
 
 impl Ord<unsigned> for Value {
-    fn lt(rhs: unsigned[8]) -> Bool {
+    fn lt(rhs: unsigned<8>) -> Bool {
         return self.v < rhs;
     }
-    fn le(rhs: unsigned[8]) -> Bool {
+    fn le(rhs: unsigned<8>) -> Bool {
         return self.v <= rhs;
     }
 }
 
 entity Top {
-    a_v: unsigned[8] in,
-    limit: unsigned[8] in,
+    a_v: unsigned<8> in,
+    limit: unsigned<8> in,
     is_lt: Bool out,
     is_gt: Bool out,
 }

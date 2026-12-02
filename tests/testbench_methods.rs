@@ -64,7 +64,7 @@ fn reset_initializers_use_ordered_cfgs_before_hardware_and_stimulus() {
     use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
     let source = r#"module reset_cfg;
         use std::bits::unsigned;
-        struct Packet { pub n: integer, pub data: unsigned[128], pub mark: Logic }
+        struct Packet { pub n: integer, pub data: unsigned<128>, pub mark: Logic }
         fn accumulate(seed: integer) -> integer {
             let total: integer = seed;
             for i in 0..3 { total = total + i; }
@@ -78,7 +78,7 @@ fn reset_initializers_use_ordered_cfgs_before_hardware_and_stimulus() {
         fn publish(target: Bit) -> integer {
             target = '1' after 1ns; await target == '1'; return 9;
         }
-        entity Probe { packet: Packet in, n: integer out, data: unsigned[128] out }
+        entity Probe { packet: Packet in, n: integer out, data: unsigned<128> out }
         impl Probe { n = packet.n; data = packet.data; }
         #[test] entity Test {}
         impl Test {
@@ -146,7 +146,7 @@ fn value_calls_return_lexical_aggregates_through_cfgs() {
     use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
     let source = r#"module value_cfg;
         use std::bits::unsigned;
-        struct Packet { pub n: integer, pub data: unsigned[128], pub mark: Logic }
+        struct Packet { pub n: integer, pub data: unsigned<128>, pub mark: Logic }
         impl Packet { pub fn advance(steps: integer) -> Packet {
             for i in 0..steps { self.n = self.n + i; }
             await 1ns; return self;
@@ -279,11 +279,11 @@ fn delayed_dynamic_composites_keep_scalar_masks_and_packed_metadata() {
     use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
     let source = r#"module delayed_composites;
         use std::bits::unsigned;
-        struct Packet { pub data: unsigned[128], pub tag: Logic }
+        struct Packet { pub data: unsigned<128>, pub tag: Logic }
         #[test] entity Test {}
         impl Test {
             let rows: Packet[3..2] = [{.data=0,.tag='Z'}, {.data=0,.tag='X'}];
-            let bus: unsigned[128] = 0;
+            let bus: unsigned<128> = 0;
             process {
                 let index: integer = 3;
                 let bit: integer = 63;
@@ -383,7 +383,7 @@ fn procedural_calls_share_cfg_and_preserve_call_evaluation() {
     use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
     let source = r#"module procedural_cfg;
         use std::bits::unsigned;
-        struct Counter { pub n: integer, pub bits: unsigned[128] }
+        struct Counter { pub n: integer, pub bits: unsigned<128> }
         impl Counter {
             pub fn update(delta: integer) {
                 if delta <= 0 { return; }

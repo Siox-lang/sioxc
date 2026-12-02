@@ -1,7 +1,7 @@
 //! A struct-typed `let` initializer is folded, or reported.
 //!
 //! An initializer is a signal's power-on value, folded at elaboration. The
-//! scalar path folds a call (`let a: unsigned[8] = double(6)` is 12) and
+//! scalar path folds a call (`let a: unsigned<8> = double(6)` is 12) and
 //! reports `E-P021` when it cannot fold one. The struct path did neither: the
 //! block that folds is reached through the local's own signal, and a struct
 //! local has signals only under `name.field`, so a struct initializer fell
@@ -18,13 +18,13 @@ fn diagnostics(name: &str, body: &str) -> String {
     let src = format!(
         "module m;\n\
          use std::bits::{{unsigned}};\n\
-         struct Pair {{ pub a: unsigned[8], pub b: unsigned[8] }}\n\
-         fn make(v: unsigned[8]) -> Pair {{ return Pair {{ .a = v, .b = v + 1 }}; }}\n\
-         fn branchy(v: unsigned[8]) -> Pair {{\n\
+         struct Pair {{ pub a: unsigned<8>, pub b: unsigned<8> }}\n\
+         fn make(v: unsigned<8>) -> Pair {{ return Pair {{ .a = v, .b = v + 1 }}; }}\n\
+         fn branchy(v: unsigned<8>) -> Pair {{\n\
              if v == 0 {{ return Pair {{ .a = 1, .b = 1 }}; }}\n\
              return Pair {{ .a = 2, .b = 2 }};\n\
          }}\n\
-         entity E {{ y: unsigned[8] out }}\n\
+         entity E {{ y: unsigned<8> out }}\n\
          impl E {{\n{body}\n}}\n"
     );
     let dir = std::env::temp_dir().join(format!("siox_structinit_{}", std::process::id()));
@@ -85,8 +85,8 @@ fn the_scalar_rule_it_mirrors_still_holds() {
     // should be revisited rather than left to drift.
     let out = diagnostics(
         "scalarcopy",
-        "    let a: unsigned[8] = 5;\n\
-         \x20   let b: unsigned[8] = a;\n\
+        "    let a: unsigned<8> = 5;\n\
+         \x20   let b: unsigned<8> = a;\n\
          \x20   y = b;",
     );
     assert!(

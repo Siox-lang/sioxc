@@ -40,8 +40,8 @@ use std::bits;
 use std::bits::unsigned;
 
 entity Top {
-    x: unsigned[8] in,
-    y: unsigned[16] out,
+    x: unsigned<8> in,
+    y: unsigned<16> out,
 }
 
 impl Top {
@@ -52,15 +52,15 @@ impl Top {
 entity Tb {}
 
 impl Tb {
-    let x: unsigned[8];
-    let y: unsigned[16];
+    let x: unsigned<8>;
+    let y: unsigned<16>;
     let top: Top = { .x = x, .y = y };
 
     process {
         x = 42;
         await 1ns;
         assert!(y == 42, "hw resize");
-        let w: unsigned[16] = std::bits::resize(x, 16);
+        let w: unsigned<16> = std::bits::resize(x, 16);
         let n: integer = std::primitive::integer(x);
         let r: real = std::primitive::real(3);
         assert!(w == 42 and n == 42 and r == 3.0, "tb");

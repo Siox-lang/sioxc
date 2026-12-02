@@ -85,8 +85,8 @@ use std::float::float;
 #[test] entity T {}
 impl T { process {
     let arr: Logic[8] = "00011000";
-    let u: unsigned[8] = arr;
-    let s: signed[8] = arr;
+    let u: unsigned<8> = arr;
+    let s: signed<8> = arr;
     let f: ufixed<8, 4> = arr;
     let g: sfixed<8, 4> = arr;
     let b1: Logic[8] = u;
@@ -121,11 +121,11 @@ fn into_converts_in_hardware() {
         r#"module hw;
 use std::fixed::ufixed;
 entity Top {
-    u: unsigned[8] in,
+    u: unsigned<8> in,
     arr_in: Logic[8] in,
     f: ufixed<8, 4> in,
     y1: Logic out,
-    y2: unsigned[8] out,
+    y2: unsigned<8> out,
     y3: Logic[4] out,
     y4: Logic[8] out,
     y5: ufixed<8, 4> out,
@@ -134,7 +134,7 @@ impl Top {
     let arr: Logic[8];
     arr = u;
     y1 = arr[0];
-    let u_out: unsigned[8];
+    let u_out: unsigned<8>;
     u_out = arr_in;
     y2 = u_out;
     y3 = u[7..4];
@@ -143,8 +143,8 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let u: unsigned[8] = 0xA5; let arr_in: Logic[8] = "00011000"; let f: ufixed<8, 4> = ufixed<8, 4>(2.75);
-    let y1: Logic; let y2: unsigned[8]; let y3: Logic[4]; let y4: Logic[8]; let y5: ufixed<8, 4>;
+    let u: unsigned<8> = 0xA5; let arr_in: Logic[8] = "00011000"; let f: ufixed<8, 4> = ufixed<8, 4>(2.75);
+    let y1: Logic; let y2: unsigned<8>; let y3: Logic[4]; let y4: Logic[8]; let y5: ufixed<8, 4>;
     let t: Top = { .u = u, .arr_in = arr_in, .f = f, .y1 = y1, .y2 = y2, .y3 = y3, .y4 = y4, .y5 = y5 };
     process {
         await 1ns;
@@ -161,11 +161,11 @@ impl T {
     std::fs::write(&file, r#"module hw;
 use std::fixed::ufixed;
 entity Top {
-    u: unsigned[8] in,
+    u: unsigned<8> in,
     arr_in: Logic[8] in,
     f: ufixed<8, 4> in,
     y1: Logic out,
-    y2: unsigned[8] out,
+    y2: unsigned<8> out,
     y3: Logic[4] out,
     y4: Logic[8] out,
     y5: ufixed<8, 4> out,
@@ -174,7 +174,7 @@ impl Top {
     let arr: Logic[8];
     arr = u;
     y1 = arr[0];
-    let u_out: unsigned[8];
+    let u_out: unsigned<8>;
     u_out = arr_in;
     y2 = u_out;
     y3 = u[7..4];
@@ -183,8 +183,8 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let u: unsigned[8] = 0xA5; let arr_in: Logic[8] = "00011000"; let f: ufixed<8, 4> = ufixed<8, 4>(2.75);
-    let y1: Logic; let y2: unsigned[8]; let y3: Logic[4]; let y4: Logic[8]; let y5: ufixed<8, 4>;
+    let u: unsigned<8> = 0xA5; let arr_in: Logic[8] = "00011000"; let f: ufixed<8, 4> = ufixed<8, 4>(2.75);
+    let y1: Logic; let y2: unsigned<8>; let y3: Logic[4]; let y4: Logic[8]; let y5: ufixed<8, 4>;
     let t: Top = { .u = u, .arr_in = arr_in, .f = f, .y1 = y1, .y2 = y2, .y3 = y3, .y4 = y4, .y5 = y5 };
     process {
         await 1ns;
@@ -221,18 +221,18 @@ fn an_operand_is_not_converted_implicitly() {
         r#"module ops;
 #[test] entity T {}
 impl T { process {
-    let u: unsigned[8] = 1; let arr: Logic[8] = "00000010";
-    let s: unsigned[8] = u + arr;
+    let u: unsigned<8> = 1; let arr: Logic[8] = "00000010";
+    let s: unsigned<8> = u + arr;
     print!("{}\n", s);
 } }
 "#,
     );
-    assert!(out.contains("`+` mixes unsigned[8] and Logic[8]"), "{out}");
-    assert!(out.contains("write `unsigned[8](arr)`"), "{out}");
+    assert!(out.contains("`+` mixes unsigned<8> and Logic[8]"), "{out}");
+    assert!(out.contains("write `unsigned<8>(arr)`"), "{out}");
 }
 
 /// A struct-literal field is a store site: `Pkt { .data = u }` with
-/// `data: Logic[8]` and `u: unsigned[8]` converts through std's `Into`, in a
+/// `data: Logic[8]` and `u: unsigned<8>` converts through std's `Into`, in a
 /// combinational assignment, a process local and a testbench.
 #[test]
 fn into_converts_into_struct_fields() {
@@ -240,8 +240,8 @@ fn into_converts_into_struct_fields() {
         "struct_fields",
         r#"module p;
 use std::bits::unsigned;
-struct Pkt { pub data: Logic[8], pub id: unsigned[4] }
-entity Top { u: unsigned[8] in, pd: Logic[8] out, pr: Logic[8] out }
+struct Pkt { pub data: Logic[8], pub id: unsigned<4> }
+entity Top { u: unsigned<8> in, pd: Logic[8] out, pr: Logic[8] out }
 impl Top {
     let p: Pkt;
     p = Pkt { .data = u, .id = 3 };
@@ -250,7 +250,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let u: unsigned[8] = 0xA5; let pd: Logic[8]; let pr: Logic[8];
+    let u: unsigned<8> = 0xA5; let pd: Logic[8]; let pr: Logic[8];
     let t: Top = { .u = u, .pd = pd, .pr = pr };
     process {
         await 1ns;

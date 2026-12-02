@@ -1,4 +1,4 @@
-//! Regressions for sioxc #409 (a `match` on `unsigned[127]` panicked
+//! Regressions for sioxc #409 (a `match` on `unsigned<127>` panicked
 //! computing its domain, then missed its top value) and #410 (literals from
 //! `2^63` to `u64::MAX` skipped every width check).
 
@@ -59,7 +59,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let v: unsigned[127] = 3;
+        let v: unsigned<127> = 3;
         let r: integer = match v {
             0 => 0,
             3 => 1,
@@ -77,10 +77,10 @@ entity Tb {}
 
 impl Tb {
     process {
-        let s: unsigned[8] = 0;
-        let x: unsigned[8] = 0x8000_0000_0000_0000;
+        let s: unsigned<8> = 0;
+        let x: unsigned<8> = 0x8000_0000_0000_0000;
         assert!(s != 0x8000_0000_0000_0000, "compared");
-        let ok: unsigned[64] = 0xFFFF_FFFF_FFFF_FFFF;
+        let ok: unsigned<64> = 0xFFFF_FFFF_FFFF_FFFF;
     }
 }
 "#;

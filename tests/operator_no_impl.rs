@@ -10,9 +10,9 @@
 //! The shape that finds it:
 //!
 //! ```siox
-//! impl Mul<unsigned[8], Vec2> for Vec2 { .. }
+//! impl Mul<unsigned<8>, Vec2> for Vec2 { .. }
 //! s = a * 3;      // silently nothing — 3 is `integer`, the impl wants `unsigned`
-//! s = a * unsigned[8](3);   // fine
+//! s = a * unsigned<8>(3);   // fine
 //! ```
 //!
 //! Overload selection matches the declared `Rhs` exactly, and retries a bare
@@ -26,20 +26,20 @@ const PRELUDE: &str = "module m;\n\
      use std::bits::unsigned;\n\
      use std::logic::Logic;\n\
      use std::ops::{Add, Mul};\n\
-     struct Vec2 { x: unsigned[8], y: unsigned[8] }\n\
-     impl Mul<unsigned[8], Vec2> for Vec2 {\n\
-         fn mul(rhs: unsigned[8]) -> Vec2 { return Vec2 { .x = self.x * rhs, .y = self.y * rhs }; }\n\
+     struct Vec2 { x: unsigned<8>, y: unsigned<8> }\n\
+     impl Mul<unsigned<8>, Vec2> for Vec2 {\n\
+         fn mul(rhs: unsigned<8>) -> Vec2 { return Vec2 { .x = self.x * rhs, .y = self.y * rhs }; }\n\
      }\n\
      impl Add<Vec2, Vec2> for Vec2 {\n\
          fn add(rhs: Vec2) -> Vec2 { return Vec2 { .x = self.x + rhs.x, .y = self.y + rhs.y }; }\n\
      }\n\
-     struct Q(unsigned[8]);\n\
-     impl Mul<unsigned[8], Q> for Q {\n\
-         fn mul(rhs: unsigned[8]) -> Q { return Q(unsigned[8](self) * rhs); }\n\
+     struct Q(unsigned<8>);\n\
+     impl Mul<unsigned<8>, Q> for Q {\n\
+         fn mul(rhs: unsigned<8>) -> Q { return Q(unsigned<8>(self) * rhs); }\n\
      }\n";
 
 fn diagnostics(name: &str, body: &str) -> String {
-    let src = format!("{PRELUDE}entity E {{ y: unsigned[8] out }}\nimpl E {{ {body} }}\n");
+    let src = format!("{PRELUDE}entity E {{ y: unsigned<8> out }}\nimpl E {{ {body} }}\n");
     let dir = std::env::temp_dir().join(format!("siox_op_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.siox"));
@@ -72,7 +72,7 @@ fn the_declared_right_operand_type_still_dispatches() {
     // tells the author to write, so it had better work.
     let out = diagnostics(
         "typed",
-        "let a: Vec2; a = Vec2 { .x = 3, .y = 5 }; let s: Vec2; s = a * unsigned[8](3); y = s.x + s.y;",
+        "let a: Vec2; a = Vec2 { .x = 3, .y = 5 }; let s: Vec2; s = a * unsigned<8>(3); y = s.x + s.y;",
     );
     assert!(
         !out.contains("E-P003"),
@@ -94,13 +94,13 @@ fn a_self_typed_right_operand_still_dispatches() {
 
 #[test]
 fn a_nominal_array_newtype_falls_back_to_builtin_arithmetic() {
-    // `struct Q(unsigned[8])` joins the array families, so `q * 3` is packed
+    // `struct Q(unsigned<8>)` joins the array families, so `q * 3` is packed
     // arithmetic on the word and needs no impl at all. Reporting here would
     // reject a whole class of working designs — this is why the check is
     // restricted to aggregates.
     let out = diagnostics(
         "newtype",
-        "let q: Q; q = Q(4); let s: Q; s = q * 3; y = unsigned[8](s);",
+        "let q: Q; q = Q(4); let s: Q; s = q * 3; y = unsigned<8>(s);",
     );
     assert!(
         !out.contains("E-P003"),
@@ -110,7 +110,7 @@ fn a_nominal_array_newtype_falls_back_to_builtin_arithmetic() {
 
 #[test]
 fn plain_vector_arithmetic_is_untouched() {
-    let out = diagnostics("plain", "let v: unsigned[8] = 4; y = v * 3;");
+    let out = diagnostics("plain", "let v: unsigned<8> = 4; y = v * 3;");
     assert!(
         !out.contains("E-P003"),
         "ordinary arithmetic must be untouched, got:\n{out}"
@@ -126,7 +126,7 @@ fn a_std_nominal_array_family_is_not_reported() {
     // it did not error before.
     let out = diagnostics(
         "family",
-        "let u: unsigned[8] = 4; let g: Logic = '1'; y = u * g;",
+        "let u: unsigned<8> = 4; let g: Logic = '1'; y = u * g;",
     );
     assert!(
         !out.contains("no `*` operator"),
@@ -142,11 +142,11 @@ fn an_aggregate_struct_is_still_reported() {
     let src = "module m;\n\
                use std::bits::unsigned;\n\
                use std::ops::Mul;\n\
-               struct Vec2 { x: unsigned[8], y: unsigned[8] }\n\
-               impl Mul<unsigned[8], Vec2> for Vec2 {\n\
-                   fn mul(rhs: unsigned[8]) -> Vec2 { return Vec2 { .x = self.x * rhs, .y = self.y * rhs }; }\n\
+               struct Vec2 { x: unsigned<8>, y: unsigned<8> }\n\
+               impl Mul<unsigned<8>, Vec2> for Vec2 {\n\
+                   fn mul(rhs: unsigned<8>) -> Vec2 { return Vec2 { .x = self.x * rhs, .y = self.y * rhs }; }\n\
                }\n\
-               entity E { y: unsigned[8] out }\n\
+               entity E { y: unsigned<8> out }\n\
                impl E { let a: Vec2; a = Vec2 { .x = 3, .y = 5 }; let s: Vec2; s = a * 3; y = s.x + s.y; }\n";
     let dir = std::env::temp_dir().join(format!("siox_op_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

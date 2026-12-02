@@ -32,7 +32,7 @@ fn conversions_from_struct_places_are_checked() {
     let (ok, text, _) = compile("process", PROCESS);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("no conversion from `Pkt` to `unsigned[8]`"),
+        text.contains("no conversion from `Pkt` to `unsigned<8>`"),
         "{text}"
     );
     assert!(
@@ -77,10 +77,10 @@ impl Top {
         let pkts: Pkt[1] = [pkt];
 
         // 1. Bare variable is caught as expected:
-        // let bad: unsigned[8] = unsigned[8](pkt); // E-P003
+        // let bad: unsigned<8> = unsigned<8>(pkt); // E-P003
 
         // 2. Non-path expression bypasses check and silently compiles:
-        let u: unsigned[8] = unsigned[8](pkts[0]);
+        let u: unsigned<8> = unsigned<8>(pkts[0]);
         print!("u = {}\n", u);
 
         // 3. Struct literal passes typecheck but crashes at runtime:
@@ -111,8 +111,8 @@ impl Top {
 const VALID: &str = r#"module p474_ok;
 
 struct Pkt {
-    pub a: unsigned[8],
-    pub b: unsigned[8],
+    pub a: unsigned<8>,
+    pub b: unsigned<8>,
 }
 
 #[test]
@@ -121,8 +121,8 @@ impl Top {
     check: process {
         let pkt: Pkt = { .a = 1, .b = 2 };
         let pkts: Pkt[1] = [pkt];
-        let words: unsigned[8][2] = [3, 4];
-        let w: unsigned[8] = unsigned[8](words[1]);
+        let words: unsigned<8>[2] = [3, 4];
+        let w: unsigned<8> = unsigned<8>(words[1]);
         let a: integer = integer(pkts[0].a);
         assert!(w == 4 and a == 1, "conversions");
     }

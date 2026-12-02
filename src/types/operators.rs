@@ -4,7 +4,7 @@
 use super::*;
 
 impl<'a> Checker<'a> {
-    /// `sig == 600` with `sig: unsigned[8]`: the comparison masks both sides to the
+    /// `sig == 600` with `sig: unsigned<8>`: the comparison masks both sides to the
     /// operand width, so the literal silently becomes 88 and the guard fires on
     /// the wrong value. The masking is right for a *wrapped* expression
     /// (`q == 0 - 3` really is 253), so reject the un-representable literal
@@ -201,7 +201,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The result an operator impl declares, when it is more than its head:
-    /// `unsigned[3]` or an alias of one keeps its width, where the head alone
+    /// `unsigned<3>` or an alias of one keeps its width, where the head alone
     /// fell back to an operand's type (#143, #144). `Self` is the owner; an
     /// unsized family (`-> unsigned`) says nothing more than its head.
     pub(super) fn declared_operator_output(
@@ -422,7 +422,7 @@ impl<'a> Checker<'a> {
         }
         // A plain array (`integer[2]`, `Bit[4]`) compares only for equality,
         // element by element (a struct element field by field, #290): it has
-        // no ordering, as a vector family such as `unsigned[4]` does. `<`
+        // no ordering, as a vector family such as `unsigned<4>` does. `<`
         // passed, and failed to lower (#772).
         if let Ty::Array { family: None, .. } = self.type_of(lhs, sym) {
             if !matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -435,7 +435,7 @@ impl<'a> Checker<'a> {
                         crate::syntax::pretty::bin_op(op)
                     ),
                     "compare its elements, or use a vector family with an order \
-                     (`unsigned[N]`, `signed[N]`)"
+                     (`unsigned<N>`, `signed<N>`)"
                         .to_string(),
                 );
                 return true;
@@ -629,7 +629,7 @@ impl<'a> Checker<'a> {
     /// Whether `value` may be stored into `lhs` where a value is stored — a
     /// `let` initializer, an assignment, an argument, a returned value. A
     /// nominal vector family and a plain array over the same elements
-    /// (`unsigned[8]`, `Logic[8]`) are different types there; an `impl Into`
+    /// (`unsigned<8>`, `Logic[8]`) are different types there; an `impl Into`
     /// converts between them, and the site is recorded for lowering. A
     /// literal or constructor keeps reading through its target.
     pub(super) fn site_assignable(
@@ -757,7 +757,7 @@ impl<'a> Checker<'a> {
                     if matches!(elem.as_ref(), Ty::Char))
                 || matches!(value_ty, Ty::Error);
         }
-        // An unsized result (`slice_lo<W>(v) -> unsigned[W]`, `W` bound by
+        // An unsized result (`slice_lo<W>(v) -> unsigned<W>`, `W` bound by
         // nothing else) takes the target's width, recorded for lowering to
         // bind `W` from (#564).
         if let (Expr::Call { span, .. }, Ty::Array { len: want, .. }) = (value, lhs) {
@@ -844,7 +844,7 @@ impl<'a> Checker<'a> {
                 _ => false,
             },
             // `(a, b)` fills a tuple position by position, each element read
-            // through its own target type (`('1', 3)` into `(Bit, unsigned[4])`).
+            // through its own target type (`('1', 3)` into `(Bit, unsigned<4>)`).
             Expr::Tuple { elems, .. } => match lhs {
                 Ty::Tuple(types) => {
                     types.len() == elems.len()

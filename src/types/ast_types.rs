@@ -14,13 +14,13 @@ impl<'a> Checker<'a> {
                     .map(|index| self.index_shape(index))
                     .unwrap_or((0, 0));
                 // A base that is already indexed is a sized element, even when
-                // its size is a parameter not yet known (`unsigned[W][4]` is
-                // four `unsigned[W]`, not `unsigned[4]`).
+                // its size is a parameter not yet known (`unsigned<W>[4]` is
+                // four `unsigned<W>`, not `unsigned<4>`).
                 let indexed_base = matches!(base.as_ref(), Type::Indexed { index: Some(_), .. });
                 match self.ast_ty(base) {
                     // The *first* index on a nominal array family sets its width
-                    // (`unsigned[8]`). A *second* index makes an array of those
-                    // vectors (`unsigned[8][4]` = 4 elements, each 8 wide).
+                    // (`unsigned<8>`). A *second* index makes an array of those
+                    // vectors (`unsigned<8>[4]` = 4 elements, each 8 wide).
                     Ty::Array {
                         elem,
                         len: 0,
@@ -38,7 +38,7 @@ impl<'a> Checker<'a> {
                         elem: Box::new(v),
                         len: width,
                         family: None,
-                        // `unsigned[8][10..13]` is labelled 10..13, so a
+                        // `unsigned<8>[10..13]` is labelled 10..13, so a
                         // partial range (`arr[..12]`) starts at 10 (#500).
                         low,
                     },
@@ -138,7 +138,7 @@ impl<'a> Checker<'a> {
         {
             return owner.clone();
         }
-        // `-> Option<unsigned>` of a method on an `unsigned[8]`: the
+        // `-> Option<unsigned>` of a method on an `unsigned<8>`: the
         // unsized family in an argument is the receiver's sized type, as a
         // bare `-> unsigned` result is.
         if let Ty::Array {
@@ -257,7 +257,7 @@ impl<'a> Checker<'a> {
             // A nominal array family (`struct F(Logic[])`): the first index
             // supplies its unconstrained base length.
             // A sized base (`struct Word(Logic[15..8])`, `struct Byte(
-            // unsigned[8])`) gives it its length: unsized, a `Word` took or
+            // unsigned<8>)`) gives it its length: unsized, a `Word` took or
             // gave any width (#244).
             None if self.is_array_family(&key) => {
                 let sized = match self.structs.get(&key).and_then(|(base, _)| base.as_ref()) {
@@ -274,7 +274,7 @@ impl<'a> Checker<'a> {
                             .map(|width| (width as u64, 0)),
                     },
                     // A newtype of a sized newtype (`struct Outer(Inner)` of
-                    // `struct Inner(unsigned[8])`) is as long as its base
+                    // `struct Inner(unsigned<8>)`) is as long as its base
                     // (#711); a cyclic chain stays unsized.
                     Some(base @ Type::Path(_)) => {
                         if self.expanding.borrow_mut().insert(key.clone()) {

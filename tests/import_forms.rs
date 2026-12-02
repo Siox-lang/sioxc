@@ -62,7 +62,7 @@ fn every_import_form_resolves() {
          fn f(m: Mode, k: Corner) -> integer {\n\
              use shapes::colors::double;\n\
              use shapes::geometry::Corner::*;\n\
-             let p: Pair<unsigned[8]> = Pair<unsigned[8]> { .valid = '1', .data = 9 };\n\
+             let p: Pair<unsigned<8>> = Pair<unsigned<8>> { .valid = '1', .data = 9 };\n\
              let w: Word8 = 200;\n\
              let r: real = PI;\n\
              let c: Color = Red;\n\

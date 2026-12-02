@@ -294,7 +294,7 @@ pub(super) fn process_value_at<'ctx>(
     // consumer widens the expression.
     //
     // A value typed as a sized vector of exactly its own width wraps there
-    // first: `d << 1` on a `signed[8]` is 50, and recomputed at a divisor's
+    // first: `d << 1` on a `signed<8>` is 50, and recomputed at a divisor's
     // wider width it was -206, so `-72 / (d << 1)` came out 0. (A raw
     // fixed-point product is wider than its type, and still widens.)
     let sized_vector = matches!(

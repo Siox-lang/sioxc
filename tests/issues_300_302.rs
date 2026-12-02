@@ -46,8 +46,8 @@ fn programs_that_failed_to_lower_now_run() {
 use std::bits::unsigned;
 
 entity Cell {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 
 impl Cell {
@@ -55,8 +55,8 @@ impl Cell {
 }
 
 entity Top {
-    data: unsigned[8] in,
-    out_val: unsigned[8] out,
+    data: unsigned<8> in,
+    out_val: unsigned<8> out,
 }
 
 impl Top {
@@ -72,8 +72,8 @@ impl Top {
 #[test]
 entity TestTopDirect {}
 impl TestTopDirect {
-    let data: unsigned[8] = 50;
-    let out_val: unsigned[8];
+    let data: unsigned<8> = 50;
+    let out_val: unsigned<8>;
     let t: Top = { .data = data, .out_val = out_val };
     run: process {
         await 1ns;
@@ -89,8 +89,8 @@ impl TestTopDirect {
 use std::bits::unsigned;
 
 entity Cell {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 
 impl Cell {
@@ -98,10 +98,10 @@ impl Cell {
 }
 
 entity Top {
-    r: unsigned[1] in,
-    c: unsigned[1] in,
-    data: unsigned[8] in,
-    out_val: unsigned[8] out,
+    r: unsigned<1> in,
+    c: unsigned<1> in,
+    data: unsigned<8> in,
+    out_val: unsigned<8> out,
 }
 
 impl Top {
@@ -117,10 +117,10 @@ impl Top {
 #[test]
 entity TestTopDynamic {}
 impl TestTopDynamic {
-    let r: unsigned[1] = 1;
-    let c: unsigned[1] = 0;
-    let data: unsigned[8] = 100;
-    let out_val: unsigned[8];
+    let r: unsigned<1> = 1;
+    let c: unsigned<1> = 0;
+    let data: unsigned<8> = 100;
+    let out_val: unsigned<8>;
     let t: Top = { .r = r, .c = c, .data = data, .out_val = out_val };
     run: process {
         await 1ns;
@@ -190,8 +190,8 @@ fn designs_compile() {
 use std::bits::unsigned;
 
 entity Cell {
-    din: unsigned[8] in,
-    dout: unsigned[8] out,
+    din: unsigned<8> in,
+    dout: unsigned<8> out,
 }
 
 impl Cell {
@@ -199,8 +199,8 @@ impl Cell {
 }
 
 entity Top {
-    data: unsigned[8] in,
-    out_val: unsigned[8] out,
+    data: unsigned<8> in,
+    out_val: unsigned<8> out,
 }
 
 impl Top {
@@ -216,8 +216,8 @@ impl Top {
 #[test]
 entity TestTopDirect {}
 impl TestTopDirect {
-    let data: unsigned[8] = 50;
-    let out_val: unsigned[8];
+    let data: unsigned<8> = 50;
+    let out_val: unsigned<8>;
     let t: Top = { .data = data, .out_val = out_val };
     run: process {
         await 1ns;

@@ -50,7 +50,7 @@ fn qualified_constants_fold_in_generates() {
 const NOT: &str = r#"module test_gen_not;
 
 entity Cell {
-    val: unsigned[8] out,
+    val: unsigned<8> out,
 }
 
 impl Cell {
@@ -58,7 +58,7 @@ impl Cell {
 }
 
 entity Probe {
-    val: unsigned[8] out,
+    val: unsigned<8> out,
 }
 
 impl Probe {
@@ -66,7 +66,7 @@ impl Probe {
 }
 
 entity Top {
-    out_val: unsigned[8] out,
+    out_val: unsigned<8> out,
 }
 
 impl Top {

@@ -1,6 +1,6 @@
 //! Regressions for sioxc #386 (the parts that do not need generic struct
 //! arguments in `Ty`): a function generic only over values (`<W: integer>`)
-//! has its body checked, its `-> unsigned[W]` result takes `W` from the
+//! has its body checked, its `-> unsigned<W>` result takes `W` from the
 //! argument, and a bound or a consistent type is checked for `T` inside a
 //! tuple parameter.
 
@@ -37,7 +37,7 @@ fn a_value_generic_body_and_its_result_width_are_checked() {
         "{text}"
     );
     assert!(
-        text.contains("cannot initialize unsigned[4] with unsigned[8]"),
+        text.contains("cannot initialize unsigned<4> with unsigned<8>"),
         "{text}"
     );
 }
@@ -64,19 +64,19 @@ fn a_type_parameter_inside_a_tuple_is_bounded_and_consistent() {
         "{text}"
     );
     assert!(
-        text.contains("inferred as unsigned[8], but this argument gives it unsigned[16]"),
+        text.contains("inferred as unsigned<8>, but this argument gives it unsigned<16>"),
         "{text}"
     );
 }
 
 const BAD: &str = r#"module t386_bad;
 
-fn id_w<W: integer>(x: unsigned[W]) -> unsigned[W] {
+fn id_w<W: integer>(x: unsigned<W>) -> unsigned<W> {
     let also_broken: Bit = "also completely unchecked";
     return x;
 }
 
-fn same<W: integer>(x: unsigned[W]) -> unsigned[W] {
+fn same<W: integer>(x: unsigned<W>) -> unsigned<W> {
     return x;
 }
 
@@ -85,7 +85,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let x: unsigned[4] = same(unsigned[8](42));
+        let x: unsigned<4> = same(unsigned<8>(42));
         print!("x={}", x);
     }
 }
@@ -93,8 +93,8 @@ impl Tb {
 
 const GOOD: &str = r#"module t386_good;
 
-fn twice<W: integer>(x: unsigned[W]) -> unsigned[W] {
-    let doubled: unsigned[W] = x + x;
+fn twice<W: integer>(x: unsigned<W>) -> unsigned<W> {
+    let doubled: unsigned<W> = x + x;
     return doubled;
 }
 
@@ -103,8 +103,8 @@ entity Tb {}
 
 impl Tb {
     process {
-        let a: unsigned[8] = twice(unsigned[8](21));
-        let b: unsigned[4] = twice(unsigned[4](3));
+        let a: unsigned<8> = twice(unsigned<8>(21));
+        let b: unsigned<4> = twice(unsigned<4>(3));
         assert!(a == 42 and b == 6, "a={} b={}", a, b);
     }
 }
@@ -114,7 +114,7 @@ const TUPLE: &str = r#"module tb;
 use std::sim::*;
 
 struct NoOrd {
-    pub x: unsigned[8],
+    pub x: unsigned<8>,
 }
 
 fn check_pair<T: Ord>(p: (T, T)) -> T {
@@ -128,7 +128,7 @@ impl Tb {
     process {
         let a: NoOrd = { .x = 1 };
         let r1: NoOrd = check_pair((a, a));
-        let r2: unsigned[8] = check_pair((unsigned[8](1), unsigned[16](99)));
+        let r2: unsigned<8> = check_pair((unsigned<8>(1), unsigned<16>(99)));
         print!("r1={} r2={}", r1.x, r2);
         stop();
     }

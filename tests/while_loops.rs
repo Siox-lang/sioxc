@@ -74,7 +74,7 @@ entity Loops {}
 
 impl Loops {
     let clk: Bit;
-    let count: unsigned[4];
+    let count: unsigned<4>;
     clock: process { clk = not clk after 5ns; }
     counter: process {
         while true {

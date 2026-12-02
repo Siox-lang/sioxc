@@ -103,7 +103,7 @@ use std::logic::*;
 
 const WIDTH: integer = 16;
 
-fn takes8(x: unsigned[8]) -> integer {
+fn takes8(x: unsigned<8>) -> integer {
     print!("takes8 received x = {}, x'length = {}\n", x, x'length);
     assert!(x'length == 8); // FAILS! x'length is 16!
     return 1;
@@ -114,14 +114,14 @@ entity Top {}
 
 impl Top {
     p: process {
-        let v: unsigned[8] = 0xAB;
-        // WIDTH is 16, but takes8 expects unsigned[8]!
+        let v: unsigned<8> = 0xAB;
+        // WIDTH is 16, but takes8 expects unsigned<8>!
         // Passes Stage 4 with 0 errors:
         let res: integer = takes8(resize(v, WIDTH));
     }
 }
 "#,
-            &[r#"cannot pass unsigned[16] to a unsigned[8] parameter of `takes8`"#],
+            &[r#"cannot pass unsigned<16> to a unsigned<8> parameter of `takes8`"#],
         ),
         (
             "240",
@@ -131,7 +131,7 @@ use std::logic::*;
 
 const WIDTH: integer = 16;
 
-fn takes8(x: unsigned[8]) -> integer {
+fn takes8(x: unsigned<8>) -> integer {
     print!("takes8 received x = {}, x'length = {}\n", x, x'length);
     assert!(x'length == 8); // FAILS! x'length is 16!
     return 1;
@@ -142,14 +142,14 @@ entity Top {}
 
 impl Top {
     p: process {
-        let v: unsigned[8] = 0xAB;
-        // WIDTH is 16! unsigned[WIDTH](v) is 16 bits.
-        // Takes8 expects unsigned[8]. Passes Stage 4 with 0 errors:
-        let res: integer = takes8(unsigned[WIDTH](v));
+        let v: unsigned<8> = 0xAB;
+        // WIDTH is 16! unsigned<WIDTH>(v) is 16 bits.
+        // Takes8 expects unsigned<8>. Passes Stage 4 with 0 errors:
+        let res: integer = takes8(unsigned<WIDTH>(v));
     }
 }
 "#,
-            &[r#"cannot pass unsigned[16] to a unsigned[8] parameter of `takes8`"#],
+            &[r#"cannot pass unsigned<16> to a unsigned<8> parameter of `takes8`"#],
         ),
         (
             "241_body",

@@ -92,11 +92,11 @@ fn narrowing_logic_to_bit_is_reported() {
 
 #[test]
 fn a_bit_taken_out_of_a_vector_is_reported_the_same_way() {
-    // The shape that actually turns up: `sh[0]` on an `unsigned[8]` is a
+    // The shape that actually turns up: `sh[0]` on an `unsigned<8>` is a
     // `Logic`, and this is the line anyone writes in a shift register.
     let out = diagnostics(
         "vecbit",
-        "let sh: unsigned[8] = 165; y = Bit(sh[0]);",
+        "let sh: unsigned<8> = 165; y = Bit(sh[0]);",
         "Bit",
     );
     assert!(
@@ -150,8 +150,8 @@ fn a_vector_conversion_is_untouched() {
     // the check must not reach them.
     let out = diagnostics(
         "vec",
-        "let s: unsigned[8] = 200; y = unsigned[16](s);",
-        "unsigned[16]",
+        "let s: unsigned<8> = 200; y = unsigned<16>(s);",
+        "unsigned<16>",
     );
     assert!(
         !out.contains("E-P003"),

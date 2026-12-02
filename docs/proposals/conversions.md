@@ -11,7 +11,7 @@ of #301.
 
 Related fixes since (2026-10-30): a vector family or kernel type built from a
 struct or unpacked array needs an `impl From` for that pair (#327);
-`From<unsigned[8]>` and other sized trait arguments are registered (#334);
+`From<unsigned<8>>` and other sized trait arguments are registered (#334);
 `integer(x)` / `natural(x)` use a user `impl From<S> for integer`, as `real(x)`
 does (#337); a declared `T::new()` or `impl Default` runs its body rather than
 the structural default (#361).
@@ -56,7 +56,7 @@ impl Default for Logic { fn default() -> Logic { return 'U'; } }
 
 ```siox
 impl From<Logic[]> for unsigned { fn from(v: Logic[]) -> unsigned { … } }
-let u: unsigned[8] = unsigned[8](arr);
+let u: unsigned<8> = unsigned<8>(arr);
 ```
 
 Unchanged. A `From` never fires on its own (§3.17: storing a value takes an
@@ -92,7 +92,7 @@ Its body is the conversion. It may call a `From`, but needs none: `From` and
 It does **not** apply where nothing names a single target:
 
 - operator operands: `u + arr` dispatches `Add` on the operands' own types,
-  so the operand is converted explicitly, `u + unsigned[8](arr)`;
+  so the operand is converted explicitly, `u + unsigned<8>(arr)`;
 - method receivers, `match` scrutinees, conditions;
 - chains: one implicit step at most;
 - the numeric promotion inside arithmetic (§3.17's one exception) is separate
@@ -114,7 +114,7 @@ pub struct float<W, M>(Logic[W - M - 1 .. 0 - M]);
 Same representation, equal lengths (the strict width rule still applies), so
 the conversion is a lossless copy by position — the left element to `'left`
 — and the target's parameters place any binary point or exponent field:
-`"00011000"` is 24 as an `unsigned[8]` and 1.5 as a `ufixed<8, 4>`. This is
+`"00011000"` is 24 as an `unsigned<8>` and 1.5 as a `ufixed<8, 4>`. This is
 VHDL's `to_slv` / `to_ufixed(slv, l, r)` / `to_float(slv, e, f)`, made
 implicit.
 
@@ -126,7 +126,7 @@ saturate.
 
 With `Into` in place, the checker stops treating nominal families as
 interchangeable ("families do not gate assignment"): `Logic[N]` and
-`unsigned[N]` are different types, and an assignment between them is legal
+`unsigned<N>` are different types, and an assignment between them is legal
 because of the `Into` impl, and lowers through its body. Today it typechecks
 and copies raw storage, which gives wrong values in a testbench and does not
 lower in a design (#298, #301):

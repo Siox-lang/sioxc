@@ -747,7 +747,7 @@ impl<'a> Lowering<'a> {
                      for T`), and the \
                      right operand has to match `Rhs` — a bare integer literal only \
                      matches an `Rhs` of the same type as the left operand, so convert \
-                     it explicitly (`x * unsigned[8](3)`)",
+                     it explicitly (`x * unsigned<8>(3)`)",
                 ),
             );
         }

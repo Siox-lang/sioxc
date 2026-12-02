@@ -1,7 +1,7 @@
 //! Regression for sioxc #564: a value parameter bound only by a function's
-//! result (`fn slice_lo<W: integer>(v) -> unsigned[W]`, called as
-//! `let lo: unsigned[16] = slice_lo(v)`) takes the result's width inside
-//! the body, `unsigned[W](v)` included (and #590: bound from an argument).
+//! result (`fn slice_lo<W: integer>(v) -> unsigned<W>`, called as
+//! `let lo: unsigned<16> = slice_lo(v)`) takes the result's width inside
+//! the body, `unsigned<W>(v)` included (and #590: bound from an argument).
 //! Hardware said "no value named W"
 //! and a testbench did not lower.
 
@@ -72,13 +72,13 @@ fn result_bound_width_parameters_lower() {
 
 const HARDWARE: &str = r#"module test_generic_ret_hw;
 
-fn slice_lo<W: integer>(v: unsigned[64]) -> unsigned[W] {
-    return unsigned[W](v);
+fn slice_lo<W: integer>(v: unsigned<64>) -> unsigned<W> {
+    return unsigned<W>(v);
 }
 
 entity Top {
-    v: unsigned[64] in,
-    lo: unsigned[16] out
+    v: unsigned<64> in,
+    lo: unsigned<16> out
 }
 
 impl Top {
@@ -88,16 +88,16 @@ impl Top {
 
 const TESTBENCH: &str = r#"module test_generic_return_width;
 
-fn slice_lo<W: integer>(v: unsigned[64]) -> unsigned[W] {
-    return unsigned[W](v);
+fn slice_lo<W: integer>(v: unsigned<64>) -> unsigned<W> {
+    return unsigned<W>(v);
 }
 
 #[test]
 entity Tb {}
 impl Tb {
     process {
-        let v: unsigned[64] = 0x123456789ABCDEF0;
-        let lo: unsigned[16] = slice_lo(v);
+        let v: unsigned<64> = 0x123456789ABCDEF0;
+        let lo: unsigned<16> = slice_lo(v);
         assert!(lo == 0xDEF0);
     }
 }
@@ -105,13 +105,13 @@ impl Tb {
 
 const ARGUMENT_BOUND: &str = r#"module h_same;
 use std::bits::unsigned;
-fn same<W: integer>(v: unsigned[W]) -> unsigned[W] {
-    return unsigned[W](v);
+fn same<W: integer>(v: unsigned<W>) -> unsigned<W> {
+    return unsigned<W>(v);
 }
 #[test] entity TB {}
 impl TB { process {
-    let v: unsigned[8] = 0xAB;
-    let a: unsigned[8] = same(v);
+    let v: unsigned<8> = 0xAB;
+    let a: unsigned<8> = same(v);
     print!("{}\n", a);
 } }
 "#;

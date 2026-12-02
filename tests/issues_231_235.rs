@@ -209,23 +209,23 @@ entity TestTb {}
 
 impl TestTb {
     p: process {
-        let v: unsigned[8] = 0xAB; // 1010_1011 in binary; low nibble is 0xB (1011)
+        let v: unsigned<8> = 0xAB; // 1010_1011 in binary; low nibble is 0xB (1011)
 
-        let s_explicit: unsigned[4] = v[3..0];
-        let s_partial: unsigned[4] = v[..3];
+        let s_explicit: unsigned<4> = v[3..0];
+        let s_partial: unsigned<4> = v[..3];
 
         print!("explicit v[3..0] = {:x}, partial v[..3] = {:x}\n", s_explicit, s_partial);
         // explicit v[3..0] = b, partial v[..3] = d
         assert!(s_partial == s_explicit); // FAILS: 0xd != 0xb
 
         // Width mismatch bypasses Stage 4 typecheck due to len == 0:
-        let s_bad: unsigned[100] = v[..3]; // Compiles cleanly in testbench!
+        let s_bad: unsigned<100> = v[..3]; // Compiles cleanly in testbench!
     }
 }
 
 entity TestHw {
-    v: unsigned[8] in,
-    s_bad: unsigned[100] out,
+    v: unsigned<8> in,
+    s_bad: unsigned<100> out,
 }
 
 impl TestHw {
@@ -234,7 +234,7 @@ impl TestHw {
     s_bad = v[..3];
 }
 "#,
-            &[r#"cannot initialize unsigned[100] with unsigned[4]"#],
+            &[r#"cannot initialize unsigned<100> with unsigned<4>"#],
         ),
         (
             "233",
@@ -250,8 +250,8 @@ entity TestTb {}
 impl TestTb {
     p: process {
         // 1. Out-of-bounds constant assignment silently truncates (stores 44 in silence):
-        let k: unsigned[8] = OUT_OF_BOUNDS_VAL;
-        let c: unsigned[8] = unsigned[8](OUT_OF_BOUNDS_VAL);
+        let k: unsigned<8> = OUT_OF_BOUNDS_VAL;
+        let c: unsigned<8> = unsigned<8>(OUT_OF_BOUNDS_VAL);
         print!("k = {}, c = {}\n", k, c);
         assert!(k == 44 and c == 44);
 
@@ -263,7 +263,7 @@ impl TestTb {
 }
 
 entity TestHw {
-    v: unsigned[4] in,
+    v: unsigned<4> in,
     b: Logic out,
     y_div: integer out,
 }

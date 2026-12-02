@@ -46,7 +46,7 @@ fn a_connected_element_is_width_checked() {
     let (ok, text) = diagnostics("element", ELEMENT);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("the port is `unsigned[8]` but `wires[0]` is `unsigned[16]`"),
+        text.contains("the port is `unsigned<8>` but `wires[0]` is `unsigned<16>`"),
         "{text}"
     );
 }
@@ -131,19 +131,19 @@ impl Top {
 const ELEMENT: &str = r#"module test_elab_width_bypass;
 
 entity Sub {
-    p: unsigned[8] in,
-    q: unsigned[8] out,
+    p: unsigned<8> in,
+    q: unsigned<8> out,
 }
 impl Sub {
     q = p;
 }
 
 entity Top {
-    outp: unsigned[8] out,
+    outp: unsigned<8> out,
 }
 impl Top {
     // wires elements are 16 bits; Sub.p is 8 bits
-    let wires: unsigned[16][4];
+    let wires: unsigned<16>[4];
     wires[0] = 0x1234;
     let sub: Sub = { .p = wires[0], .q = outp };
 }
@@ -151,7 +151,7 @@ impl Top {
 #[test]
 entity Tb {}
 impl Tb {
-    let o: unsigned[8];
+    let o: unsigned<8>;
     let top: Top = { .outp = o };
     check: process {
         await 1ns;

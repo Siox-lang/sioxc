@@ -46,7 +46,7 @@ pub enum Bit2 {
 
 pub struct Holder {
     pub b: Bit2,
-    pub v: unsigned[4],
+    pub v: unsigned<4>,
 }
 
 fn make_holder() -> Holder {
@@ -58,8 +58,8 @@ const H_MOD: Holder = make_holder();
 entity Top {
     b_mod: Bit2 out,
     b_imp: Bit2 out,
-    v_mod: unsigned[4] out,
-    v_imp: unsigned[4] out,
+    v_mod: unsigned<4> out,
+    v_imp: unsigned<4> out,
 }
 impl Top {
     const H_IMP: Holder = make_holder();
@@ -76,8 +76,8 @@ entity Tb {}
 impl Tb {
     let bm: Bit2;
     let bi: Bit2;
-    let vm: unsigned[4];
-    let vi: unsigned[4];
+    let vm: unsigned<4>;
+    let vi: unsigned<4>;
     let top: Top = { .b_mod = bm, .b_imp = bi, .v_mod = vm, .v_imp = vi };
     process {
         await 1ns;

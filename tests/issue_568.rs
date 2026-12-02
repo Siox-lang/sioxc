@@ -1,5 +1,5 @@
 //! Regression for sioxc #568: a vector constructor converts a `real` by
-//! value in hardware and in a testbench alike (`unsigned[8](100.75)` is
+//! value in hardware and in a testbench alike (`unsigned<8>(100.75)` is
 //! 100), and `core::intrinsics::to_bits` reads a real's IEEE-754 bit
 //! pattern in both. A testbench reinterpreted the bits, and std's float
 //! encoder relied on that, so `float<32, 23>(1.5)` was 0 in hardware.
@@ -43,15 +43,15 @@ use core::intrinsics::to_bits;
 
 entity Dut {
     r: real in,
-    u8: unsigned[8] out,
-    s16: signed[16] out,
+    u8: unsigned<8> out,
+    s16: signed<16> out,
     bits: natural out,
     f: float<32, 23> out,
 }
 
 impl Dut {
-    u8 = unsigned[8](r);
-    s16 = signed[16](0.0 - r);
+    u8 = unsigned<8>(r);
+    s16 = signed<16>(0.0 - r);
     bits = to_bits(r);
     f = float<32, 23>(1.5);
 }
@@ -60,16 +60,16 @@ impl Dut {
 entity TB {}
 impl TB {
     let r: real;
-    let u8: unsigned[8];
-    let s16: signed[16];
+    let u8: unsigned<8>;
+    let s16: signed<16>;
     let bits: natural;
     let f: float<32, 23>;
     let dut: Dut = { .r = r, .u8 = u8, .s16 = s16, .bits = bits, .f = f };
     process {
         r = 100.75;
         await 1ns;
-        let tb_u8: unsigned[8] = unsigned[8](r);
-        let tb_s16: signed[16] = signed[16](0.0 - r);
+        let tb_u8: unsigned<8> = unsigned<8>(r);
+        let tb_s16: signed<16> = signed<16>(0.0 - r);
         let tb_bits: natural = to_bits(r);
         let tb_f: float<32, 23> = float<32, 23>(1.5);
         assert!(u8 == 100 and tb_u8 == 100, "u8 {} {}", u8, tb_u8);

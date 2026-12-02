@@ -262,7 +262,7 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 // An integer literal joins the other operand's numeric type
-                // (`100 / r` with r: signed[8] is an signed[8], via the std
+                // (`100 / r` with r: signed<8> is an signed<8>, via the std
                 // `impl Div<signed> for integer`; `1 + n` with n: natural is
                 // a natural).
                 if matches!(lhs_ty, Ty::Integer)
@@ -360,7 +360,7 @@ impl<'a> Checker<'a> {
             }
             // A concatenation is an anonymous packed Logic array, as wide as
             // its parts when each one's width is known: unsized, `{ a, b }`
-            // of 4 and 8 bits was accepted into an `unsigned[10]` (#183).
+            // of 4 and 8 bits was accepted into an `unsigned<10>` (#183).
             Expr::Concat { parts, .. } => {
                 let len = parts
                     .iter()
@@ -434,7 +434,7 @@ impl<'a> Checker<'a> {
                                 return None;
                             };
                             // A packed vector's omitted bound is its declared
-                            // `'left` or `'right`: `v[..3]` of an `unsigned[8]`
+                            // `'left` or `'right`: `v[..3]` of an `unsigned<8>`
                             // (`0..7`) is `0..3`, four bits. Unsized, it was
                             // assignable to any width (#232).
                             if family.is_some() {
@@ -576,7 +576,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // Conversion expressions type as their target (spec 3.17):
-            // `unsigned[16](x)`, `signed[8](x)`, `integer(x)`, `resize(x, n)`.
+            // `unsigned<16>(x)`, `signed<8>(x)`, `integer(x)`, `resize(x, n)`.
             Expr::Call {
                 callee,
                 args,
@@ -588,8 +588,8 @@ impl<'a> Checker<'a> {
                         Expr::Path(path) => self.path_key(path),
                         _ => None,
                     };
-                    // `unsigned[WIDTH](x)` with a named constant is as
-                    // sized as `unsigned[16](x)`; unsized, it fit any width
+                    // `unsigned<WIDTH>(x)` with a named constant is as
+                    // sized as `unsigned<16>(x)`; unsized, it fit any width
                     // (#240).
                     let w = self.constant_value(index).unwrap_or(0).max(0) as u32;
                     match head.filter(|key| self.array_families.contains(key)) {
@@ -768,7 +768,7 @@ impl<'a> Checker<'a> {
 
 impl Checker<'_> {
     /// The written type a base names, when it names one: `integer`,
-    /// `Byte` (an alias), `Logic[8]`, `unsigned[7..0]`.
+    /// `Byte` (an alias), `Logic[8]`, `unsigned<7..0>`.
     fn written_type_base(&self, base: &Expr) -> Option<Type> {
         let root = match base {
             Expr::Path(path) => path,
@@ -796,7 +796,7 @@ impl Checker<'_> {
     }
 
     /// `integer'low`, `integer<0..255>'high` (through an alias),
-    /// `natural'high`, `Logic[8]'length`, `unsigned[7..0]'left`: a type's
+    /// `natural'high`, `Logic[8]'length`, `unsigned<7..0>'left`: a type's
     /// shape attributes, as VHDL's `T'low`, recorded as the constant they
     /// read. They lowered to an invalid value (#539). `None` when `base` is
     /// not a type; a type with no such attribute (`real'low`) is reported.

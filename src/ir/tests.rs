@@ -27,7 +27,7 @@ const CLK_PRELUDE: &str = "\n\
 /// redundant `_` arm.
 /// An initializer is a signal's power-on value, folded at elaboration. One
 /// that reads another signal cannot fold, and was dropped in silence: the
-/// signal kept its type's default, so `let i: unsigned[8] = a + 1;` read 0
+/// signal kept its type's default, so `let i: unsigned<8> = a + 1;` read 0
 /// while `i = a + 1;` — a driver, and a different thing — read 201.
 #[test]
 fn a_non_constant_initializer_is_reported() {
@@ -39,8 +39,8 @@ fn a_non_constant_initializer_is_reported() {
     };
     assert_eq!(
         count(
-            "module m;\nentity E { y: unsigned[8] out }\n\
-                 impl E { let a: unsigned[8] = 200; let i: unsigned[8] = a + 1; y = i; }\n"
+            "module m;\nentity E { y: unsigned<8> out }\n\
+                 impl E { let a: unsigned<8> = 200; let i: unsigned<8> = a + 1; y = i; }\n"
         ),
         1,
         "an initializer reading another signal"
@@ -48,8 +48,8 @@ fn a_non_constant_initializer_is_reported() {
     // Driving it is the spelling that means "compute this", and is fine.
     assert_eq!(
         count(
-            "module m;\nentity E { y: unsigned[8] out }\n\
-                 impl E { let a: unsigned[8] = 200; let i: unsigned[8]; i = a + 1; y = i; }\n"
+            "module m;\nentity E { y: unsigned<8> out }\n\
+                 impl E { let a: unsigned<8> = 200; let i: unsigned<8>; i = a + 1; y = i; }\n"
         ),
         0,
         "the driver spelling is not an initializer"
@@ -58,11 +58,11 @@ fn a_non_constant_initializer_is_reported() {
     // module constant, an arithmetic fold, and a const-evaluable call.
     assert_eq!(
         count(
-            "module m;\nconst K: unsigned[8] = 5;\n\
-                 fn twice(n: unsigned[8]) -> unsigned[8] { return n * 2; }\n\
-                 entity E { y: unsigned[8] out }\n\
-                 impl E { let a: unsigned[8] = 200; let b: unsigned[8] = K;\n\
-                 let c: unsigned[8] = 3 * 7; let d: unsigned[8] = twice(4);\n\
+            "module m;\nconst K: unsigned<8> = 5;\n\
+                 fn twice(n: unsigned<8>) -> unsigned<8> { return n * 2; }\n\
+                 entity E { y: unsigned<8> out }\n\
+                 impl E { let a: unsigned<8> = 200; let b: unsigned<8> = K;\n\
+                 let c: unsigned<8> = 3 * 7; let d: unsigned<8> = twice(4);\n\
                  y = a + b + c + d; }\n"
         ),
         0,
@@ -74,8 +74,8 @@ fn a_non_constant_initializer_is_reported() {
     // struct leaf or an array element, so nothing was reported at all.
     assert_eq!(
         count(
-            "module m;\nstruct P { x: unsigned[8], y: unsigned[8] }\n\
-                 entity E { src: unsigned[8] in, y: unsigned[8] out }\n\
+            "module m;\nstruct P { x: unsigned<8>, y: unsigned<8> }\n\
+                 entity E { src: unsigned<8> in, y: unsigned<8> out }\n\
                  impl E { let p: P = { .x = 7, .y = src + 1 }; y = p.y; }\n"
         ),
         1,
@@ -83,8 +83,8 @@ fn a_non_constant_initializer_is_reported() {
     );
     assert_eq!(
         count(
-            "module m;\nentity E { src: unsigned[8] in, y: unsigned[8] out }\n\
-                 impl E { let arr: unsigned[8][2] = [9, src + 2]; y = arr[1]; }\n"
+            "module m;\nentity E { src: unsigned<8> in, y: unsigned<8> out }\n\
+                 impl E { let arr: unsigned<8>[2] = [9, src + 2]; y = arr[1]; }\n"
         ),
         1,
         "an array-element initializer reading a signal"
@@ -92,11 +92,11 @@ fn a_non_constant_initializer_is_reported() {
     // Constant aggregates keep seeding.
     assert_eq!(
         count(
-            "module m;\nconst K: unsigned[8] = 5;\n\
-                 struct P { x: unsigned[8], y: unsigned[8] }\n\
-                 entity E { y: unsigned[8] out }\n\
+            "module m;\nconst K: unsigned<8> = 5;\n\
+                 struct P { x: unsigned<8>, y: unsigned<8> }\n\
+                 entity E { y: unsigned<8> out }\n\
                  impl E { let p: P = { .x = K + 2, .y = 3 };\n\
-                 let arr: unsigned[8][2] = [1, 3 * 4]; y = p.x + arr[1]; }\n"
+                 let arr: unsigned<8>[2] = [1, 3 * 4]; y = p.x + arr[1]; }\n"
         ),
         0,
         "a constant struct literal and array literal still seed"
@@ -118,7 +118,7 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
     // Every variant named, every arm assigning `a`.
     assert_eq!(
         latches(&format!(
-            "{ENUM}entity E {{ s: State in, a: unsigned[8] out }}\n\
+            "{ENUM}entity E {{ s: State in, a: unsigned<8> out }}\n\
                  impl E {{ match s {{ State::Idle => a = 10, State::Run => a = 20, }} }}\n"
         )),
         0,
@@ -128,7 +128,7 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
     // The same over a character-valued enum.
     assert_eq!(
         latches(
-            "module m;\nentity E { b: Bit in, a: unsigned[8] out }\n\
+            "module m;\nentity E { b: Bit in, a: unsigned<8> out }\n\
                  impl E { match b { '0' => a = 10, '1' => a = 20, } }\n"
         ),
         0,
@@ -138,7 +138,7 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
     // A variant left out is a genuine latch.
     assert_eq!(
         latches(&format!(
-            "{ENUM}entity E {{ s: State in, a: unsigned[8] out }}\n\
+            "{ENUM}entity E {{ s: State in, a: unsigned<8> out }}\n\
                  impl E {{ match s {{ State::Idle => a = 10, }} }}\n"
         )),
         1,
@@ -148,7 +148,7 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
     // Exhaustive, but one arm does not assign the signal.
     assert_eq!(
         latches(&format!(
-            "{ENUM}entity E {{ s: State in, a: unsigned[8] out, k: unsigned[8] out }}\n\
+            "{ENUM}entity E {{ s: State in, a: unsigned<8> out, k: unsigned<8> out }}\n\
                  impl E {{ a = 0; match s {{ State::Idle => k = 1, State::Run => a = 2, }} }}\n"
         )),
         1,
@@ -230,10 +230,10 @@ const COUNTER: &str = "module m;\n\
           clk: Bit in,\n\
           rst: Logic in,\n\
           en: Bit in,\n\
-          count: unsigned[W] out,\n\
+          count: unsigned<W> out,\n\
         }\n\
         impl<W: integer> Counter<W> {\n\
-          let value: unsigned[W] = 0;\n\
+          let value: unsigned<W> = 0;\n\
           update: process {\n\
             if clk.rising() {\n\
               if rst == '1' {\n\
@@ -251,7 +251,7 @@ const COUNTER: &str = "module m;\n\
           let clk: Bit = '0';\n\
           let rst: Logic = '1';\n\
           let en: Bit = '1';\n\
-          let count: unsigned[8];\n\
+          let count: unsigned<8>;\n\
           let dut: Counter<W = 8> = { .clk = clk, .rst = rst, .en = en, .count = count };\n\
         }\n";
 

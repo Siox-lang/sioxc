@@ -990,7 +990,7 @@ impl Checker<'_> {
         signal: bool,
     ) {
         // Only a bare name: a width written as a constant or a generic
-        // argument (`unsigned[N]`, `Word<8>`) is settled later.
+        // argument (`unsigned<N>`, `Word<8>`) is settled later.
         if !matches!(written, crate::syntax::ast::Type::Path(_)) {
             return;
         }

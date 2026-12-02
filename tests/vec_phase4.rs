@@ -49,8 +49,8 @@ use std::bits::{unsigned, signed};
 impl T {
     process {
         let v: Vec<integer>; v.push(3); v.push(-4);
-        let u: Vec<unsigned[8]>; u.push(200); u.push(7);
-        let s: Vec<signed[8]>; s.push(0 - 5);
+        let u: Vec<unsigned<8>>; u.push(200); u.push(7);
+        let s: Vec<signed<8>>; s.push(0 - 5);
         let r: Vec<real>; r.push(1.5);
         let c: Vec<Char>; c.push('a'); c.push('b');
         let n: Vec<String>; n.push("hi"); n.push("yo");

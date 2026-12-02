@@ -21,7 +21,7 @@ fn expression_inline_calls_keep_source_frames_and_value_bindings() {
     let source = directory.join("values.siox");
     let text = r#"module debug_values;
 use std::bits::unsigned;
-struct Payload { pub tag: integer, pub gain: real, pub wide: unsigned[81] }
+struct Payload { pub tag: integer, pub gain: real, pub wide: unsigned<81> }
 fn inspect_payload(value: Payload) -> integer {
     let copy: Payload = value;
     return copy.tag + integer(copy.gain); // expression payload return stop
@@ -63,7 +63,7 @@ impl T {
         let nested: integer = outer(start + 3); // outer value call
         let conditional: integer = if start > 0 { bump(start + 4) } else { bump(99) }; // selected value call
         assert!(first == 7 and second == 8 and third == 9 and nested == 110 and conditional == 11, "value caller stop");
-        let sample: unsigned[8] = 130;
+        let sample: unsigned<8> = 130;
         let bit: Logic = sample[7];
         let echoed: Logic = echo(sample[7]);
         let tap: Logic = sample[7] xor sample[5];
@@ -731,19 +731,19 @@ fn wide_source_returns_keep_declared_bindings() {
                 r#"module debug_wide_returns;
 use std::bits::{{signed, unsigned}};
 #[inline({inline})]
-fn signed_identity(value: signed[{width}]) -> signed[{width}] {{
-    let copy: signed[{width}] = value;
+fn signed_identity(value: signed<{width}>) -> signed<{width}> {{
+    let copy: signed<{width}> = value;
     return copy; // signed wide return stop
 }}
 #[inline({inline})]
-fn unsigned_identity(value: unsigned[{width}]) -> unsigned[{width}] {{
-    let copy: unsigned[{width}] = value;
+fn unsigned_identity(value: unsigned<{width}>) -> unsigned<{width}> {{
+    let copy: unsigned<{width}> = value;
     return copy; // unsigned wide return stop
 }}
 #[inline({inline})]
-fn low_byte(value: unsigned[{width}]) -> unsigned[8] {{
-    let copy: unsigned[{width}] = value;
-    return unsigned[8](copy); // narrow callee return stop
+fn low_byte(value: unsigned<{width}>) -> unsigned<8> {{
+    let copy: unsigned<{width}> = value;
+    return unsigned<8>(copy); // narrow callee return stop
 }}
 #[inline({inline})]
 fn generic_identity<T>(value: T) -> T {{
@@ -753,29 +753,29 @@ fn generic_identity<T>(value: T) -> T {{
 #[test] entity T {{}}
 impl T {{
     stimulus: process {{
-        let negative: signed[{width}] = signed_identity(-2);
+        let negative: signed<{width}> = signed_identity(-2);
         assert!(negative == -2, "negative wide result");
-        let large_negative: signed[{width}] = signed_identity(-18446744073709551617);
+        let large_negative: signed<{width}> = signed_identity(-18446744073709551617);
         assert!(large_negative == -18446744073709551617, "large negative wide result");
-        let signed_zero: signed[{width}] = signed_identity(0);
+        let signed_zero: signed<{width}> = signed_identity(0);
         assert!(signed_zero == 0, "signed zero result");
-        let positive: signed[{width}] = signed_identity(18446744073709551617);
+        let positive: signed<{width}> = signed_identity(18446744073709551617);
         assert!(positive == 18446744073709551617, "positive wide result");
-        let large: unsigned[{width}] = unsigned_identity(1208925819614629174706177);
+        let large: unsigned<{width}> = unsigned_identity(1208925819614629174706177);
         assert!(large == 1208925819614629174706177, "large unsigned result");
-        let unsigned_zero: unsigned[{width}] = unsigned_identity(0);
+        let unsigned_zero: unsigned<{width}> = unsigned_identity(0);
         assert!(unsigned_zero == 0, "unsigned zero result");
-        let narrow: unsigned[8] = unsigned[8](unsigned_identity(1208925819614629174706177));
+        let narrow: unsigned<8> = unsigned<8>(unsigned_identity(1208925819614629174706177));
         assert!(narrow == 1, "narrow consumer result");
-        let wider: unsigned[193] = unsigned[193](unsigned_identity(18446744073709551617));
+        let wider: unsigned<193> = unsigned<193>(unsigned_identity(18446744073709551617));
         assert!(wider == 18446744073709551617, "wider consumer result");
-        let low: unsigned[8] = low_byte(1208925819614629174706177);
+        let low: unsigned<8> = low_byte(1208925819614629174706177);
         assert!(low == 1, "narrow callee result");
-        let widened_low: unsigned[193] = unsigned[193](low_byte(1208925819614629174706177));
+        let widened_low: unsigned<193> = unsigned<193>(low_byte(1208925819614629174706177));
         assert!(widened_low == 1, "wide private payload retains the narrow declared result");
-        let generic_signed: signed[{width}] = generic_identity(signed[{width}](0b{signed_bits}));
+        let generic_signed: signed<{width}> = generic_identity(signed<{width}>(0b{signed_bits}));
         assert!(generic_signed == large_negative, "generic signed result");
-        let generic_unsigned: unsigned[{width}] = generic_identity(unsigned[{width}](1208925819614629174706177));
+        let generic_unsigned: unsigned<{width}> = generic_identity(unsigned<{width}>(1208925819614629174706177));
         assert!(generic_unsigned == large, "generic unsigned result");
     }}
 }}
@@ -939,15 +939,15 @@ fn complete_source_returns_do_not_invent_missing_logic_planes() {
     let text = r#"module return_missing_metadata;
 use std::bits::unsigned;
 #[inline(HINT)]
-fn echo(value: unsigned[81]) -> unsigned[81] {
-    let copy: unsigned[81] = value;
+fn echo(value: unsigned<81>) -> unsigned<81> {
+    let copy: unsigned<81> = value;
     return copy; // missing return plane
 }
-entity Probe { input: unsigned[81] in, result: unsigned[81] out }
+entity Probe { input: unsigned<81> in, result: unsigned<81> out }
 impl Probe { result = echo(input); }
 #[test] entity T {}
 impl T {
-    let input: unsigned[81] = "10000000000000000000000000000000000000000000000000000000000000000000000000000000X";
+    let input: unsigned<81> = "10000000000000000000000000000000000000000000000000000000000000000000000000000000X";
     let probe: Probe = { .input = input };
     stimulus: process {
         await 1ns;
@@ -1057,13 +1057,13 @@ struct Head { pub marker: Char, pub gain: real }
 struct Tail { pub gain: real, pub marker: Char }
 struct NestedHead { pub marker: Char, pub inner: Gain }
 struct CharTail { pub gain: real, pub markers: Char[2] }
-struct SmallHead { pub tag: unsigned[8], pub gain: real }
-struct TinyHead { pub tag: unsigned[3], pub gain: real }
-struct SmallTail { pub gain: real, pub first: unsigned[8], pub second: unsigned[8] }
-struct SubPair { pub first: unsigned[3], pub second: signed[3] }
-struct SubTail { pub gain: real, pub first: unsigned[3], pub second: signed[3] }
+struct SmallHead { pub tag: unsigned<8>, pub gain: real }
+struct TinyHead { pub tag: unsigned<3>, pub gain: real }
+struct SmallTail { pub gain: real, pub first: unsigned<8>, pub second: unsigned<8> }
+struct SubPair { pub first: unsigned<3>, pub second: signed<3> }
+struct SubTail { pub gain: real, pub first: unsigned<3>, pub second: signed<3> }
 struct SubNested { pub gain: real, pub pair: SubPair }
-struct SubArray { pub values: unsigned[3][3] }
+struct SubArray { pub values: unsigned<3>[3] }
 fn make_pair(tag: integer, gain: real) -> Pair {
     return Pair { .gain = gain, .tag = tag }; // mixed pair return stop
 }
@@ -1091,25 +1091,25 @@ fn make_nested_head(marker: Char, gain: real) -> NestedHead {
 fn make_chars(marker: Char, gain: real) -> CharTail {
     return CharTail { .gain = gain, .markers = [marker, marker] }; // char array tail return stop
 }
-fn make_small_head(tag: unsigned[8], gain: real) -> SmallHead {
+fn make_small_head(tag: unsigned<8>, gain: real) -> SmallHead {
     return SmallHead { .tag = tag, .gain = gain }; // small head return stop
 }
-fn make_tiny_head(tag: unsigned[3], gain: real) -> TinyHead {
+fn make_tiny_head(tag: unsigned<3>, gain: real) -> TinyHead {
     return TinyHead { .tag = tag, .gain = gain }; // tiny head return stop
 }
-fn make_small_tail(first: unsigned[8], second: unsigned[8], gain: real) -> SmallTail {
+fn make_small_tail(first: unsigned<8>, second: unsigned<8>, gain: real) -> SmallTail {
     return SmallTail { .gain = gain, .first = first, .second = second }; // small tail return stop
 }
-fn make_subpair(first: unsigned[3], second: signed[3]) -> SubPair {
+fn make_subpair(first: unsigned<3>, second: signed<3>) -> SubPair {
     return SubPair { .first = first, .second = second }; // subbyte pair return stop
 }
-fn make_subtail(first: unsigned[3], second: signed[3], gain: real) -> SubTail {
+fn make_subtail(first: unsigned<3>, second: signed<3>, gain: real) -> SubTail {
     return SubTail { .gain = gain, .first = first, .second = second }; // subbyte tail return stop
 }
-fn make_subnested(first: unsigned[3], second: signed[3], gain: real) -> SubNested {
+fn make_subnested(first: unsigned<3>, second: signed<3>, gain: real) -> SubNested {
     return SubNested { .gain = gain, .pair = SubPair { .first = first, .second = second } }; // subbyte nested return stop
 }
-fn make_subarray(first: unsigned[3]) -> SubArray {
+fn make_subarray(first: unsigned<3>) -> SubArray {
     return SubArray { .values = [first, first + 1, first + 2] }; // subbyte array return stop
 }
 fn consume_pair(tag: integer, gain: real) -> real {
@@ -1149,31 +1149,31 @@ fn consume_chars(marker: Char, gain: real) -> real {
     return value.gain + real(integer(value.markers[0])) + real(integer(value.markers[1]));
 }
 fn consume_small_head(tag: integer, gain: real) -> real {
-    let value: SmallHead = make_small_head(unsigned[8](tag), gain);
+    let value: SmallHead = make_small_head(unsigned<8>(tag), gain);
     return value.gain + real(integer(value.tag));
 }
 fn consume_tiny_head(tag: integer, gain: real) -> real {
-    let value: TinyHead = make_tiny_head(unsigned[3](tag), gain);
+    let value: TinyHead = make_tiny_head(unsigned<3>(tag), gain);
     return value.gain + real(integer(value.tag));
 }
 fn consume_small_tail(tag: integer, gain: real) -> real {
-    let value: SmallTail = make_small_tail(unsigned[8](tag), unsigned[8](tag + 1), gain);
+    let value: SmallTail = make_small_tail(unsigned<8>(tag), unsigned<8>(tag + 1), gain);
     return value.gain + real(integer(value.first)) + real(integer(value.second));
 }
 fn consume_subpair(tag: integer) -> integer {
-    let value: SubPair = make_subpair(unsigned[3](tag), signed[3](tag));
+    let value: SubPair = make_subpair(unsigned<3>(tag), signed<3>(tag));
     return integer(value.first) + integer(value.second);
 }
 fn consume_subtail(tag: integer, gain: real) -> real {
-    let value: SubTail = make_subtail(unsigned[3](tag), signed[3](tag), gain);
+    let value: SubTail = make_subtail(unsigned<3>(tag), signed<3>(tag), gain);
     return value.gain + real(integer(value.first)) + real(integer(value.second));
 }
 fn consume_subnested(tag: integer, gain: real) -> real {
-    let value: SubNested = make_subnested(unsigned[3](tag), signed[3](tag), gain);
+    let value: SubNested = make_subnested(unsigned<3>(tag), signed<3>(tag), gain);
     return value.gain + real(integer(value.pair.first)) + real(integer(value.pair.second));
 }
 fn consume_subarray(tag: integer) -> integer {
-    let value: SubArray = make_subarray(unsigned[3](tag));
+    let value: SubArray = make_subarray(unsigned<3>(tag));
     return if tag > 0 {
         integer(value.values[0]) + integer(value.values[1]) + integer(value.values[2])
     } else {
@@ -1405,10 +1405,10 @@ fn large_aggregate_returns_match_the_debugger_finish_abi() {
     let text = r#"module debug_memory_returns;
 use std::bits::{unsigned, signed};
 struct Triple { pub left: integer, pub gain: real, pub right: integer }
-struct Wide { pub data: unsigned[81], pub gain: real }
-struct Signed { pub data: signed[81], pub gain: real }
+struct Wide { pub data: unsigned<81>, pub gain: real }
+struct Signed { pub data: signed<81>, pub gain: real }
 struct Nested { pub body: Signed, pub gains: real[2..0] }
-struct Packet { pub tag: unsigned[3], pub gain: real, pub data: signed[81][2..1] }
+struct Packet { pub tag: unsigned<3>, pub gain: real, pub data: signed<81>[2..1] }
 #[inline(__INLINE__)]
 fn identity<T>(value: T) -> T {
     let copy: T = value;
@@ -1424,26 +1424,26 @@ fn make_triple(left: integer, gain: real, right: integer) -> Triple {
     return Triple { .left = left, .gain = gain, .right = right }; // three word return stop
 }
 #[inline(__INLINE__)]
-fn make_wide(data: unsigned[81], gain: real) -> Wide {
+fn make_wide(data: unsigned<81>, gain: real) -> Wide {
     return Wide { .data = data, .gain = gain }; // normalized wide return stop
 }
 #[inline(__INLINE__)]
-fn make_nested(data: signed[81], gain: real) -> Nested {
+fn make_nested(data: signed<81>, gain: real) -> Nested {
     return Nested { .body = Signed { .data = data, .gain = gain }, .gains = [gain, -gain, gain] }; // nested memory return stop
 }
 fn consume_triple(left: integer, gain: real, right: integer) -> real {
     let value: Triple = make_triple(left, gain, right);
     return real(value.left) + value.gain + real(value.right);
 }
-fn consume_wide(data: unsigned[81], gain: real) -> real {
+fn consume_wide(data: unsigned<81>, gain: real) -> real {
     let value: Wide = make_wide(data, gain);
     return (if value.data == data { 1.0 } else { -1.0 }) * value.gain;
 }
-fn consume_nested(data: signed[81], gain: real) -> real {
+fn consume_nested(data: signed<81>, gain: real) -> real {
     let value: Nested = make_nested(data, gain);
     return (if value.body.data == data { 1.0 } else { -1.0 }) * (value.body.gain + value.gains[2] + value.gains[1] + value.gains[0]);
 }
-entity Probe { left: integer in, gain: real in, right: integer in, data: unsigned[81] in, signed_data: signed[81] in, packet: Packet in, triple: real out, wide: real out, nested: real out, copied: Bool out }
+entity Probe { left: integer in, gain: real in, right: integer in, data: unsigned<81> in, signed_data: signed<81> in, packet: Packet in, triple: real out, wide: real out, nested: real out, copied: Bool out }
 impl Probe {
     triple = consume_triple(left, gain, right);
     wide = consume_wide(data, gain);
@@ -1455,8 +1455,8 @@ impl T {
     let left: integer = 5;
     let gain: real = 1.5;
     let right: integer = 13;
-    let data: unsigned[81] = unsigned[81](0b__FIRST__);
-    let signed_data: signed[81] = signed[81](5);
+    let data: unsigned<81> = unsigned<81>(0b__FIRST__);
+    let signed_data: signed<81> = signed<81>(5);
     let packet: Packet = { .tag = 5, .gain = 2.5, .data = [-2, -3] };
     let probe: Probe = { .left = left, .gain = gain, .right = right, .data = data, .signed_data = signed_data, .packet = packet };
     stimulus: process {
@@ -1466,8 +1466,8 @@ impl T {
         left = -7;
         gain = -2.5;
         right = 9;
-        data = unsigned[81](0b__SECOND__);
-        signed_data = signed[81](0b__SIGNED__);
+        data = unsigned<81>(0b__SECOND__);
+        signed_data = signed<81>(0b__SIGNED__);
         packet = { .tag = 2, .gain = -3.5, .data = [4, -5] };
         await 1ns;
         assert!(probe.triple == -0.5 and probe.wide == -2.5 and probe.nested == -5.0, "negative memory result");
@@ -1475,8 +1475,8 @@ impl T {
         left = 0;
         gain = -0.0;
         right = 0;
-        data = unsigned[81](0);
-        signed_data = signed[81](0);
+        data = unsigned<81>(0);
+        signed_data = signed<81>(0);
         packet = { .tag = 0, .gain = -0.0, .data = [0, 0] };
         await 1ns;
         assert!(probe.triple == 0.0 and probe.wide == 0.0 and probe.nested == 0.0, "zero memory result");
@@ -1778,9 +1778,9 @@ fn packed_expression_bindings_expose_logic_companions() {
     let source = directory.join("companions.siox");
     let text = r#"module debug_expression_logic;
 use std::bits::unsigned;
-struct Packet { pub tag: integer, pub data: unsigned[9], pub tail: unsigned[3], pub matrix: unsigned[3][-1..-2] }
-fn tap(value: unsigned[9]) -> Logic {
-    let copy: unsigned[9] = value;
+struct Packet { pub tag: integer, pub data: unsigned<9>, pub tail: unsigned<3>, pub matrix: unsigned<3>[-1..-2] }
+fn tap(value: unsigned<9>) -> Logic {
+    let copy: unsigned<9> = value;
     let result: Logic = copy[6];
     return result; // expression logic return stop
 }
@@ -1793,27 +1793,27 @@ fn tap_tag(value: Packet) -> integer {
     let copy: Packet = value;
     return copy.tag; // partial hardware logic return stop
 }
-fn value_only(value: unsigned[9]) -> integer {
-    let copy: unsigned[9] = value;
+fn value_only(value: unsigned<9>) -> integer {
+    let copy: unsigned<9> = value;
     return integer(copy); // unavailable logic return stop
 }
-fn tap_wide(value: unsigned[81]) -> Logic {
-    let copy: unsigned[81] = value;
+fn tap_wide(value: unsigned<81>) -> Logic {
+    let copy: unsigned<81> = value;
     let result: Logic = copy[78];
     return result; // wide logic return stop
 }
-fn echo_packed(value: unsigned[9]) -> unsigned[9] {
-    let copy: unsigned[9] = value;
+fn echo_packed(value: unsigned<9>) -> unsigned<9> {
+    let copy: unsigned<9> = value;
     return copy; // numeric packed return stop
 }
-fn nested_packed(value: unsigned[9]) -> Logic {
-    let returned: unsigned[9] = echo_packed(value);
+fn nested_packed(value: unsigned<9>) -> Logic {
+    let returned: unsigned<9> = echo_packed(value);
     let result: Logic = returned[6];
     return result; // nested packed return stop
 }
-fn selected(value: unsigned[9], take: integer) -> Logic {
+fn selected(value: unsigned<9>, take: integer) -> Logic {
     if take > 0 {
-        let copy: unsigned[9] = value;
+        let copy: unsigned<9> = value;
         let result: Logic = copy[6];
         return result; // selected logic return stop
     }
@@ -1827,10 +1827,10 @@ impl T {
     let seen: integer;
     let probe: Probe = { .value = packet, .seen = seen };
     stimulus: process {
-        let states: unsigned[9] = "01XZUWLH-";
+        let states: unsigned<9> = "01XZUWLH-";
         let unknown: Logic = tap(states);
         assert!(unknown == 'X', "unknown expression result");
-        let clean: unsigned[9] = "101010101";
+        let clean: unsigned<9> = "101010101";
         let known: Logic = tap(clean);
         assert!(known == '1', "known expression result");
         let nested_unknown: Logic = nested_packed(states);
@@ -1840,7 +1840,7 @@ impl T {
         assert!(packet_result == 'X', "aggregate expression result");
         let number: integer = value_only(states);
         assert!(number == 130, "value-only expression result");
-        let wide: unsigned[81] = "WIDE_STATES";
+        let wide: unsigned<81> = "WIDE_STATES";
         let wide_result: Logic = tap_wide(wide);
         assert!(wide_result == 'X', "multiword expression result");
         let taken: Logic = selected(states, 1);
@@ -2425,22 +2425,22 @@ fn odd_sized_aggregate_returns_keep_inspectable_source_frames() {
     let source = directory.join("odd.siox");
     let text = r#"module debug_odd;
 use std::bits::unsigned;
-struct Odd { pub value: unsigned[WIDTH], pub tail: unsigned[8] }
+struct Odd { pub value: unsigned<WIDTH>, pub tail: unsigned<8> }
 #[inline(HINT)]
-fn make(value: unsigned[WIDTH], tail: unsigned[8]) -> Odd {
+fn make(value: unsigned<WIDTH>, tail: unsigned<8>) -> Odd {
     return Odd { .value = value, .tail = tail };
 }
 #[inline(HINT)]
-fn consume(value: unsigned[WIDTH], tail: unsigned[8]) -> integer {
+fn consume(value: unsigned<WIDTH>, tail: unsigned<8>) -> integer {
     let odd: Odd = make(value, tail);
-    return integer(unsigned[8](odd.value)) + integer(odd.tail);
+    return integer(unsigned<8>(odd.value)) + integer(odd.tail);
 }
-entity Probe { value: unsigned[WIDTH] in, tail: unsigned[8] in, result: integer out }
+entity Probe { value: unsigned<WIDTH> in, tail: unsigned<8> in, result: integer out }
 impl Probe { result = consume(value, tail); }
 #[test] entity T {}
 impl T {
-    let value: unsigned[WIDTH] = FIRST;
-    let tail: unsigned[8] = 255;
+    let value: unsigned<WIDTH> = FIRST;
+    let tail: unsigned<8> = 255;
     let probe: Probe = { .value = value, .tail = tail };
     stimulus: process {
         let initial: integer = consume(value, tail);
@@ -2903,21 +2903,21 @@ fn narrow_source_consumers_do_not_fabricate_binding_bits() {
     let text = r#"module dwarf_narrow_binding;
 use std::bits::unsigned;
 #[inline(HINT)]
-fn low(value: unsigned[81]) -> unsigned[8] {
-    let saved: unsigned[81] = value;
-    return unsigned[8](saved);
+fn low(value: unsigned<81>) -> unsigned<8> {
+    let saved: unsigned<81> = value;
+    return unsigned<8>(saved);
 }
 #[inline(HINT)]
-fn both(value: unsigned[81]) -> unsigned[81] {
-    let saved: unsigned[81] = value;
-    let byte: unsigned[8] = unsigned[8](saved);
-    return unsigned[81](byte) + saved;
+fn both(value: unsigned<81>) -> unsigned<81> {
+    let saved: unsigned<81> = value;
+    let byte: unsigned<8> = unsigned<8>(saved);
+    return unsigned<81>(byte) + saved;
 }
-entity Probe { value: unsigned[81] in, byte: unsigned[8] out, whole: unsigned[81] out }
+entity Probe { value: unsigned<81> in, byte: unsigned<8> out, whole: unsigned<81> out }
 impl Probe { byte = low(value + 3); whole = both(value + 3); }
 #[test] entity T {}
 impl T {
-    let value: unsigned[81] = 1208925819614629174706181;
+    let value: unsigned<81> = 1208925819614629174706181;
     let probe: Probe = { .value = value };
     stimulus: process {
         await 1ns;
@@ -3082,21 +3082,21 @@ fn effects(value: integer) -> Pair {
 #[inline(HINT)]
 fn consume(value: integer) -> integer {
     let pair: Pair = effects(value);
-    return integer(unsigned[8](pair.left)) + putchar(value + 2) + pair.left + pair.right;
+    return integer(unsigned<8>(pair.left)) + putchar(value + 2) + pair.left + pair.right;
 }
 #[inline(HINT)]
 fn character(value: integer) -> integer { return putchar(value); }
 #[inline(HINT)]
 fn formats(value: integer) -> integer {
     let saved: integer = character(value);
-    return integer(unsigned[8](saved)) + putchar(value + 2) + saved;
+    return integer(unsigned<8>(saved)) + putchar(value + 2) + saved;
 }
 #[inline(HINT)]
 fn random_value() -> integer { return randint(0, 100); }
 #[inline(HINT)]
 fn random_formats() -> integer {
     let saved: integer = random_value();
-    return integer(unsigned[8](saved)) + saved;
+    return integer(unsigned<8>(saved)) + saved;
 }
 entity E { value: integer in, enabled: Bool in, total: integer out, formatted: integer out }
 impl E {
@@ -3490,24 +3490,24 @@ fn mixed_partial_returns_keep_wide_array_and_real_fragments() {
     let text = r#"module mixed_partial_return;
 use std::bits::signed;
 extern "C" { fn abort() -> integer; }
-struct Mixed { pub data: signed[81][2..1], pub unused: integer, pub gain: real }
+struct Mixed { pub data: signed<81>[2..1], pub unused: integer, pub gain: real }
 #[inline(HINT)]
 fn echo<T>(value: T) -> T { return value; }
 #[inline(HINT)]
-fn partial(data: signed[81][2..1], gain: real) -> Mixed {
+fn partial(data: signed<81>[2..1], gain: real) -> Mixed {
     return Mixed { .data = [echo(data[2]), echo(data[1])], .unused = abort(), .gain = echo(gain) };
 }
-fn consume(data: signed[81][2..1], gain: real) -> real {
+fn consume(data: signed<81>[2..1], gain: real) -> real {
     let value: Mixed = partial(data, gain);
     let first: Bool = value.data[2] == data[2];
     let second: Bool = value.data[1] == data[1];
     return (if first == second { 1.0 } else { -1.0 }) * value.gain;
 }
-entity Probe { data: signed[81][2..1] in, gain: real in, result: real out }
+entity Probe { data: signed<81>[2..1] in, gain: real in, result: real out }
 impl Probe { result = consume(data, gain); }
 #[test] entity T {}
 impl T {
-    let data: signed[81][2..1] = [-2, -3];
+    let data: signed<81>[2..1] = [-2, -3];
     let gain: real = 2.5;
     let probe: Probe = { .data = data, .gain = gain };
     stimulus: process {
@@ -4011,7 +4011,7 @@ fn hardware_expression_calls_keep_source_frames() {
     let text = r#"module debug_hardware;
 use std::bits::{unsigned, signed};
 use std::fixed::ufixed;
-struct Nested { pub flags: unsigned[3], pub negative: signed[81] }
+struct Nested { pub flags: unsigned<3>, pub negative: signed<81> }
 struct Wrapper { pub word: integer }
 struct Pair { pub left: integer, pub right: integer }
 fn make_pair(value: integer) -> Pair {
@@ -4104,7 +4104,7 @@ fn consume_risky_pair(value: integer, enabled: Bool) -> integer {
 entity Risky { value: integer in, enabled: Bool in, total: integer out }
 impl Risky { total = consume_risky_pair(value, enabled); }
 struct Bundle {
-    pub tag: integer, pub gain: real, pub wide: unsigned[81], pub unused: integer,
+    pub tag: integer, pub gain: real, pub wide: unsigned<81>, pub unused: integer,
     pub nested: Nested, pub lanes: integer[2..1], pub samples: integer[-1..0]
 }
 fn inspect_bundle(value: Bundle, wrapped: Wrapper) -> integer {
@@ -4135,10 +4135,10 @@ fn choose(value: integer) -> integer {
     }
     return local + 20; // hardware fallback return
 }
-fn inspect(value: unsigned[81], gain: real, negative: signed[81]) -> integer {
-    let wide: unsigned[81] = value;
+fn inspect(value: unsigned<81>, gain: real, negative: signed<81>) -> integer {
+    let wide: unsigned<81> = value;
     let floating: real = gain;
-    let signed_value: signed[81] = negative;
+    let signed_value: signed<81> = negative;
     return integer(floating) + if wide == 18446744073709551617 and signed_value == -2 { 0 } else { 100 }; // hardware typed return
 }
 fn sample(value: integer) -> integer {
@@ -4215,9 +4215,9 @@ impl Dut {
     selected = choose(value); // hardware selected assignment
 }
 entity Typed {
-    value: unsigned[81] in,
+    value: unsigned<81> in,
     gain: real in,
-    negative: signed[81] in,
+    negative: signed<81> in,
     result: integer out
 }
 impl Typed {
@@ -4825,7 +4825,7 @@ fn repeated_inline_calls_keep_locals_and_source_frames_across_await() {
     let source = directory.join("calls.siox");
     let text = r#"module debug_calls;
 use std::bits::unsigned;
-struct Payload { pub tag: integer, pub gain: real, pub wide: unsigned[81], pub data: unsigned[9] }
+struct Payload { pub tag: integer, pub gain: real, pub wide: unsigned<81>, pub data: unsigned<9> }
 impl Payload {
     pub fn inspect() {
         self.tag = self.tag + 1;
@@ -4867,7 +4867,7 @@ fn check_real(value: real) {
     await 1ns;
     assert!(value == 1.5, "real parameter stop");
 }
-fn check_wide(value: unsigned[81]) {
+fn check_wide(value: unsigned<81>) {
     await 1ns;
     assert!(value == 18446744073709551617, "wide parameter stop");
 }
@@ -4879,19 +4879,19 @@ fn check_empty(value: String) {
     await 1ns;
     assert!(value'length == 0, "empty parameter stop");
 }
-fn check_logic(value: unsigned[9]) {
+fn check_logic(value: unsigned<9>) {
     await 1ns;
     assert!(value[6] == 'X', "logic parameter before stop");
     value = "101010101";
     await 1ns;
     assert!(value[6] == '1', "logic parameter after stop");
 }
-fn outer_logic(value: unsigned[9]) {
+fn outer_logic(value: unsigned<9>) {
     check_logic(value);
     await 1ns;
     assert!(value[6] == '1', "outer logic parameter stop");
 }
-fn check_binary(value: unsigned[9]) {
+fn check_binary(value: unsigned<9>) {
     await 1ns;
     assert!(value == 341, "binary parameter stop");
 }
@@ -4902,8 +4902,8 @@ impl T {
         let cells: integer[2] = [0, 10];
         let index: integer = 1;
         let packet: Payload = { .tag = 9, .gain = 1.5, .wide = 18446744073709551617, .data = "01XZUWLH-" };
-        let bits: unsigned[9] = "01XZUWLH-";
-        let packed_cells: unsigned[9][-1..-2] = ["01XZUWLH-", "01XZUWLH-"];
+        let bits: unsigned<9> = "01XZUWLH-";
+        let packed_cells: unsigned<9>[-1..-2] = ["01XZUWLH-", "01XZUWLH-"];
         let packed_index: integer = -1;
         let text: String = read<String>("argument.txt");
         leaf(1); // first call
@@ -5252,37 +5252,37 @@ fn direct_dwarf_supports_source_steps_and_persistent_values() {
     let mut text = r#"module debug;
 use std::bits::{unsigned, signed};
 enum Mode { Idle = 3, Active = 7 }
-struct Packet { pub tag: unsigned[3], pub data: unsigned[128], pub gain: real }
-struct LogicPacket { pub tag: unsigned[3], pub gain: real, pub data: unsigned[4] }
-entity LogicProbe { states: unsigned[9] in, ascending: Logic[-2..0] in, echo: unsigned[9] out }
+struct Packet { pub tag: unsigned<3>, pub data: unsigned<128>, pub gain: real }
+struct LogicPacket { pub tag: unsigned<3>, pub gain: real, pub data: unsigned<4> }
+entity LogicProbe { states: unsigned<9> in, ascending: Logic[-2..0] in, echo: unsigned<9> out }
 impl LogicProbe { echo = states; }
-entity Probe { a: unsigned[3] in, b: unsigned[5] in, y: unsigned[8] out, negative: signed[81] in }
-impl Probe { y = unsigned[8](a) + unsigned[8](b); }
+entity Probe { a: unsigned<3> in, b: unsigned<5> in, y: unsigned<8> out, negative: signed<81> in }
+impl Probe { y = unsigned<8>(a) + unsigned<8>(b); }
 #[test] entity T {}
 impl T {
     let text: String = read<String>("message.txt");
     let alias: String = text;
     let empty: String = read<String>("empty.txt");
-    let a: unsigned[3] = 5;
-    let b: unsigned[5] = 17;
-    let y: unsigned[8];
-    let wide_negative: signed[81] = -2;
+    let a: unsigned<3> = 5;
+    let b: unsigned<5> = 17;
+    let y: unsigned<8>;
+    let wide_negative: signed<81> = -2;
     let probe: Probe = { .a = a, .b = b, .y = y, .negative = wide_negative };
     let count: integer = 7;
-    let negative: signed[3] = -2;
+    let negative: signed<3> = -2;
     let mode: Mode = Mode::Active;
     let packet: Packet = { .tag = 5, .data = 18446744073709551616, .gain = 1.5 };
-    let words: unsigned[128][2] = [18446744073709551616, 9];
-    let labels: unsigned[3][3..2] = [5, 6];
-    let bits: unsigned[3][-1..0] = [2, 7];
-    let states: unsigned[9] = "01XZUWLH-";
+    let words: unsigned<128>[2] = [18446744073709551616, 9];
+    let labels: unsigned<3>[3..2] = [5, 6];
+    let bits: unsigned<3>[-1..0] = [2, 7];
+    let states: unsigned<9> = "01XZUWLH-";
     let ascending: Logic[-2..0] = ['0', 'X', '1'];
     let logic_packet: LogicPacket = { .tag = 5, .gain = 2.5, .data = "1XZ0" };
-    let logic_matrix: unsigned[4][3..2] = ["1XZ0", "0ZX1"];
+    let logic_matrix: unsigned<4>[3..2] = ["1XZ0", "0ZX1"];
     let logic_probe: LogicProbe = { .states = states, .ascending = ascending };
     stimulus: process {
         let local_text: String = read<String>("short.txt");
-        let local_states: unsigned[9] = states;
+        let local_states: unsigned<9> = states;
         let local_packet: LogicPacket = logic_packet;
         let local: integer = 3;
         local = local + 1;
@@ -5327,14 +5327,14 @@ impl Reset {
     let mut locals = String::new();
     for width in widths {
         ports.push_str(&format!(
-            "u{width}: unsigned[{width}] in, s{width}: signed[{width}] in,"
+            "u{width}: unsigned<{width}> in, s{width}: signed<{width}> in,"
         ));
         declarations.push_str(&format!(
-            "    let u{width}: unsigned[{width}] = (unsigned[{width}](1) << {}) + 3;\n    let s{width}: signed[{width}] = -2;\n", width - 1,
+            "    let u{width}: unsigned<{width}> = (unsigned<{width}>(1) << {}) + 3;\n    let s{width}: signed<{width}> = -2;\n", width - 1,
         ));
         bindings.push_str(&format!(".u{width} = u{width}, .s{width} = s{width},"));
         locals.push_str(&format!(
-            "        let local_u{width}: unsigned[{width}] = u{width};\n        let local_s{width}: signed[{width}] = s{width};\n",
+            "        let local_u{width}: unsigned<{width}> = u{width};\n        let local_s{width}: signed<{width}> = s{width};\n",
         ));
     }
     text = text.replace(

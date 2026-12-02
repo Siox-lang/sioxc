@@ -9,7 +9,7 @@ use super::*;
 fn an_undeclared_call_is_reported() {
     let errors = check_src(
         "module m;\n\
-             entity E { a: unsigned[8] in, y: unsigned[8] out }\n\
+             entity E { a: unsigned<8> in, y: unsigned<8> out }\n\
              impl E { y = nosuchfn(a); }\n",
     );
     assert_eq!(errors, 1, "the unknown function is reported");
@@ -23,9 +23,9 @@ fn an_undeclared_call_is_reported() {
 fn calls_without_a_declaration_are_not_all_mistakes() {
     let errors = check_src(
         "module m;\n\
-             fn twice(x: unsigned[8]) -> unsigned[8] { return x + x; }\n\
-             entity E { a: unsigned[8] in, y: unsigned[8] out }\n\
-             impl E { y = twice(unsigned[8](resize(a, 8))); }\n\
+             fn twice(x: unsigned<8>) -> unsigned<8> { return x + x; }\n\
+             entity E { a: unsigned<8> in, y: unsigned<8> out }\n\
+             impl E { y = twice(unsigned<8>(resize(a, 8))); }\n\
              #[test] entity T {}\n\
              impl T {\n\
                let v: integer = randint(0, 3);\n\
@@ -41,7 +41,7 @@ fn calls_without_a_declaration_are_not_all_mistakes() {
 fn return_values_match_the_function_signature() {
     let errors = check_src(
         "module m;\n\
-             fn missing() -> unsigned[8] { return; }\n\
+             fn missing() -> unsigned<8> { return; }\n\
              fn unexpected() { return 1; }\n",
     );
     assert_eq!(
@@ -55,7 +55,7 @@ fn return_values_match_the_function_signature() {
 fn local_function_arguments_use_their_declared_types() {
     let errors = check_src(
         "module m;\n\
-             fn take_byte(value: unsigned[8]) {}\n\
+             fn take_byte(value: unsigned<8>) {}\n\
              fn take_real(value: real) {}\n\
              entity E { y: Bit out }\n\
              impl E {\n\
@@ -78,12 +78,12 @@ fn local_function_arguments_use_their_declared_types() {
 fn method_calls_check_argument_count_and_types() {
     let errors = check_src(
         "module m;\n\
-             struct Device { pub value: unsigned[8] }\n\
-             impl Device { pub fn take(value: unsigned[8]) {} }\n\
-             struct DefaultDevice { pub value: unsigned[8] }\n\
+             struct Device { pub value: unsigned<8> }\n\
+             impl Device { pub fn take(value: unsigned<8>) {} }\n\
+             struct DefaultDevice { pub value: unsigned<8> }\n\
              trait Takes {\n\
-               fn take(value: unsigned[8]) {\n\
-                 let copy: unsigned[8] = value;\n\
+               fn take(value: unsigned<8>) {\n\
+                 let copy: unsigned<8> = value;\n\
                }\n\
              }\n\
              impl Takes for DefaultDevice {}\n\
@@ -146,11 +146,11 @@ fn associated_and_instance_method_call_forms_are_distinct() {
 fn value_returning_functions_return_on_every_path() {
     let missing = check_src(
         "module m;\n\
-             fn empty() -> unsigned[8] {}\n\
-             fn partial(flag: Bool) -> unsigned[8] {\n\
+             fn empty() -> unsigned<8> {}\n\
+             fn partial(flag: Bool) -> unsigned<8> {\n\
                if flag { return 1; }\n\
              }\n\
-             fn numeric_gap(value: unsigned[2]) -> unsigned[8] {\n\
+             fn numeric_gap(value: unsigned<2>) -> unsigned<8> {\n\
                match value { 0..2 => { return 1; } }\n\
              }\n\
              fn generic_gap<T>(value: T) -> T {\n\
@@ -165,17 +165,17 @@ fn value_returning_functions_return_on_every_path() {
     let complete = check_src(
         "module m;\n\
              enum State { A, B, C }\n\
-             fn branch(flag: Bool) -> unsigned[8] {\n\
+             fn branch(flag: Bool) -> unsigned<8> {\n\
                if flag { return 1; } else { return 2; }\n\
              }\n\
-             fn choose(state: State) -> unsigned[8] {\n\
+             fn choose(state: State) -> unsigned<8> {\n\
                match state {\n\
                  State::A => { return 1; }\n\
                  State::B => { return 2; }\n\
                  State::C => { return 3; }\n\
                }\n\
              }\n\
-             fn numeric(value: unsigned[2]) -> unsigned[8] {\n\
+             fn numeric(value: unsigned<2>) -> unsigned<8> {\n\
                match value { 0..3 => { return 4; } }\n\
              }\n",
     );
@@ -190,10 +190,10 @@ fn value_returning_functions_return_on_every_path() {
 fn value_returning_methods_cannot_fall_through() {
     let errors = check_src(
         "module m;\n\
-             struct S { value: unsigned[8] }\n\
-             impl S { fn bad() -> unsigned[8] {} }\n\
+             struct S { value: unsigned<8> }\n\
+             impl S { fn bad() -> unsigned<8> {} }\n\
              trait Defaulted {\n\
-               fn partial(flag: Bool) -> unsigned[8] {\n\
+               fn partial(flag: Bool) -> unsigned<8> {\n\
                  if flag { return 1; }\n\
                }\n\
              }\n",
@@ -240,7 +240,7 @@ fn method_return_type_propagates() {
 fn call_arity_must_match_the_declaration() {
     let base = "module m;\nfn add2(a: integer, b: integer) -> integer { return a + b; }\n\
                     extern \"C\" { fn ext(a: integer, b: integer) -> integer; }\n\
-                    entity E { a: unsigned[8] in, y: unsigned[8] out }\nimpl E { y = ";
+                    entity E { a: unsigned<8> in, y: unsigned<8> out }\nimpl E { y = ";
     assert_eq!(check_src(&format!("{base}add2(a); }}\n")), 1, "too few");
     assert_eq!(
         check_src(&format!("{base}add2(a, a, a); }}\n")),
@@ -260,7 +260,7 @@ fn call_arity_must_match_the_declaration() {
     );
     // A conversion is a call shape but not a declared fn.
     assert_eq!(
-        check_src(&format!("{base}unsigned[8](a); }}\n")),
+        check_src(&format!("{base}unsigned<8>(a); }}\n")),
         0,
         "conversion"
     );
@@ -277,7 +277,7 @@ fn type_constructors_accept_at_most_one_argument() {
         )
     };
     assert_eq!(check_src(&fixture("integer(1, 2)")), 1);
-    assert_eq!(check_src(&fixture("unsigned[8](1, 2)")), 1);
+    assert_eq!(check_src(&fixture("unsigned<8>(1, 2)")), 1);
     assert_eq!(check_src(&fixture("Phase(1, 2)")), 1);
     assert_eq!(check_src(&fixture("Phase()")), 0, "explicit default");
     assert_eq!(
@@ -319,19 +319,19 @@ fn extern_c_signatures_are_limited_to_the_implemented_scalar_abi() {
         check_src(
             "module m;\n\
                  extern \"C\" {\n\
-                   fn mixed(x: real, y: integer, bits: unsigned[64]) -> integer;\n\
+                   fn mixed(x: real, y: integer, bits: unsigned<64>) -> integer;\n\
                  }\n"
         ),
         0,
         "real, integer, and one-word packed values are supported"
     );
     assert_eq!(
-        check_src("module m;\nextern \"C\" { fn wide(x: unsigned[65]) -> integer; }\n"),
+        check_src("module m;\nextern \"C\" { fn wide(x: unsigned<65>) -> integer; }\n"),
         0,
         "a packed argument wider than the C ABI word crosses as words by pointer"
     );
     assert_eq!(
-        check_src("module m;\nextern \"C\" { fn aggregate(x: unsigned[8][2]) -> integer; }\n"),
+        check_src("module m;\nextern \"C\" { fn aggregate(x: unsigned<8>[2]) -> integer; }\n"),
         0,
         "an array of C scalars crosses by pointer"
     );
@@ -470,14 +470,14 @@ fn runtime_functions_enforce_types_results_and_removed_forms() {
     );
     assert_eq!(
         check_src(&tb(
-            "let value: unsigned[16] = read<unsigned[16]>(\"word.bin\");"
+            "let value: unsigned<16> = read<unsigned<16>>(\"word.bin\");"
         )),
         0,
         "a numeric read constructs its requested scalar type"
     );
     assert_eq!(
         check_src(&tb(
-            "let value: unsigned[8] = read<unsigned[16]>(\"word.bin\");"
+            "let value: unsigned<8> = read<unsigned<16>>(\"word.bin\");"
         )),
         1,
         "the destination must contain the requested constructed type"
@@ -525,7 +525,7 @@ fn runtime_functions_enforce_types_results_and_removed_forms() {
 #[test]
 fn format_argument_count_must_match() {
     let tb = |body: &str| {
-        format!("module m;\n#[test] entity T {{}}\nimpl T {{ let a: unsigned[8] = 1; {body} }}\n")
+        format!("module m;\n#[test] entity T {{}}\nimpl T {{ let a: unsigned<8> = 1; {body} }}\n")
     };
     assert_eq!(check_src(&tb(r#"print!("{} {}", a);"#)), 1, "too few");
     assert_eq!(check_src(&tb(r#"print!("{}", a, a);"#)), 1, "too many");
@@ -552,23 +552,23 @@ fn format_argument_count_must_match() {
 #[test]
 fn return_outside_a_function_is_reported() {
     let hw = check_src(
-        "module m;\nentity E { y: unsigned[8] out, }\nimpl E { bad: process { y = 1; return; } }\n",
+        "module m;\nentity E { y: unsigned<8> out, }\nimpl E { bad: process { y = 1; return; } }\n",
     );
     assert_eq!(hw, 1, "hardware statement position");
     let free_fn = check_src(
-        "module m;\nfn f(x: unsigned[8]) -> unsigned[8] { return x + 1; }\n\
-             entity E { y: unsigned[8] out }\nimpl E { y = f(1); }\n",
+        "module m;\nfn f(x: unsigned<8>) -> unsigned<8> { return x + 1; }\n\
+             entity E { y: unsigned<8> out }\nimpl E { y = f(1); }\n",
     );
     assert_eq!(free_fn, 0, "a free function may return");
     let method = check_src(
-        "module m;\nstruct S { pub v: unsigned[8] }\n\
-             impl S { pub fn get() -> unsigned[8] { return self.v; } }\n\
-             entity E { y: unsigned[8] out }\nimpl E { let s: S = { .v = 3 }; y = s.get(); }\n",
+        "module m;\nstruct S { pub v: unsigned<8> }\n\
+             impl S { pub fn get() -> unsigned<8> { return self.v; } }\n\
+             entity E { y: unsigned<8> out }\nimpl E { let s: S = { .v = 3 }; y = s.get(); }\n",
     );
     assert_eq!(method, 0, "a method may return");
     let nested = check_src(
-        "module m;\nfn f(x: unsigned[8]) -> unsigned[8] { if x == 0 { return 1; } return x; }\n\
-             entity E { y: unsigned[8] out }\nimpl E { y = f(1); }\n",
+        "module m;\nfn f(x: unsigned<8>) -> unsigned<8> { if x == 0 { return 1; } return x; }\n\
+             entity E { y: unsigned<8> out }\nimpl E { y = f(1); }\n",
     );
     assert_eq!(nested, 0, "including inside a nested block");
 }

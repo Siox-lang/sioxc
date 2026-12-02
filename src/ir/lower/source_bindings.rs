@@ -478,8 +478,8 @@ impl Lowering<'_> {
                         }
                     }
                 }
-                // `unsigned[8](x)`: that family at that width. Without it a
-                // method on the conversion (`unsigned[8](64).count_ones()`)
+                // `unsigned<8>(x)`: that family at that width. Without it a
+                // method on the conversion (`unsigned<8>(64).count_ones()`)
                 // had no shape for `self[i]`.
                 if let ast::Expr::Index { base, index, .. } = callee.as_ref() {
                     if let ast::Expr::Path(path) = base.as_ref() {

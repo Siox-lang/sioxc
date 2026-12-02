@@ -1,7 +1,7 @@
 //! Regression for sioxc #538: fixed and float formats past the 64-bit kernel
 //! word. `float<80, 64>(1.5)` read NaN and `float<128, 112>(1.5)` read 0;
-//! the wide words are now built, read and computed over `unsigned[128]` and
-//! `unsigned[256]`, every binary64 round-trips exactly, and arithmetic runs
+//! the wide words are now built, read and computed over `unsigned<128>` and
+//! `unsigned<256>`, every binary64 round-trips exactly, and arithmetic runs
 //! at the format's own precision. A binary64 near its smallest normal also
 //! read 0 back.
 

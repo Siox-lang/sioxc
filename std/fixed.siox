@@ -35,11 +35,11 @@ impl Sub<ufixed, ufixed> for ufixed {
 }
 
 // Past the kernel word (`ufixed<48, 24>`'s 96-bit product) the words
-// multiply over `unsigned[128]`; the product wrapped at 64 bits (#420).
+// multiply over `unsigned<128>`; the product wrapped at 64 bits (#420).
 impl Mul<ufixed, ufixed> for ufixed {
     fn mul(rhs: ufixed) -> ufixed {
         if self'length + rhs'length > 62 {
-            let product: unsigned[128] = unsigned[128](word(self)) * unsigned[128](word(rhs));
+            let product: unsigned<128> = unsigned<128>(word(self)) * unsigned<128>(word(rhs));
             return low_word(product >> (0 - self'low), self'length);
         }
         return (self * rhs) >> (0 - self'low);
@@ -52,8 +52,8 @@ impl Div<ufixed, ufixed> for ufixed {
     fn div(rhs: ufixed) -> ufixed {
         if self'length - self'low > 62 {
             if word(rhs) == 0 { return 0; }
-            let scaled: unsigned[128] = unsigned[128](word(self)) << (0 - self'low);
-            return low_word(scaled / unsigned[128](word(rhs)), self'length);
+            let scaled: unsigned<128> = unsigned<128>(word(self)) << (0 - self'low);
+            return low_word(scaled / unsigned<128>(word(rhs)), self'length);
         }
         return floor_div(word(self) << (0 - self'low), word(rhs));
     }
@@ -101,7 +101,7 @@ impl From<ufixed> for real {
 impl Sqrt for ufixed {
     fn sqrt() -> ufixed {
         let root: integer = if self'length - self'low + 2 > 62 {
-            wide_isqrt(unsigned[128](word(self)) << (2 - self'low), self)
+            wide_isqrt(unsigned<128>(word(self)) << (2 - self'low), self)
         } else {
             isqrt(word(self) << (2 - self'low), self)
         };
@@ -126,11 +126,11 @@ impl Sub<sfixed, sfixed> for sfixed {
 impl Mul<sfixed, sfixed> for sfixed {
     fn mul(rhs: sfixed) -> sfixed {
         // Past the kernel word, the signed values multiply over
-        // `signed[128]` (#420).
+        // `signed<128>` (#420).
         if self'length + rhs'length > 62 {
-            let product: signed[128] = signed[128](sext_word(word(self), self'length))
-                * signed[128](sext_word(word(rhs), rhs'length));
-            return low_word(unsigned[128](product >> (0 - self'low)), self'length);
+            let product: signed<128> = signed<128>(sext_word(word(self), self'length))
+                * signed<128>(sext_word(word(rhs), rhs'length));
+            return low_word(unsigned<128>(product >> (0 - self'low)), self'length);
         }
         return ((self * rhs)
             - (((self >> (self'length - 1)) * rhs) << self'length)
@@ -144,15 +144,15 @@ impl Div<sfixed, sfixed> for sfixed {
         if self'length - self'low > 62 {
             let d: integer = sext_word(word(rhs), rhs'length);
             if d == 0 { return 0; }
-            let n: signed[128] = signed[128](sext_word(word(self), self'length)) << (0 - self'low);
-            let q: signed[128] = n / signed[128](d);
+            let n: signed<128> = signed<128>(sext_word(word(self), self'length)) << (0 - self'low);
+            let q: signed<128> = n / signed<128>(d);
             // Toward minus infinity, as `floor_div`.
-            let floor: signed[128] = if (n - q * signed[128](d)) != 0 and (n < 0) != (0 > d) {
+            let floor: signed<128> = if (n - q * signed<128>(d)) != 0 and (n < 0) != (0 > d) {
                 q - 1
             } else {
                 q
             };
-            return low_word(unsigned[128](floor), self'length);
+            return low_word(unsigned<128>(floor), self'length);
         }
         return floor_div(
             sext_word(word(self), self'length) << (0 - self'low),
@@ -197,7 +197,7 @@ impl Sqrt for sfixed {
         let n: integer = sext_word(word(self), self'length);
         if n <= 0 { return 0; }
         let root: integer = if self'length - self'low + 2 > 62 {
-            wide_isqrt(unsigned[128](n) << (2 - self'low), self)
+            wide_isqrt(unsigned<128>(n) << (2 - self'low), self)
         } else {
             isqrt(n << (2 - self'low), self)
         };
@@ -308,7 +308,7 @@ impl Into<Logic[]> for sfixed {
 // `unsigned(value)` keeps the bits (there is no numeric `From` from a format
 // to `unsigned`), metavalues included.
 fn elements<T>(value: T) -> Logic[] {
-    let bits: unsigned[value'length] = unsigned(value);
+    let bits: unsigned<value'length> = unsigned(value);
     let r: Logic[value'length];
     for k in 0..value'length - 1 {
         r[k] = bits[value'length - 1 - k];
@@ -396,7 +396,7 @@ fn rescale(n: integer, fraction: integer, left: integer, right: integer, is_sign
     let most: integer = largest(left, right, is_signed);
     let least: integer = smallest(left, right, is_signed);
     // A left shift past the kernel word saturates before it wraps: the
-    // largest `unsigned[64]` into `sfixed<64, 4>` came out -1 (#780).
+    // largest `unsigned<64>` into `sfixed<64, 4>` came out -1 (#780).
     let shift: integer = 0 - right - fraction;
     if shift >= 63 and n != 0 {
         return if n > 0 { most } else { least };
@@ -416,7 +416,7 @@ fn scale(n: integer, fraction: integer, right: integer) -> integer {
 // bits or more reaches only what that holds: `(1 << 64) - 1` was -1, and
 // every `ufixed<64, F>` saturated to it (#420).
 // ponytail: a 64-bit `ufixed` word above 2^63 has no `integer` form; words
-// as `unsigned[W]` would lift that.
+// as `unsigned<W>` would lift that.
 fn largest(left: integer, right: integer, is_signed: Bool) -> integer {
     let bits: integer = if is_signed { left - right } else { left - right + 1 };
     if bits >= 63 { return 9223372036854775807; }
@@ -457,10 +457,10 @@ fn isqrt<T>(r: integer, format: T) -> integer {
 }
 
 // `isqrt` over a radicand past the kernel word (#420).
-fn wide_isqrt<T>(r: unsigned[128], format: T) -> integer {
-    let rest: unsigned[128] = r;
-    let root: unsigned[128] = 0;
-    let one: unsigned[128] = unsigned[128](1) << (2 * ((format'length - format'low + 1) / 2));
+fn wide_isqrt<T>(r: unsigned<128>, format: T) -> integer {
+    let rest: unsigned<128> = r;
+    let root: unsigned<128> = 0;
+    let one: unsigned<128> = unsigned<128>(1) << (2 * ((format'length - format'low + 1) / 2));
     for k in 0..(format'length - format'low + 1) / 2 {
         if rest >= root + one {
             rest = rest - (root + one);
@@ -476,10 +476,10 @@ fn wide_isqrt<T>(r: unsigned[128], format: T) -> integer {
 // The low `width` bits of a wide result, as the word a store keeps. A
 // 64-bit word keeps all 64, bit 63 its sign: masked to 63, every negative
 // `sfixed<64, F>` product came back positive (#780).
-fn low_word(value: unsigned[128], width: integer) -> integer {
+fn low_word(value: unsigned<128>, width: integer) -> integer {
     if width < 64 { return integer(value - ((value >> width) << width)); }
-    let low: unsigned[128] = value - ((value >> 64) << 64);
-    let half: unsigned[128] = unsigned[128](1) << 63;
+    let low: unsigned<128> = value - ((value >> 64) << 64);
+    let half: unsigned<128> = unsigned<128>(1) << 63;
     if low < half { return integer(low); }
     return integer(low - half) - 9223372036854775807 - 1;
 }

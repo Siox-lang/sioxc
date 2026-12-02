@@ -54,12 +54,12 @@ fn every_position_expands() {
          macro make_fn($name: ident) { fn $name() -> integer { return 42; } }\n\
          macro inc($x: ident) { $x = $x + 1; }\n\
          make_fn!(answer);\n\
-         entity E { a: unsigned[8] in, y: unsigned[8] out }\n\
-         impl E { probe!(mid, unsigned[8]); mid = a; y = mid; }\n\
+         entity E { a: unsigned<8> in, y: unsigned<8> out }\n\
+         impl E { probe!(mid, unsigned<8>); mid = a; y = mid; }\n\
          fn f() -> integer { let n: integer = twice!(2) * 3; inc!(n); return n; }\n",
     );
     assert!(text.contains("fn answer() -> integer"), "{text}");
-    assert!(text.contains("let mid: unsigned[8];"), "{text}");
+    assert!(text.contains("let mid: unsigned<8>;"), "{text}");
     assert!(
         text.contains("(2 + 2) * 3"),
         "an expr argument and result keep their grouping:\n{text}"

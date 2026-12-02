@@ -110,7 +110,7 @@ fn free_function_parameters_and_locals_keep_their_declared_types() {
 
     let local = check_src(
         "module m;\n\
-             fn bad(value: Logic) -> unsigned[8] {\n\
+             fn bad(value: Logic) -> unsigned<8> {\n\
                let copy: Logic = value;\n\
                return copy;\n\
              }\n",
@@ -265,7 +265,7 @@ fn a_view_method_cannot_drive_an_input_leaf() {
             .count()
     };
     const BUS: &str = "module m;\n\
-            struct Stream { valid: Bit, data: unsigned[8], ready: Bit }\n\
+            struct Stream { valid: Bit, data: unsigned<8>, ready: Bit }\n\
             view StreamSource for Stream { valid out, data out, ready in }\n\
             view StreamSink for Stream { valid in, data in, ready out }\n";
 
@@ -299,7 +299,7 @@ fn a_view_method_cannot_drive_an_input_leaf() {
     assert_eq!(
         count(&format!(
             "{BUS}impl Stream StreamSource {{ \
-                 fn send(v: unsigned[8]) {{ self.valid = '1'; self.data = v; }} }}\n"
+                 fn send(v: unsigned<8>) {{ self.valid = '1'; self.data = v; }} }}\n"
         )),
         0,
         "a Source may drive `valid` and `data`"
@@ -315,7 +315,7 @@ fn a_view_method_cannot_drive_an_input_leaf() {
     // A plain struct carries no directions, so every field is writable.
     assert_eq!(
         count(
-            "module m;\nstruct Pair { a: unsigned[8], b: unsigned[8] }\n\
+            "module m;\nstruct Pair { a: unsigned<8>, b: unsigned<8> }\n\
                  impl Pair { fn set() { self.a = 1; self.b = 2; } }\n"
         ),
         0,
@@ -327,7 +327,7 @@ fn a_view_method_cannot_drive_an_input_leaf() {
     // `const`s are off limits there too. Both were accepted inside a
     // function and rejected written inline.
     const ENT: &str = "module m;\n\
-            entity E { a: unsigned[8] in, y: unsigned[8] out }\n";
+            entity E { a: unsigned<8> in, y: unsigned<8> out }\n";
     assert_eq!(
         count(&format!(
             "{ENT}impl E {{ static fn writes() {{ a = 99; }} y = a; }}\n"
@@ -345,7 +345,7 @@ fn a_view_method_cannot_drive_an_input_leaf() {
     // Outputs and locals stay writable, or a helper could not do anything.
     assert_eq!(
         count(&format!(
-            "{ENT}impl E {{ static fn plus(n: unsigned[8]) -> unsigned[8] {{ return n + 1; }}\n\
+            "{ENT}impl E {{ static fn plus(n: unsigned<8>) -> unsigned<8> {{ return n + 1; }}\n\
                  y = E::plus(a); }}\n"
         )),
         0,
@@ -371,16 +371,16 @@ fn an_impl_function_cannot_assign_to_a_const() {
     };
     assert_eq!(
         count(
-            "module m;\nentity E { y: unsigned[8] out }\n\
-                 impl E { const K: unsigned[8] = 5; static fn bad() { K = 1; } y = K; }\n"
+            "module m;\nentity E { y: unsigned<8> out }\n\
+                 impl E { const K: unsigned<8> = 5; static fn bad() { K = 1; } y = K; }\n"
         ),
         1,
         "a function assigning to its impl's `const`"
     );
     assert_eq!(
         count(
-            "module m;\nentity E { y: unsigned[8] out }\n\
-                 impl E { const K: unsigned[8] = 5; static fn ok() -> unsigned[8] { return K; } \
+            "module m;\nentity E { y: unsigned<8> out }\n\
+                 impl E { const K: unsigned<8> = 5; static fn ok() -> unsigned<8> { return K; } \
                  y = E::ok(); }\n"
         ),
         0,
@@ -391,9 +391,9 @@ fn an_impl_function_cannot_assign_to_a_const() {
     // without this exclusion rejected it.
     assert_eq!(
         count(
-            "module m;\nentity E { y: unsigned[8] out }\n\
-                 impl E { const K: unsigned[8] = 5; \
-                 static fn shadow(K: unsigned[8]) -> unsigned[8] { K = K + 1; return K; } \
+            "module m;\nentity E { y: unsigned<8> out }\n\
+                 impl E { const K: unsigned<8> = 5; \
+                 static fn shadow(K: unsigned<8>) -> unsigned<8> { K = K + 1; return K; } \
                  y = E::shadow(1); }\n"
         ),
         0,
@@ -446,7 +446,7 @@ fn an_impl_function_checks_ranged_assignments() {
     assert_eq!(
         count(
             "module m;\nentity E { y: integer<0..7> out }\n\
-                 impl E { static fn wide(y: unsigned[8]) -> unsigned[8] { y = 20; return y; } }\n"
+                 impl E { static fn wide(y: unsigned<8>) -> unsigned<8> { y = 20; return y; } }\n"
         ),
         0,
         "a parameter named `y` is not the ranged port"
@@ -474,7 +474,7 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
     assert_eq!(
         count(
             "module m;\nstruct S { }\n\
-                 impl S { fn f(wide: unsigned[16], narrow: unsigned[8]) \
+                 impl S { fn f(wide: unsigned<16>, narrow: unsigned<8>) \
                  { narrow = wide; } }\n"
         ),
         1,
@@ -483,7 +483,7 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
     assert_eq!(
         count(
             "module m;\nstruct S { }\n\
-                 impl S { fn f(a: unsigned[8], b: unsigned[8]) { b = a; } }\n"
+                 impl S { fn f(a: unsigned<8>, b: unsigned<8>) { b = a; } }\n"
         ),
         0,
         "matching widths are fine"
@@ -491,8 +491,8 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
     assert_eq!(
         count(
             "module m;\nstruct S { }\n\
-                 impl S { fn f(wide: unsigned[16], narrow: unsigned[8]) \
-                 { narrow = unsigned[8](wide); } }\n"
+                 impl S { fn f(wide: unsigned<16>, narrow: unsigned<8>) \
+                 { narrow = unsigned<8>(wide); } }\n"
         ),
         0,
         "an explicit conversion is the way through"
@@ -502,11 +502,11 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
     // `Ty::Error` for any data field access, which suppresses every check
     // that consults it, so this truncated 0x1234 into eight bits in
     // silence — through a view method, which does inline.
-    const BUS: &str = "module m;\nstruct Inner { v: unsigned[8] }\n\
-            struct Bus { data: unsigned[8], flag: Bit, inner: Inner }\n";
+    const BUS: &str = "module m;\nstruct Inner { v: unsigned<8> }\n\
+            struct Bus { data: unsigned<8>, flag: Bit, inner: Inner }\n";
     assert_eq!(
         count(&format!(
-            "{BUS}impl Bus {{ fn load(wide: unsigned[16]) {{ self.data = wide; }} }}\n"
+            "{BUS}impl Bus {{ fn load(wide: unsigned<16>) {{ self.data = wide; }} }}\n"
         )),
         1,
         "a wide parameter into a narrow field"
@@ -514,14 +514,14 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
     assert_eq!(
         count(&format!(
             "{BUS}view BusOut for Bus {{ data out, flag out, inner out }}\n\
-                 impl Bus BusOut {{ fn load(wide: unsigned[16]) {{ self.data = wide; }} }}\n"
+                 impl Bus BusOut {{ fn load(wide: unsigned<16>) {{ self.data = wide; }} }}\n"
         )),
         1,
         "and the same through a view, where `self` is the backing struct"
     );
     assert_eq!(
         count(&format!(
-            "{BUS}impl Bus {{ fn deep(wide: unsigned[16]) {{ self.inner.v = wide; }} }}\n"
+            "{BUS}impl Bus {{ fn deep(wide: unsigned<16>) {{ self.inner.v = wide; }} }}\n"
         )),
         1,
         "a nested field types too"
@@ -530,9 +530,9 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
     // Legitimate field writes must stay legal, or every method breaks.
     assert_eq!(
         count(&format!(
-            "{BUS}impl Bus {{ fn ok(v: unsigned[8]) {{ self.data = v; }}\n\
-                 fn conv(w: unsigned[16]) {{ self.data = unsigned[8](w); }}\n\
-                 fn nest(v: unsigned[8]) {{ self.inner.v = v; }}\n\
+            "{BUS}impl Bus {{ fn ok(v: unsigned<8>) {{ self.data = v; }}\n\
+                 fn conv(w: unsigned<16>) {{ self.data = unsigned<8>(w); }}\n\
+                 fn nest(v: unsigned<8>) {{ self.inner.v = v; }}\n\
                  fn lit() {{ self.data = 200; self.flag = '1'; }} }}\n"
         )),
         0,
@@ -545,15 +545,15 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
 #[test]
 fn dead_assignment_warns_but_defaults_do_not() {
     let dead =
-        "module m;\nentity E { y: unsigned[8] out, }\nimpl E {\n  process { y = 1; y = 2; }\n}\n";
+        "module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  process { y = 1; y = 2; }\n}\n";
     assert_eq!(warnings(dead, codes::DEAD_ASSIGNMENT), 1);
 
     // A conditional override is the normal `default then override` shape.
-    let guarded = "module m;\nentity E { c: Bit in, y: unsigned[8] out, }\nimpl E {\n  process { y = 1; if c == '1' { y = 2; } }\n}\n";
+    let guarded = "module m;\nentity E { c: Bit in, y: unsigned<8> out, }\nimpl E {\n  process { y = 1; if c == '1' { y = 2; } }\n}\n";
     assert_eq!(warnings(guarded, codes::DEAD_ASSIGNMENT), 0);
 
     // Distinct targets are unrelated.
-    let distinct = "module m;\nentity E { y: unsigned[8] out, z: unsigned[8] out, }\nimpl E {\n  y = 1;\n  z = 2;\n}\n";
+    let distinct = "module m;\nentity E { y: unsigned<8> out, z: unsigned<8> out, }\nimpl E {\n  y = 1;\n  z = 2;\n}\n";
     assert_eq!(warnings(distinct, codes::DEAD_ASSIGNMENT), 0);
 
     // Testbench stimulus settles after each connected-signal write. The

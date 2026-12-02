@@ -24,7 +24,7 @@ fn diagnostics(name: &str, body: &str) -> String {
         "module m;\n\
          use std::bits::{{unsigned}};\n\
          use std::logic::{{Bit}};\n\
-         entity E {{ c: Bit in, y: unsigned[8] out }}\n\
+         entity E {{ c: Bit in, y: unsigned<8> out }}\n\
          impl E {{\n{body}\n}}\n"
     );
     let dir = std::env::temp_dir().join(format!("siox_partial_{}", std::process::id()));
@@ -44,7 +44,7 @@ fn diagnostics(name: &str, body: &str) -> String {
 fn a_constant_bit_write_is_not_an_inferred_latch() {
     let out = diagnostics(
         "constbit",
-        "    let word: unsigned[8] = 0;\n\
+        "    let word: unsigned<8> = 0;\n\
          \x20   word[1] = '1';\n\
          \x20   word[3] = '1';\n\
          \x20   y = word;",
@@ -61,7 +61,7 @@ fn a_conditional_bit_write_still_warns() {
     // lint has to keep saying so.
     let out = diagnostics(
         "condbit",
-        "    let word: unsigned[8] = 0;\n\
+        "    let word: unsigned<8> = 0;\n\
          \x20   if c == '1' { word[1] = '1'; }\n\
          \x20   y = word;",
     );
@@ -78,8 +78,8 @@ fn an_unconditional_checked_runtime_bit_write_is_not_an_inferred_latch() {
     // masked contribution. Native failure-location tests cover active misses.
     let out = diagnostics(
         "runbit",
-        "    let idx: unsigned[8] = 1;\n\
-         \x20   let word: unsigned[8] = 0;\n\
+        "    let idx: unsigned<8> = 1;\n\
+         \x20   let word: unsigned<8> = 0;\n\
          \x20   word[idx] = '1';\n\
          \x20   y = word;",
     );
@@ -93,8 +93,8 @@ fn an_unconditional_checked_runtime_bit_write_is_not_an_inferred_latch() {
 fn a_conditional_runtime_bit_write_still_warns() {
     let out = diagnostics(
         "condrunbit",
-        "    let idx: unsigned[8] = 1;\n\
-         \x20   let word: unsigned[8] = 0;\n\
+        "    let idx: unsigned<8> = 1;\n\
+         \x20   let word: unsigned<8> = 0;\n\
          \x20   if c == '1' { word[idx] = '1'; }\n\
          \x20   y = word;",
     );

@@ -16,12 +16,12 @@ every user's timing silently shifts by a cycle.
 
 ```siox
 #[latched]
-fn mac(clk: Bit, a: signed[16], b: signed[16], acc: signed[32]) -> signed[32] {
+fn mac(clk: Bit, a: signed<16>, b: signed<16>, acc: signed<32>) -> signed<32> {
     #[latch] {                                   // stage 1
-        let product: signed[32] = signed[32](sext(a)) * signed[32](sext(b));
+        let product: signed<32> = signed<32>(sext(a)) * signed<32>(sext(b));
     }
     #[latch]                                     // stage 2
-    let sum: signed[32] = product + acc;
+    let sum: signed<32> = product + acc;
     return sum;                                  // available after two stages
 }
 
@@ -81,12 +81,12 @@ where the result is consumed, and makes a depth change a compile error.
 
 ```siox
 #[latched(2)]
-fn decode(clk: Bit, word: unsigned[32]) -> Op {
+fn decode(clk: Bit, word: unsigned<32>) -> Op {
     #[latch(name = fetch)]
-    let opcode: unsigned[7] = word[6..0];
+    let opcode: unsigned<7> = word[6..0];
     #[latch] {
-        let rd: unsigned[5] = word[11..7];
-        let imm: unsigned[12] = stage(fetch).word[31..20];
+        let rd: unsigned<5> = word[11..7];
+        let imm: unsigned<12> = stage(fetch).word[31..20];
     }
     return Op { .opcode = opcode, .rd = rd, .imm = imm };
 }
@@ -103,9 +103,9 @@ fn decode(clk: Bit, word: unsigned[32]) -> Op {
 
 ```siox
 #[latched(3)]
-fn fetch(clk: Bit, pc: unsigned[32], mem_ready: Bit) -> unsigned[32] {
+fn fetch(clk: Bit, pc: unsigned<32>, mem_ready: Bit) -> unsigned<32> {
     #[latch(enable = mem_ready)]                 // this stage only advances when memory is ready
-    let address: unsigned[32] = pc;
+    let address: unsigned<32> = pc;
     …
 }
 ```

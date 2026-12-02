@@ -40,7 +40,7 @@ fn a_wide_literal_is_an_elaboration_constant() {
 const SOURCE: &str = r#"module p484;
 
 entity Sub<MASK: integer> {
-    val: unsigned[64] out,
+    val: unsigned<64> out,
 }
 
 impl<MASK: integer> Sub<MASK> {
@@ -48,8 +48,8 @@ impl<MASK: integer> Sub<MASK> {
 }
 
 entity Top {
-    y: unsigned[64] out,
-    z: unsigned[64] out,
+    y: unsigned<64> out,
+    z: unsigned<64> out,
 }
 
 impl Top {
@@ -65,8 +65,8 @@ impl Top {
 entity Tb {}
 
 impl Tb {
-    let y: unsigned[64];
-    let z: unsigned[64];
+    let y: unsigned<64>;
+    let z: unsigned<64>;
     let dut: Top = { .y = y, .z = z };
     check: process {
         await 1ns;

@@ -54,7 +54,7 @@ fn attribute_value_type_is_checked() {
 fn unknown_system_attribute_is_reported() {
     let attr = |a: &str| {
         check_src(&format!(
-                "module m;\nentity E {{ x: unsigned[8] in, y: unsigned[8] out, }}\nimpl E {{ y = x'{a}; }}\n"
+                "module m;\nentity E {{ x: unsigned<8> in, y: unsigned<8> out, }}\nimpl E {{ y = x'{a}; }}\n"
             ))
     };
     // Every implemented attribute still passes.
@@ -135,18 +135,18 @@ fn a_bound_value_must_match_the_declared_type() {
 fn attributes_with_no_effect_are_flagged() {
     let n = |src: &str| warnings(src, codes::UNIMPLEMENTED_ATTR);
     assert_eq!(
-        n("module m;\nentity E { y: unsigned[8] out, }\nimpl E { attr name = \"x\"; y = 1; }\n"),
+        n("module m;\nentity E { y: unsigned<8> out, }\nimpl E { attr name = \"x\"; y = 1; }\n"),
         1,
         "`name` is reserved, not implemented"
     );
     assert_eq!(
-            n("module m;\nentity E { y: unsigned[8] out, }\nimpl E { attr library = \"work\"; y = 1; }\n"),
+            n("module m;\nentity E { y: unsigned<8> out, }\nimpl E { attr library = \"work\"; y = 1; }\n"),
             1,
             "so is `library`"
         );
     // The implemented ones stay quiet.
     assert_eq!(
-        n("module m;\n#[test]\nentity E { y: unsigned[8] out, }\nimpl E { y = 1; }\n"),
+        n("module m;\n#[test]\nentity E { y: unsigned<8> out, }\nimpl E { y = 1; }\n"),
         0,
         "`test` is acted on"
     );

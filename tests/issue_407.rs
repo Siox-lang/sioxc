@@ -1,6 +1,6 @@
 //! Regression for sioxc #407: an `unsigned` operand that is not a plain
 //! name (`arr[0]`, `p.b`, `(x + 1)`, `f()`) widens to a wider `unsigned`
-//! operand by the kernel's raw resize, as `unsigned[32](x)` does, since the
+//! operand by the kernel's raw resize, as `unsigned<32>(x)` does, since the
 //! family has no `From` of its own.
 
 use std::process::Command;
@@ -61,9 +61,9 @@ entity Tb {}
 
 impl Tb {
     process {
-        let arr: unsigned[8][2] = [10, 20];
-        let total: unsigned[32] = 0;
-        let sum: unsigned[32] = total + arr[0];
+        let arr: unsigned<8>[2] = [10, 20];
+        let total: unsigned<32> = 0;
+        let sum: unsigned<32> = total + arr[0];
         print!("sum = {}\n", sum);
         assert!(sum == 10);
     }
@@ -74,7 +74,7 @@ const FIELD: &str = r#"module test_struct_field_widen;
 use std::sim::*;
 
 struct P {
-    pub b: unsigned[8],
+    pub b: unsigned<8>,
 }
 
 #[test]
@@ -83,8 +83,8 @@ entity Tb {}
 impl Tb {
     process {
         let p: P = P { .b = 10 };
-        let total: unsigned[32] = 0;
-        let sum: unsigned[32] = total + p.b;
+        let total: unsigned<32> = 0;
+        let sum: unsigned<32> = total + p.b;
         print!("sum = {}\n", sum);
         assert!(sum == 10);
     }
@@ -93,7 +93,7 @@ impl Tb {
 
 const MORE: &str = r#"module p407_more;
 
-fn small() -> unsigned[8] {
+fn small() -> unsigned<8> {
     return 7;
 }
 
@@ -102,10 +102,10 @@ entity Tb {}
 
 impl Tb {
     process {
-        let x: unsigned[8] = 200;
-        let total: unsigned[32] = 1000;
-        let a: unsigned[32] = total + (x + 1);
-        let b: unsigned[32] = total + small();
+        let x: unsigned<8> = 200;
+        let total: unsigned<32> = 1000;
+        let a: unsigned<32> = total + (x + 1);
+        let b: unsigned<32> = total + small();
         assert!(a == 1201, "a={}", a);
         assert!(b == 1007, "b={}", b);
     }

@@ -14,10 +14,10 @@ fn chain(writes: usize, init: &str) -> String {
     format!(
         r#"module chain;
 use std::bits::unsigned;
-entity E {{ enable: Bool in, a: unsigned[8] in, word: unsigned[8] out }}
+entity E {{ enable: Bool in, a: unsigned<8> in, word: unsigned<8> out }}
 impl E {{
     if enable {{
-        let local: unsigned[8] = a;
+        let local: unsigned<8> = a;
 {body}        word = local;
     }} else {{
         word = 0;
@@ -26,7 +26,7 @@ impl E {{
 #[test] entity T {{}}
 impl T {{
     let enable: Bool = true;
-    let a: unsigned[8] = {init};
+    let a: unsigned<8> = {init};
     let dut: E = {{ .enable = enable, .a = a }};
     check: process {{
         await 1ns;

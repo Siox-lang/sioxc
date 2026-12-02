@@ -146,7 +146,7 @@ pub fn lower_in(
     }
     // The entity types that appear in the elaborated hierarchy, in first-seen
     // order, deduplicated. Each entity's parameters are taken from its first
-    // instance, so `unsigned[W]` lowers with the instance's concrete `W`.
+    // instance, so `unsigned<W>` lowers with the instance's concrete `W`.
     let mut seen = Vec::new();
     for inst in &hier.instances {
         if !seen.contains(&inst.entity_id) {
@@ -444,7 +444,7 @@ struct Lowering<'a> {
     /// Exact literal values for module constants, including values wider than
     /// the signed width/parameter evaluator can represent.
     const_values: HashMap<String, Expr>,
-    /// Constant lookup tables (`const TAB: unsigned[8][4] = [..]`), whose
+    /// Constant lookup tables (`const TAB: unsigned<8>[4] = [..]`), whose
     /// elements are folded individually. `const_values` holds one scalar
     /// per name and has no room for a sequence, so an indexed read of a
     /// const array used to find nothing and lower to `Unknown`.
@@ -458,13 +458,13 @@ struct Lowering<'a> {
     /// Module-level range constants (`const BYTE: range = 7..0`), as written
     /// (left, right) so direction is preserved.
     const_ranges: HashMap<String, (i64, i64)>,
-    /// Type aliases (`type Word = unsigned[32]`).
+    /// Type aliases (`type Word = unsigned<32>`).
     aliases: HashMap<String, ast::Type>,
     /// The active entity's width environment (consts + instance params),
     /// for const-evaluating slice bounds during expression lowering.
     cur_env: HashMap<String, i64>,
-    /// The active entity's type-parameter bindings (`T -> unsigned[8]` for a
-    /// generic entity `Buf<unsigned[8]>`), substituted into port/signal types.
+    /// The active entity's type-parameter bindings (`T -> unsigned<8>` for a
+    /// generic entity `Buf<unsigned<8>>`), substituted into port/signal types.
     cur_type_env: HashMap<String, ast::Type>,
     /// The stack of entity names currently being lowered (`lower_body`), so a
     /// sub-instance that would re-enter an entity already on the stack is

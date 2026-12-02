@@ -48,9 +48,9 @@ fn a_combinational_default_holds_when_its_override_does_not_fire() {
     // proves the default driver is still emitted.
     let src = "module m;\n\
                use std::bits::unsigned;\n\
-               entity E { a: unsigned[8] in, y: unsigned[8] out }\n\
+               entity E { a: unsigned<8> in, y: unsigned<8> out }\n\
                impl E {\n\
-               \x20   let t: unsigned[8] = 0;\n\
+               \x20   let t: unsigned<8> = 0;\n\
                \x20   select: process {\n\
                \x20       t = 2;\n\
                \x20       if a > 3 { t = 9; }\n\
@@ -59,8 +59,8 @@ fn a_combinational_default_holds_when_its_override_does_not_fire() {
                }\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let a: unsigned[8] = 1;\n\
-               \x20   let y: unsigned[8];\n\
+               \x20   let a: unsigned<8> = 1;\n\
+               \x20   let y: unsigned<8>;\n\
                \x20   let e: E = { .a = a, .y = y };\n\
                \x20   await 1ns;\n\
                \x20   assert!(y == 2, \"the default holds while the override is false\");\n\
@@ -84,9 +84,9 @@ fn a_clocked_default_holds_when_its_override_does_not_fire() {
     let src = "module m;\n\
                use std::logic::Bit;\n\
                use std::bits::unsigned;\n\
-               entity E { clk: Bit in, a: unsigned[8] in, y: unsigned[8] out }\n\
+               entity E { clk: Bit in, a: unsigned<8> in, y: unsigned<8> out }\n\
                impl E {\n\
-               \x20   let t: unsigned[8] = 7;\n\
+               \x20   let t: unsigned<8> = 7;\n\
                \x20   update: process {\n\
                \x20       if clk.rising() {\n\
                \x20           t = 2;\n\
@@ -98,8 +98,8 @@ fn a_clocked_default_holds_when_its_override_does_not_fire() {
                #[test] entity T {}\n\
                impl T {\n\
                \x20   let clk: Bit = '0';\n\
-               \x20   let a: unsigned[8] = 1;\n\
-               \x20   let y: unsigned[8];\n\
+               \x20   let a: unsigned<8> = 1;\n\
+               \x20   let y: unsigned<8>;\n\
                \x20   let e: E = { .clk = clk, .a = a, .y = y };\n\
                \x20   clk = not clk after 5ns;\n\
                \x20   await clk.rising(); await 1ns;\n\
@@ -121,9 +121,9 @@ fn a_replaced_driver_leaves_no_trace_in_the_value() {
     // earlier driver is not merely unreported, it is gone.
     let src = "module m;\n\
                use std::bits::unsigned;\n\
-               entity E { a: unsigned[8] in, y: unsigned[8] out }\n\
+               entity E { a: unsigned<8> in, y: unsigned<8> out }\n\
                impl E {\n\
-               \x20   let t: unsigned[8] = 0;\n\
+               \x20   let t: unsigned<8> = 0;\n\
                \x20   select: process {\n\
                \x20       t = a + 5;\n\
                \x20       t = 2;\n\
@@ -132,8 +132,8 @@ fn a_replaced_driver_leaves_no_trace_in_the_value() {
                }\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let a: unsigned[8] = 200;\n\
-               \x20   let y: unsigned[8];\n\
+               \x20   let a: unsigned<8> = 200;\n\
+               \x20   let y: unsigned<8>;\n\
                \x20   let e: E = { .a = a, .y = y };\n\
                \x20   await 1ns;\n\
                \x20   assert!(y == 2, \"the replaced driver contributes nothing\");\n\

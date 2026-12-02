@@ -1,7 +1,7 @@
 //! Regression for sioxc #420: `std::fixed` arithmetic past the 64-bit
 //! kernel word. `ufixed<48, 24>`'s product (96 bits), a Q32.32 product,
 //! division and square root, and a 64-bit format's range all wrapped or
-//! saturated to -1. They are taken over `unsigned[128]`/`signed[128]` past
+//! saturated to -1. They are taken over `unsigned<128>`/`signed<128>` past
 //! the kernel word, and a 64-bit format's extremes cap at what an `integer`
 //! word holds.
 

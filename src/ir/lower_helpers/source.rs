@@ -93,7 +93,7 @@ pub(in crate::ir) fn access_steps(e: &ast::Expr) -> Option<(String, Vec<AccessSt
 }
 
 /// The `(element type, length)` if `ty` is an ordinary indexed array rather
-/// than the first constraint on a nominal array family (`unsigned[8]`).
+/// than the first constraint on a nominal array family (`unsigned<8>`).
 /// The element type and **ordered element indices** of an array type.
 /// A width-only index (`Bit[4]`) is ascending `0..=3`; a range keeps its
 /// written direction (`Logic[7..0]` yields 7,6,...,0). A single-segment path
@@ -115,7 +115,7 @@ pub(in crate::ir) fn array_of<'t>(
     };
     // A scalar nominal array family (unsigned/signed/user) `F[N]` is one packed
     // N-element value, but only when the base is directly the family. An
-    // already constrained base (`unsigned[8][4]`) is an array of four words.
+    // already constrained base (`unsigned<8>[4]`) is an array of four words.
     let base_is_family = matches!(base.as_ref(), ast::Type::Path(_))
         && fns
             .type_head_key(base)
@@ -141,7 +141,7 @@ pub(in crate::ir) fn array_of<'t>(
     Some((base, indices))
 }
 
-/// Build `enum name -> bit width`: the `repr` width if given (`enum S: unsigned[2]`),
+/// Build `enum name -> bit width`: the `repr` width if given (`enum S: unsigned<2>`),
 /// else the bits needed for the variant count.
 pub(in crate::ir) fn enum_reprs(
     modules: &[Module],

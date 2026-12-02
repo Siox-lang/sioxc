@@ -264,7 +264,7 @@ pub fn expand_constructor_formats(modules: &mut [Module], typed: &Typed) {
 }
 
 /// Each integer constant a module or impl declares, by bare name, folded
-/// from literals and earlier constants: the bounds of `unsigned[HI..LO]`.
+/// from literals and earlier constants: the bounds of `unsigned<HI..LO>`.
 /// A name two modules give different values is left out.
 fn integer_constants(modules: &[Module]) -> HashMap<String, i64> {
     let mut constants: Vec<&ConstDecl> = Vec::new();
@@ -370,7 +370,7 @@ pub fn fold_value_lengths(modules: &mut [Module], typed: &Typed) {
                 Expr::Range { lo, hi, .. } => literal(lo).zip(literal(hi)),
                 _ => None,
             },
-            // A constructor builds its written labels: `unsigned[6..4](5)'left`
+            // A constructor builds its written labels: `unsigned<6..4>(5)'left`
             // is 6, where the testbench read the checked width as 0..2 (#144).
             Expr::Call { callee, .. } => match callee.as_ref() {
                 Expr::Index { index, .. } => match index.as_ref() {
@@ -844,9 +844,9 @@ pub fn type_instance_slots(modules: &mut [Module], resolved: &Resolved) {
     }
 }
 
-/// `y: unsigned[x'length] out`: an attribute of a port or signal in a
+/// `y: unsigned<x'length> out`: an attribute of a port or signal in a
 /// declared type is read from that declaration's own type, so `x:
-/// unsigned[W]` gives `W` per instance. Widths are evaluated before any
+/// unsigned<W>` gives `W` per instance. Widths are evaluated before any
 /// signal exists, and the name was read as a value there, which had none
 /// (#295). `'length`, `'low` and `'high` of a width (`[8]` is `0..7` by
 /// position) or of a literal range.
@@ -904,7 +904,7 @@ pub fn fold_type_attributes(
         let [name] = path.segments.as_slice() else {
             return true;
         };
-        // `unsigned[nonexistent'length]`: neither a port or signal here nor
+        // `unsigned<nonexistent'length>`: neither a port or signal here nor
         // a name resolution knows; it passed and the width stayed unknown
         // (#580).
         if !declared.contains_key(&name.text) && resolved.resolved(path.span).is_none() {

@@ -2,12 +2,12 @@ module dynamic_array_write_fixture;
 
 use std::bits::unsigned;
 
-struct Pair { pub left: unsigned[8], pub right: unsigned[8] }
+struct Pair { pub left: unsigned<8>, pub right: unsigned<8> }
 
 #[test]
 entity DynamicArrayWriteFixture {}
 impl DynamicArrayWriteFixture {
-    let values: unsigned[8][4..2] = [10, 20, 30];
+    let values: unsigned<8>[4..2] = [10, 20, 30];
     let index: integer = 3;
     values[index] = 99;
     assert!(values[4] == 10, "first scalar remains");
@@ -39,7 +39,7 @@ impl DynamicArrayWriteFixture {
     assert!(pairs[5].left == 55, "dynamic spread override");
     assert!(pairs[5].right == 3, "dynamic spread copy");
 
-    let words: unsigned[8][2] = [0, 0];
+    let words: unsigned<8>[2] = [0, 0];
     let word: integer = 1;
     let bit: integer = 5;
     words[word][bit] = '1';

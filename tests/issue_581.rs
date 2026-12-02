@@ -1,5 +1,5 @@
 //! Regression for sioxc #581: an entity's signal declared with a bare vector
-//! family (`let s: unsigned = unsigned[8](5);`) needs its width written; it
+//! family (`let s: unsigned = unsigned<8>(5);`) needs its width written; it
 //! failed native lowering in a testbench and was "not a constant" in
 //! hardware. A process local still takes its initializer's width.
 
@@ -34,7 +34,7 @@ const SIGNAL: &str = r#"module gap;
 use std::bits::unsigned;
 #[test] entity TB {}
 impl TB {
-    let s: unsigned = unsigned[8](5);
+    let s: unsigned = unsigned<8>(5);
     process {
         assert!(s == 5, "s {}", s);
         print!("done\n");
@@ -47,7 +47,7 @@ use std::bits::unsigned;
 #[test] entity TB {}
 impl TB {
     process {
-        let s: unsigned = unsigned[8](5);
+        let s: unsigned = unsigned<8>(5);
         assert!(s == 5, "s {}", s);
         print!("done\n");
     }

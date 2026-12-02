@@ -38,7 +38,7 @@ fn impl_default_is_the_default_everywhere() {
 const SOURCE: &str = r#"module test_default_struct;
 use std::bits::unsigned;
 
-struct Pt { pub x: unsigned[8], pub y: unsigned[8] }
+struct Pt { pub x: unsigned<8>, pub y: unsigned<8> }
 impl Default for Pt {
     static fn default() -> Pt {
         return Pt { .x = 7, .y = 9 };
@@ -46,10 +46,10 @@ impl Default for Pt {
 }
 
 entity Top {
-    out_sig_x: unsigned[8] out,
-    out_sig_y: unsigned[8] out,
-    out_call_x: unsigned[8] out,
-    out_call_y: unsigned[8] out,
+    out_sig_x: unsigned<8> out,
+    out_sig_y: unsigned<8> out,
+    out_call_x: unsigned<8> out,
+    out_call_y: unsigned<8> out,
 }
 
 impl Top {
@@ -65,10 +65,10 @@ impl Top {
 
 #[test] entity TB {}
 impl TB {
-    let sx: unsigned[8];
-    let sy: unsigned[8];
-    let cx: unsigned[8];
-    let cy: unsigned[8];
+    let sx: unsigned<8>;
+    let sy: unsigned<8>;
+    let cx: unsigned<8>;
+    let cy: unsigned<8>;
     let dut: Top = { .out_sig_x = sx, .out_sig_y = sy, .out_call_x = cx, .out_call_y = cy };
 
     process {

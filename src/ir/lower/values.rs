@@ -81,7 +81,7 @@ impl<'a> Lowering<'a> {
                             },
                         })
                     }
-                    // A vector family (`unsigned[8]`, `ufixed<8, 4>`) at
+                    // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
                     (
                         crate::types::Ty::Array {
@@ -496,7 +496,7 @@ impl<'a> Lowering<'a> {
                     }
                     // `not` on a vector is `mask - x`, not a bitwise
                     // complement. `lower_expr` knew that and this path did
-                    // not, so `unsigned[8](not s)` — the same operand inside
+                    // not, so `unsigned<8>(not s)` — the same operand inside
                     // a conversion — lowered to a raw `not` and read 0 where
                     // the bare `not s` gave 55.
                     if let Some(v) = self.vector_not(rhs, |e| self.lower_scalar_env(e, env)) {
@@ -674,7 +674,7 @@ impl<'a> Lowering<'a> {
                     Some((0, (n - 1).max(0)))
                 }
             }
-            // A width-only index (`Bit[4]`, `unsigned[8]`) is ascending `0..N-1`.
+            // A width-only index (`Bit[4]`, `unsigned<8>`) is ascending `0..N-1`.
             _ => {
                 let n = self.eval_const(idx, env)?;
                 Some((0, (n - 1).max(0)))

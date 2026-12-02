@@ -33,9 +33,9 @@ fn in_generic(arg: &str) -> String {
     format!(
         "module m;\n\
          use std::bits::{{unsigned}};\n\
-         entity Bank<W: integer> {{ y: unsigned[8] out }}\n\
+         entity Bank<W: integer> {{ y: unsigned<8> out }}\n\
          impl<W: integer> Bank<W> {{ y = W; }}\n\
-         entity Use {{ y: unsigned[8] out }}\n\
+         entity Use {{ y: unsigned<8> out }}\n\
          impl Use {{ let b: Bank<{arg}> = {{}}; y = b.y; }}\n"
     )
 }
@@ -85,7 +85,7 @@ fn a_bound_closing_on_a_shift_token_still_parses() {
     // it as a shift operator here rejected every generic bound in the corpus.
     let src = "module m;\n\
                use std::bits::unsigned;\n\
-               trait Meter<W: integer> { fn raw() -> unsigned[8]; }\n\
+               trait Meter<W: integer> { fn raw() -> unsigned<8>; }\n\
                struct Wrap<T: Meter<8>> { inner: T }\n";
     let errors = parse_errors(src);
     assert!(
@@ -102,7 +102,7 @@ fn nested_generic_type_arguments_parse_without_aliases() {
                   struct Pair<T, U> { left: T, right: U }\n\
                   struct Nested<T> {\n\
                       direct: Box<Box<T>>,\n\
-                      named: Pair<T = Box<T>, U = Box<Box<unsigned[8]>>>,\n\
+                      named: Pair<T = Box<T>, U = Box<Box<unsigned<8>>>>,\n\
                   }\n";
     let errors = parse_errors(source);
     assert!(

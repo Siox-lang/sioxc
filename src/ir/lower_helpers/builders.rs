@@ -119,7 +119,7 @@ pub(in crate::ir) fn words_const(mut words: Vec<u64>) -> Expr {
 }
 
 /// Bit width from a type annotation, substituting parameters from `env` (so
-/// `unsigned[W]` with `W=8` is width 8). `0` means parametric / not yet known.
+/// `unsigned<W>` with `W=8` is width 8). `0` means parametric / not yet known.
 pub(in crate::ir) fn source_type_span(ty: &ast::Type) -> crate::diag::Span {
     match ty {
         ast::Type::Path(path) => path.span,
@@ -160,7 +160,7 @@ pub(in crate::ir) fn type_width_at(
             Some("integer") | Some("natural") | Some("real") => 64, // native kernel word / f64 bits
             Some("Char") => 32, // symbol storage (implementation detail)
             // A derived type inherits its base array's size/range: `struct Byte
-            // : Logic[8]` is 8 bits, `struct Word : unsigned[16]` is 16 (spec:
+            // : Logic[8]` is 8 bits, `struct Word : unsigned<16>` is 16 (spec:
             // nominal derivation reuses the base representation).
             Some(name) => {
                 if !seen.insert(name.to_string()) {
@@ -176,7 +176,7 @@ pub(in crate::ir) fn type_width_at(
             }
             None => 0,
         },
-        // For `unsigned[8]` the index is the width; for `Logic[31..0]` it is the
+        // For `unsigned<8>` the index is the width; for `Logic[31..0]` it is the
         // span; unconstrained `T[]` stays width 0 ("set at use").
         ast::Type::Indexed { index: None, .. } => 0,
         ast::Type::Indexed {
@@ -196,10 +196,10 @@ pub(in crate::ir) fn type_width_at(
                     _ => 0,
                 }
             }
-            // A *range* constant used as the index (`unsigned[SPAN]` where
+            // A *range* constant used as the index (`unsigned<SPAN>` where
             // `const SPAN: range = 7..0`) states a span, not a width. Falling
             // through to the integer path found no integer and produced a
-            // zero-width signal in silence — the literal `unsigned[7..0]`
+            // zero-width signal in silence — the literal `unsigned<7..0>`
             // spelling of the same thing was eight bits.
             ast::Expr::Path(path)
                 if fns

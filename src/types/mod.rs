@@ -1,7 +1,7 @@
 //! Type system and kind checking for siox Phase 1 (spec Stage 4).
 //!
 //! Checks std-defined digital types (`Bit`, `Logic`, `Bool`), indexed widths
-//! (`unsigned[N]`, `signed[N]`), structs, enums, arrays, entity types,
+//! (`unsigned<N>`, `signed<N>`), structs, enums, arrays, entity types,
 //! directional views and bus modes, function/method signatures, trait bounds,
 //! attribute value typing, and pattern typing.
 //!
@@ -10,7 +10,7 @@
 //!   (spec 3.9), and range attributes `::length/::range/::high/::low/::left/
 //!   ::right/::direction` on range-like values (spec 3.23)
 //! - `::ddt` is rejected as Phase-2 analogue syntax (spec Stage 4)
-//! - no implicit broad conversions (spec 3.17): `unsigned[8]` !-> `unsigned[16]`
+//! - no implicit broad conversions (spec 3.17): `unsigned<8>` !-> `unsigned<16>`
 //! - cannot write to `in` ports inside an entity (spec 3.18 / code E-P004)
 //! - `Logic` is not a bare condition without comparison (spec 3.16)
 
@@ -74,7 +74,7 @@ pub enum Ty {
         /// The nominal family for a library newtype such as `unsigned`, which
         /// drives method and operator dispatch. `None` for a plain array.
         family: Option<String>,
-        /// The lowest index: 0 for `unsigned[8]` (`7..0`), `-4` for
+        /// The lowest index: 0 for `unsigned<8>` (`7..0`), `-4` for
         /// `sfixed<8, 4>` (`3..-4`). With `len` it is the whole range, which
         /// for a fixed or float format *is* the format: `ufixed<8, 4>` and
         /// `ufixed<8, 2>` are different types.
@@ -163,7 +163,7 @@ pub struct Typed {
     /// (`arr[LO..HI][OOB]`), by span. See [`flatten_slice_chains`].
     slice_constants: HashMap<Span, i64>,
     /// Each sliced range in a chain whose array is a packed vector (`v[5..2]`
-    /// of `unsigned[8]`), by the range's span: its index 0 is its right end.
+    /// of `unsigned<8>`), by the range's span: its index 0 is its right end.
     packed_slices: HashSet<Span>,
 }
 
@@ -241,7 +241,7 @@ pub use tuples::{lower_tuples, tuple_struct_arity, tuple_struct_name};
 ///   declaration does not allow -> [`codes::INVALID_ATTR_TARGET`].
 ///
 /// Deferred to elaboration, where the needed information exists: width-level
-/// conversions (`unsigned[8]` !-> `unsigned[16]`) and method-call resolution.
+/// conversions (`unsigned<8>` !-> `unsigned<16>`) and method-call resolution.
 pub fn check<'a>(
     modules: &'a [Module],
     resolved: &'a Resolved,
@@ -321,7 +321,7 @@ enum AttrValueTy {
 /// `(input type, output type)`.
 type OperatorSignatures = HashMap<(String, String), Vec<(Option<String>, Option<OperatorOutput>)>>;
 /// An operator's output type key, and the type as written when it is more
-/// than its head (`unsigned[3]`, an alias), which the result keeps (#143).
+/// than its head (`unsigned<3>`, an alias), which the result keeps (#143).
 type OperatorOutput = (String, Option<Type>);
 /// Each `Into` impl by its (target, source) keys: its declared target and
 /// source types and whether it is generic (#491).
@@ -484,7 +484,7 @@ struct Checker<'a> {
     /// typecheck reporting nothing at all.
     struct_field_types: HashMap<String, Vec<(String, String, Span)>>,
     /// Struct name -> field name -> the field's *full* declared type. The map
-    /// above keeps only the head name (`unsigned[16]` -> `unsigned`), which is
+    /// above keeps only the head name (`unsigned<16>` -> `unsigned`), which is
     /// enough to name a type and not enough to compare a width — so a field
     /// target typed as `Ty::Error` and the strict assignment-width rule had
     /// nothing to check.
@@ -558,7 +558,7 @@ struct Checker<'a> {
     /// `type X = T;` aliases, resolved through when typing.
     aliases: HashMap<String, Type>,
     /// Indexed local -> its inclusive declared labels. Range direction is not
-    /// retained in `Ty`: both `unsigned[15..8]` and `unsigned[8..15]` have
+    /// retained in `Ty`: both `unsigned<15..8>` and `unsigned<8..15>` have
     /// length 8, while their valid labels are 8..15 rather than 0..7. The
     /// declaration is therefore authoritative for vectors and data arrays.
     array_bounds: std::cell::RefCell<HashMap<String, (i64, i64)>>,

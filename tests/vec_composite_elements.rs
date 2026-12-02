@@ -52,7 +52,7 @@ const STRUCTS: &str = r#"module vp;
 use std::vec::Vec;
 use std::bits::unsigned;
 struct Point { pub x: integer, pub y: integer }
-struct Byte2 { pub a: unsigned[8], pub b: unsigned[8] }
+struct Byte2 { pub a: unsigned<8>, pub b: unsigned<8> }
 #[test] entity Tb {}
 impl Tb {
     process {
@@ -66,7 +66,7 @@ impl Tb {
         pts[0].x = 9;
         let bs: Vec<Byte2>;
         bs.push(Byte2 { .a = 5, .b = 6 });
-        let b: unsigned[8] = bs[0].b;
+        let b: unsigned<8> = bs[0].b;
         print!("x1={} p={} {} sum={} px={} len={} b={}\n", x1, p.x, p.y, sum, pts[0].x, pts.len(), b);
     }
 }

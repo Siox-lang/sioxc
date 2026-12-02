@@ -121,8 +121,8 @@ impl<T> Into<Target<integer>> for Source<T> {
     }
 }
 
-struct SrcPkt<W: integer> { pub val: unsigned[W] }
-struct DstPkt<W: integer> { pub val: unsigned[W] }
+struct SrcPkt<W: integer> { pub val: unsigned<W> }
+struct DstPkt<W: integer> { pub val: unsigned<W> }
 
 impl<W: integer> Into<DstPkt<W>> for SrcPkt<W> {
     fn into() -> DstPkt<W> {
@@ -175,8 +175,8 @@ impl<A, B> Into<Swapped<B, A>> for Pair<A, B> {
 impl<T> Into<Target<integer>> for Source<T> {
     fn into() -> Target<integer> { return Target<integer> { .val = 7 }; }
 }
-struct SrcPkt<W: integer> { pub val: unsigned[W] }
-struct DstPkt<W: integer> { pub val: unsigned[W] }
+struct SrcPkt<W: integer> { pub val: unsigned<W> }
+struct DstPkt<W: integer> { pub val: unsigned<W> }
 impl<W: integer> Into<DstPkt<W>> for SrcPkt<W> {
     fn into() -> DstPkt<W> { return DstPkt<W> { .val = self.val }; }
 }
@@ -196,14 +196,14 @@ impl Tb {
 
 const PORT: &str = r#"module i779c;
 use std::bits::unsigned;
-struct SrcPkt<W: integer> { pub val: unsigned[W] }
-entity Hw { p16: SrcPkt<16> in, o: unsigned[16] out }
+struct SrcPkt<W: integer> { pub val: unsigned<W> }
+entity Hw { p16: SrcPkt<16> in, o: unsigned<16> out }
 impl Hw { o = p16.val; }
-entity Ok<W: integer> { p: SrcPkt<W> in, o: unsigned[W] out }
+entity Ok<W: integer> { p: SrcPkt<W> in, o: unsigned<W> out }
 impl<W: integer> Ok<W> { o = p.val; }
 #[test] entity Tb {}
 impl Tb {
-    let p8: SrcPkt<8>; let p16: SrcPkt<16>; let o: unsigned[16]; let o2: unsigned[16];
+    let p8: SrcPkt<8>; let p16: SrcPkt<16>; let o: unsigned<16>; let o2: unsigned<16>;
     let bad: Hw = { .p16 = p8, .o = o };
     let good: Ok<16> = { .p = p16, .o = o2 };
     process { await 1ns; }
@@ -213,8 +213,8 @@ impl Tb {
 const VALUES: &str = r#"module i779d;
 use std::bits::unsigned;
 const N: integer = 16;
-struct SrcPkt<W: integer> { pub val: unsigned[W] }
-struct DstPkt<W: integer> { pub val: unsigned[W] }
+struct SrcPkt<W: integer> { pub val: unsigned<W> }
+struct DstPkt<W: integer> { pub val: unsigned<W> }
 impl<W: integer> Into<DstPkt<W>> for SrcPkt<W> {
     fn into() -> DstPkt<W> { return DstPkt<W> { .val = self.val }; }
 }

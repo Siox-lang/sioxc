@@ -39,17 +39,17 @@ fn loop_int(n: integer) -> integer {
     return loop_int(n + 1);
 }
 
-fn loop_u8(n: unsigned[8]) -> unsigned[8] {
+fn loop_u8(n: unsigned<8>) -> unsigned<8> {
     return loop_u8(n);
 }
 
 const X_EXPR: integer = loop_int(0) + 1;
-const X_U8: unsigned[8] = loop_u8(0);
+const X_U8: unsigned<8> = loop_u8(0);
 
 entity Top {
     y1: integer out,
     y2: integer out,
-    y3: unsigned[8] out,
+    y3: unsigned<8> out,
 }
 
 impl Top {

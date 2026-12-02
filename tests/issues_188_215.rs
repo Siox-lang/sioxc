@@ -38,8 +38,8 @@ fn programs_that_did_not_lower_now_run() {
 
 entity Top {
     clk: Bit in,
-    d: unsigned[8] in,
-    q: unsigned[8] out,
+    d: unsigned<8> in,
+    q: unsigned<8> out,
 }
 
 impl Top {
@@ -55,8 +55,8 @@ impl Top {
 #[test] entity TB {}
 impl TB {
     let t_clk: Bit;
-    let t_d: unsigned[8];
-    let t_q: unsigned[8];
+    let t_d: unsigned<8>;
+    let t_q: unsigned<8>;
     let dut: Top = { .clk = t_clk, .d = t_d, .q = t_q };
 
     process {
@@ -157,7 +157,7 @@ impl TB { process { putchar(65); putchar(10); } }
             "196",
             r#"module m;
 use std::bits::unsigned;
-struct Wrapper<W: integer> { pub val: unsigned[W], pub n: integer, }
+struct Wrapper<W: integer> { pub val: unsigned<W>, pub n: integer, }
 struct Box<T> { pub v: T, }
 #[test] entity TB {}
 impl TB {
@@ -329,7 +329,7 @@ impl Top {
     const R: range = 0..3;
 
     main: process {
-        let sum: unsigned[8] = 0;
+        let sum: unsigned<8> = 0;
         for i in R {
             sum = sum + i;
         }
@@ -358,7 +358,7 @@ fn programs_that_passed_wrongly_are_diagnosed() {
 
 #[test]
 entity TB {
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 impl TB {
     process {
@@ -473,7 +473,7 @@ entity TB {}
 
 impl TB {
     run: process {
-        let x: unsigned[8] = { 1.5, 2.5 };
+        let x: unsigned<8> = { 1.5, 2.5 };
     }
 }
 "#,
@@ -536,11 +536,11 @@ impl TestTupMethod {
 use std::bits::unsigned;
 
 entity Top {
-    y: unsigned[8] out,
+    y: unsigned<8> out,
 }
 
 impl Top {
-    const ARR: unsigned[8][3] = [10, 20, 30];
+    const ARR: unsigned<8>[3] = [10, 20, 30];
 
     for v in ARR {
         y = v;
@@ -574,7 +574,7 @@ impl Top {
 use std::bits::unsigned;
 
 struct Packet<W: integer> {
-    pub data: unsigned[W * 2],
+    pub data: unsigned<W * 2>,
 }
 
 entity Top {
@@ -595,7 +595,7 @@ impl Top {
 use std::bits::unsigned;
 
 struct Dynamic {
-    pub data: unsigned[8][],
+    pub data: unsigned<8>[],
 }
 
 entity Top {
@@ -668,7 +668,7 @@ impl Top {
     main: process {
         let a: Point[2];
         let b: Point[2];
-        let c: unsigned[4] = { a, b };
+        let c: unsigned<4> = { a, b };
         print!("done\n");
     }
 }

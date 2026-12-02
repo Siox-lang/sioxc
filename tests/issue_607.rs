@@ -40,7 +40,7 @@ const HARDWARE: &str = r#"module repro_view_bypass;
 
 struct Bus {
     pub valid: Bit,
-    pub data: unsigned[8]
+    pub data: unsigned<8>
 }
 
 view Master for Bus {
@@ -49,7 +49,7 @@ view Master for Bus {
 }
 
 impl Bus Master {
-    pub fn send(val: unsigned[8]) {
+    pub fn send(val: unsigned<8>) {
         self.data = val;
         self.valid = '1';
         await 10ns;

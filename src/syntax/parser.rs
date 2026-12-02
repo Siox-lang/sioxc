@@ -1124,7 +1124,7 @@ impl<'a> Parser<'a> {
         });
     }
 
-    /// Parse a transparent type alias: `type Word = unsigned[32];`, or generic
+    /// Parse a transparent type alias: `type Word = unsigned<32>;`, or generic
     /// `type Pair<T> = Packet<T>;`.
     fn parse_type_alias(&mut self, is_pub: bool) -> Using {
         let start = self.span();
@@ -3646,6 +3646,9 @@ impl<'a> Parser<'a> {
                     };
                 }
                 TokenKind::LBracket => {
+                    // `unsigned[8](x)`: a vector type's bounds, retired for
+                    // `unsigned<8>(x)`.
+                    self.warn_bracketed_vector(&e);
                     self.bump();
                     let index = self.parse_expr(false);
                     self.expect(TokenKind::RBracket, "to close an index");
@@ -3702,11 +3705,11 @@ impl<'a> Parser<'a> {
                         unreachable!()
                     };
                     let args = self.parse_generic_args();
-                    let qualifier = Type::Generic {
+                    let qualifier = vector_bounds(Type::Generic {
                         base: Box::new(Type::Path(path.clone())),
                         args,
                         span: start.to(self.prev_span()),
-                    };
+                    });
                     while self.eat(TokenKind::ColonColon) {
                         path.segments.push(self.parse_ident());
                     }
@@ -3724,8 +3727,19 @@ impl<'a> Parser<'a> {
                         span: start.to(self.prev_span()),
                     };
                 }
+                // `unsigned<8>(x)`, `unsigned<7..0>'left`, `(unsigned<8>[2])(..)`:
+                // after a vector family `<` opens its bounds, never a
+                // comparison. It reads as the indexed form later stages know.
+                TokenKind::Lt
+                    if matches!(&e, Expr::Path(path) if is_vector_family(path))
+                        && !self
+                            .matched_angle_end(self.pos)
+                            .is_some_and(|end| self.kind_at(end) == &TokenKind::ColonColon) =>
+                {
+                    e = self.vector_bound_expr(e, start);
+                }
                 TokenKind::Lt if matches!(e, Expr::Path(_)) && self.angle_then_lparen(self.pos) => {
-                    // A name-shaped argument (`string`, `unsigned[8]`) is a
+                    // A name-shaped argument (`string`, `unsigned<8>`) is a
                     // type here; a value (`32`) stays an expression.
                     let type_args = self
                         .parse_generic_args()
@@ -4322,15 +4336,45 @@ impl<'a> Parser<'a> {
         } else {
             Type::Path(self.parse_path())
         };
-        if matches!(ty, Type::Path(_)) && self.at(TokenKind::Lt) {
-            let args = self.parse_generic_args();
-            ty = Type::Generic {
+        if matches!(&ty, Type::Path(path) if is_vector_family(path)) && self.at(TokenKind::Lt) {
+            let index = self.parse_vector_bound();
+            ty = Type::Indexed {
                 base: Box::new(ty),
-                args,
+                index: Some(Box::new(index)),
                 span: start.to(self.prev_span()),
             };
         }
+        if matches!(ty, Type::Path(_)) && self.at(TokenKind::Lt) {
+            let args = self.parse_generic_args();
+            ty = vector_bounds(Type::Generic {
+                base: Box::new(ty),
+                args,
+                span: start.to(self.prev_span()),
+            });
+        }
         while self.at(TokenKind::LBracket) {
+            // `unsigned<8>`: a vector's bounds are written `unsigned<8>`;
+            // `[..]` is an array's.
+            if let Type::Path(path) = &ty {
+                if is_vector_family(path) && self.kind_at(self.pos + 1) != &TokenKind::RBracket {
+                    let family = path
+                        .segments
+                        .last()
+                        .map(|s| s.text.clone())
+                        .unwrap_or_default();
+                    self.sink.emit(
+                        Diagnostic::warning(format!(
+                            "`{family}[..]` is written `{family}<..>`: a vector's bounds go in angle brackets"
+                        ))
+                        .with_code(crate::diag::codes::DEPRECATED_SYNTAX)
+                        .at(self.span())
+                        .help(format!(
+                            "write `{family}<8>` for a width or `{family}<7..0>` for a range; \
+                             `[..]` after it makes an array of them"
+                        )),
+                    );
+                }
+            }
             self.bump();
             // `Char[]` is an unconstrained array: the range is set at use.
             let index = if self.at(TokenKind::RBracket) {
@@ -4392,7 +4436,7 @@ impl<'a> Parser<'a> {
         {
             position += 2;
         }
-        // `unsigned[16][]`: an empty bracket pair is never a value index, so
+        // `unsigned<16>[]`: an empty bracket pair is never a value index, so
         // a run of index groups containing one is an unconstrained array type.
         let mut cursor = position;
         while self.kind_at(cursor) == &TokenKind::LBracket {
@@ -4830,6 +4874,68 @@ impl<'a> Parser<'a> {
     /// Close one generic `<...>`. A `>` is consumed normally; a `>>` is split in
     /// place — one `>` closes this level, the other stays for the enclosing
     /// generic — so `Box<Box<T>>` parses without a space between the angles.
+    /// Warn that `unsigned[8]` in an expression is written `unsigned<8>`.
+    /// Out of line: the postfix loop's frame stays small, as deep macro
+    /// recursion runs through it.
+    #[inline(never)]
+    fn warn_bracketed_vector(&mut self, e: &Expr) {
+        let Expr::Path(path) = e else {
+            return;
+        };
+        if !is_vector_family(path) {
+            return;
+        }
+        let family = path
+            .segments
+            .last()
+            .map(|s| s.text.clone())
+            .unwrap_or_default();
+        self.sink.emit(
+            Diagnostic::warning(format!(
+                "`{family}[..]` is written `{family}<..>`: a vector's bounds go in angle brackets"
+            ))
+            .with_code(crate::diag::codes::DEPRECATED_SYNTAX)
+            .at(self.span())
+            .help(format!(
+                "write `{family}<8>(x)` for a width or `{family}<7..0>(x)` for a range"
+            )),
+        );
+    }
+
+    /// `unsigned<8>` in an expression, as the indexed form later stages
+    /// read. Out of line, as [`Self::warn_bracketed_vector`] is.
+    #[inline(never)]
+    fn vector_bound_expr(&mut self, e: Expr, start: Span) -> Expr {
+        let index = self.parse_vector_bound();
+        Expr::Index {
+            base: Box::new(e),
+            index: Box::new(index),
+            span: start.to(self.prev_span()),
+        }
+    }
+
+    /// A vector family's bounds, `<8>` or `<7..0>`, as the index
+    /// expression later stages read: arithmetic binds inside, `>` closes.
+    fn parse_vector_bound(&mut self) -> Expr {
+        let start = self.span();
+        self.bump(); // `<`
+                     // Above shifts: `unsigned<8>>` closes two lists, and a bound never
+                     // shifts (write `(W >> 1)` for one that does).
+        let lo = self.parse_bin(80, true);
+        let bound = if self.eat(TokenKind::DotDot) {
+            let hi = self.parse_bin(80, true);
+            Expr::Range {
+                lo: Box::new(lo),
+                hi: Box::new(hi),
+                span: start.to(self.prev_span()),
+            }
+        } else {
+            lo
+        };
+        self.close_generic("to close a vector's bounds");
+        bound
+    }
+
     fn close_generic(&mut self, ctx: &str) -> bool {
         if self.at(TokenKind::Gt) {
             self.bump();
@@ -5028,6 +5134,44 @@ fn apply_view(ty: Type, view: Path, span: Span) -> Type {
     }
 }
 
+/// `unsigned` or `signed`, std's vector families, whose bounds go in angle
+/// brackets: `unsigned<8>` (a width), `unsigned<7..0>` (a range).
+fn is_vector_family(path: &Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
+}
+
+/// The one bound of `unsigned<..>`, as the index expression `[..]` held.
+fn vector_bound(args: &[GenericArg]) -> Option<Expr> {
+    match args {
+        [GenericArg::Positional(value)] => Some(value.clone()),
+        [GenericArg::PositionalType(Type::Path(path))] => Some(Expr::Path(path.clone())),
+        _ => None,
+    }
+}
+
+/// `unsigned<8>` as the indexed type later stages read, `unsigned<8>`.
+fn vector_bounds(ty: Type) -> Type {
+    let Type::Generic { base, args, span } = &ty else {
+        return ty;
+    };
+    let Type::Path(path) = base.as_ref() else {
+        return ty;
+    };
+    if !is_vector_family(path) {
+        return ty;
+    }
+    match vector_bound(args) {
+        Some(index) => Type::Indexed {
+            base: base.clone(),
+            index: Some(Box::new(index)),
+            span: *span,
+        },
+        None => ty,
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -5167,7 +5311,7 @@ mod tests {
     /// `(T)` and `(e)` stay grouping.
     #[test]
     fn tuples_round_trip() {
-        let src = "module m;\n\nfn f(p: (Bit, (unsigned[4], Bit)), g: (Bit)) -> (Bit, Bit)[2] {\n    match (p.0, p.1.1) {\n        ('1', _) | (_, '0') => {\n            return [(p.0, (g)), (p.1.1, '0')];\n        }\n        _ => {\n            return [('0', '0'), ('1', '1')];\n        }\n    }\n}\n";
+        let src = "module m;\n\nfn f(p: (Bit, (unsigned<4>, Bit)), g: (Bit)) -> (Bit, Bit)[2] {\n    match (p.0, p.1.1) {\n        ('1', _) | (_, '0') => {\n            return [(p.0, (g)), (p.1.1, '0')];\n        }\n        _ => {\n            return [('0', '0'), ('1', '1')];\n        }\n    }\n}\n";
         let m = parse_ok(src);
         let Item::Fn(f) = &m.items[0] else {
             panic!("expected fn")
@@ -5290,7 +5434,7 @@ mod tests {
             ),
             (
                 "match arms",
-                "entity E { s: unsigned[2] in, y: Bit out }\n\
+                "entity E { s: unsigned<2> in, y: Bit out }\n\
                  impl E { y = match s { 0 => '0', @@@ _ => '1' }; }",
             ),
         ];
@@ -5367,7 +5511,7 @@ mod tests {
     /// A module header and its imports parse into the expected shapes.
     fn module_header_and_imports() {
         let m = parse_ok(
-            "module std::logic;\nuse std::logic::{Bit, Logic};\ntype Word = unsigned[32];\n",
+            "module std::logic;\nuse std::logic::{Bit, Logic};\ntype Word = unsigned<32>;\n",
         );
         assert_eq!(m.path.segments.len(), 2);
         assert_eq!(m.path.segments[1].text, "logic");
@@ -5379,7 +5523,7 @@ mod tests {
     /// An entity's parameters and ports parse with their directions.
     fn entity_with_params_and_ports() {
         let m = parse_ok(
-            "module m;\nentity Counter<W: integer> {\n  clk: Bit in,\n  rst: Logic in,\n  en: Bit in,\n  count: unsigned[W] out,\n}\n",
+            "module m;\nentity Counter<W: integer> {\n  clk: Bit in,\n  rst: Logic in,\n  en: Bit in,\n  count: unsigned<W> out,\n}\n",
         );
         let Item::Entity(e) = &m.items[0] else {
             panic!("expected entity")
@@ -5467,7 +5611,7 @@ mod tests {
     /// An impl body carries state and an explicit `process` block.
     fn impl_with_state_and_explicit_process() {
         let m = parse_ok(
-            "module m;\nimpl<W: integer> Counter<W> {\n  const MAX: unsigned[W] = (1 << W) - 1;\n  let value: unsigned[W] = 0;\n  update: process {\n    if clk.rising() {\n      if rst == '1' {\n        value = 0;\n      } else {\n        value = value + 1;\n      }\n    }\n  }\n  count = value;\n}\n",
+            "module m;\nimpl<W: integer> Counter<W> {\n  const MAX: unsigned<W> = (1 << W) - 1;\n  let value: unsigned<W> = 0;\n  update: process {\n    if clk.rising() {\n      if rst == '1' {\n        value = 0;\n      } else {\n        value = value + 1;\n      }\n    }\n  }\n  count = value;\n}\n",
         );
         let Item::Impl(i) = &m.items[0] else {
             panic!("expected impl")
@@ -5789,7 +5933,7 @@ mod tests {
     /// Bus modes and construction expressions parse.
     fn bus_modes_and_construction() {
         let m = parse_ok(
-            "module m;\nstruct Stream<T> { clk: Bit, valid: Bit, ready: Bit, data: T }\nview Source<T> for Stream<T> {\n  clk in,\n  valid out,\n  ready in,\n  data out,\n}\nimpl Stream<T> Source { fn ready() -> Bit { return self.ready; } }\nentity Producer {\n  bus: Stream<unsigned[32]> Source,\n}\n",
+            "module m;\nstruct Stream<T> { clk: Bit, valid: Bit, ready: Bit, data: T }\nview Source<T> for Stream<T> {\n  clk in,\n  valid out,\n  ready in,\n  data out,\n}\nimpl Stream<T> Source { fn ready() -> Bit { return self.ready; } }\nentity Producer {\n  bus: Stream<unsigned<32>> Source,\n}\n",
         );
         let Item::View(v) = &m.items[1] else {
             panic!("expected view")
@@ -5867,7 +6011,7 @@ mod tests {
     /// An explicit construction type argument survives parsing.
     fn typed_construct_calls_keep_their_type_argument() {
         let module = parse_ok(
-            "module m;\nimpl E { let rom: unsigned[16][2] = read<unsigned[16]>(\"rom.bin\"); }\n",
+            "module m;\nimpl E { let rom: unsigned<16>[2] = read<unsigned<16>>(\"rom.bin\"); }\n",
         );
         let Item::Impl(implementation) = &module.items[0] else {
             panic!("expected impl")
@@ -5885,7 +6029,7 @@ mod tests {
         assert_eq!(args.len(), 1);
         assert_eq!(
             crate::syntax::pretty::type_str(type_args[0].type_ref().unwrap()),
-            "unsigned[16]"
+            "unsigned<16>"
         );
     }
 
@@ -5962,7 +6106,7 @@ mod tests {
     /// wrapping to zero.
     fn overflowing_integer_pattern_is_not_silently_zero() {
         // Wider than i64, it is an expression bound, compared at the
-        // scrutinee's own width (an `unsigned[128]` can hold it).
+        // scrutinee's own width (an `unsigned<128>` can hold it).
         let module = parse_ok(
             "module m;\nimpl M {\n\
              match value { 18446744073709551616 => y = 1, _ => y = 0 }\n\
@@ -6053,7 +6197,7 @@ mod tests {
     /// Attribute declarations, applications and `extern entity` parse together.
     fn attr_decl_application_and_extern_entity() {
         let m = parse_ok(
-            "module m;\npub attr top: Bool for entity;\nattr keep: Bool for let, port;\n#[test]\nentity Top {\n  y: Bit out,\n}\nextern entity BlackBox<W: integer> {\n  a: unsigned[W] in,\n  b: unsigned[W] out,\n}\n",
+            "module m;\npub attr top: Bool for entity;\nattr keep: Bool for let, port;\n#[test]\nentity Top {\n  y: Bit out,\n}\nextern entity BlackBox<W: integer> {\n  a: unsigned<W> in,\n  b: unsigned<W> out,\n}\n",
         );
         let Item::AttrDecl(a) = &m.items[0] else {
             panic!("expected attr decl")
@@ -6317,7 +6461,7 @@ mod tests {
     /// `type` aliases parse, and print back as written.
     #[test]
     fn use_and_type_parse_and_print() {
-        let src = "module m;\n\nuse std::logic::Logic;\n\nuse std::logic::{Bit, Flag = Bool};\n\nuse Master = bus::axi::Master;\n\npub use std::bits::{unsigned, signed};\n\ntype Word = unsigned[32];\n\npub type Byte = integer<0..255>;\n";
+        let src = "module m;\n\nuse std::logic::Logic;\n\nuse std::logic::{Bit, Flag = Bool};\n\nuse Master = bus::axi::Master;\n\npub use std::bits::{unsigned, signed};\n\ntype Word = unsigned<32>;\n\npub type Byte = integer<0..255>;\n";
         let m = parse_ok(src);
         let imports: Vec<(String, Vec<String>)> = m
             .items
@@ -6361,8 +6505,8 @@ mod tests {
                 "write `use std::logic::{Bit, Logic};` (`use`)",
             ),
             (
-                "module m;\npub using Word = unsigned[32];\n",
-                "write `pub type Word = unsigned[32];` (`type`)",
+                "module m;\npub using Word = unsigned<32>;\n",
+                "write `pub type Word = unsigned<32>;` (`type`)",
             ),
         ] {
             let diags = diagnostics(src);

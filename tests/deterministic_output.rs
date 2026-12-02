@@ -16,32 +16,32 @@ use siox::compiler::{Artifact, CompileRequest, Compiler, Emit, SourceInput};
 const DESIGN: &str = "module det;
 use std::bits::unsigned;
 
-struct Inner { pub lo: unsigned[8], pub hi: unsigned[8] }
-entity Pick { o: Inner in, y: unsigned[8] out }
+struct Inner { pub lo: unsigned<8>, pub hi: unsigned<8> }
+entity Pick { o: Inner in, y: unsigned<8> out }
 impl Pick {
     y = o.hi;
     let pair: Inner;
     pair.lo = 1;
     pair.hi = 2;
 }
-entity Top { mvx: Logic out, y: unsigned[8] out }
+entity Top { mvx: Logic out, y: unsigned<8> out }
 impl Top {
-    let meta: unsigned[4] = \"1X10\";
+    let meta: unsigned<4> = \"1X10\";
     mvx = meta[2];
     let inner: Pick = { .o = { .lo = 11, .hi = 22 }, .y = y };
 }
-struct Link { pub req: unsigned[8], pub ack: unsigned[8] }
+struct Link { pub req: unsigned<8>, pub ack: unsigned<8> }
 view Up for Link { req out, ack in }
 view Down for Link { req in, ack out }
 entity Src { bus: Link Up }
 impl Src { bus.req = 5; }
-entity Dst { bus: Link Down, seen: unsigned[8] out }
+entity Dst { bus: Link Down, seen: unsigned<8> out }
 impl Dst { bus.ack = 6; seen = bus.req; }
 #[test]
 entity T {}
 impl T {
     let l: Link;
-    let seen: unsigned[8];
+    let seen: unsigned<8>;
     let s: Src = { .bus = l };
     let d: Dst = { .bus = l, .seen = seen };
     let tb_pick: Pick = { .o = { .lo = 3, .hi = 4 } };

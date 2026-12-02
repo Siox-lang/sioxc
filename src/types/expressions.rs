@@ -463,7 +463,7 @@ impl<'a> Checker<'a> {
                 }
                 // A constant must fit the sized vector it meets under any
                 // operator, as under a comparison: `x << 300` on an 8-bit
-                // vector reached code generation as a 9-bit `unsigned[8]`,
+                // vector reached code generation as a 9-bit `unsigned<8>`,
                 // and `x + 300` added 44.
                 if !is_comparison(op) {
                     self.check_comparison_fit(lhs, rhs, sym);
@@ -885,8 +885,8 @@ impl<'a> Checker<'a> {
                     // reject runtime/compiler-provided primitives that have
                     // no source declaration.
                     Expr::Path(_) => {}
-                    // A sized or ranged type constructor (`unsigned[8](x)`,
-                    // `unsigned[2..0](x)`) names a type in `base`, not a value;
+                    // A sized or ranged type constructor (`unsigned<8>(x)`,
+                    // `unsigned<2..0>(x)`) names a type in `base`, not a value;
                     // `check_known_call` validates the constructor family, so
                     // check only the width/range index expression here.
                     Expr::Index { base, index, .. } if matches!(base.as_ref(), Expr::Path(_)) => {
@@ -949,7 +949,7 @@ impl<'a> Checker<'a> {
                         }
                         self.check_expr(index, sym);
                     }
-                    // `(integer, integer)(1, 2)` and `(unsigned[8][2])([..])`
+                    // `(integer, integer)(1, 2)` and `(unsigned<8>[2])([..])`
                     // name no conversion: `T(x)` is for a named type. Typed
                     // as an error, they passed silently and did not lower
                     // (#180).
@@ -972,7 +972,7 @@ impl<'a> Checker<'a> {
                     self.check_expr(a, sym);
                 }
                 // A kernel conversion's argument is typed too: `real(x)` and
-                // `signed[16](x)` dispatch to `impl From<S> for T` by `x`'s type.
+                // `signed<16>(x)` dispatch to `impl From<S> for T` by `x`'s type.
                 if matches!(callee.as_ref(), Expr::Index { .. })
                     || matches!(callee.as_ref(), Expr::Path(path)
                     if matches!(path.segments.as_slice(), [only]
@@ -1013,7 +1013,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // A constant conversion argument must FIT the target
-                // (spec 3.17/3.26): `unsigned[4](300)` is a compile-time error,
+                // (spec 3.17/3.26): `unsigned<4>(300)` is a compile-time error,
                 // like `let b: Byte = 300`. Dynamic values get simulation
                 // range checks later (with the S3 reporting machinery).
                 self.check_conversion_fit(callee, args, e);
@@ -1247,7 +1247,7 @@ impl<'a> Checker<'a> {
 impl Checker<'_> {
     /// `v[..4]`: an omitted bound is the object's `'left` or `'right`, and
     /// the slice keeps the object's own order, so `v[..]` is `v`. On a
-    /// packed vector declared ascending (a width: `unsigned[8]` is `0..7`)
+    /// packed vector declared ascending (a width: `unsigned<8>` is `0..7`)
     /// that is written high to low, as significance runs: `v[..4]` is bits
     /// 4 down to 0. Read in written order it came out bit-reversed (#496).
     /// An unpacked array keeps its declared element order.

@@ -43,11 +43,11 @@ const SOURCE: &str = r#"module p709;
 use std::bits::unsigned;
 use std::bits::signed;
 
-fn get_direct() -> unsigned[4] {
+fn get_direct() -> unsigned<4> {
     return "0UX1";
 }
 
-fn get_clean() -> unsigned[4] {
+fn get_clean() -> unsigned<4> {
     return "0101";
 }
 
@@ -56,11 +56,11 @@ entity Tb {}
 
 impl Tb {
     process {
-        let s: signed[4] = "0UX1";
-        let c: signed[4] = "0001";
-        let t: signed[4] = "0011";
-        let two: signed[4] = "0010";
-        let u: unsigned[4] = "0101";
+        let s: signed<4> = "0UX1";
+        let c: signed<4> = "0001";
+        let t: signed<4> = "0011";
+        let two: signed<4> = "0010";
+        let u: unsigned<4> = "0101";
         print!("{} {} {} {} {}\n",
             s.saturating_sub(0) == c,
             s.saturating_sub(0) == s,

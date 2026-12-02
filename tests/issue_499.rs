@@ -43,37 +43,37 @@ const SOURCE: &str = r#"module test_rom;
 use std::fs;
 
 entity RomFull {
-    data: unsigned[8][4] out,
+    data: unsigned<8>[4] out,
 }
 impl RomFull {
-    let rom: unsigned[8][4] = std::fs::read<unsigned[8]>("ROMFILE");
+    let rom: unsigned<8>[4] = std::fs::read<unsigned<8>>("ROMFILE");
     data = rom;
 }
 
 entity RomQualified {
-    data: unsigned[8][4] out,
+    data: unsigned<8>[4] out,
 }
 impl RomQualified {
-    let rom: unsigned[8][4] = fs::read<unsigned[8]>("ROMFILE");
+    let rom: unsigned<8>[4] = fs::read<unsigned<8>>("ROMFILE");
     data = rom;
 }
 
 entity RomBare {
-    data: unsigned[8][4] out,
+    data: unsigned<8>[4] out,
 }
 impl RomBare {
-    let rom: unsigned[8][4] = read<unsigned[8]>("ROMFILE");
+    let rom: unsigned<8>[4] = read<unsigned<8>>("ROMFILE");
     data = rom;
 }
 
 #[test]
 entity TestBench {}
 impl TestBench {
-    let q_data: unsigned[8][4];
-    let b_data: unsigned[8][4];
+    let q_data: unsigned<8>[4];
+    let b_data: unsigned<8>[4];
     let rq: RomQualified = { .data = q_data };
     let rb: RomBare = { .data = b_data };
-    let f_data: unsigned[8][4];
+    let f_data: unsigned<8>[4];
     let rf: RomFull = { .data = f_data };
 
     check: process {

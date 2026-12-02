@@ -64,10 +64,10 @@ impl TestBench {
 use std::bits::unsigned;
 struct Counter { pub count: integer, pub step: integer }
 impl Counter { pub static fn new() -> Counter { return Counter { .count = 100, .step = 5 }; } }
-struct Pt { pub x: unsigned[8], pub y: unsigned[8] }
+struct Pt { pub x: unsigned<8>, pub y: unsigned<8> }
 impl Default for Pt { static fn default() -> Pt { return Pt { .x = 7, .y = 9 }; } }
-struct Plain { pub a: unsigned[8] }
-entity Top { cx: integer out, py: unsigned[8] out, pa: unsigned[8] out }
+struct Plain { pub a: unsigned<8> }
+entity Top { cx: integer out, py: unsigned<8> out, pa: unsigned<8> out }
 impl Top {
     p: process {
         let c: Counter = Counter::new();
@@ -78,7 +78,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let cx: integer; let py: unsigned[8]; let pa: unsigned[8];
+    let cx: integer; let py: unsigned<8>; let pa: unsigned<8>;
     let d: Top = { .cx = cx, .py = py, .pa = pa };
     process {
         await 1ns;

@@ -81,8 +81,8 @@ const SHORT: &str = r#"module p566;
 use std::bits::unsigned;
 
 struct Point {
-    pub x: unsigned[8],
-    pub y: unsigned[8],
+    pub x: unsigned<8>,
+    pub y: unsigned<8>,
 }
 
 entity Dut {
@@ -131,7 +131,7 @@ entity Top {
 impl Top {
     let u: unsigned; // Unconstrained vector signal without length
     process {
-        u = unsigned[8](100);
+        u = unsigned<8>(100);
         val = integer(u);
     }
 }
@@ -152,7 +152,7 @@ use std::bits::unsigned;
 #[test] entity TB {}
 impl TB {
     process {
-        let u: unsigned = unsigned[4](3);
+        let u: unsigned = unsigned<4>(3);
         assert!(u == 3, "sized by the initializer");
         print!("done\n");
     }
@@ -168,7 +168,7 @@ impl TB {
     run: process {
         let p: Point = { .x = 1, .y = 2 };
         let t: (integer, integer) = (1, 2);
-        let v: unsigned[8] = 3;
+        let v: unsigned<8> = 3;
         let b: Byte = Byte(v);
         print!("{} {} {} {}\n", p'length, t'high, v'length, b'length);
     }

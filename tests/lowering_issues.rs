@@ -76,15 +76,15 @@ fn issue_185_hardware_slices_are_written_element_by_element() {
         "hardware_slice_writes",
         r#"module m;
 use std::bits::unsigned;
-entity C { y: unsigned[8][4] out, }
-impl C { y[0..1] = [unsigned[8](1), unsigned[8](2)]; y[2..3] = [unsigned[8](3), unsigned[8](4)]; }
-entity R { clk: Bit in, y: unsigned[8][4] out, }
-impl R { process { if clk.rising() { y[1..2] = [unsigned[8](5), unsigned[8](6)]; } } }
+entity C { y: unsigned<8>[4] out, }
+impl C { y[0..1] = [unsigned<8>(1), unsigned<8>(2)]; y[2..3] = [unsigned<8>(3), unsigned<8>(4)]; }
+entity R { clk: Bit in, y: unsigned<8>[4] out, }
+impl R { process { if clk.rising() { y[1..2] = [unsigned<8>(5), unsigned<8>(6)]; } } }
 #[test] entity T {}
 impl T {
     let clk: Bit = '0';
-    let c: unsigned[8][4];
-    let r: unsigned[8][4];
+    let c: unsigned<8>[4];
+    let r: unsigned<8>[4];
     let comb: C = { .y = c };
     let reg: R = { .clk = clk, .y = r };
     process {
@@ -104,12 +104,12 @@ fn issue_182_composite_arrays_are_sliced() {
         r#"module m;
 use std::bits::unsigned;
 struct Pair { pub x: integer, pub y: integer }
-entity Top { matrix: unsigned[8][4][4] in, sub: unsigned[8][4][2] out, ps: Pair[3] in, pq: Pair[2] out, }
+entity Top { matrix: unsigned<8>[4][4] in, sub: unsigned<8>[4][2] out, ps: Pair[3] in, pq: Pair[2] out, }
 impl Top { sub = matrix[1..2]; pq = ps[0..1]; }
 #[test] entity T {}
 impl T {
-    let matrix: unsigned[8][4][4];
-    let sub: unsigned[8][4][2];
+    let matrix: unsigned<8>[4][4];
+    let sub: unsigned<8>[4][2];
     let ps: Pair[3];
     let pq: Pair[2];
     let dut: Top = { .matrix = matrix, .sub = sub, .ps = ps, .pq = pq };
@@ -170,8 +170,8 @@ fn issue_173_a_runtime_packed_slice_is_an_error() {
     let out = run(
         "runtime_packed_slice",
         "module m;\nuse std::bits::unsigned;\n#[test] entity T {}\n\
-         impl T { process { let v: unsigned[16] = 0xABCD; let a: integer = 7; let b: integer = 4; \
-         let s: unsigned[4] = v[a..b]; } }\n",
+         impl T { process { let v: unsigned<16> = 0xABCD; let a: integer = 7; let b: integer = 4; \
+         let s: unsigned<4> = v[a..b]; } }\n",
     );
     assert!(
         out.contains("`v[a..b]` has bounds known only at run time"),
@@ -185,7 +185,7 @@ fn issues_176_206_newtypes_take_compound_literals_and_bit_arrays() {
         "newtype_literals",
         r#"module m;
 use std::bits::unsigned;
-struct Inner { pub x: unsigned[8] }
+struct Inner { pub x: unsigned<8> }
 struct Wrapper(Inner);
 struct Pair((integer, integer));
 #[test] entity T {}
@@ -195,10 +195,10 @@ impl T { process { let w: Wrapper = Wrapper(Inner { .x = 42 }); let p: Pair = Pa
     passes(&out, "42\n");
     let out = run(
         "newtype_over_nested_array",
-        "module m;\nuse std::bits::unsigned;\nstruct Table(unsigned[8][4]);\n\
+        "module m;\nuse std::bits::unsigned;\nstruct Table(unsigned<8>[4]);\n\
          #[test] entity T {}\nimpl T { process { let t: Table; } }\n",
     );
-    assert!(out.contains("`Table` wraps `unsigned[8][4]`"), "{out}");
+    assert!(out.contains("`Table` wraps `unsigned<8>[4]`"), "{out}");
     let out = run(
         "newtype_over_structs",
         "module m;\npub struct Point { pub x: integer, pub y: integer, }\npub struct PointList(Point[]);\n\
