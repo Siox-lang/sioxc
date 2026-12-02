@@ -5330,6 +5330,130 @@ fn is_composite_layout(layout: &crate::ir::SourceLayout) -> bool {
 /// for a struct or view, `(a, b)` for a tuple, `[a, b]` for an array, and a
 /// logic vector's symbols in declared order (`01XZ`). Numeric leaves inside
 /// take `spec`.
+/// A sum type's text (`syntax::sum` lays one out as a `tag` of its
+/// `Name__Tag` enum, then `Variant_field` for each variant's fields): a
+/// runtime string chosen by the tag, each variant's formatted from its own
+/// fields. `None` for any other layout.
+fn sum_type_text(
+    value: ProcessValueId,
+    layout: &crate::ir::SourceLayout,
+    spec: &crate::syntax::format::FormatSpec,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let LayoutKind::Struct {
+        fields, view: None, ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    let tag = fields.first().filter(|field| field.name == "tag")?;
+    let LayoutKind::Scalar {
+        domain: crate::ir::ScalarDomain::Enum(key),
+        ..
+    } = &tag.layout.kind
+    else {
+        return None;
+    };
+    if !key.ends_with("__Tag") {
+        return None;
+    }
+    let mut variants: Vec<(u64, String)> = context
+        .design
+        .enum_syms
+        .get(key)?
+        .iter()
+        .map(|(discriminant, name)| (*discriminant, name.clone()))
+        .collect();
+    variants.sort();
+    let span = context.process_ir.values[value.0 as usize].span;
+    let text_type = crate::types::Ty::Array {
+        elem: Box::new(crate::types::Ty::Char),
+        len: 0,
+        family: None,
+        low: 0,
+    };
+    let text_layout = process_layout_for_type(&text_type, span, context);
+    let tag_value = push_projection(
+        span,
+        ProcessValueKind::Field {
+            base: value,
+            field: "tag".to_string(),
+        },
+        &tag.layout,
+        process,
+        context,
+    );
+    let mut arms = Vec::new();
+    for (discriminant, variant) in variants {
+        let prefix = format!("{variant}_");
+        let own: Vec<&crate::ir::LayoutField> = fields
+            .iter()
+            .skip(1)
+            .filter(|field| field.name.starts_with(&prefix))
+            .collect();
+        let named = own
+            .iter()
+            .any(|field| field.name[prefix.len()..].parse::<usize>().is_err());
+        let mut parts = vec![ProcessFormatPart::Text(variant.clone())];
+        if !own.is_empty() {
+            parts.push(ProcessFormatPart::Text(
+                if named { " { " } else { "(" }.to_string(),
+            ));
+            for (index, field) in own.iter().enumerate() {
+                if index > 0 {
+                    parts.push(ProcessFormatPart::Text(", ".to_string()));
+                }
+                if named {
+                    parts.push(ProcessFormatPart::Text(format!(
+                        "{}: ",
+                        &field.name[prefix.len()..]
+                    )));
+                }
+                let member = push_projection(
+                    span,
+                    ProcessValueKind::Field {
+                        base: value,
+                        field: field.name.clone(),
+                    },
+                    &field.layout,
+                    process,
+                    context,
+                );
+                lower_format_value(None, member, spec, &mut parts, process, context)?;
+            }
+            parts.push(ProcessFormatPart::Text(
+                if named { " }" } else { ")" }.to_string(),
+            ));
+        }
+        let text = push_value(
+            span,
+            Some(text_type.clone()),
+            Some(64),
+            ProcessValueKind::Format { parts },
+            context,
+        );
+        context.process_ir.value_layouts[text.0 as usize] = text_layout.clone();
+        arms.push(ProcessValueMatchArm {
+            pattern: ProcessPattern::Number(ProcessNumber::Integer(vec![discriminant])),
+            value: text,
+            span,
+        });
+    }
+    let chosen = push_value(
+        span,
+        Some(text_type),
+        Some(64),
+        ProcessValueKind::Match {
+            scrutinee: tag_value,
+            arms,
+        },
+        context,
+    );
+    context.process_ir.value_layouts[chosen.0 as usize] = text_layout;
+    Some(chosen)
+}
+
 fn lower_format_composite(
     value: ProcessValueId,
     layout: &crate::ir::SourceLayout,
@@ -5339,6 +5463,16 @@ fn lower_format_composite(
     context: &mut LoweringContext<'_>,
 ) -> Option<()> {
     let span = context.process_ir.values[value.0 as usize].span;
+    // A sum type prints its variant as Rust's `Debug` does: `Some(3)`,
+    // `Write { addr: 16, data: 255 }`, `None`.
+    if let Some(text) = sum_type_text(value, layout, spec, process, context) {
+        parts.push(ProcessFormatPart::Value {
+            value: text,
+            kind: ProcessDisplayKind::String,
+            spec: crate::syntax::format::FormatSpec::default(),
+        });
+        return Some(());
+    }
     match &layout.kind {
         LayoutKind::Struct {
             name,
