@@ -38,3 +38,16 @@ impl String {
         self = "";
     }
 }
+
+// A value as a `String`: the text `print!("{}", x)` writes, as Rust's
+// `ToString` (`format!("{}", x)`). Every type has it, through the blanket
+// impl: a `Display` impl decides how a struct or enum reads.
+pub trait ToString {
+    fn to_string() -> String;
+}
+
+impl<T> ToString for T {
+    fn to_string() -> String {
+        return format!("{}", self);
+    }
+}

@@ -193,7 +193,12 @@ fn process_functions<'a>(
     {
         functions.insert_operator_impl(implementation);
         functions.insert_conversion_impl(implementation);
-        let Some(owner) = functions.type_head_key(&implementation.target) else {
+        let owner = if implementation.is_blanket() {
+            Some("*".to_string())
+        } else {
+            functions.type_head_key(&implementation.target)
+        };
+        let Some(owner) = owner else {
             continue;
         };
         // A trait's methods also under `Owner#Trait`: two traits' `ping`
@@ -2937,7 +2942,21 @@ fn lower_statement(
             let target = process.locals[local.0 as usize].ty.clone();
             let initializer = match declaration.value.as_ref() {
                 Some(value) => {
-                    let value = value_ref_with_type(value, process, context, target.as_ref());
+                    // `let v: Vec<integer> = [1, 2];`: the literal is built
+                    // in a local at its own length, then copied into the
+                    // runtime array, as an assignment of it is.
+                    let literal = literal_type(value, target.as_ref());
+                    let value = value_ref_with_type(
+                        value,
+                        process,
+                        context,
+                        literal.as_ref().or(target.as_ref()),
+                    );
+                    let value = if literal.is_some() {
+                        cfg_calls::frame_copy(value, process, context, block)
+                    } else {
+                        value
+                    };
                     // A local of this process shaped as a fixed string (a call's
                     // result local that adopted what its body returned) is
                     // converted as one; its own type still reads `string`
@@ -3001,11 +3020,22 @@ fn lower_statement(
             };
             // A width-generic declaration (`let r: unsigned = v;` in a
             // function over `unsigned`) takes its shape from the initializer.
-            if process.locals[local.0 as usize]
-                .layout
-                .as_ref()
-                .and_then(SourceLayout::packed_width)
-                .is_none()
+            // A runtime array (`let v: Vec<integer> = [1, 2];`) is a handle
+            // whatever fills it.
+            let runtime = matches!(
+                process.locals[local.0 as usize].ty,
+                Some(crate::types::Ty::Array {
+                    len: 0,
+                    family: None,
+                    ..
+                })
+            );
+            if !runtime
+                && process.locals[local.0 as usize]
+                    .layout
+                    .as_ref()
+                    .and_then(SourceLayout::packed_width)
+                    .is_none()
             {
                 if let Some(layout) = initializer
                     .and_then(|value| operand_source_layout(value, process, context))
@@ -4081,7 +4111,9 @@ fn inline_process_procedure_call(
                         context,
                     )
                 });
-            let owner = owner?;
+            // A type with no owner key (a fixed array) still has the
+            // blanket impls' methods (`w.to_string()`).
+            let owner = owner.unwrap_or_else(|| "*".to_string());
             (
                 context.functions.get_associated(&owner, &field.text)?,
                 Some(receiver),
@@ -8265,7 +8297,10 @@ fn push_local(
             ) if elems.is_empty() => declared.clone(),
             // Every unconstrained level does: `integer[][] = [[1, 2], [3,
             // 4]]` is an `integer[2][2]` (#423).
-            (Some(declared), Some(value @ ast::Expr::Array { .. })) => {
+            // A `Vec<T>` stays growable, whatever fills it.
+            (Some(declared), Some(value @ ast::Expr::Array { .. }))
+                if matches!(declaration.ty, Some(ast::Type::Indexed { .. })) =>
+            {
                 literal_lengths(declared, value)
             }
             _ => None,
@@ -11205,7 +11240,9 @@ fn inline_process_call(
                         context,
                     )
                 });
-            let owner = owner?;
+            // A type with no owner key (a fixed array) still has the
+            // blanket impls' methods (`w.to_string()`).
+            let owner = owner.unwrap_or_else(|| "*".to_string());
             (
                 context.functions.get_associated(&owner, &field.text)?,
                 Some(receiver),

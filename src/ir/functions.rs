@@ -528,8 +528,18 @@ impl<'a> FunctionIndex<'a> {
                     .is_some_and(|(view, target)| view == leaf || target == leaf)
             })
             .filter_map(|(_, functions)| functions.get(name));
-        let function = views.next()?;
-        views.next().is_none().then_some(*function)
+        let function = views.next();
+        if let Some(function) = function {
+            if views.next().is_none() {
+                return Some(*function);
+            }
+            return None;
+        }
+        // A blanket impl's method (`impl<T> ToString for T`): every type's.
+        self.associated
+            .get("*")
+            .and_then(|functions| functions.get(name))
+            .copied()
     }
 
     /// Retrieve a free function using a canonical callee's resolved identity.

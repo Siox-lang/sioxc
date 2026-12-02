@@ -401,7 +401,14 @@ impl<'a> Checker<'a> {
                 }
                 // Record every impl method by (type head, name) with its
                 // declared return type, so `recv.method(args)` types (spec 3.20).
-                if let Some(ty) = self.type_key(&im.target) {
+                // A blanket impl's (`impl<T> ToString for T`) are every
+                // type's, under `*`.
+                let owner = if im.is_blanket() {
+                    Some("*".to_string())
+                } else {
+                    self.type_key(&im.target)
+                };
+                if let Some(ty) = owner {
                     for it in &im.items {
                         match it {
                             ImplItem::Fn(f) => {

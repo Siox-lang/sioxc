@@ -263,6 +263,23 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
+        // A blanket impl's method (`impl<T> ToString for T`) is every
+        // type's, unless the type declares its own.
+        let blanket = ("*".to_string(), field.text.clone());
+        if self.methods.contains_key(&blanket) {
+            let own = self
+                .method_head(&recv)
+                .is_some_and(|head| self.methods.contains_key(&(head, field.text.clone())))
+                || matches!(recv, Ty::Array { family: None, .. })
+                    && (self.array_methods.contains(&field.text)
+                        || matches!(recv, Ty::Array { len: 0, .. })
+                            && self.vec_key().is_some_and(|key| {
+                                self.methods.contains_key(&(key, field.text.clone()))
+                            }));
+            if !own {
+                return;
+            }
+        }
         // A method `std::vec::Vec` declares (`v.len()`) is checked as any
         // method is, through `method_head` (proposal `vec`).
         let vec_method = matches!(

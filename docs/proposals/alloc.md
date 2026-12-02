@@ -5,7 +5,7 @@ Status: **largely implemented** (updated 2026-11-28). Landed: the
 (#782–#787), `format!` and `String`'s growth API (#788), and the string switch
 (#789, #790: `string` is retired). Remaining: store primitives with `Vec`
 written in std (order of work, step 1), tuple and struct elements,
-`to_string`, iteration over collections, `Option` results (payload enums), and
+iteration over collections, `Option` results (payload enums), and
 the rest of Rust's `Vec`/`String` API. It widens [`vec.md`](vec.md): `Vec<T>` is
 one part of a small allocation layer for testbenches, and `String` is a
 dynamic string, with fixed text as `Char[N]`.
@@ -102,6 +102,11 @@ Landed:
 - `format!` (core macro, `ProcessValueKind::Format`: a print's parts
   rendered into a new runtime string), and `String`'s `push`, `push_str`
   and `clear`, written in std over it.
+- `to_string()` (2026-12-02): std's `ToString` in `std::alloc::string`, a
+  blanket `impl<T> ToString for T` returning `format!("{}", self)`. Blanket
+  impls are new with it: an impl whose target is its own type parameter
+  registers its methods under the owner `*`, which every type falls back
+  to behind its own methods.
 
 ## What siox takes
 

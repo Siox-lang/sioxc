@@ -510,6 +510,18 @@ pub struct ImplDecl {
     pub span: Span,
 }
 
+impl ImplDecl {
+    /// Whether this is a blanket trait impl over every type: its target is
+    /// its own type parameter (`impl<T> ToString for T`). Its methods are
+    /// every type's, under the owner key `*`.
+    pub fn is_blanket(&self) -> bool {
+        self.trait_.is_some()
+            && matches!(&self.target, Type::Path(path)
+                if path.segments.len() == 1
+                    && self.params.params.iter().any(|param| param.name.text == path.segments[0].text))
+    }
+}
+
 /// One member of an [`ImplDecl`] body.
 #[derive(Clone, Debug)]
 pub enum ImplItem {
