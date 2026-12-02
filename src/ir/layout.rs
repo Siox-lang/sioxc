@@ -153,11 +153,36 @@ impl SourceLayout {
             LayoutKind::Array { range, element } => {
                 (*range)?.len()?.checked_mul(element.bit_width()?)
             }
+            LayoutKind::Struct { fields, .. } if self.is_overlay() => {
+                let (tag, variants) = fields.split_first()?;
+                let payload = variants.iter().try_fold(0u32, |widest, variant| {
+                    Some(widest.max(variant.layout.field_width()?))
+                })?;
+                u64::from(tag.layout.field_width()?).checked_add(u64::from(payload))
+            }
             LayoutKind::Struct { fields, .. } => fields.iter().try_fold(0u64, |total, field| {
                 total.checked_add(u64::from(field.layout.field_width()?))
             }),
             LayoutKind::Opaque { width, .. } => width.map(u64::from),
         }
+    }
+
+    /// A payload enum (`syntax::sum`): a `tag` of its `__Tag` enum, then one
+    /// struct per variant that carries data. Only the tagged variant is ever
+    /// read, so the variants share one region after the tag, as wide as the
+    /// widest (owner, 2026-12-02).
+    pub fn is_overlay(&self) -> bool {
+        let LayoutKind::Struct { fields, .. } = &self.kind else {
+            return false;
+        };
+        fields.first().is_some_and(|tag| {
+            tag.name == "tag"
+                && matches!(
+                    &tag.layout.kind,
+                    LayoutKind::Scalar { domain: ScalarDomain::Enum(name), .. }
+                        if name.ends_with("__Tag")
+                )
+        })
     }
 
     /// Packed width accepted by canonical Process IR values.

@@ -86,9 +86,45 @@ pub fn tag_name(sum: &str) -> String {
     format!("{sum}__Tag")
 }
 
-/// The struct field holding `variant`'s field `field`.
-fn field_name(variant: &str, field: &str) -> String {
-    format!("{variant}_{field}")
+/// The member holding a variant's field: a name as written, a position as
+/// `v0`, `v1`, ...
+fn member_name(field: &str) -> String {
+    if field.parse::<usize>().is_ok() {
+        format!("v{field}")
+    } else {
+        field.to_string()
+    }
+}
+
+/// The struct holding one variant's fields: `Command__Write`.
+fn variant_struct(sum: &str, variant: &str) -> String {
+    format!("{sum}__{variant}")
+}
+
+/// `base.Variant.member`: one of a variant's fields, read at `span`; the
+/// inner `base.Variant` at `inner`, as later stages key types by span.
+fn field_read(
+    base: &Expr,
+    variant: &str,
+    field: &str,
+    span: crate::diag::Span,
+    inner: crate::diag::Span,
+) -> Expr {
+    Expr::Field {
+        base: Box::new(Expr::Field {
+            base: Box::new(base.clone()),
+            field: Ident {
+                text: variant.to_string(),
+                span: inner,
+            },
+            span: inner,
+        }),
+        field: Ident {
+            text: member_name(field),
+            span,
+        },
+        span,
+    }
 }
 
 /// Lower every sum type in `modules`; see the module documentation.
@@ -321,30 +357,73 @@ fn source(declaration: &EnumDecl, sum: &Sum) -> String {
         "{visibility}enum {tag} {{ {} }}\n",
         variant_names.join(", ")
     );
+    // Each variant with fields is a struct of them, over the parameters
+    // its fields name: the sum type holds the tag and one of these per
+    // variant, which lowering overlays (one region, the widest variant's).
+    let mentions = |ty: &Type, param: &str| {
+        type_str(ty)
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == param)
+    };
     let mut fields = vec![format!("pub tag: {tag}")];
+    let mut built = Vec::new();
     for (variant, variant_fields, _) in &sum.variants {
-        for (field, ty) in variant_fields {
-            fields.push(format!(
-                "pub {}: {}",
-                field_name(variant, field),
-                type_str(ty)
-            ));
+        if variant_fields.is_empty() {
+            built.push(None);
+            continue;
         }
+        let own: Vec<&str> = params
+            .iter()
+            .map(|param| param.name.text.as_str())
+            .filter(|param| variant_fields.iter().any(|(_, ty)| mentions(ty, param)))
+            .collect();
+        let own_binder = params
+            .iter()
+            .filter(|param| own.contains(&param.name.text.as_str()))
+            .map(|param| match &param.bound {
+                Some(bound) => format!("{}: {}", param.name.text, type_str(bound)),
+                None => param.name.text.clone(),
+            })
+            .collect::<Vec<_>>();
+        let struct_name = variant_struct(name, variant);
+        let (binder_text, applied_text) = if own.is_empty() {
+            (String::new(), struct_name.clone())
+        } else {
+            (
+                format!("<{}>", own_binder.join(", ")),
+                format!("{struct_name}<{}>", own.join(", ")),
+            )
+        };
+        let members: Vec<String> = variant_fields
+            .iter()
+            .map(|(field, ty)| format!("pub {}: {}", member_name(field), type_str(ty)))
+            .collect();
+        out += &format!(
+            "{visibility}struct {struct_name}{binder_text} {{ {} }}\n",
+            members.join(", ")
+        );
+        fields.push(format!("pub {variant}: {applied_text}"));
+        built.push(Some(applied_text));
     }
     out += &format!(
         "{visibility}struct {name}{binder} {{ {} }}\n",
         fields.join(", ")
     );
     out += &format!("impl{binder} {applied} {{\n");
-    for (variant, variant_fields, _) in &sum.variants {
+    for ((variant, variant_fields, _), held) in sum.variants.iter().zip(&built) {
         let parameters: Vec<String> = variant_fields
             .iter()
             .enumerate()
             .map(|(k, (_, ty))| format!("v{k}: {}", type_str(ty)))
             .collect();
         let mut sets = vec![format!(".tag = {tag}::{variant}")];
-        for (k, (field, _)) in variant_fields.iter().enumerate() {
-            sets.push(format!(".{} = v{k}", field_name(variant, field)));
+        if let Some(held) = held {
+            let members: Vec<String> = variant_fields
+                .iter()
+                .enumerate()
+                .map(|(k, (field, _))| format!(".{} = v{k}", member_name(field)))
+                .collect();
+            sets.push(format!(".{variant} = {held} {{ {} }}", members.join(", ")));
         }
         out += &format!(
             "    pub static fn {variant}({}) -> {applied} {{ return {applied} {{ {} }}; }}\n",
@@ -712,15 +791,14 @@ impl Lowering<'_> {
                 .iter()
                 .enumerate()
                 .map(|(k, field)| {
-                    let span = within_keyword(at, 3 + u32::try_from(k).unwrap_or(0));
-                    Expr::Field {
-                        base: Box::new(base.clone()),
-                        field: Ident {
-                            text: field_name(variant, field),
-                            span,
-                        },
-                        span,
-                    }
+                    let k = u32::try_from(k).unwrap_or(0);
+                    // Inside the keyword, where no other expression starts.
+                    let inner = crate::diag::Span {
+                        start: at.start + 1,
+                        end: at.start + 2 + k,
+                        ..at
+                    };
+                    field_read(base, variant, field, within_keyword(at, 3 + k), inner)
                 })
                 .collect();
             let mut inner_arms = Vec::new();
@@ -917,14 +995,7 @@ impl Lowering<'_> {
                         );
                         continue;
                     }
-                    let read = Expr::Field {
-                        base: Box::new(base.clone()),
-                        field: Ident {
-                            text: field_name(variant, &field),
-                            span: *span,
-                        },
-                        span: *span,
-                    };
+                    let read = field_read(base, variant, &field, *span, *span);
                     match elem {
                         Pattern::Wildcard => {}
                         Pattern::Path(Path { segments, .. }) if segments.len() == 1 => {

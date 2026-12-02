@@ -39,6 +39,6 @@ impl<T> Option<T> {
             Option::Some(value) => { return value; }
             Option::None => { error!("called `unwrap` on `None`"); }
         }
-        return self.Some_0;
+        return self.Some.v0;
     }
 }
