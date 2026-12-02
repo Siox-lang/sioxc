@@ -1087,6 +1087,18 @@ impl Rewriter<'_> {
 
     fn pattern(&self, pattern: &mut Pattern, env: &Env, sink: &mut DiagnosticSink) {
         match pattern {
+            Pattern::Variant { path, fields, .. } => {
+                self.path(path, env, sink);
+                let nested: Vec<&mut Pattern> = match fields {
+                    VariantPatterns::Tuple(elems) => elems.iter_mut().collect(),
+                    VariantPatterns::Struct { fields, .. } => {
+                        fields.iter_mut().map(|(_, pattern)| pattern).collect()
+                    }
+                };
+                for pattern in nested {
+                    self.pattern(pattern, env, sink);
+                }
+            }
             Pattern::Path(p) => self.path(p, env, sink),
             Pattern::Or { alts, .. } => {
                 for alt in alts {

@@ -408,6 +408,8 @@ pub struct EnumDecl {
     pub is_pub: bool,
     /// The enum's name, which is also its nominal identity.
     pub name: Ident,
+    /// Type parameters of a sum type: the `<T>` of `enum Option<T>`.
+    pub params: Params,
     /// The `: Type` after the name. When it resolves to an enum this is a
     /// nominal derivation BASE (`enum Logic : ULogic` inherits its variants);
     /// when numeric it is the discriminant representation (`enum S : unsigned[2]`).
@@ -419,7 +421,31 @@ pub struct EnumDecl {
     pub span: Span,
 }
 
-/// One variant of an [`EnumDecl`]. Phase 1 variants carry no payload.
+/// A variant pattern's payload part.
+#[derive(Clone, Debug)]
+pub enum VariantPatterns {
+    /// `(a, _)`, by position.
+    Tuple(Vec<Pattern>),
+    /// `{ addr, data: d, .. }`, by name; `rest` is a trailing `..`.
+    Struct {
+        /// Each named field and the pattern it takes (a bare name binds it).
+        fields: Vec<(Ident, Pattern)>,
+        /// Whether the other fields are left out with `..`.
+        rest: bool,
+    },
+}
+
+/// What a sum type's variant carries: `Some(T)` or `Write { addr: A }`.
+#[derive(Clone, Debug)]
+pub enum VariantPayload {
+    /// Positional: `Read(unsigned[16])`.
+    Tuple(Vec<Type>),
+    /// Named: `Write { addr: unsigned[16], data: unsigned[32] }`.
+    Struct(Vec<(Ident, Type)>),
+}
+
+/// One variant of an [`EnumDecl`]: a value enum's carry none, a sum type's
+/// may carry a payload.
 #[derive(Clone, Debug)]
 pub struct EnumVariant {
     /// The variant's name, selected as `Enum::Name`.
@@ -427,6 +453,8 @@ pub struct EnumVariant {
     /// An explicit discriminant (`Idle = 0`). `None` continues the implicit
     /// sequence from the previous variant.
     pub value: Option<Expr>,
+    /// The data a sum type's variant carries (payload-enums proposal).
+    pub payload: Option<VariantPayload>,
     /// The variant's own extent, including any `= value`.
     pub span: Span,
 }
@@ -882,6 +910,17 @@ impl MatchArm {
 /// Patterns: enum paths, bit patterns `"01--"` / `x"A?"`, and `_` (spec 3.22).
 #[derive(Clone, Debug)]
 pub enum Pattern {
+    /// A sum type's variant with its payload: `Option::Some(x)`,
+    /// `Command::Write { addr, .. }`. A bare name in a position binds it,
+    /// `_` ignores it (payload-enums proposal).
+    Variant {
+        /// The variant, `Enum::Variant`.
+        path: Path,
+        /// The payload's patterns.
+        fields: VariantPatterns,
+        /// The whole pattern.
+        span: Span,
+    },
     /// `_` — matches anything and binds nothing.
     Wildcard,
     /// An enum variant path such as `State::Idle`.
@@ -1465,6 +1504,7 @@ pub fn position_type(whole: &Type, index: usize) -> Type {
 /// The source extent of a pattern; `_` carries none.
 pub fn pattern_span(p: &Pattern) -> Option<Span> {
     match p {
+        Pattern::Variant { span, .. } => Some(*span),
         Pattern::Wildcard => None,
         Pattern::Path(path) => Some(path.span),
         Pattern::BitPattern { span, .. }

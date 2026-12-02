@@ -869,16 +869,22 @@ fn inline_call_once(
     let result = result_local(&node, call, process, context);
     // `Ty` retains element count, not the source labels/direction. A return
     // frame must keep the function's declared shape, including nested ranges.
-    let declared_layout = node.ty.as_ref().and_then(|ty| {
-        let mut layout = process_layout_for_type(ty, node.span, context)?;
-        apply_process_declared_ranges(
-            &mut layout,
-            function.ret.as_ref()?,
-            context,
-            &mut Default::default(),
-        )?;
-        Some(layout)
-    });
+    let declared_layout = node
+        .ty
+        .as_ref()
+        .and_then(|ty| {
+            let mut layout = process_layout_for_type(ty, node.span, context)?;
+            apply_process_declared_ranges(
+                &mut layout,
+                function.ret.as_ref()?,
+                context,
+                &mut Default::default(),
+            )?;
+            Some(layout)
+        })
+        // `-> P<integer>`: a generic struct's checked type lost its arguments
+        // (`P`), so it is laid out from the written return type.
+        .or_else(|| generic_struct_layout(function.ret.as_ref()?, node.span, context));
     let inherited_layout = receiver
         .filter(|receiver| returns_receiver_type(function, *receiver, context))
         .or(generic_argument)

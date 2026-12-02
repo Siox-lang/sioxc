@@ -230,6 +230,7 @@ impl<'a> Checker<'a> {
             return;
         }
         match pattern {
+            Pattern::Variant { .. } => {}
             Pattern::Wildcard | Pattern::CharLit { .. } => {}
             Pattern::Or { alts, .. } => {
                 for alternative in alts {
@@ -817,6 +818,7 @@ impl<'a> Checker<'a> {
     /// so the caller can step aside instead of reporting what it cannot see.
     pub(super) fn pattern_intervals(&self, p: &Pattern, out: &mut Vec<(i128, i128)>) -> bool {
         match p {
+            Pattern::Variant { .. } => false,
             Pattern::Wildcard => {
                 out.push((i128::MIN, i128::MAX));
                 true

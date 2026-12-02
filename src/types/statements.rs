@@ -2,6 +2,7 @@
 //! stimulus context, and conditions.
 
 use super::*;
+use crate::types::assignments::is_synthetic_local;
 
 impl<'a> Checker<'a> {
     /// Two *unconditional* assignments to one target in the same block: the
@@ -300,11 +301,13 @@ impl<'a> Checker<'a> {
                     "rename one local, or assign to the first declaration instead".to_string(),
                 );
             }
-            let ty = declaration
-                .ty
-                .as_ref()
-                .map(|ty| self.ast_ty(ty))
-                .unwrap_or(Ty::Error);
+            let ty = match (&declaration.ty, &declaration.value) {
+                (Some(ty), _) => self.ast_ty(ty),
+                (None, Some(value)) if is_synthetic_local(&declaration.name.text) => {
+                    self.type_of(value, &names)
+                }
+                _ => Ty::Error,
+            };
             if let Some(written) = &declaration.ty {
                 self.report_bare_generic(written);
             }

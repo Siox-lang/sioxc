@@ -1,0 +1,44 @@
+module core::option;
+
+// `Option<T>`: a value or none, as Rust's. A sum type (payload-enums
+// proposal); `Some` and `None` are in the prelude, bare.
+//
+//   let x: Option<integer> = Some(3);
+//   match x { Some(v) => .., None => .. }
+
+pub enum Option<T> { None, Some(T) }
+
+impl<T> Option<T> {
+    // Whether it holds a value.
+    pub fn is_some() -> Bool {
+        match self {
+            Option::Some(_) => { return true; }
+            Option::None => { return false; }
+        }
+    }
+
+    // Whether it holds none.
+    pub fn is_none() -> Bool {
+        match self {
+            Option::Some(_) => { return false; }
+            Option::None => { return true; }
+        }
+    }
+
+    // Its value, or `default` when it holds none.
+    pub fn unwrap_or(default: T) -> T {
+        match self {
+            Option::Some(value) => { return value; }
+            Option::None => { return default; }
+        }
+    }
+
+    // Its value; `None` stops the test, as Rust's `unwrap` panics.
+    pub fn unwrap() -> T {
+        match self {
+            Option::Some(value) => { return value; }
+            Option::None => { error!("called `unwrap` on `None`"); }
+        }
+        return self.Some_0;
+    }
+}
