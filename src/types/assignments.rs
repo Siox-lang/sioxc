@@ -287,7 +287,9 @@ impl<'a> Checker<'a> {
     /// `let x = e` is rejected — including the old instance form
     /// `let dut = Sub { .. }`, which is now `let dut: Sub = { .. }`.
     pub(super) fn require_let_annotation(&mut self, l: &LetDecl) {
-        if l.ty.is_some() {
+        // A sum type's `match` scrutinee, held by `syntax::sum`, is typed by
+        // its value.
+        if l.ty.is_some() || is_synthetic_local(&l.name.text) {
             return;
         }
         let mut diag = Diagnostic::error(format!("`let {}` needs a type annotation", l.name.text))
@@ -1109,4 +1111,10 @@ impl Checker<'_> {
             );
         }
     }
+}
+
+/// A local `syntax::sum` introduces to evaluate a `match` scrutinee once:
+/// unannotated, typed by its initializer.
+pub(super) fn is_synthetic_local(name: &str) -> bool {
+    name.starts_with("payload__match_")
 }

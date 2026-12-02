@@ -1,0 +1,41 @@
+module core::result;
+
+// `Result<T, E>`: a value or an error, as Rust's. A sum type (payload-enums
+// proposal); `Ok` and `Err` are in the prelude, bare.
+
+pub enum Result<T, E> { Ok(T), Err(E) }
+
+impl<T, E> Result<T, E> {
+    // Whether it holds a value.
+    pub fn is_ok() -> Bool {
+        match self {
+            Result::Ok(_) => { return true; }
+            Result::Err(_) => { return false; }
+        }
+    }
+
+    // Whether it holds an error.
+    pub fn is_err() -> Bool {
+        match self {
+            Result::Ok(_) => { return false; }
+            Result::Err(_) => { return true; }
+        }
+    }
+
+    // Its value, or `default` when it holds an error.
+    pub fn unwrap_or(default: T) -> T {
+        match self {
+            Result::Ok(value) => { return value; }
+            Result::Err(_) => { return default; }
+        }
+    }
+
+    // Its value; an error stops the test, as Rust's `unwrap` panics.
+    pub fn unwrap() -> T {
+        match self {
+            Result::Ok(value) => { return value; }
+            Result::Err(_) => { error!("called `unwrap` on an `Err`"); }
+        }
+        return self.Ok_0;
+    }
+}

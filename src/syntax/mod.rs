@@ -16,6 +16,7 @@ pub mod macros;
 pub mod methods;
 pub mod parser;
 pub mod pretty;
+pub mod sum;
 pub mod token;
 pub mod walk;
 

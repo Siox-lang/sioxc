@@ -561,6 +561,11 @@ impl Compiler {
             &mut result.diagnostics,
         );
         crate::syntax::blocks::flatten(&mut result.modules, &mut result.diagnostics);
+        crate::syntax::sum::lower(
+            &mut result.modules,
+            &mut result.sources,
+            &mut result.diagnostics,
+        );
         crate::syntax::assoc::substitute(&mut result.modules, &mut result.diagnostics);
         crate::syntax::macros::derive(
             &mut result.modules,
@@ -1315,6 +1320,8 @@ const CORE: &[(&str, &str)] = &[
     ("macros", include_str!("../core/macros.siox")),
     ("fmt", include_str!("../core/fmt.siox")),
     ("intrinsics", include_str!("../core/intrinsics.siox")),
+    ("option", include_str!("../core/option.siox")),
+    ("result", include_str!("../core/result.siox")),
 ];
 
 /// The embedded source of a `core::` module path.

@@ -1078,6 +1078,25 @@ fn attr(a: &Attr) -> String {
 /// Render a match pattern.
 fn pattern(p: &Pattern) -> String {
     match p {
+        Pattern::Variant {
+            path: p, fields, ..
+        } => match fields {
+            VariantPatterns::Tuple(elems) => format!(
+                "{}({})",
+                path(p),
+                elems.iter().map(pattern).collect::<Vec<_>>().join(", ")
+            ),
+            VariantPatterns::Struct { fields, rest } => {
+                let mut parts: Vec<String> = fields
+                    .iter()
+                    .map(|(name, nested)| format!("{}: {}", name.text, pattern(nested)))
+                    .collect();
+                if *rest {
+                    parts.push("..".to_string());
+                }
+                format!("{} {{ {} }}", path(p), parts.join(", "))
+            }
+        },
         Pattern::Wildcard => "_".to_string(),
         Pattern::Path(p) => path(p),
         Pattern::BitPattern { text, .. } => text.clone(),

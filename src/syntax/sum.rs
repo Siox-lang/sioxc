@@ -1,0 +1,739 @@
+//! Sum types (payload-enums proposal): an enum whose variants carry data,
+//! `enum Option<T> { None, Some(T) }`, becomes what later stages already
+//! have, before resolution:
+//!
+//! - a value enum of its variants, the tag: `enum Option__Tag { None, Some }`;
+//! - a generic struct holding the tag and every variant's fields:
+//!   `struct Option<T> { tag: Option__Tag, Some_0: T }`;
+//! - a static constructor per variant (`Option::Some(3)`, `Option::None`),
+//!   which sets the tag and that variant's fields;
+//!
+//! A sum type prints as that struct for now (a `fmt` body cannot branch yet).
+//!
+//! A `match` over one matches its tag, and a variant pattern's names read
+//! the variant's fields: `Option::Some(x) => body` is `Option__Tag::Some =>`
+//! with `x` standing for `scrutinee.Some_0` in `body`. A scrutinee that is
+//! not a name is evaluated once, into a local before the statement.
+//!
+//! Each variant's fields have their own place in the struct; overlaying them
+//! in one region, as the proposal lays a sum type out in hardware, is later
+//! work.
+
+use crate::diag::{codes, Diagnostic, DiagnosticSink, SourceMap};
+use crate::syntax::ast::*;
+use crate::syntax::pretty::type_str;
+use crate::syntax::walk;
+use std::collections::HashMap;
+
+/// A sum type's variants: each one's name and its fields (struct-field
+/// names, or `0`, `1`, .. by position), with their types.
+/// A variant: its name, its fields with their types, and whether they are
+/// named (`Write { addr: .. }`) rather than positional.
+type Variant = (String, Vec<(String, Type)>, bool);
+
+#[derive(Clone)]
+struct Sum {
+    variants: Vec<Variant>,
+}
+
+impl Sum {
+    fn variant(&self, name: &str) -> Option<&Variant> {
+        self.variants.iter().find(|(variant, ..)| variant == name)
+    }
+}
+
+/// The variants written bare, as Rust's prelude has them: `Some(x)`,
+/// `None`, `Ok(v)`, `Err(e)`.
+const BARE: &[(&str, &str)] = &[
+    ("Some", "Option"),
+    ("None", "Option"),
+    ("Ok", "Result"),
+    ("Err", "Result"),
+];
+
+/// `path`, with a bare prelude variant qualified by its type (`Some` is
+/// `Option::Some`).
+fn qualified(path: &Path) -> Path {
+    match path.segments.as_slice() {
+        [variant] => match BARE.iter().find(|(name, _)| *name == variant.text) {
+            Some((_, ty)) => Path {
+                // The inserted type takes an empty span before the variant:
+                // resolution is recorded by span, and sharing the variant's
+                // made `Some` resolve as the type.
+                segments: vec![
+                    Ident {
+                        text: (*ty).to_string(),
+                        span: crate::diag::Span {
+                            end: variant.span.start,
+                            ..variant.span
+                        },
+                    },
+                    variant.clone(),
+                ],
+                span: path.span,
+            },
+            None => path.clone(),
+        },
+        _ => path.clone(),
+    }
+}
+
+/// The name of a sum type's tag enum.
+pub fn tag_name(sum: &str) -> String {
+    format!("{sum}__Tag")
+}
+
+/// The struct field holding `variant`'s field `field`.
+fn field_name(variant: &str, field: &str) -> String {
+    format!("{variant}_{field}")
+}
+
+/// Lower every sum type in `modules`; see the module documentation.
+pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut DiagnosticSink) {
+    let mut sums: HashMap<String, Sum> = HashMap::new();
+    for module in modules.iter() {
+        for item in &module.items {
+            let Item::Enum(declaration) = item else {
+                continue;
+            };
+            if declaration
+                .variants
+                .iter()
+                .all(|variant| variant.payload.is_none())
+                && declaration.params.params.is_empty()
+            {
+                continue;
+            }
+            if !valid(declaration, sink) {
+                continue;
+            }
+            let variants = declaration
+                .variants
+                .iter()
+                .map(|variant| {
+                    let (fields, named) = match &variant.payload {
+                        None => (Vec::new(), false),
+                        Some(VariantPayload::Tuple(types)) => (
+                            types
+                                .iter()
+                                .enumerate()
+                                .map(|(k, ty)| (k.to_string(), ty.clone()))
+                                .collect(),
+                            false,
+                        ),
+                        Some(VariantPayload::Struct(fields)) => (
+                            fields
+                                .iter()
+                                .map(|(name, ty)| (name.text.clone(), ty.clone()))
+                                .collect(),
+                            true,
+                        ),
+                    };
+                    (variant.name.text.clone(), fields, named)
+                })
+                .collect();
+            sums.insert(declaration.name.text.clone(), Sum { variants });
+        }
+    }
+    if sums.is_empty() {
+        return;
+    }
+    let mut added = Vec::new();
+    for module in modules.iter_mut() {
+        let declarations: Vec<EnumDecl> = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Enum(declaration) if sums.contains_key(&declaration.name.text) => {
+                    Some(declaration.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if declarations.is_empty() {
+            continue;
+        }
+        // The module's own header: the generated items belong to it, as
+        // its privacy and imports do.
+        let header = format!(
+            "module {};\n#![allow(incomplete_struct_literal)]\n",
+            module_name(module)
+        );
+        let text: String = header
+            + &declarations
+                .iter()
+                .map(|declaration| source(declaration, &sums[&declaration.name.text]))
+                .collect::<String>();
+        let file = sources.add(
+            format!("<sum types of {}>", module_name(module)),
+            text.clone(),
+        );
+        added.push(crate::syntax::parse_module(file, &text, sink));
+        module.items.retain(|item| {
+            !matches!(item, Item::Enum(declaration) if sums.contains_key(&declaration.name.text))
+        });
+    }
+    // The generated items are a second file of each module, so they are its
+    // own for privacy and imports.
+    modules.extend(added);
+    let mut lowering = Lowering {
+        sums: &sums,
+        sink,
+        next: 0,
+    };
+    for module in modules.iter_mut() {
+        for item in &mut module.items {
+            lowering.item(item);
+        }
+    }
+}
+
+fn module_name(module: &Module) -> String {
+    module
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.text.as_str())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// A sum type's variants are names: a character variant or an explicit
+/// discriminant makes it a value enum, which carries no data.
+fn valid(declaration: &EnumDecl, sink: &mut DiagnosticSink) -> bool {
+    let mut ok = true;
+    for variant in &declaration.variants {
+        if variant.value.is_some() || variant.name.text.starts_with('\'') {
+            sink.emit(
+                Diagnostic::error(format!(
+                    "`{}` carries data, so its variants are names without discriminants",
+                    declaration.name.text
+                ))
+                .with_code(codes::TYPE_MISMATCH)
+                .at(variant.span)
+                .help(
+                    "a character variant or an explicit `= value` belongs to a value enum, \
+                     which carries no payload",
+                ),
+            );
+            ok = false;
+        }
+    }
+    if declaration.repr.is_some() {
+        sink.emit(
+            Diagnostic::error(format!(
+                "`{}` carries data, so it has no base or representation type",
+                declaration.name.text
+            ))
+            .with_code(codes::TYPE_MISMATCH)
+            .at(declaration.name.span),
+        );
+        ok = false;
+    }
+    ok
+}
+
+/// The items a sum type becomes, as source.
+fn source(declaration: &EnumDecl, sum: &Sum) -> String {
+    let name = &declaration.name.text;
+    let tag = tag_name(name);
+    let visibility = if declaration.is_pub { "pub " } else { "" };
+    let params = &declaration.params.params;
+    let binder = if params.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<{}>",
+            params
+                .iter()
+                .map(|param| match &param.bound {
+                    Some(bound) => format!("{}: {}", param.name.text, type_str(bound)),
+                    None => param.name.text.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let applied = if params.is_empty() {
+        name.clone()
+    } else {
+        format!(
+            "{name}<{}>",
+            params
+                .iter()
+                .map(|param| param.name.text.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let mut out = String::new();
+    let variant_names: Vec<&str> = sum
+        .variants
+        .iter()
+        .map(|(variant, ..)| variant.as_str())
+        .collect();
+    out += &format!(
+        "{visibility}enum {tag} {{ {} }}\n",
+        variant_names.join(", ")
+    );
+    let mut fields = vec![format!("pub tag: {tag}")];
+    for (variant, variant_fields, _) in &sum.variants {
+        for (field, ty) in variant_fields {
+            fields.push(format!(
+                "pub {}: {}",
+                field_name(variant, field),
+                type_str(ty)
+            ));
+        }
+    }
+    out += &format!(
+        "{visibility}struct {name}{binder} {{ {} }}\n",
+        fields.join(", ")
+    );
+    out += &format!("impl{binder} {applied} {{\n");
+    for (variant, variant_fields, _) in &sum.variants {
+        let parameters: Vec<String> = variant_fields
+            .iter()
+            .enumerate()
+            .map(|(k, (_, ty))| format!("v{k}: {}", type_str(ty)))
+            .collect();
+        let mut sets = vec![format!(".tag = {tag}::{variant}")];
+        for (k, (field, _)) in variant_fields.iter().enumerate() {
+            sets.push(format!(".{} = v{k}", field_name(variant, field)));
+        }
+        out += &format!(
+            "    pub static fn {variant}({}) -> {applied} {{ return {applied} {{ {} }}; }}\n",
+            parameters.join(", "),
+            sets.join(", ")
+        );
+    }
+    out += "}\n";
+    // ponytail: no `Display` yet: a `fmt` body cannot branch on the tag, so
+    // a sum type prints as the struct it is; `Some(3)` once `fmt` can.
+    out
+}
+
+struct Lowering<'a> {
+    sums: &'a HashMap<String, Sum>,
+    sink: &'a mut DiagnosticSink,
+    next: usize,
+}
+
+/// A span of its own for a node synthesized at a `match`: inside its
+/// `match` keyword, where no other expression starts. Later stages key types
+/// by span, and the scrutinee, its local and its `.tag` read sharing one
+/// collided. Kept in the user's file, as privacy reads a span's module.
+fn within_keyword(at: crate::diag::Span, length: u32) -> crate::diag::Span {
+    crate::diag::Span {
+        file: at.file,
+        start: at.start,
+        end: at.start + length,
+    }
+}
+
+impl Lowering<'_> {
+    fn item(&mut self, item: &mut Item) {
+        match item {
+            Item::Fn(function) => {
+                if let Some(body) = &mut function.body {
+                    self.block(body);
+                }
+            }
+            Item::Impl(implementation) => {
+                for member in &mut implementation.items {
+                    self.impl_item(member);
+                }
+            }
+            _ => {}
+        }
+        // Constructors, everywhere once (bodies, constants, initializers).
+        walk::walk_item(item, &mut |e| !self.construct(e));
+    }
+
+    fn impl_item(&mut self, member: &mut ImplItem) {
+        match member {
+            ImplItem::Fn(function) => {
+                if let Some(body) = &mut function.body {
+                    self.block(body);
+                }
+            }
+            ImplItem::Process(process) => self.block(&mut process.body),
+            ImplItem::Stmt(statement) => {
+                let mut stmts = vec![statement.clone()];
+                self.statements(&mut stmts);
+                if stmts.len() == 1 {
+                    *statement = stmts.remove(0);
+                }
+            }
+            ImplItem::Block(block) => {
+                for member in &mut block.items {
+                    self.impl_item(member);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn block(&mut self, block: &mut Block) {
+        self.statements(&mut block.stmts);
+    }
+
+    /// Each statement's nested blocks first, then its matches over sum
+    /// types, with any scrutinee local inserted before it.
+    fn statements(&mut self, stmts: &mut Vec<Stmt>) {
+        let mut out = Vec::with_capacity(stmts.len());
+        for mut statement in stmts.drain(..) {
+            match &mut statement {
+                Stmt::If(statement) => self.if_stmt(statement),
+                Stmt::Match(statement) => {
+                    for arm in &mut statement.arms {
+                        self.block(&mut arm.body);
+                    }
+                }
+                Stmt::For { body, .. } | Stmt::While { body, .. } => self.block(body),
+                Stmt::Process(process) => self.block(&mut process.body),
+                _ => {}
+            }
+            let mut before = Vec::new();
+            if let Stmt::Match(statement) = &mut statement {
+                self.lower_match(
+                    statement.span,
+                    &mut statement.scrutinee,
+                    &mut statement.arms,
+                    &mut before,
+                );
+            }
+            // Match expressions inside the statement.
+            let mut pending: Vec<Stmt> = Vec::new();
+            {
+                let lowering = &mut *self;
+                walk::walk_stmt(&mut statement, &mut |e| {
+                    if let Expr::Match {
+                        scrutinee,
+                        arms,
+                        span,
+                    } = e
+                    {
+                        lowering.lower_match(*span, scrutinee, arms, &mut pending);
+                    }
+                    true
+                });
+            }
+            before.extend(pending);
+            out.extend(before);
+            out.push(statement);
+        }
+        *stmts = out;
+    }
+
+    fn if_stmt(&mut self, statement: &mut IfStmt) {
+        self.block(&mut statement.then);
+        match statement.else_.as_deref_mut() {
+            Some(ElseBranch::Block(block)) => self.block(block),
+            Some(ElseBranch::If(nested)) => self.if_stmt(nested),
+            None => {}
+        }
+    }
+
+    /// The sum type a path's variant belongs to: `Option::Some`, with any
+    /// module prefix before the type.
+    fn sum_of<'p>(&self, path: &'p Path) -> Option<(&Sum, &'p str, &'p str)> {
+        let (ty, variant) = match path.segments.as_slice() {
+            [.., ty, variant] => (ty.text.as_str(), variant.text.as_str()),
+            [variant] => {
+                let (_, ty) = BARE.iter().find(|(name, _)| *name == variant.text)?;
+                (*ty, variant.text.as_str())
+            }
+            [] => return None,
+        };
+        let sum = self.sums.get(ty)?;
+        sum.variant(variant)?;
+        Some((sum, ty, variant))
+    }
+
+    /// `Option::None` is `Option::None()`; `Command::Write { .addr = a,
+    /// .data = d }` is `Command::Write(a, d)`. Whether `e` was rewritten:
+    /// the walk does not descend into the call it became.
+    fn construct(&mut self, e: &mut Expr) -> bool {
+        match e {
+            // `Some(3)`: the type's constructor, `Option::Some(3)`.
+            Expr::Call { callee, .. } => {
+                if let Expr::Path(path) = callee.as_mut() {
+                    if path.segments.len() == 1 && self.sum_of(path).is_some() {
+                        *path = qualified(path);
+                    }
+                }
+                false
+            }
+            Expr::Path(path) => {
+                if let Some((sum, _, variant)) = self.sum_of(path) {
+                    if sum
+                        .variant(variant)
+                        .is_some_and(|(_, fields, _)| fields.is_empty())
+                    {
+                        let span = path.span;
+                        *e = Expr::Call {
+                            callee: Box::new(Expr::Path(qualified(path))),
+                            type_args: Vec::new(),
+                            qualifier: None,
+                            args: Vec::new(),
+                            bang: false,
+                            span,
+                        };
+                        return true;
+                    }
+                }
+                false
+            }
+            Expr::Construct {
+                ty: Some(Type::Path(path)),
+                args,
+                spread: None,
+                span,
+            } => {
+                let Some((sum, _, variant)) = self.sum_of(path) else {
+                    return false;
+                };
+                let Some((_, fields, true)) = sum.variant(variant).cloned() else {
+                    return false;
+                };
+                let mut values = Vec::new();
+                for (field, _) in &fields {
+                    match args
+                        .iter()
+                        .find(|arg| arg.field.as_ref().is_some_and(|name| &name.text == field))
+                    {
+                        Some(arg) => values.extend(arg.value.clone()),
+                        None => {
+                            self.sink.emit(
+                                Diagnostic::error(format!(
+                                    "`{}` needs its field `{field}`",
+                                    variant
+                                ))
+                                .with_code(codes::TYPE_MISMATCH)
+                                .at(*span),
+                            );
+                            return true;
+                        }
+                    }
+                }
+                let span = *span;
+                *e = Expr::Call {
+                    callee: Box::new(Expr::Path(path.clone())),
+                    type_args: Vec::new(),
+                    qualifier: None,
+                    args: values,
+                    bang: false,
+                    span,
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A `match` whose arms name a sum type's variants: match the tag, and
+    /// let each variant pattern's names read its fields.
+    fn lower_match(
+        &mut self,
+        at: crate::diag::Span,
+        scrutinee: &mut Expr,
+        arms: &mut [MatchArm],
+        before: &mut Vec<Stmt>,
+    ) {
+        let over_sum = arms.iter().any(|arm| self.names_variant(&arm.pattern));
+        if !over_sum {
+            return;
+        }
+        // A name or field is read where it is; anything else once, before.
+        let base = if matches!(scrutinee, Expr::Path(_) | Expr::Field { .. }) {
+            scrutinee.clone()
+        } else {
+            // Declared in the scrutinee's own file and place (a declaration
+            // is no expression, so it keys no type); only reads are fresh.
+            let declared = crate::syntax::ast::expr_span(scrutinee);
+            self.next += 1;
+            let name = Ident {
+                text: format!("payload__match_{}", self.next),
+                span: declared,
+            };
+            before.push(Stmt::Let(LetDecl {
+                attrs: Vec::new(),
+                name: name.clone(),
+                ty: None,
+                value: Some(scrutinee.clone()),
+                span: declared,
+                is_static: false,
+            }));
+            let read = within_keyword(at, 1);
+            Expr::Path(Path {
+                segments: vec![Ident {
+                    text: name.text,
+                    span: read,
+                }],
+                span: read,
+            })
+        };
+        let tag = within_keyword(at, 2);
+        *scrutinee = Expr::Field {
+            base: Box::new(base.clone()),
+            field: Ident {
+                text: "tag".to_string(),
+                span: tag,
+            },
+            span: tag,
+        };
+        for arm in arms {
+            let mut bindings: HashMap<String, Expr> = HashMap::new();
+            arm.pattern = self.tag_pattern(&arm.pattern, &base, &mut bindings);
+            if !bindings.is_empty() {
+                substitute(&mut arm.body, &bindings);
+            }
+        }
+    }
+
+    fn names_variant(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Variant { path, .. } | Pattern::Path(path) => self.sum_of(path).is_some(),
+            Pattern::Or { alts, .. } => alts.iter().any(|alt| self.names_variant(alt)),
+            _ => false,
+        }
+    }
+
+    /// The tag pattern for `pattern`, recording what each bound name reads.
+    fn tag_pattern(
+        &mut self,
+        pattern: &Pattern,
+        base: &Expr,
+        bindings: &mut HashMap<String, Expr>,
+    ) -> Pattern {
+        match pattern {
+            Pattern::Path(path) => match self.sum_of(path) {
+                Some(_) => Pattern::Path(tag_path(path)),
+                None => pattern.clone(),
+            },
+            Pattern::Or { alts, span } => Pattern::Or {
+                alts: alts
+                    .iter()
+                    .map(|alt| self.tag_pattern(alt, base, bindings))
+                    .collect(),
+                span: *span,
+            },
+            Pattern::Variant { path, fields, span } => {
+                let Some((sum, _, variant)) = self.sum_of(path) else {
+                    self.sink.emit(
+                        Diagnostic::error("this names no variant of a type that carries data")
+                            .with_code(codes::UNKNOWN_NAME)
+                            .at(*span),
+                    );
+                    return Pattern::Wildcard;
+                };
+                let declared = sum
+                    .variant(variant)
+                    .cloned()
+                    .map(|(_, fields, _)| fields)
+                    .unwrap_or_default();
+                let positions: Vec<(String, &Pattern)> = match fields {
+                    VariantPatterns::Tuple(elems) => {
+                        if elems.len() != declared.len() {
+                            self.sink.emit(
+                                Diagnostic::error(format!(
+                                    "`{variant}` carries {} value(s), not {}",
+                                    declared.len(),
+                                    elems.len()
+                                ))
+                                .with_code(codes::TYPE_MISMATCH)
+                                .at(*span),
+                            );
+                        }
+                        declared
+                            .iter()
+                            .zip(elems)
+                            .map(|((field, _), elem)| (field.clone(), elem))
+                            .collect()
+                    }
+                    VariantPatterns::Struct { fields, .. } => fields
+                        .iter()
+                        .map(|(name, elem)| (name.text.clone(), elem))
+                        .collect(),
+                };
+                for (field, elem) in positions {
+                    if !declared.iter().any(|(declared, _)| declared == &field) {
+                        self.sink.emit(
+                            Diagnostic::error(format!("`{variant}` has no field `{field}`"))
+                                .with_code(codes::UNKNOWN_NAME)
+                                .at(*span),
+                        );
+                        continue;
+                    }
+                    let read = Expr::Field {
+                        base: Box::new(base.clone()),
+                        field: Ident {
+                            text: field_name(variant, &field),
+                            span: *span,
+                        },
+                        span: *span,
+                    };
+                    match elem {
+                        Pattern::Wildcard => {}
+                        Pattern::Path(Path { segments, .. }) if segments.len() == 1 => {
+                            bindings.insert(segments[0].text.clone(), read);
+                        }
+                        _ => {
+                            self.sink.emit(
+                                Diagnostic::error(
+                                    "a variant's field takes a name or `_` here; \
+                                     a nested pattern is not supported yet",
+                                )
+                                .with_code(codes::TYPE_MISMATCH)
+                                .at(pattern_span(elem).unwrap_or(*span)),
+                            );
+                        }
+                    }
+                }
+                Pattern::Path(tag_path(path))
+            }
+            _ => pattern.clone(),
+        }
+    }
+}
+
+/// `Option::Some` (or a bare `Some`) as the tag's `Option__Tag::Some`. A
+/// pattern names its enum by type, so the tag must be in scope: core's
+/// prelude has `Option__Tag` and `Result__Tag`.
+// ponytail: a sum type from another user module needs its tag imported too.
+fn tag_path(path: &Path) -> Path {
+    let mut path = qualified(path);
+    let at = path.segments.len() - 2;
+    path.segments[at].text = tag_name(&path.segments[at].text);
+    path
+}
+
+/// Each bound name in `body` reads the field it stands for, at the name's
+/// own span: later stages key types by span, and two fields read at one
+/// span (`Write { addr, data }`) collided.
+fn substitute(body: &mut Block, bindings: &HashMap<String, Expr>) {
+    walk::walk_block(body, &mut |e| {
+        if let Expr::Path(path) = e {
+            if let [name] = path.segments.as_slice() {
+                if let Some(read) = bindings.get(&name.text) {
+                    let at = path.span;
+                    let mut read = read.clone();
+                    if let Expr::Field { base, field, span } = &mut read {
+                        *span = at;
+                        field.span = at;
+                        if let Expr::Path(base) = base.as_mut() {
+                            base.span = at;
+                            for segment in &mut base.segments {
+                                segment.span = at;
+                            }
+                        }
+                    }
+                    *e = read;
+                    return false;
+                }
+            }
+        }
+        true
+    });
+}

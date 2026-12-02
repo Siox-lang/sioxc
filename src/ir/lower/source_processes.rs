@@ -996,6 +996,9 @@ fn process_layout_for_type(
                 if let Some(layout) = context.design.type_layouts.get(definition) {
                     return Some(layout.clone());
                 }
+                if let Some(layout) = struct_layout_with_arguments(ty, span, context) {
+                    return Some(layout);
+                }
                 let mut candidates = context
                     .process_ir
                     .storages
@@ -1033,6 +1036,78 @@ fn process_layout_for_type(
         }
     };
     Some(crate::ir::SourceLayout { span, kind })
+}
+
+/// `Maybe<integer>` from its checked type: the generic struct's fields with
+/// its type arguments put in. A field written as a bare parameter (`T`)
+/// takes the argument's layout, another its own declared type. A value
+/// built with no written type (a sum type's `Maybe::Nothing`) had no other
+/// way to be laid out.
+// ponytail: a field nesting a parameter (`Vec<T>`) falls through.
+fn struct_layout_with_arguments(
+    ty: &crate::types::Ty,
+    span: crate::diag::Span,
+    context: &LoweringContext<'_>,
+) -> Option<crate::ir::SourceLayout> {
+    let crate::types::Ty::Named(definition, arguments) = ty else {
+        return None;
+    };
+    if arguments.is_empty() {
+        return None;
+    }
+    let declaration = context
+        .modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .find_map(|item| match item {
+            ast::Item::Struct(declaration)
+                if context.resolved.declared(declaration.name.span) == Some(*definition) =>
+            {
+                Some(declaration)
+            }
+            _ => None,
+        })?;
+    let bound: std::collections::HashMap<&str, &crate::types::Ty> = declaration
+        .params
+        .params
+        .iter()
+        .map(|parameter| parameter.name.text.as_str())
+        .zip(arguments)
+        .collect();
+    let fields = declaration
+        .fields
+        .iter()
+        .map(|field| {
+            let parameter = match &field.ty {
+                ast::Type::Path(path) => match path.segments.as_slice() {
+                    [name] => bound.get(name.text.as_str()).copied(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let layout = match parameter {
+                Some(argument) => process_layout_for_type(argument, span, context)?,
+                None => {
+                    let declared = process_declared_type(&field.ty, context)
+                        .filter(|declared| is_concrete_type(declared, context))?;
+                    process_layout_for_type(&declared, span, context)?
+                }
+            };
+            Some(crate::ir::LayoutField {
+                name: field.name.text.clone(),
+                direction: None,
+                layout,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(crate::ir::SourceLayout {
+        span,
+        kind: LayoutKind::Struct {
+            name: context.functions.nominal_type_key(*definition)?,
+            view: None,
+            fields,
+        },
+    })
 }
 
 fn process_aggregate_layout_for_type(
@@ -3259,6 +3334,11 @@ fn lower_statement(
                 if let (Some(target), Some(value)) = (target, value) {
                     let ty = context.inline_return_types.last().cloned().flatten();
                     let value = value_ref_with_type(value, process, context, ty.as_ref());
+                    // `return P { .. }` of `-> P<integer>`: the literal (or
+                    // an inlined constructor's) names the generic struct
+                    // without its arguments and has no width; it takes the
+                    // result's layout, as a field literal does (#412).
+                    give_construct_result_layout(target, value, context);
                     // `-> Logic[]`: the result has the shape the body returns.
                     adopt_returned_layout(target, value, process, context);
                     process.blocks[block.0 as usize].instructions.push(
@@ -3570,6 +3650,41 @@ fn logic_string_comparison(
         ));
     }
     None
+}
+
+/// A struct literal returned without a layout (its written type, a generic
+/// struct, lost its arguments) takes the result local's, looking through
+/// inlined-call boundaries to the literal.
+fn give_construct_result_layout(
+    target: ProcessValueId,
+    value: ProcessValueId,
+    context: &mut LoweringContext<'_>,
+) {
+    let Some(layout) = context.process_ir.value_layouts[target.0 as usize].clone() else {
+        return;
+    };
+    if !matches!(layout.kind, LayoutKind::Struct { .. }) {
+        return;
+    }
+    let width = layout.packed_width();
+    let mut at = value;
+    loop {
+        if context.process_ir.value_layouts[at.0 as usize].is_some() {
+            return;
+        }
+        let next = match &context.process_ir.values[at.0 as usize].kind {
+            ProcessValueKind::InlineCall { operand, .. } => Some(*operand),
+            ProcessValueKind::Construct { .. } => None,
+            _ => return,
+        };
+        let node = &mut context.process_ir.values[at.0 as usize];
+        node.bit_width = node.bit_width.or(width);
+        context.process_ir.value_layouts[at.0 as usize] = Some(layout.clone());
+        match next {
+            Some(operand) => at = operand,
+            None => return,
+        }
+    }
 }
 
 /// Give an unsized call result (`-> Logic[]`) the layout of the value its
@@ -6699,6 +6814,7 @@ fn lower_pattern(
     context: &LoweringContext<'_>,
 ) -> ProcessPattern {
     match pattern {
+        ast::Pattern::Variant { .. } => ProcessPattern::Wildcard,
         ast::Pattern::Wildcard => ProcessPattern::Wildcard,
         ast::Pattern::Path(path) => {
             let definition = context.resolved.resolved(path.span);
@@ -7011,6 +7127,7 @@ fn pattern_condition(
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
     match pattern {
+        ast::Pattern::Variant { .. } => None,
         ast::Pattern::Wildcard => Some(bool_value(true, span, context)),
         // A tuple pattern reaches here only against a non-tuple value; the
         // checker rejected it (`scrutinee_condition` takes the rest).
@@ -13423,6 +13540,7 @@ fn inline_pattern_condition(
     context: &mut LoweringContext<'_>,
 ) -> Option<Option<ProcessValueId>> {
     let (span, candidate) = match pattern {
+        ast::Pattern::Variant { .. } => return None,
         ast::Pattern::Wildcard => return Some(None),
         ast::Pattern::Path(path) => {
             let definition = context.resolved.resolved(path.span)?;

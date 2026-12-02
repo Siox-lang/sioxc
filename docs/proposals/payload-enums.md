@@ -1,10 +1,20 @@
 # Payload enums
 
-Status: **proposal, on hold** (owner, 2026-10-30). Nothing here is
-implemented; the owner asked not to start it yet, and the rule in *Value enums
-and sum types* below was agreed then. It supersedes language
-§3.8's "Phase 1 should avoid Rust-style payload enums" once accepted, and
-builds on tuples ([language §3.7a](https://github.com/Siox-lang/siox-paper/blob/main/docs/language.md#37a-tuples-are-anonymous-structs)).
+Status: **partly implemented** (owner asked to start it, 2026-12-02).
+Landed: sum types with tuple and struct variants and type parameters; their
+construction (`Command::Read(7)`, `Command::Write { .addr = .., .data = .. }`,
+`Option::None`); `match` with binding patterns (`Read(addr)`, `Write { addr,
+.. }`, `_`), as a statement or an expression, on any scrutinee; the
+value-enum rule below; core's `Option<T>` and `Result<T, E>` with bare
+`Some`/`None`/`Ok`/`Err` and `is_some`/`is_none`/`is_ok`/`is_err`/
+`unwrap_or`/`unwrap`; hardware and testbench use. `syntax::sum` lowers a sum
+type to a tag enum and a struct with every variant's fields before
+resolution, so later stages see structs. Not yet: the overlaid payload
+region (each variant's fields have their own place); printing as `Some(3)`
+(a `Display::fmt` body cannot branch yet, so it prints as the struct);
+nested patterns in a field (`Some(0..15)`); a sum type matched in a module
+that does not import its tag enum (core's are in the prelude); `checked_*`,
+and `Option` results for the collections.
 
 ## Problem
 

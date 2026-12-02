@@ -1374,6 +1374,8 @@ impl<'a> Parser<'a> {
         let start = self.span();
         self.bump(); // `enum`
         let name = self.parse_ident();
+        // `enum Option<T> { .. }`: a sum type's type parameters.
+        let params = self.parse_params_opt();
         // Newtype: `enum Logic(ULogic);` — the same variants under a new
         // nominal type (spec 3.28). Parenthesised like the struct form, and
         // like it takes no body, so an enum can never extend its base. The
@@ -1386,6 +1388,7 @@ impl<'a> Parser<'a> {
             return EnumDecl {
                 is_pub,
                 name,
+                params,
                 repr: Some(base),
                 variants: Vec::new(),
                 span: start.to(self.prev_span()),
@@ -1409,6 +1412,32 @@ impl<'a> Parser<'a> {
             } else {
                 self.parse_ident()
             };
+            // `Some(T)` / `Write { addr: A, data: D }`: a sum type's payload.
+            let payload = if self.eat(TokenKind::LParen) {
+                let mut types = Vec::new();
+                while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
+                    types.push(self.parse_type());
+                    if !self.eat(TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(TokenKind::RParen, "to close a variant's payload");
+                Some(VariantPayload::Tuple(types))
+            } else if self.eat(TokenKind::LBrace) {
+                let mut fields = Vec::new();
+                while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+                    let field = self.parse_ident();
+                    self.expect(TokenKind::Colon, "after a variant field's name");
+                    fields.push((field, self.parse_type()));
+                    if !self.eat(TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(TokenKind::RBrace, "to close a variant's fields");
+                Some(VariantPayload::Struct(fields))
+            } else {
+                None
+            };
             let value = if self.eat(TokenKind::Eq) {
                 Some(self.parse_expr(false))
             } else {
@@ -1417,6 +1446,7 @@ impl<'a> Parser<'a> {
             variants.push(EnumVariant {
                 name: vname,
                 value,
+                payload,
                 span: vstart.to(self.prev_span()),
             });
             if !self.eat(TokenKind::Comma) {
@@ -1427,6 +1457,7 @@ impl<'a> Parser<'a> {
         EnumDecl {
             is_pub,
             name,
+            params,
             repr,
             variants,
             span: start.to(self.prev_span()),
@@ -3010,6 +3041,54 @@ impl<'a> Parser<'a> {
                 let start = self.span();
                 let saved = self.pos;
                 let path = self.parse_path();
+                // `Option::Some(x)` / `Command::Write { addr, .. }`: a sum
+                // type's variant with its payload.
+                if self.at(TokenKind::LParen) {
+                    self.bump();
+                    let mut elems = Vec::new();
+                    while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
+                        elems.push(self.parse_pattern());
+                        if !self.eat(TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::RParen, "to close a variant pattern");
+                    return Pattern::Variant {
+                        path,
+                        fields: VariantPatterns::Tuple(elems),
+                        span: start.to(self.prev_span()),
+                    };
+                }
+                if self.at(TokenKind::LBrace) && path.segments.len() >= 2 {
+                    self.bump();
+                    let mut fields = Vec::new();
+                    let mut rest = false;
+                    while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+                        if self.eat(TokenKind::DotDot) {
+                            rest = true;
+                            break;
+                        }
+                        let field = self.parse_ident();
+                        let pattern = if self.eat(TokenKind::Colon) {
+                            self.parse_pattern()
+                        } else {
+                            Pattern::Path(Path {
+                                segments: vec![field.clone()],
+                                span: field.span,
+                            })
+                        };
+                        fields.push((field, pattern));
+                        if !self.eat(TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::RBrace, "to close a variant pattern");
+                    return Pattern::Variant {
+                        path,
+                        fields: VariantPatterns::Struct { fields, rest },
+                        span: start.to(self.prev_span()),
+                    };
+                }
                 if matches!(
                     self.kind(),
                     TokenKind::Plus

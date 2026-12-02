@@ -259,6 +259,7 @@ impl Lower<'_> {
                     self.pattern(elem);
                 }
             }
+            Pattern::Variant { .. } => {}
             Pattern::Wildcard
             | Pattern::Path(_)
             | Pattern::BitPattern { .. }
