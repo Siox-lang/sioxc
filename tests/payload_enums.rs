@@ -199,3 +199,26 @@ impl Tb { process {
         assert!(text.contains(expected), "{expected} in {text}");
     }
 }
+
+#[test]
+fn a_sum_type_prints_its_variant() {
+    let out = run(
+        "printing",
+        r#"module m;
+use std::bits::unsigned;
+enum Command { Idle, Write { addr: unsigned[16], data: unsigned[32] }, Read(unsigned[16]) }
+#[test] entity Tb {}
+impl Tb { process {
+    let a: Option<integer> = Some(3);
+    let n: Option<integer> = None;
+    let r: Result<integer, Char[3]> = Err("bad");
+    let w: Command = Command::Write { .addr = 16, .data = 255 };
+    print!("<{} {} {} {} {} {}>", a, n, r, w, Command::Read(7), Command::Idle);
+} }
+"#,
+    );
+    assert!(
+        out.contains("<Some(3) None Err(bad) Write { addr: 16, data: 255 } Read(7) Idle>"),
+        "{out}"
+    );
+}

@@ -7,12 +7,11 @@ construction (`Command::Read(7)`, `Command::Write { .addr = .., .data = .. }`,
 .. }`, `_`), as a statement or an expression, on any scrutinee; the
 value-enum rule below; core's `Option<T>` and `Result<T, E>` with bare
 `Some`/`None`/`Ok`/`Err` and `is_some`/`is_none`/`is_ok`/`is_err`/
-`unwrap_or`/`unwrap`; hardware and testbench use. `syntax::sum` lowers a sum
+`unwrap_or`/`unwrap`; printing as Rust's `Debug` (`Some(3)`, `Write { addr:
+16, data: 255 }`); hardware and testbench use. `syntax::sum` lowers a sum
 type to a tag enum and a struct with every variant's fields before
 resolution, so later stages see structs. Not yet: the overlaid payload
-region (each variant's fields have their own place); printing as `Some(3)`
-(a `Display::fmt` body cannot branch yet, so it prints as the struct);
-nested patterns in a field (`Some(0..15)`); a sum type matched in a module
+region (each variant's fields have their own place); nested patterns in a field (`Some(0..15)`); a sum type matched in a module
 that does not import its tag enum (core's are in the prelude); `checked_*`,
 and `Option` results for the collections.
 

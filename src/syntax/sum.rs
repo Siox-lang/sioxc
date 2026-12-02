@@ -8,7 +8,7 @@
 //! - a static constructor per variant (`Option::Some(3)`, `Option::None`),
 //!   which sets the tag and that variant's fields;
 //!
-//! A sum type prints as that struct for now (a `fmt` body cannot branch yet).
+//! Lowering prints one as its variant (`Some(3)`), chosen by the tag.
 //!
 //! A `match` over one matches its tag, and a variant pattern's names read
 //! the variant's fields: `Option::Some(x) => body` is `Option__Tag::Some =>`
@@ -308,8 +308,6 @@ fn source(declaration: &EnumDecl, sum: &Sum) -> String {
         );
     }
     out += "}\n";
-    // ponytail: no `Display` yet: a `fmt` body cannot branch on the tag, so
-    // a sum type prints as the struct it is; `Some(3)` once `fmt` can.
     out
 }
 
