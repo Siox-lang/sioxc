@@ -371,8 +371,10 @@ fn restyle(
     n: integer, fraction: integer, left: integer, right: integer, is_signed: Bool,
     overflow: Overflow, rounding: Rounding
 ) -> integer {
-    let scaled: integer = if rounding == Rounding::Truncate {
+    let scaled: integer = if rounding == Rounding::Truncate or rounding == Rounding::Floor {
         floor_scale(n, fraction, right)
+    } else if rounding == Rounding::Ceil {
+        0 - floor_scale(0 - n, fraction, right)
     } else {
         scale(n, fraction, right)
     };

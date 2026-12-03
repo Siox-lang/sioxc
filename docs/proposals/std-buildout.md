@@ -21,13 +21,10 @@ reference, not in a completed migration plan.
 1. **Fixed point.** Done: division, the nearest/saturating resizing
    constructor and `resize` with explicit wrap/truncate styles (std.md). Keep
    `ufixed<W, F>`/`sfixed<W, F>` semantics source-owned.
-2. **Floating point.** Done: division, square root and conversions to and
-   from fixed point (`From<ufixed>`/`From<sfixed>` for `float` and back).
-   Remaining: subnormal support (inputs are flushed to zero today) and
-   additional rounding modes. Specify exceptional values and rounding per
-   operation; do not silently change existing flush-to-zero behavior. Preserve
-   source-defined operators, shared layouts and the common hardware/procedural
-   pipeline.
+2. **Floating point.** Done: division, square root, conversions to and
+   from fixed point, IEEE subnormals (owner, 2026-12-03: always, no flush
+   to zero) and `Rounding`'s `Ceil`, `Floor` and `NearestAway` beside
+   `Nearest` and `Truncate`, with IEEE overflow per mode (std.md).
 3. **Linear algebra (optional).** Generic `Vector<T, N>` and
    `Matrix<T, R, C>` over types with the required operator traits. Start with
    demonstrated uses for element-wise operations, dot/matrix products and

@@ -16,9 +16,9 @@ use core::intrinsics;
 // Internally the word is indexed as VHDL's float is — sign at the top index,
 // exponent down to 0, fraction from -1 — so `x'high` is the exponent width E
 // (W - M - 1), `-x'low` the fraction width M, and the exponent bias is
-// 2^(E-1) - 1. Results round to nearest, ties to even. Zero,
-// infinity and NaN follow IEEE-754; subnormals are flushed to zero on input
-// and output (VHDL's `denormalize => false`, the usual FPGA choice).
+// 2^(E-1) - 1. Results round to nearest, ties to even. Zero, subnormals
+// (gradual underflow), infinity and NaN follow IEEE-754 (owner, 2026-12-03:
+// always, as Rust's `f32`/`f64` and VHDL-2008's `denormalize => true`).
 //
 // Everything below is ordinary siox over the packed word, so it synthesizes.
 // The helpers are unrolled `let` chains rather than loops. Inside the impls
@@ -48,12 +48,57 @@ fn msb(x: integer) -> integer {
     return a + b + c + d + e + f;
 }
 
-// `m >> shift` rounded to nearest, ties to even (`shift` >= 1).
-fn round_shift(m: integer, shift: integer) -> integer {
+// `m >> shift` (`shift` >= 1) rounded in `mode` for a number of sign
+// `sign`: 0 to nearest even, 1 toward zero, 2 toward plus infinity, 3
+// toward minus infinity, 4 to nearest with ties away (`rounding_mode`).
+fn round_mode(m: integer, shift: integer, sign: integer, mode: integer) -> integer {
+    // Shifted out entirely: under half a step, and inexact.
+    if shift > 62 {
+        return if (mode == 2 and sign == 0) or (mode == 3 and sign == 1) { 1 } else { 0 };
+    }
     let q: integer = m >> shift;
     let rest: integer = m - (q << shift);
+    if rest == 0 { return q; }
     let half: integer = 1 << (shift - 1);
-    return if rest > half or (rest == half and low_bits(q, 1) == 1) { q + 1 } else { q };
+    let up: Bool = if mode == 0 {
+        rest > half or (rest == half and low_bits(q, 1) == 1)
+    } else if mode == 4 {
+        rest >= half
+    } else if mode == 2 {
+        sign == 0
+    } else if mode == 3 {
+        sign == 1
+    } else {
+        false
+    };
+    return if up { q + 1 } else { q };
+}
+
+// `Rounding` as `round_mode`'s number.
+fn rounding_mode(rounding: Rounding) -> integer {
+    if rounding == Rounding::Truncate { return 1; }
+    if rounding == Rounding::Ceil { return 2; }
+    if rounding == Rounding::Floor { return 3; }
+    if rounding == Rounding::NearestAway { return 4; }
+    return 0;
+}
+
+// A field's significand: the hidden bit above `f` fraction bits, none for a
+// subnormal (exponent field 0).
+fn significand_of(exponent: integer, fraction: integer, f: integer) -> integer {
+    return if exponent == 0 { fraction } else { (1 << f) + fraction };
+}
+
+// A field's exponent as a number: a subnormal's is 1, as the smallest
+// normal's, without the hidden bit.
+fn exponent_of(exponent: integer) -> integer {
+    return if exponent == 0 { 1 } else { exponent };
+}
+
+// How far a nonzero significand moves up to put its top bit at `f`: 0 for
+// a normal one, more for a subnormal.
+fn normal_shift(m: integer, f: integer) -> integer {
+    return if m == 0 { 0 } else { f - msb(m) };
 }
 
 // `a * b >> shift` with every bit shifted out folded into the lowest bit
@@ -85,32 +130,40 @@ fn nan_word(e: integer, f: integer) -> integer {
 
 // The number `m / 2^point * 2^(exponent - bias)` (biased `exponent`) in the
 // format: normalized to `f + 1` significant bits, rounded to nearest even,
-// infinite above the range and zero below it.
+// infinite above the range and subnormal below it.
 fn encode(sign: integer, exponent: integer, m: integer, point: integer, e: integer, f: integer) -> integer {
-    return encode_styled(sign, exponent, m, point, e, f, false);
+    return encode_styled(sign, exponent, m, point, e, f, 0);
 }
 
-// `encode`, or with `truncate` rounded toward zero instead (IEEE
-// roundTowardZero): beyond the range it is then the largest finite number.
+// `encode`, rounded in `mode` (`round_mode`). Beyond the range a result is
+// infinite when the rounding goes away from zero there, else the largest
+// finite number (IEEE-754 overflow, per rounding).
 fn encode_styled(
     sign: integer, exponent: integer, m: integer, point: integer, e: integer, f: integer,
-    truncate: Bool
+    mode: integer
 ) -> integer {
+    if m == 0 { return pack(sign, 0, 0, e, f); }
     let top: integer = msb(m);
+    // Below the smallest normal the result is subnormal: its field holds
+    // `m * 2^(exponent - point + f - 1)`, rounded; one that rounds up to
+    // `2^f` is the smallest normal, as the packing then reads it.
+    if exponent + (top - point) <= 0 {
+        let shift: integer = point - f - exponent + 1;
+        let field: integer = if 0 >= shift { m << (0 - shift) } else { round_mode(m, shift, sign, mode) };
+        return pack(sign, 0, field, e, f);
+    }
     let scaled: integer = if top <= f {
         m << (f - top)
-    } else if truncate {
-        m >> (top - f)
     } else {
-        round_shift(m, top - f)
+        round_mode(m, top - f, sign, mode)
     };
     let carry: integer = scaled >> (f + 1);
     let significand: integer = scaled >> carry;
     let biased: integer = exponent + (top - point) + carry;
-    if m == 0 { return pack(sign, 0, 0, e, f); }
-    if biased >= (1 << e) - 1 and truncate { return pack(sign, (1 << e) - 2, (1 << f) - 1, e, f); }
-    if biased >= (1 << e) - 1 { return infinity_word(sign, e, f); }
-    if biased <= 0 { return pack(sign, 0, 0, e, f); }
+    if biased >= (1 << e) - 1 {
+        let away: Bool = mode == 0 or mode == 4 or (mode == 2 and sign == 0) or (mode == 3 and sign == 1);
+        return if away { infinity_word(sign, e, f) } else { pack(sign, (1 << e) - 2, (1 << f) - 1, e, f) };
+    }
     return pack(sign, biased, significand - (1 << f), e, f);
 }
 
@@ -155,17 +208,25 @@ impl Mul<float, float> for float {
         let full: integer = (1 << e) - 1;
         let nan: Bool = (ea == full and fa != 0) or (eb == full and fb != 0);
         let infinite: Bool = ea == full or eb == full;
-        let zero: Bool = ea == 0 or eb == 0;
+        let zero: Bool = (ea == 0 and fa == 0) or (eb == 0 and fb == 0);
         if nan or (infinite and zero) { return nan_word(e, f); }
         if infinite { return infinity_word(sign, e, f); }
         if zero { return pack(sign, 0, 0, e, f); }
         let bias: integer = (1 << (e - 1)) - 1;
+        // Subnormal operands are normalized first, so the product keeps its
+        // precision when it is shifted to fit below.
+        let ma: integer = significand_of(ea, fa, f);
+        let mb: integer = significand_of(eb, fb, f);
+        let za: integer = normal_shift(ma, f);
+        let zb: integer = normal_shift(mb, f);
         // Up to 62 product bits fit `integer`; beyond, keep 62 and a sticky
         // bit, enough for `encode` to round to `f + 1` bits.
         let over: integer = (f + f + 2) - 62;
         let shift: integer = if over > 0 { over } else { 0 };
-        let m: integer = product_shifted((1 << f) + fa, (1 << f) + fb, shift);
-        return encode(sign, ea + eb - bias, m, f + f - shift, e, f);
+        let m: integer = product_shifted(ma << za, mb << zb, shift);
+        return encode(
+            sign, exponent_of(ea) - za + exponent_of(eb) - zb - bias, m, f + f - shift, e, f
+        );
     }
 }
 
@@ -216,18 +277,26 @@ impl Div<float, float> for float {
         let fb: integer = low_bits(b, f);
         let full: integer = (1 << e) - 1;
         let nan: Bool = (ea == full and fa != 0) or (eb == full and fb != 0);
-        if nan or (ea == full and eb == full) or (ea == 0 and eb == 0) {
+        let za0: Bool = ea == 0 and fa == 0;
+        let zb0: Bool = eb == 0 and fb == 0;
+        if nan or (ea == full and eb == full) or (za0 and zb0) {
             return nan_word(e, f);
         }
-        if ea == full or eb == 0 { return infinity_word(sign, e, f); }
-        if ea == 0 or eb == full { return pack(sign, 0, 0, e, f); }
+        if ea == full or zb0 { return infinity_word(sign, e, f); }
+        if za0 or eb == full { return pack(sign, 0, 0, e, f); }
         // The significand quotient with `f + 2` fraction bits and a sticky
         // bit for the remainder: enough to round to nearest even. The
         // dividend needs `2f + 3` bits of the 64-bit kernel word, as `*`'s
         // product needs `2f + 2`, so both stop short of binary64.
-        let ma: integer = (1 << f) + fa;
-        let mb: integer = (1 << f) + fb;
+        // Subnormal operands are normalized first: the quotient then has
+        // its full `f + 2` fraction bits.
+        let za: integer = normal_shift(significand_of(ea, fa, f), f);
+        let zb: integer = normal_shift(significand_of(eb, fb, f), f);
+        let ma: integer = significand_of(ea, fa, f) << za;
+        let mb: integer = significand_of(eb, fb, f) << zb;
         let bias: integer = (1 << (e - 1)) - 1;
+        let ka: integer = exponent_of(ea) - za;
+        let kb: integer = exponent_of(eb) - zb;
         // Past the kernel word (binary64's 107-bit dividend), the quotient
         // is taken over `unsigned<128>`; it read 0 (#417).
         if f + f + 3 > 62 {
@@ -235,11 +304,11 @@ impl Div<float, float> for float {
             let wide: unsigned<128> = num / unsigned<128>(mb);
             let q: integer = integer(wide);
             let sticky: integer = if num != wide * unsigned<128>(mb) { 1 } else { 0 };
-            return encode(sign, ea - eb + bias, (q << 1) + sticky, f + 3, e, f);
+            return encode(sign, ka - kb + bias, (q << 1) + sticky, f + 3, e, f);
         }
         let q: integer = (ma << (f + 2)) / mb;
         let sticky: integer = if (ma << (f + 2)) != q * mb { 1 } else { 0 };
-        return encode(sign, ea - eb + bias, (q << 1) + sticky, f + 3, e, f);
+        return encode(sign, ka - kb + bias, (q << 1) + sticky, f + 3, e, f);
     }
 }
 
@@ -296,18 +365,20 @@ fn add_words(a: integer, b: integer, e: integer, f: integer) -> integer {
     }
     if ea == full { return infinity_word(sa, e, f); }
     if eb == full { return infinity_word(sb, e, f); }
-    // Subnormals and zeros count as zero.
-    let ma: integer = if ea == 0 { 0 } else { (1 << f) + fa };
-    let mb: integer = if eb == 0 { 0 } else { (1 << f) + fb };
+    // A subnormal's significand has no hidden bit and its exponent is 1.
+    let ma: integer = significand_of(ea, fa, f);
+    let mb: integer = significand_of(eb, fb, f);
     if ma == 0 and mb == 0 { return pack(sa * sb, 0, 0, e, f); }
     if mb == 0 { return a; }
     if ma == 0 { return b; }
+    let ka: integer = exponent_of(ea);
+    let kb: integer = exponent_of(eb);
     // Order by magnitude: x is the larger.
-    let a_larger: Bool = ea > eb or (ea == eb and ma >= mb);
+    let a_larger: Bool = ka > kb or (ka == kb and ma >= mb);
     let sx: integer = if a_larger { sa } else { sb };
     let sy: integer = if a_larger { sb } else { sa };
-    let ex: integer = if a_larger { ea } else { eb };
-    let ey: integer = if a_larger { eb } else { ea };
+    let ex: integer = if a_larger { ka } else { kb };
+    let ey: integer = if a_larger { kb } else { ka };
     let mx: integer = (if a_larger { ma } else { mb }) << 3;
     let my: integer = (if a_larger { mb } else { ma }) << 3;
     let d: integer = ex - ey;
@@ -393,10 +464,9 @@ impl float {
         return low_bits(integer(self) >> f, e) == (1 << e) - 1 and low_bits(integer(self), f) == 0;
     }
 
-    // Zero, of either sign; a subnormal counts as zero.
+    // Zero, of either sign (a subnormal is not zero).
     pub fn is_zero() -> Bool {
-        let f: integer = 0 - self'low;
-        return low_bits(integer(self) >> f, self'high) == 0;
+        return low_bits(integer(self), self'high - self'low) == 0;
     }
 }
 
@@ -424,23 +494,26 @@ impl Sqrt for float {
         let fraction: integer = low_bits(a, f);
         let full: integer = (1 << e) - 1;
         if exponent == full and fraction != 0 { return nan_word(e, f); }
-        if exponent == 0 { return pack(sign, 0, 0, e, f); }
+        if exponent == 0 and fraction == 0 { return pack(sign, 0, 0, e, f); }
         if sign == 1 { return nan_word(e, f); }
         if exponent == full { return infinity_word(0, e, f); }
         // `x = m * 2^k` with `k` made even, so the root is `sqrt(m) * 2^(k/2)`;
         // the radicand is scaled so its integer root has `f + 2` fraction bits.
+        // A subnormal is normalized first.
         let bias: integer = (1 << (e - 1)) - 1;
-        let k: integer = exponent - bias;
+        let z: integer = normal_shift(significand_of(exponent, fraction, f), f);
+        let m: integer = significand_of(exponent, fraction, f) << z;
+        let k: integer = exponent_of(exponent) - z - bias;
         let odd: integer = low_bits(k, 1);
         // Past the kernel word (binary64's 110-bit radicand), the root is
         // taken over `unsigned<128>`; it read 0 (#417).
         if f + f + 6 > 62 {
-            let wide: unsigned<128> = unsigned<128>((1 << f) + fraction) << (f + 4 + odd);
+            let wide: unsigned<128> = unsigned<128>(m) << (f + 4 + odd);
             return encode(
                 0, (k - odd) / 2 + bias, wide_root_with_sticky(wide, self), f + 3, e, f
             );
         }
-        let radicand: integer = ((1 << f) + fraction) << (f + 4 + odd);
+        let radicand: integer = m << (f + 4 + odd);
         return encode(
             0, (k - odd) / 2 + bias, root_with_sticky(radicand, self), f + 3, e, f
         );
@@ -499,12 +572,12 @@ impl From<float> for real {
         if exponent == (1 << e) - 1 {
             return if fraction == 0 { sign / 0.0 } else { 0.0 / 0.0 };
         }
-        if exponent == 0 { return sign * 0.0; }
+        if exponent == 0 and fraction == 0 { return sign * 0.0; }
         let bias: integer = (1 << (e - 1)) - 1;
         // In two halves, as `wide_float_real`: a binary64 near its smallest
         // normal read 0.
-        let k: integer = exponent - bias - f;
-        return sign * real((1 << f) + fraction) * pow2(k / 2) * pow2(k - k / 2);
+        let k: integer = exponent_of(exponent) - bias - f;
+        return sign * real(significand_of(exponent, fraction, f)) * pow2(k / 2) * pow2(k - k / 2);
     }
 }
 
@@ -544,35 +617,38 @@ impl From<signed> for float {
 // beyond the range and zero below it.
 impl From<float> for float {
     static fn from(value: float) -> float {
-        return refloat(integer(value), value'high, 0 - value'low, Self'high, 0 - Self'low, false);
+        return refloat(integer(value), value'high, 0 - value'low, Self'high, 0 - Self'low, 0);
     }
 }
 
 // `float<16, 10>::resize(x, Rounding::Truncate)`: `x` in the format `Self`
-// names, rounded as chosen. Overflow follows IEEE-754 for the rounding: to
-// nearest it is infinite, truncated it is the largest finite number.
+// names, rounded as chosen (`Nearest`, `Truncate`, `Ceil`, `Floor`,
+// `NearestAway`). Overflow follows IEEE-754 for the rounding: infinite where
+// it rounds away from zero, else the largest finite number.
 impl float {
     pub static fn resize(value: float, rounding: Rounding) -> float {
         return refloat(
             integer(value), value'high, 0 - value'low, Self'high, 0 - Self'low,
-            rounding == Rounding::Truncate
+            rounding_mode(rounding)
         );
     }
 }
 
 // The word `a`, with `ea` exponent and `fa` fraction bits, in the format with
-// `e` and `f`. NaN, infinity and zero carry over; a subnormal is zero.
-fn refloat(a: integer, ea: integer, fa: integer, e: integer, f: integer, truncate: Bool) -> integer {
+// `e` and `f`, rounded in `mode`. NaN, infinity and zero carry over.
+fn refloat(a: integer, ea: integer, fa: integer, e: integer, f: integer, mode: integer) -> integer {
     let sign: integer = low_bits(a >> (ea + fa), 1);
     let exponent: integer = low_bits(a >> fa, ea);
     let fraction: integer = low_bits(a, fa);
     if exponent == (1 << ea) - 1 {
         return if fraction == 0 { infinity_word(sign, e, f) } else { nan_word(e, f) };
     }
-    if exponent == 0 { return pack(sign, 0, 0, e, f); }
     let bias: integer = (1 << (e - 1)) - 1;
     let bias_in: integer = (1 << (ea - 1)) - 1;
-    return encode_styled(sign, exponent - bias_in + bias, (1 << fa) + fraction, fa, e, f, truncate);
+    return encode_styled(
+        sign, exponent_of(exponent) - bias_in + bias, significand_of(exponent, fraction, fa), fa,
+        e, f, mode
+    );
 }
 
 // `float<32, 23>(x)` from a fixed-point number: rounded to nearest even.
@@ -636,10 +712,10 @@ fn float_to_fixed(
     let full: integer = (1 << ea) - 1;
     if exponent == full and fraction != 0 { return 0; }
     if exponent == full { return if negative { bottom } else { top }; }
-    if exponent == 0 { return 0; }
     // The number is `m * 2^shift` steps.
-    let m: integer = (1 << fa) + fraction;
-    let shift: integer = exponent - ((1 << (ea - 1)) - 1) - fa - right;
+    let m: integer = significand_of(exponent, fraction, fa);
+    if m == 0 { return 0; }
+    let shift: integer = exponent_of(exponent) - ((1 << (ea - 1)) - 1) - fa - right;
     let magnitude_bits: integer = if is_signed { left - right } else { left - right + 1 };
     if shift >= 0 and fa + shift >= magnitude_bits {
         return if negative { bottom } else { top };
@@ -671,7 +747,17 @@ fn wide_float_word(value: real, e: integer, f: integer) -> unsigned<128> {
     let e64: integer = bits >> 52;
     let fraction: integer = low_bits(bits, 52);
     if e64 == 2047 { return (sign << (e + f)) + (full << f); }
-    if e64 == 0 { return sign << (e + f); }
+    if e64 == 0 and fraction == 0 { return sign << (e + f); }
+    // A binary64 subnormal is normal in a wider format: its significand
+    // moves up to the hidden bit.
+    if e64 == 0 {
+        let z: integer = 52 - msb(fraction);
+        let biased: integer = 1 - z - 1023 + ((1 << (e - 1)) - 1);
+        let normal: integer = low_bits(fraction << z, 52);
+        return (sign << (e + f))
+            + (unsigned<128>(biased) << f)
+            + (unsigned<128>(normal) << (f - 52));
+    }
     let biased: integer = e64 - 1023 + ((1 << (e - 1)) - 1);
     return (sign << (e + f))
         + (unsigned<128>(biased) << f)
@@ -688,10 +774,13 @@ fn wide_float_real(a: unsigned<128>, e: integer, f: integer) -> real {
     if exponent == (1 << e) - 1 {
         return if fraction == 0 { sign / 0.0 } else { 0.0 / 0.0 };
     }
+    // Zero, or a subnormal: one of a format this wide lies below binary64's
+    // smallest subnormal (its exponent has more bits than binary64's 11), so
+    // as a `real` it is zero.
     if exponent == 0 { return sign * 0.0; }
+    let bias: integer = (1 << (e - 1)) - 1;
     // The top 52 fraction bits, rounded on the next one.
     let top: unsigned<128> = (fraction + (one << (f - 53))) >> (f - 52);
-    let bias: integer = (1 << (e - 1)) - 1;
     // In two halves: `2^-1039` for the smallest binary64 overflows as one
     // power before it divides.
     let k: integer = exponent - bias - 52;
@@ -708,9 +797,8 @@ fn float_word(value: real, e: integer, f: integer) -> integer {
     let e64: integer = bits >> 52;
     let fraction: integer = low_bits(bits, 52);
     if e64 == 2047 { return infinity_word(sign, e, f); }
-    if e64 == 0 { return pack(sign, 0, 0, e, f); }
     let bias: integer = (1 << (e - 1)) - 1;
-    return encode(sign, e64 - 1023 + bias, (1 << 52) + fraction, 52, e, f);
+    return encode(sign, exponent_of(e64) - 1023 + bias, significand_of(e64, fraction, 52), 52, e, f);
 }
 
 // --- formats past the 64-bit kernel word (#538) ----------------------------------
@@ -755,6 +843,15 @@ fn wpack(sign: integer, exponent: integer, fraction: unsigned<256>, e: integer, 
     );
 }
 
+// `significand_of` and `normal_shift` over a wide fraction.
+fn wsignificand(exponent: integer, fraction: unsigned<256>, f: integer) -> unsigned<256> {
+    return if exponent == 0 { fraction } else { (unsigned<256>(1) << f) + fraction };
+}
+
+fn wnormal_shift(m: unsigned<256>, f: integer) -> integer {
+    return if m == 0 { 0 } else { f - wmsb(m) };
+}
+
 fn winfinity(sign: integer, e: integer, f: integer) -> unsigned<128> {
     return wpack(sign, (1 << e) - 1, 0, e, f);
 }
@@ -767,12 +864,23 @@ fn wnan(e: integer, f: integer) -> unsigned<128> {
 fn wencode(sign: integer, exponent: integer, m: unsigned<256>, point: integer, e: integer, f: integer) -> unsigned<128> {
     if m == 0 { return wpack(sign, 0, 0, e, f); }
     let top: integer = wmsb(m);
+    // Subnormal below the smallest normal, as `encode_styled`.
+    if exponent + (top - point) <= 0 {
+        let shift: integer = point - f - exponent + 1;
+        let field: unsigned<256> = if 0 >= shift {
+            m << (0 - shift)
+        } else if shift > top + 1 {
+            0
+        } else {
+            wround_shift(m, shift)
+        };
+        return wpack(sign, 0, field, e, f);
+    }
     let scaled: unsigned<256> = if top <= f { m << (f - top) } else { wround_shift(m, top - f) };
     let carry: integer = integer(scaled >> (f + 1));
     let significand: unsigned<256> = scaled >> carry;
     let biased: integer = exponent + (top - point) + carry;
     if biased >= (1 << e) - 1 { return winfinity(sign, e, f); }
-    if biased <= 0 { return wpack(sign, 0, 0, e, f); }
     return wpack(sign, biased, significand - (unsigned<256>(1) << f), e, f);
 }
 
@@ -789,13 +897,16 @@ fn wmul(a: unsigned<256>, b: unsigned<256>, e: integer, f: integer) -> unsigned<
     let full: integer = (1 << e) - 1;
     let nan: Bool = (ea == full and fa != 0) or (eb == full and fb != 0);
     let infinite: Bool = ea == full or eb == full;
-    let zero: Bool = ea == 0 or eb == 0;
+    let zero: Bool = (ea == 0 and fa == 0) or (eb == 0 and fb == 0);
     if nan or (infinite and zero) { return wnan(e, f); }
     if infinite { return winfinity(sign, e, f); }
     if zero { return wpack(sign, 0, 0, e, f); }
-    let one: unsigned<256> = unsigned<256>(1) << f;
     let bias: integer = (1 << (e - 1)) - 1;
-    return wencode(sign, ea + eb - bias, (one + fa) * (one + fb), f + f, e, f);
+    // The product is exact in 256 bits, subnormal operands included.
+    return wencode(
+        sign, exponent_of(ea) + exponent_of(eb) - bias,
+        wsignificand(ea, fa, f) * wsignificand(eb, fb, f), f + f, e, f
+    );
 }
 
 fn wdiv(a: unsigned<256>, b: unsigned<256>, e: integer, f: integer) -> unsigned<128> {
@@ -806,16 +917,23 @@ fn wdiv(a: unsigned<256>, b: unsigned<256>, e: integer, f: integer) -> unsigned<
     let fb: unsigned<256> = wbits(b, 0, f);
     let full: integer = (1 << e) - 1;
     let nan: Bool = (ea == full and fa != 0) or (eb == full and fb != 0);
-    if nan or (ea == full and eb == full) or (ea == 0 and eb == 0) { return wnan(e, f); }
-    if ea == full or eb == 0 { return winfinity(sign, e, f); }
-    if ea == 0 or eb == full { return wpack(sign, 0, 0, e, f); }
-    let one: unsigned<256> = unsigned<256>(1) << f;
-    let scaled: unsigned<256> = (one + fa) << (f + 2);
-    let mb: unsigned<256> = one + fb;
+    let za0: Bool = ea == 0 and fa == 0;
+    let zb0: Bool = eb == 0 and fb == 0;
+    if nan or (ea == full and eb == full) or (za0 and zb0) { return wnan(e, f); }
+    if ea == full or zb0 { return winfinity(sign, e, f); }
+    if za0 or eb == full { return wpack(sign, 0, 0, e, f); }
+    // Subnormal operands are normalized first, as the narrow `/`.
+    let za: integer = wnormal_shift(wsignificand(ea, fa, f), f);
+    let zb: integer = wnormal_shift(wsignificand(eb, fb, f), f);
+    let scaled: unsigned<256> = (wsignificand(ea, fa, f) << za) << (f + 2);
+    let mb: unsigned<256> = wsignificand(eb, fb, f) << zb;
     let q: unsigned<256> = scaled / mb;
     let sticky: unsigned<256> = if scaled != q * mb { 1 } else { 0 };
     let bias: integer = (1 << (e - 1)) - 1;
-    return wencode(sign, ea - eb + bias, (q << 1) + sticky, f + 3, e, f);
+    return wencode(
+        sign, (exponent_of(ea) - za) - (exponent_of(eb) - zb) + bias, (q << 1) + sticky,
+        f + 3, e, f
+    );
 }
 
 fn wadd(a: unsigned<256>, b: unsigned<256>, e: integer, f: integer) -> unsigned<128> {
@@ -832,17 +950,18 @@ fn wadd(a: unsigned<256>, b: unsigned<256>, e: integer, f: integer) -> unsigned<
     }
     if ea == full { return winfinity(sa, e, f); }
     if eb == full { return winfinity(sb, e, f); }
-    let one: unsigned<256> = unsigned<256>(1) << f;
-    let ma: unsigned<256> = if ea == 0 { 0 } else { one + fa };
-    let mb: unsigned<256> = if eb == 0 { 0 } else { one + fb };
+    let ma: unsigned<256> = wsignificand(ea, fa, f);
+    let mb: unsigned<256> = wsignificand(eb, fb, f);
     if ma == 0 and mb == 0 { return wpack(sa * sb, 0, 0, e, f); }
     if mb == 0 { return unsigned<128>(a); }
     if ma == 0 { return unsigned<128>(b); }
-    let a_larger: Bool = ea > eb or (ea == eb and ma >= mb);
+    let ka: integer = exponent_of(ea);
+    let kb: integer = exponent_of(eb);
+    let a_larger: Bool = ka > kb or (ka == kb and ma >= mb);
     let sx: integer = if a_larger { sa } else { sb };
     let sy: integer = if a_larger { sb } else { sa };
-    let ex: integer = if a_larger { ea } else { eb };
-    let ey: integer = if a_larger { eb } else { ea };
+    let ex: integer = if a_larger { ka } else { kb };
+    let ey: integer = if a_larger { kb } else { ka };
     let mx: unsigned<256> = (if a_larger { ma } else { mb }) << 3;
     let my: unsigned<256> = (if a_larger { mb } else { ma }) << 3;
     let d: integer = ex - ey;
@@ -902,12 +1021,13 @@ fn wsqrt<T>(a: unsigned<256>, e: integer, f: integer, format: T) -> unsigned<128
     let fraction: unsigned<256> = wbits(a, 0, f);
     let full: integer = (1 << e) - 1;
     if exponent == full and fraction != 0 { return wnan(e, f); }
-    if exponent == 0 { return wpack(sign, 0, 0, e, f); }
+    if exponent == 0 and fraction == 0 { return wpack(sign, 0, 0, e, f); }
     if sign == 1 { return wnan(e, f); }
     if exponent == full { return winfinity(0, e, f); }
     let bias: integer = (1 << (e - 1)) - 1;
-    let k: integer = exponent - bias;
+    let z: integer = wnormal_shift(wsignificand(exponent, fraction, f), f);
+    let k: integer = exponent_of(exponent) - z - bias;
     let odd: integer = low_bits(k, 1);
-    let radicand: unsigned<256> = ((unsigned<256>(1) << f) + fraction) << (f + 4 + odd);
+    let radicand: unsigned<256> = (wsignificand(exponent, fraction, f) << z) << (f + 4 + odd);
     return wencode(0, (k - odd) / 2 + bias, wroot_with_sticky(radicand, format), f + 3, e, f);
 }
