@@ -487,6 +487,41 @@ impl unsigned {
 }
 
 impl signed {
+    // `self + rhs`, or `None` when that overflows: the sum's value falls
+    // outside the width's range.
+    // ponytail: computes in `integer`, so widths up to 62; split the check
+    // by sign if a wider `signed` needs it.
+    pub fn checked_add(rhs: signed) -> Option<signed> {
+        let sum: integer = sext(self) + sext(rhs);
+        let limit: integer = 1 << (self'length - 1);
+        if sum >= limit or sum < -limit { return None; }
+        return Some(self + rhs);
+    }
+
+    // `self - rhs`, or `None` when that overflows.
+    pub fn checked_sub(rhs: signed) -> Option<signed> {
+        let difference: integer = sext(self) - sext(rhs);
+        let limit: integer = 1 << (self'length - 1);
+        if difference >= limit or difference < -limit { return None; }
+        return Some(self - rhs);
+    }
+
+    // `self * rhs`, or `None` when that overflows. `-1` is taken first, so
+    // the check never divides the most negative value by `-1`.
+    pub fn checked_mul(rhs: signed) -> Option<signed> {
+        if self == 0 or rhs == 0 { return Some(self * rhs); }
+        if self == -1 {
+            if rhs < 0 and -rhs < 0 { return None; }
+            return Some(-rhs);
+        }
+        if rhs == -1 {
+            if self < 0 and -self < 0 { return None; }
+            return Some(-self);
+        }
+        if (self * rhs) / rhs != self { return None; }
+        return Some(self * rhs);
+    }
+
     // The number of `'1'` bits (population count).
     pub fn count_ones() -> integer {
         let n: integer = 0;
