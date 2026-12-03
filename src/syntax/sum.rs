@@ -23,7 +23,7 @@ use crate::diag::{codes, Diagnostic, DiagnosticSink, SourceMap};
 use crate::syntax::ast::*;
 use crate::syntax::pretty::type_str;
 use crate::syntax::walk;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A sum type's variants: each one's name and its fields (struct-field
 /// names, or `0`, `1`, .. by position), with their types.
@@ -466,9 +466,7 @@ impl Lowering<'_> {
                 }
             }
             Item::Impl(implementation) => {
-                for member in &mut implementation.items {
-                    self.impl_item(member);
-                }
+                self.impl_items(&mut implementation.items);
             }
             _ => {}
         }
@@ -476,28 +474,42 @@ impl Lowering<'_> {
         walk::walk_item(item, &mut |e| !self.construct(e));
     }
 
-    fn impl_item(&mut self, member: &mut ImplItem) {
-        match member {
-            ImplItem::Fn(function) => {
-                if let Some(body) = &mut function.body {
-                    self.block(body);
+    fn impl_items(&mut self, items: &mut Vec<ImplItem>) {
+        let mut out = Vec::with_capacity(items.len());
+        for mut member in items.drain(..) {
+            match &mut member {
+                ImplItem::Fn(function) => {
+                    if let Some(body) = &mut function.body {
+                        self.block(body);
+                    }
+                    out.push(member);
                 }
-            }
-            ImplItem::Process(process) => self.block(&mut process.body),
-            ImplItem::Stmt(statement) => {
-                let mut stmts = vec![statement.clone()];
-                self.statements(&mut stmts);
-                if stmts.len() == 1 {
-                    *statement = stmts.remove(0);
+                ImplItem::Process(process) => {
+                    self.block(&mut process.body);
+                    out.push(member);
                 }
-            }
-            ImplItem::Block(block) => {
-                for member in &mut block.items {
-                    self.impl_item(member);
+                ImplItem::Stmt(statement) => {
+                    let span = crate::syntax::ast::stmt_span(statement);
+                    let mut stmts = vec![statement.clone()];
+                    self.statements(&mut stmts);
+                    if stmts.len() == 1 {
+                        out.push(ImplItem::Stmt(stmts.remove(0)));
+                    } else {
+                        out.push(ImplItem::Process(ProcessDecl {
+                            label: None,
+                            body: Block { stmts, span },
+                            span,
+                        }));
+                    }
                 }
+                ImplItem::Block(block) => {
+                    self.impl_items(&mut block.items);
+                    out.push(member);
+                }
+                _ => out.push(member),
             }
-            _ => {}
         }
+        *items = out;
     }
 
     fn block(&mut self, block: &mut Block) {
@@ -624,6 +636,21 @@ impl Lowering<'_> {
                 let Some((_, fields, true)) = sum.variant(variant).cloned() else {
                     return false;
                 };
+                for arg in args.iter() {
+                    if let Some(name) = &arg.field {
+                        if !fields.iter().any(|(field, _)| field == &name.text) {
+                            self.sink.emit(
+                                Diagnostic::error(format!(
+                                    "`{variant}` has no field `{}`",
+                                    name.text
+                                ))
+                                .with_code(codes::TYPE_MISMATCH)
+                                .at(arg.span),
+                            );
+                            return true;
+                        }
+                    }
+                }
                 let mut values = Vec::new();
                 for (field, _) in &fields {
                     match args
@@ -719,7 +746,7 @@ impl Lowering<'_> {
             let mut bindings: HashMap<String, Expr> = HashMap::new();
             arm.pattern = self.tag_pattern(&arm.pattern, &base, &mut bindings);
             if !bindings.is_empty() {
-                substitute(&mut arm.body, &bindings);
+                self.bind_and_substitute(&mut arm.body, arm.span, bindings, statement);
             }
         }
     }
@@ -850,7 +877,7 @@ impl Lowering<'_> {
                 }
                 let mut body = arm.body.clone();
                 if !bindings.is_empty() {
-                    substitute(&mut body, &bindings);
+                    self.bind_and_substitute(&mut body, arm.span, bindings, statement);
                 }
                 let pattern = match positions.len() {
                     0 => Pattern::Wildcard,
@@ -1042,29 +1069,255 @@ fn tag_path(path: &Path) -> Path {
 
 /// Each bound name in `body` reads the field it stands for, at the name's
 /// own span: later stages key types by span, and two fields read at one
-/// span (`Write { addr, data }`) collided.
+/// span (`Write { addr, data }`) collided. Respects inner `let`/`for`
+/// shadowing (#839).
+impl Lowering<'_> {
+    fn bind_and_substitute(
+        &mut self,
+        body: &mut Block,
+        arm_span: crate::diag::Span,
+        mut bindings: HashMap<String, Expr>,
+        statement: bool,
+    ) {
+        if statement {
+            let mut mutated = HashSet::new();
+            let mut shadowed = HashSet::new();
+            collect_assigned_roots_block(body, &mut shadowed, &mut mutated);
+            let mut locals = Vec::new();
+            let mut names: Vec<String> = bindings.keys().cloned().collect();
+            names.sort();
+            for name in names {
+                if !mutated.contains(&name) {
+                    continue;
+                }
+                let Some(read) = bindings.get(&name).cloned() else {
+                    continue;
+                };
+                self.next += 1;
+                let local_name = format!("payload__match_{}", self.next);
+                locals.push(Stmt::Let(LetDecl {
+                    attrs: Vec::new(),
+                    name: Ident {
+                        text: local_name.clone(),
+                        span: arm_span,
+                    },
+                    ty: None,
+                    value: Some(read),
+                    span: arm_span,
+                    is_static: false,
+                }));
+                bindings.insert(
+                    name,
+                    Expr::Path(Path {
+                        segments: vec![Ident {
+                            text: local_name,
+                            span: arm_span,
+                        }],
+                        span: arm_span,
+                    }),
+                );
+            }
+            if !locals.is_empty() {
+                substitute(body, &bindings);
+                locals.append(&mut body.stmts);
+                body.stmts = locals;
+                return;
+            }
+        }
+        substitute(body, &bindings);
+    }
+}
+
+fn root_ident(expr: &Expr) -> Option<&str> {
+    let mut current = expr;
+    while let Expr::Field { base, .. } | Expr::Index { base, .. } = current {
+        current = base;
+    }
+    match current {
+        Expr::Path(path) if path.segments.len() == 1 => Some(path.segments[0].text.as_str()),
+        _ => None,
+    }
+}
+
+fn collect_assigned_roots_block(
+    block: &Block,
+    shadowed: &mut HashSet<String>,
+    mutated: &mut HashSet<String>,
+) {
+    let mut local_shadowed = shadowed.clone();
+    for stmt in &block.stmts {
+        collect_assigned_roots_stmt(stmt, &mut local_shadowed, mutated);
+    }
+}
+
+fn collect_assigned_roots_stmt(
+    stmt: &Stmt,
+    shadowed: &mut HashSet<String>,
+    mutated: &mut HashSet<String>,
+) {
+    match stmt {
+        Stmt::Let(decl) => {
+            shadowed.insert(decl.name.text.clone());
+        }
+        Stmt::Assign { target, .. } => {
+            if let Some(name) = root_ident(target) {
+                if !shadowed.contains(name) {
+                    mutated.insert(name.to_string());
+                }
+            }
+        }
+        Stmt::For { var, body, .. } => {
+            let mut inner = shadowed.clone();
+            inner.insert(var.text.clone());
+            collect_assigned_roots_block(body, &mut inner, mutated);
+        }
+        Stmt::While { body, .. } => collect_assigned_roots_block(body, shadowed, mutated),
+        Stmt::If(chain) => {
+            collect_assigned_roots_block(&chain.then, shadowed, mutated);
+            let mut link = chain.else_.as_deref();
+            while let Some(branch) = link {
+                match branch {
+                    ElseBranch::Block(block) => {
+                        collect_assigned_roots_block(block, shadowed, mutated);
+                        link = None;
+                    }
+                    ElseBranch::If(next) => {
+                        collect_assigned_roots_block(&next.then, shadowed, mutated);
+                        link = next.else_.as_deref();
+                    }
+                }
+            }
+        }
+        Stmt::Match(m) => {
+            for arm in &m.arms {
+                collect_assigned_roots_block(&arm.body, shadowed, mutated);
+            }
+        }
+        Stmt::Process(process) => collect_assigned_roots_block(&process.body, shadowed, mutated),
+        _ => {}
+    }
+}
+
 fn substitute(body: &mut Block, bindings: &HashMap<String, Expr>) {
-    walk::walk_block(body, &mut |e| {
+    let shadowed = HashSet::new();
+    substitute_block(body, bindings, &shadowed);
+}
+
+fn substitute_block(
+    block: &mut Block,
+    bindings: &HashMap<String, Expr>,
+    shadowed: &HashSet<String>,
+) {
+    let mut local_shadowed = shadowed.clone();
+    for stmt in &mut block.stmts {
+        substitute_stmt(stmt, bindings, &mut local_shadowed);
+    }
+}
+
+fn substitute_expr(expr: &mut Expr, bindings: &HashMap<String, Expr>, shadowed: &HashSet<String>) {
+    walk::walk_expr(expr, &mut |e| {
         if let Expr::Path(path) = e {
             if let [name] = path.segments.as_slice() {
-                if let Some(read) = bindings.get(&name.text) {
-                    let at = path.span;
-                    let mut read = read.clone();
-                    if let Expr::Field { base, field, span } = &mut read {
-                        *span = at;
-                        field.span = at;
-                        if let Expr::Path(base) = base.as_mut() {
-                            base.span = at;
-                            for segment in &mut base.segments {
-                                segment.span = at;
-                            }
-                        }
+                if !shadowed.contains(&name.text) {
+                    if let Some(read) = bindings.get(&name.text) {
+                        let at = path.span;
+                        let mut read = read.clone();
+                        retarget_span(&mut read, at);
+                        *e = read;
+                        return false;
                     }
-                    *e = read;
-                    return false;
                 }
             }
         }
         true
     });
+}
+
+fn retarget_span(expr: &mut Expr, at: crate::diag::Span) {
+    match expr {
+        Expr::Field { base, field, span } => {
+            *span = at;
+            field.span = at;
+            if let Expr::Path(base) = base.as_mut() {
+                base.span = at;
+                for segment in &mut base.segments {
+                    segment.span = at;
+                }
+            }
+        }
+        Expr::Path(path) => {
+            path.span = at;
+            for segment in &mut path.segments {
+                segment.span = at;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn substitute_stmt(
+    stmt: &mut Stmt,
+    bindings: &HashMap<String, Expr>,
+    shadowed: &mut HashSet<String>,
+) {
+    match stmt {
+        Stmt::Let(decl) => {
+            if let Some(value) = &mut decl.value {
+                substitute_expr(value, bindings, shadowed);
+            }
+            shadowed.insert(decl.name.text.clone());
+        }
+        Stmt::For {
+            var, range, body, ..
+        } => {
+            substitute_expr(range, bindings, shadowed);
+            let mut inner = shadowed.clone();
+            inner.insert(var.text.clone());
+            substitute_block(body, bindings, &inner);
+        }
+        Stmt::While { cond, body, .. } => {
+            substitute_expr(cond, bindings, shadowed);
+            substitute_block(body, bindings, shadowed);
+        }
+        Stmt::If(chain) => {
+            substitute_expr(&mut chain.cond, bindings, shadowed);
+            substitute_block(&mut chain.then, bindings, shadowed);
+            match chain.else_.as_deref_mut() {
+                Some(ElseBranch::Block(block)) => substitute_block(block, bindings, shadowed),
+                Some(ElseBranch::If(next)) => {
+                    let mut wrapped = Stmt::If(next.clone());
+                    substitute_stmt(&mut wrapped, bindings, shadowed);
+                    if let Stmt::If(updated) = wrapped {
+                        *next = updated;
+                    }
+                }
+                None => {}
+            }
+        }
+        Stmt::Match(m) => {
+            substitute_expr(&mut m.scrutinee, bindings, shadowed);
+            for arm in &mut m.arms {
+                substitute_block(&mut arm.body, bindings, shadowed);
+            }
+        }
+        Stmt::Process(process) => substitute_block(&mut process.body, bindings, shadowed),
+        other => {
+            walk::walk_stmt(other, &mut |e| {
+                if let Expr::Path(path) = e {
+                    if let [name] = path.segments.as_slice() {
+                        if !shadowed.contains(&name.text) {
+                            if let Some(read) = bindings.get(&name.text) {
+                                let at = path.span;
+                                let mut read = read.clone();
+                                retarget_span(&mut read, at);
+                                *e = read;
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            });
+        }
+    }
 }
