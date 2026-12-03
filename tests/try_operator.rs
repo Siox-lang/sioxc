@@ -119,3 +119,31 @@ fn g(o: Option<integer>, b: Bool) -> Option<integer> {
     // A reported `?` stands in as `unwrap()`, so nothing else follows.
     assert_eq!(text.matches("error[").count(), 5, "{text}");
 }
+
+#[test]
+fn errors_convert_and_shared_functions_return_results() {
+    // `?`'s error converts through an `Into`; `pass` is big enough to be a
+    // shared (not inlined) function, whose payload-enum result is built in
+    // its layout.
+    let out = run(
+        "convert",
+        r#"module m;
+enum Small { Bad }
+enum Big { Wrapped, Other }
+impl Into<Big> for Small { fn into() -> Big { return Big::Wrapped; } }
+fn low(x: integer) -> Result<integer, Small> { if x < 0 { return Err(Small::Bad); } return Ok(x); }
+fn high(x: integer) -> Result<integer, Big> { return Ok(low(x)? + 1); }
+fn same(x: integer) -> Result<integer, integer> { if x < 0 { return Err(1); } return Ok(x); }
+fn pass(x: integer) -> Result<integer, integer> {
+    let r: Result<integer, integer> = same(x);
+    if r.is_err() { return Ok(6); }
+    return Ok(5);
+}
+#[test] entity Tb {}
+impl Tb { process {
+    print!("<{} {} {} {}>", high(4), high(-1), pass(1), pass(-1));
+} }
+"#,
+    );
+    assert!(out.contains("<Ok(5) Err(Wrapped) Ok(5) Ok(6)>"), "{out}");
+}

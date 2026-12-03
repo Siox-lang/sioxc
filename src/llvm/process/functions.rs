@@ -186,6 +186,51 @@ pub(super) fn recursive_function(design: &Design, function: siox::ir::ProcessFun
 
 /// The LLVM function for `shared`, emitted on first use: its parameters bind
 /// the body's `Parameter` values and it returns the body's result.
+/// A shared function's result. A payload enum's is built in its layout:
+/// its variants share bits that only the layout places, and the plain
+/// emitter could not build one from its branches.
+#[allow(clippy::too_many_arguments)]
+fn shared_result_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &inkwell::builder::Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    active: Option<inkwell::values::IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<inkwell::values::IntValue<'ctx>> {
+    match design
+        .process_ir
+        .value_layouts
+        .get(id.0 as usize)
+        .and_then(Option::as_ref)
+        .filter(|layout| layout.is_overlay())
+    {
+        Some(layout) => process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            layout,
+            active,
+            index_sites,
+            cache,
+        ),
+        None => process_value(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            active,
+            index_sites,
+            cache,
+        ),
+    }
+}
+
 fn shared_function<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -298,7 +343,7 @@ fn shared_function<'ctx>(
                 source,
                 &mut body,
                 |builder, cache, active| {
-                    process_value(
+                    shared_result_value(
                         context,
                         module,
                         builder,
@@ -314,7 +359,7 @@ fn shared_function<'ctx>(
             // Hand-built IR may have no source-call descriptor. Do not invent
             // formal names or source statements for a generated native body.
             body.source_location = body.debug?.generated_location(&builder, shared.span);
-            process_value(
+            shared_result_value(
                 context,
                 module,
                 &builder,
@@ -326,7 +371,7 @@ fn shared_function<'ctx>(
             )
         }
     } else {
-        process_value(
+        shared_result_value(
             context,
             module,
             &builder,

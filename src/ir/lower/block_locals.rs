@@ -624,7 +624,20 @@ impl<'a> Lowering<'a> {
 
     /// Bring a block local into scope with its declared type and default.
     pub(super) fn declare_block_local(&self, declaration: &ast::LetDecl) {
-        let Some(ty) = declaration.ty.clone() else {
+        // An unannotated local (`match mk(a)`'s scrutinee, `syntax::sum`)
+        // holding a call to a non-generic function has that function's
+        // written result type.
+        let returned = || {
+            let ast::Expr::Call { callee, .. } = declaration.value.as_ref()? else {
+                return None;
+            };
+            let function = self.free_fns.get(callee)?;
+            if !function.generics.params.is_empty() {
+                return None;
+            }
+            function.ret.clone()
+        };
+        let Some(ty) = declaration.ty.clone().or_else(returned) else {
             return;
         };
         let value = declaration
