@@ -1,4 +1,4 @@
-//! Scoped blocks in implementations (docs/proposals/scoped-blocks.md):
+//! Scoped blocks in implementations (language.md, "Scoped blocks"):
 //! `label: { … }` and `{ … }` group members under a scope of their own,
 //! flattened right after macro expansion. A labelled block's members are
 //! named by its path (`counter.n`), which is also their waveform scope.

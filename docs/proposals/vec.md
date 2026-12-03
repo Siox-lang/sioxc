@@ -3,8 +3,9 @@
 Status: **implemented but #542** (updated 2026-12-02). Phases 2–5 landed
 (#819–#824): `Vec<T>` is its own type, in the prelude; `T[]` never grows
 and takes its length from its value; the growth API, `==` and `to_string()`
-are in std. Left: #542, a `-> Logic[]` call's result lowered after its
-consumer (CFG-call lowering). The history follows. Phase 1 landed (#770):
+are in std. Left: #542's `u.into()`, a `-> Logic[]` call whose body loops,
+so it is expanded after the `let` and a `print!` that read it (CFG-call
+lowering); `let l: Logic[] = f();` of a fixed result landed. The history follows. Phase 1 landed (#770):
 `std::vec::Vec<T>` names the simulator's growable store and is rejected in
 hardware. The [`alloc.md`](alloc.md) work (2026-11-23) took it further: `Vec`
 lives in `std::alloc::vec` with `insert`, `remove` and `truncate` besides
@@ -129,10 +130,8 @@ element-wise (std's `impl<T> Eq<Vec<T>> for Vec<T>`), `Display`, and
 growth stays invisible) and `Vec::from`, since `let v: Vec<T> = [..]`
 already builds one and siox spells `From` as `T(x)`.
 
-`pop` returns `T`, not `Option<T>`: siox has no payload enums yet
-(`payload-enums.md`). Popping an empty vector stops the test, as an
-out-of-range index does. When payload enums land, `pop` and a `get` return
-`Option<T>` as Rust's do.
+`pop`, `first` and `last` return `Option<T>`, as Rust's do (#834); an
+index out of range in `insert`/`remove` stops the test, as Rust panics.
 
 ### What happens to `T[]`
 
