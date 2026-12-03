@@ -6341,7 +6341,20 @@ fn operand_type(
     }
     let first_value = context.process_ir.values.len();
     let value = value_ref(expression, process, context);
-    let ty = process_value_type(value, context);
+    let ty = process_value_type(value, context).or_else(|| {
+        // An element read from a `Vec<T>` store inside a generic collection
+        // (`self.items[index]`, `self.keys[index]`, `self.data[parent]`)
+        // carries its concrete element type on the store itself (#843).
+        match &context.process_ir.values.get(value.0 as usize)?.kind {
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::StringIndex,
+                arguments,
+            } => arguments
+                .first()
+                .and_then(|store| store_element_type(*store, process, context)),
+            _ => None,
+        }
+    });
     truncate_process_values(context, first_value);
     ty
 }
