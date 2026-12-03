@@ -15,19 +15,46 @@ use std::collections::HashMap;
 /// Replace `Self::Name` in each impl with the type the impl names, check
 /// the names against the trait, and drop the `type` items.
 pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
-    // Each trait's associated types, by the trait's name.
-    let mut declared: HashMap<String, Vec<String>> = HashMap::new();
-    for module in modules.iter() {
+    // Each trait's associated types, tracked per module so a local trait does
+    // not collide with another module's trait of the same bare name (#844).
+    let mut local_declared: HashMap<(usize, String), Vec<String>> = HashMap::new();
+    let mut module_declared: HashMap<(String, String), Vec<String>> = HashMap::new();
+    let mut pub_declared: HashMap<String, Vec<String>> = HashMap::new();
+    for (module_index, module) in modules.iter().enumerate() {
+        let mod_path = module
+            .path
+            .segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
         for item in &module.items {
             if let Item::Trait(declaration) = item {
-                declared
-                    .entry(declaration.name.text.clone())
-                    .or_default()
-                    .extend(declaration.types.iter().map(|name| name.text.clone()));
+                let assoc_names: Vec<String> = declaration
+                    .types
+                    .iter()
+                    .map(|name| name.text.clone())
+                    .collect();
+                local_declared.insert(
+                    (module_index, declaration.name.text.clone()),
+                    assoc_names.clone(),
+                );
+                if !mod_path.is_empty() {
+                    module_declared.insert(
+                        (mod_path.clone(), declaration.name.text.clone()),
+                        assoc_names.clone(),
+                    );
+                }
+                if declaration.is_pub {
+                    pub_declared
+                        .entry(declaration.name.text.clone())
+                        .or_default()
+                        .extend(assoc_names);
+                }
             }
         }
     }
-    for module in modules.iter_mut() {
+    for (module_index, module) in modules.iter_mut().enumerate() {
         for item in &mut module.items {
             let Item::Impl(implementation) = item else {
                 continue;
@@ -40,15 +67,45 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
                 }
                 _ => true,
             });
+            // Resolve sibling associated types (`type A = integer; type B = Self::A;`) (#844).
+            if named.len() > 1 {
+                for _ in 0..named.len() {
+                    let snapshot = named.clone();
+                    for (key, ty) in &mut named {
+                        let is_self_cycle = matches!(
+                            ty,
+                            Type::Path(p) if matches!(p.segments.as_slice(), [first, name] if first.text == "Self" && name.text == *key)
+                        );
+                        if !is_self_cycle {
+                            replace(ty, &snapshot);
+                        }
+                    }
+                }
+            }
             let trait_name = implementation
                 .trait_
                 .as_ref()
                 .and_then(|path| path.segments.last())
                 .map(|segment| segment.text.clone());
-            let expected = trait_name
+            let expected = implementation
+                .trait_
                 .as_ref()
-                .and_then(|name| declared.get(name))
-                .cloned()
+                .and_then(|path| {
+                    let last = path.segments.last()?.text.clone();
+                    if path.segments.len() > 1 {
+                        let prefix = path.segments[..path.segments.len() - 1]
+                            .iter()
+                            .map(|s| s.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        if let Some(found) = module_declared.get(&(prefix, last.clone())) {
+                            return Some(found.clone());
+                        }
+                    } else if let Some(found) = local_declared.get(&(module_index, last.clone())) {
+                        return Some(found.clone());
+                    }
+                    pub_declared.get(&last).cloned()
+                })
                 .unwrap_or_default();
             for name in &expected {
                 if !named.contains_key(name) {
@@ -131,20 +188,69 @@ fn statement_types(statement: &mut Stmt, named: &HashMap<String, Type>) {
         Stmt::For { body, .. } | Stmt::While { body, .. } => block_types(body, named),
         _ => {}
     }
-    // Type arguments written in expressions (`Vec<Self::Item>::new()`).
+    // Type arguments and `Self::Name` type references written in expressions
+    // (`Vec<Self::Item>::new()`, `Self::Out { ... }`, `Self::Target(x)`) (#844).
     crate::syntax::walk::walk_stmt(statement, &mut |e| {
-        if let Expr::Call {
-            type_args,
-            qualifier,
-            ..
-        } = e
-        {
-            for argument in type_args {
-                argument_types(argument, named);
+        match e {
+            Expr::Call {
+                callee,
+                type_args,
+                qualifier,
+                ..
+            } => {
+                let indexed_callee = if let Expr::Path(path) = callee.as_mut() {
+                    if let Some(found) = projection(path, named) {
+                        match found {
+                            Type::Path(p) => {
+                                *path = p.clone();
+                                None
+                            }
+                            Type::Generic { base, args, .. } => {
+                                if let Type::Path(p) = base.as_ref() {
+                                    *path = p.clone();
+                                    if type_args.is_empty() {
+                                        *type_args = args.clone();
+                                    }
+                                }
+                                None
+                            }
+                            Type::Indexed {
+                                base,
+                                index: Some(index),
+                                span,
+                            } => {
+                                if let Type::Path(p) = base.as_ref() {
+                                    Some(Expr::Index {
+                                        base: Box::new(Expr::Path(p.clone())),
+                                        index: index.clone(),
+                                        span: *span,
+                                    })
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(new_callee) = indexed_callee {
+                    **callee = new_callee;
+                }
+                for argument in type_args {
+                    argument_types(argument, named);
+                }
+                if let Some(qualifier) = qualifier {
+                    replace(qualifier, named);
+                }
             }
-            if let Some(qualifier) = qualifier {
-                replace(qualifier, named);
+            Expr::Construct { ty: Some(ty), .. } => {
+                replace(ty, named);
             }
+            _ => {}
         }
         true
     });

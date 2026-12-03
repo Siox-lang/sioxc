@@ -148,11 +148,7 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
             let Item::Impl(implementation) = item else {
                 continue;
             };
-            if !implementation
-                .items
-                .iter()
-                .any(|member| matches!(member, ImplItem::Stmt(Stmt::For { .. } | Stmt::If(_))))
-            {
+            if !has_generate(&implementation.items) {
                 continue;
             }
             let entity = head(&implementation.target).unwrap_or("impl").to_string();
@@ -163,75 +159,91 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
                 sink,
                 structs: Vec::new(),
             };
-            let mut taken: HashMap<String, Span> = implementation
-                .items
-                .iter()
-                .filter_map(|member| match member {
-                    ImplItem::Let(declaration) => {
-                        Some((declaration.name.text.clone(), declaration.name.span))
-                    }
-                    _ => None,
-                })
-                .collect();
-            // Each hoisted name, with the index in `out` of its generate.
-            let mut owners: Vec<(String, Span, usize)> = Vec::new();
-            let mut out = Vec::with_capacity(implementation.items.len());
-            for mut member in std::mem::take(&mut implementation.items) {
-                if let ImplItem::Stmt(statement @ (Stmt::For { .. } | Stmt::If(_))) = &mut member {
-                    let mut block = Block {
-                        span: stmt_span(statement),
-                        stmts: vec![statement.clone()],
-                    };
-                    let mut hoisted = Vec::new();
-                    pass.body(&mut block, &[], &[], &HashSet::new(), &entity, &mut hoisted);
-                    *statement = block.stmts.pop().expect("the generate itself");
-                    for signal in hoisted {
-                        if let Some(first) = taken.get(&signal.name) {
-                            pass.sink.emit(
-                                Diagnostic::error(format!(
-                                    "two signals are both named `{}`",
-                                    signal.name
-                                ))
-                                .with_code(codes::DUPLICATE_ITEM)
-                                .at(signal.span)
-                                .label(*first, "the first is here")
-                                .help(
-                                    "a signal in an unlabelled generate is named in the \
-                                     implementation's namespace; rename one, or label the \
-                                     generate (`stages: for …`) to give it a scope of its own",
-                                ),
-                            );
-                            // Still its generate's own name, though not hoisted.
-                            owners.push((signal.name, signal.span, usize::MAX));
-                            continue;
-                        }
-                        taken.insert(signal.name.clone(), signal.span);
-                        owners.push((signal.name.clone(), signal.span, usize::MAX));
-                        out.push(ImplItem::Let(LetDecl {
-                            attrs: Vec::new(),
-                            name: Ident {
-                                text: signal.name,
-                                span: signal.span,
-                            },
-                            ty: Some(signal.ty),
-                            value: signal.value,
-                            is_static: false,
-                            span: signal.span,
-                        }));
-                    }
-                }
-                // The hoisted lets precede their generate: it lands here.
-                for owner in owners.iter_mut().filter(|owner| owner.2 == usize::MAX) {
-                    owner.2 = out.len();
-                }
-                out.push(member);
-            }
+            hoist_items(&mut implementation.items, &entity, &mut pass);
             structs.append(&mut pass.structs);
-            private_reads(&mut out, &owners, &spans, sink);
-            implementation.items = out;
         }
         module.items.extend(structs.into_iter().map(Item::Struct));
     }
+}
+
+fn has_generate(items: &[ImplItem]) -> bool {
+    items.iter().any(|member| match member {
+        ImplItem::Stmt(Stmt::For { .. } | Stmt::If(_)) => true,
+        ImplItem::Block(block) => has_generate(&block.items),
+        _ => false,
+    })
+}
+
+fn hoist_items(items: &mut Vec<ImplItem>, entity: &str, pass: &mut Hoist<'_>) {
+    let mut taken: HashMap<String, Span> = items
+        .iter()
+        .filter_map(|member| match member {
+            ImplItem::Let(declaration) => {
+                Some((declaration.name.text.clone(), declaration.name.span))
+            }
+            _ => None,
+        })
+        .collect();
+    // Each hoisted name, with the index in `out` of its generate.
+    let mut owners: Vec<(String, Span, usize)> = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
+    for mut member in std::mem::take(items) {
+        if let ImplItem::Block(block) = &mut member {
+            if has_generate(&block.items) {
+                let scope_name = match &block.label {
+                    Some(label) => format!("{entity}#{}", label.text),
+                    None => entity.to_string(),
+                };
+                hoist_items(&mut block.items, &scope_name, pass);
+            }
+        } else if let ImplItem::Stmt(statement @ (Stmt::For { .. } | Stmt::If(_))) = &mut member {
+            let mut block = Block {
+                span: stmt_span(statement),
+                stmts: vec![statement.clone()],
+            };
+            let mut hoisted = Vec::new();
+            pass.body(&mut block, &[], &[], &HashSet::new(), entity, &mut hoisted);
+            *statement = block.stmts.pop().expect("the generate itself");
+            for signal in hoisted {
+                if let Some(first) = taken.get(&signal.name) {
+                    pass.sink.emit(
+                        Diagnostic::error(format!("two signals are both named `{}`", signal.name))
+                            .with_code(codes::DUPLICATE_ITEM)
+                            .at(signal.span)
+                            .label(*first, "the first is here")
+                            .help(
+                                "a signal in an unlabelled generate is named in the \
+                                 implementation's namespace; rename one, or label the \
+                                 generate (`stages: for …`) to give it a scope of its own",
+                            ),
+                    );
+                    // Still its generate's own name, though not hoisted.
+                    owners.push((signal.name, signal.span, usize::MAX));
+                    continue;
+                }
+                taken.insert(signal.name.clone(), signal.span);
+                owners.push((signal.name.clone(), signal.span, usize::MAX));
+                out.push(ImplItem::Let(LetDecl {
+                    attrs: Vec::new(),
+                    name: Ident {
+                        text: signal.name,
+                        span: signal.span,
+                    },
+                    ty: Some(signal.ty),
+                    value: signal.value,
+                    is_static: false,
+                    span: signal.span,
+                }));
+            }
+        }
+        // The hoisted lets precede their generate: it lands here.
+        for owner in owners.iter_mut().filter(|owner| owner.2 == usize::MAX) {
+            owner.2 = out.len();
+        }
+        out.push(member);
+    }
+    private_reads(&mut out, &owners, pass.spans, pass.sink);
+    *items = out;
 }
 
 struct Hoist<'a> {
@@ -377,24 +389,9 @@ impl Hoist<'_> {
             return;
         }
         let spans = &mut *self.spans;
+        let mut shadowed = HashSet::new();
         for statement in &mut block.stmts {
-            crate::syntax::walk::walk_stmt(statement, &mut |e| {
-                let Expr::Path(path) = e else {
-                    return true;
-                };
-                let [only] = path.segments.as_slice() else {
-                    return true;
-                };
-                // A nested generate's read, already rewritten.
-                if spans.generated(path.span) {
-                    return true;
-                }
-                let Some(access) = renames.get(&only.text) else {
-                    return true;
-                };
-                *e = spans.build(access, path.span.file);
-                false
-            });
+            rewrite_stmt_scoped(statement, &renames, &mut shadowed, spans);
         }
     }
 
@@ -669,20 +666,15 @@ fn private_reads(
     }
 }
 
-/// Every plain name read or written inside a process of a generate body,
-/// nested generate bodies included.
+/// Every plain name read or written free inside a process of a generate body,
+/// nested generate bodies included, respecting process-local `let`/`for`
+/// shadowing (#846).
 fn process_names(block: &mut Block, names: &mut HashSet<String>) {
     for statement in &mut block.stmts {
         match statement {
             Stmt::Process(process) => {
-                crate::syntax::walk::walk_block(&mut process.body, &mut |e| {
-                    if let Expr::Path(path) = e {
-                        if let [only] = path.segments.as_slice() {
-                            names.insert(only.text.clone());
-                        }
-                    }
-                    true
-                });
+                let mut shadowed = HashSet::new();
+                collect_free_block(&mut process.body, &mut shadowed, names);
             }
             Stmt::For { body, .. } => process_names(body, names),
             Stmt::If(chain) => {
@@ -702,6 +694,194 @@ fn process_names(block: &mut Block, names: &mut HashSet<String>) {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+fn collect_free_block(
+    block: &mut Block,
+    shadowed: &mut HashSet<String>,
+    names: &mut HashSet<String>,
+) {
+    let mut local_shadowed = shadowed.clone();
+    for statement in &mut block.stmts {
+        collect_free_stmt(statement, &mut local_shadowed, names);
+    }
+}
+
+fn collect_free_expr(expr: &mut Expr, shadowed: &HashSet<String>, names: &mut HashSet<String>) {
+    crate::syntax::walk::walk_expr(expr, &mut |e| {
+        if let Expr::Path(path) = e {
+            if let [only] = path.segments.as_slice() {
+                if !shadowed.contains(&only.text) {
+                    names.insert(only.text.clone());
+                }
+            }
+        }
+        true
+    });
+}
+
+fn collect_free_stmt(
+    statement: &mut Stmt,
+    shadowed: &mut HashSet<String>,
+    names: &mut HashSet<String>,
+) {
+    match statement {
+        Stmt::Let(declaration) => {
+            if let Some(value) = &mut declaration.value {
+                collect_free_expr(value, shadowed, names);
+            }
+            shadowed.insert(declaration.name.text.clone());
+        }
+        Stmt::For {
+            var, range, body, ..
+        } => {
+            collect_free_expr(range, shadowed, names);
+            let mut inner = shadowed.clone();
+            inner.insert(var.text.clone());
+            collect_free_block(body, &mut inner, names);
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_free_expr(cond, shadowed, names);
+            collect_free_block(body, shadowed, names);
+        }
+        Stmt::If(chain) => {
+            collect_free_expr(&mut chain.cond, shadowed, names);
+            collect_free_block(&mut chain.then, shadowed, names);
+            match chain.else_.as_deref_mut() {
+                Some(ElseBranch::Block(block)) => collect_free_block(block, shadowed, names),
+                Some(ElseBranch::If(next)) => {
+                    let mut wrapped = Stmt::If(next.clone());
+                    collect_free_stmt(&mut wrapped, shadowed, names);
+                }
+                None => {}
+            }
+        }
+        Stmt::Match(m) => {
+            collect_free_expr(&mut m.scrutinee, shadowed, names);
+            for arm in &mut m.arms {
+                collect_free_block(&mut arm.body, shadowed, names);
+            }
+        }
+        Stmt::Process(process) => collect_free_block(&mut process.body, shadowed, names),
+        other => {
+            crate::syntax::walk::walk_stmt(other, &mut |e| {
+                if let Expr::Path(path) = e {
+                    if let [only] = path.segments.as_slice() {
+                        if !shadowed.contains(&only.text) {
+                            names.insert(only.text.clone());
+                        }
+                    }
+                }
+                true
+            });
+        }
+    }
+}
+
+fn rewrite_block_scoped(
+    block: &mut Block,
+    renames: &HashMap<String, Vec<Step>>,
+    shadowed: &HashSet<String>,
+    spans: &mut Spans,
+) {
+    let mut local_shadowed = shadowed.clone();
+    for statement in &mut block.stmts {
+        rewrite_stmt_scoped(statement, renames, &mut local_shadowed, spans);
+    }
+}
+
+fn rewrite_expr_scoped(
+    expr: &mut Expr,
+    renames: &HashMap<String, Vec<Step>>,
+    shadowed: &HashSet<String>,
+    spans: &mut Spans,
+) {
+    crate::syntax::walk::walk_expr(expr, &mut |e| {
+        let Expr::Path(path) = e else {
+            return true;
+        };
+        let [only] = path.segments.as_slice() else {
+            return true;
+        };
+        if spans.generated(path.span) || shadowed.contains(&only.text) {
+            return true;
+        }
+        let Some(access) = renames.get(&only.text) else {
+            return true;
+        };
+        *e = spans.build(access, path.span.file);
+        false
+    });
+}
+
+fn rewrite_stmt_scoped(
+    statement: &mut Stmt,
+    renames: &HashMap<String, Vec<Step>>,
+    shadowed: &mut HashSet<String>,
+    spans: &mut Spans,
+) {
+    match statement {
+        Stmt::Let(declaration) => {
+            if let Some(value) = &mut declaration.value {
+                rewrite_expr_scoped(value, renames, shadowed, spans);
+            }
+            shadowed.insert(declaration.name.text.clone());
+        }
+        Stmt::For {
+            var, range, body, ..
+        } => {
+            rewrite_expr_scoped(range, renames, shadowed, spans);
+            let mut inner = shadowed.clone();
+            inner.insert(var.text.clone());
+            rewrite_block_scoped(body, renames, &inner, spans);
+        }
+        Stmt::While { cond, body, .. } => {
+            rewrite_expr_scoped(cond, renames, shadowed, spans);
+            rewrite_block_scoped(body, renames, shadowed, spans);
+        }
+        Stmt::If(chain) => {
+            rewrite_expr_scoped(&mut chain.cond, renames, shadowed, spans);
+            rewrite_block_scoped(&mut chain.then, renames, shadowed, spans);
+            match chain.else_.as_deref_mut() {
+                Some(ElseBranch::Block(block)) => {
+                    rewrite_block_scoped(block, renames, shadowed, spans);
+                }
+                Some(ElseBranch::If(next)) => {
+                    let mut wrapped = Stmt::If(next.clone());
+                    rewrite_stmt_scoped(&mut wrapped, renames, shadowed, spans);
+                    if let Stmt::If(updated) = wrapped {
+                        *next = updated;
+                    }
+                }
+                None => {}
+            }
+        }
+        Stmt::Match(m) => {
+            rewrite_expr_scoped(&mut m.scrutinee, renames, shadowed, spans);
+            for arm in &mut m.arms {
+                rewrite_block_scoped(&mut arm.body, renames, shadowed, spans);
+            }
+        }
+        Stmt::Process(process) => rewrite_block_scoped(&mut process.body, renames, shadowed, spans),
+        other => {
+            crate::syntax::walk::walk_stmt(other, &mut |e| {
+                let Expr::Path(path) = e else {
+                    return true;
+                };
+                let [only] = path.segments.as_slice() else {
+                    return true;
+                };
+                if spans.generated(path.span) || shadowed.contains(&only.text) {
+                    return true;
+                }
+                let Some(access) = renames.get(&only.text) else {
+                    return true;
+                };
+                *e = spans.build(access, path.span.file);
+                false
+            });
         }
     }
 }
