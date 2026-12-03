@@ -18,6 +18,7 @@ pub mod parser;
 pub mod pretty;
 pub mod sum;
 pub mod token;
+pub mod try_op;
 pub mod walk;
 
 pub use ast::Module;

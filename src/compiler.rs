@@ -561,6 +561,7 @@ impl Compiler {
             &mut result.diagnostics,
         );
         crate::syntax::blocks::flatten(&mut result.modules, &mut result.diagnostics);
+        crate::syntax::try_op::lower(&mut result.modules, &mut result.diagnostics);
         crate::syntax::sum::lower(
             &mut result.modules,
             &mut result.sources,

@@ -3596,6 +3596,11 @@ impl<'a> Parser<'a> {
         let mut e = self.parse_primary(no_struct);
         loop {
             match self.kind() {
+                // `e?`: marked as a call of `?`, a name no source can write;
+                // `syntax::try_op` lowers it before resolution.
+                TokenKind::CustomOp if self.cur_text() == "?" => {
+                    e = self.question_mark(e, start);
+                }
                 TokenKind::Dot => {
                     self.bump();
                     // A tuple position: `t.0`. The lexer reads `t.0.1` as
@@ -4874,6 +4879,28 @@ impl<'a> Parser<'a> {
     /// Close one generic `<...>`. A `>` is consumed normally; a `>>` is split in
     /// place — one `>` closes this level, the other stays for the enclosing
     /// generic — so `Box<Box<T>>` parses without a space between the angles.
+    /// `e?`, marked as a call of `?` (see `parse_postfix`). Out of line, as
+    /// [`Self::warn_bracketed_vector`] is.
+    #[inline(never)]
+    fn question_mark(&mut self, e: Expr, start: Span) -> Expr {
+        let question = self.span();
+        self.bump();
+        Expr::Call {
+            callee: Box::new(Expr::Path(Path {
+                segments: vec![Ident {
+                    text: "?".to_string(),
+                    span: question,
+                }],
+                span: question,
+            })),
+            type_args: Vec::new(),
+            qualifier: None,
+            args: vec![e],
+            bang: false,
+            span: start.to(question),
+        }
+    }
+
     /// Warn that `unsigned[8]` in an expression is written `unsigned<8>`.
     /// Out of line: the postfix loop's frame stays small, as deep macro
     /// recursion runs through it.
