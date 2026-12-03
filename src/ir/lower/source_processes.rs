@@ -6336,8 +6336,25 @@ fn operand_type(
         .expr_type(ast::expr_span(expression))
         .filter(|ty| is_concrete_type(ty, context))
         .cloned();
-    if checked.is_some() || context.value_bindings.is_empty() {
+    if checked.is_some() {
         return checked;
+    }
+    // `lower_tuples` rewrites `l == r` into `l.0 == r.0 and ...` with fresh
+    // spans that are not in `typed.expr_type`; recover the element type from
+    // the base tuple so custom `Eq` / nested aggregates still dispatch (#852).
+    if let ast::Expr::Field { base, field, .. } = expression {
+        if let Ok(index) = field.text.parse::<usize>() {
+            if let Some(crate::types::Ty::Tuple(elems)) = operand_type(base, process, context) {
+                if let Some(elem) = elems.get(index) {
+                    if is_concrete_type(elem, context) {
+                        return Some(elem.clone());
+                    }
+                }
+            }
+        }
+    }
+    if context.value_bindings.is_empty() {
+        return None;
     }
     let first_value = context.process_ir.values.len();
     let value = value_ref(expression, process, context);
@@ -13474,6 +13491,251 @@ fn label_declared_result(
 /// method: `a < b` is `a.lt(b)`, `a != b` is `a.ne(b)`, and so on. `None` when
 /// the operand type has no such impl, or inside that method's own body, where
 /// the comparison is the built-in one.
+fn is_runtime_string_ty(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
+    match ty {
+        crate::types::Ty::Array {
+            elem,
+            len: 0,
+            family: None,
+            ..
+        } => matches!(elem.as_ref(), crate::types::Ty::Char),
+        crate::types::Ty::Named(def, _) => context.resolved.lang("String") == Some(*def),
+        _ => false,
+    }
+}
+
+/// Whether `ty` (or any element inside it) needs per-element `Eq` / `String`
+/// comparison rather than a single packed raw-bit compare (#852).
+fn needs_element_eq(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
+    if is_runtime_string_ty(ty, context) {
+        return true;
+    }
+    match ty {
+        crate::types::Ty::Tuple(elems) => elems.iter().any(|e| needs_element_eq(e, context)),
+        crate::types::Ty::Array {
+            elem,
+            len,
+            family: None,
+            ..
+        } => {
+            if *len == 0 {
+                true
+            } else {
+                needs_element_eq(elem, context)
+            }
+        }
+        crate::types::Ty::Named(..) => process_type_key(ty, context).is_some_and(|owner| {
+            context
+                .functions
+                .get_binary_operator("==", &owner, Some(&owner))
+                .is_some()
+        }),
+        _ => false,
+    }
+}
+
+/// Compare two already-lowered values of type `ty` for equality, dispatching
+/// element-by-element for tuples and fixed arrays containing `Eq` structs or
+/// `String`s (#852).
+fn compare_values_eq(
+    left: ProcessValueId,
+    right: ProcessValueId,
+    ty: &crate::types::Ty,
+    span: crate::diag::Span,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let bool_ty = bool_type(context.resolved);
+    if is_runtime_string_ty(ty, context) {
+        return Some(push_value(
+            span,
+            bool_ty,
+            Some(1),
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::StringEquals,
+                arguments: vec![left, right],
+            },
+            context,
+        ));
+    }
+    match ty {
+        crate::types::Ty::Tuple(elems) if !elems.is_empty() => {
+            let mut acc: Option<ProcessValueId> = None;
+            for (k, elem_ty) in elems.iter().enumerate() {
+                let field_name = k.to_string();
+                let elem_layout = process_value_source_layout(left, context.process_ir)
+                    .and_then(|layout| match &layout.kind {
+                        LayoutKind::Struct { fields, .. } => fields
+                            .iter()
+                            .find(|f| f.name == field_name)
+                            .map(|f| f.layout.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| process_layout_for_type(elem_ty, span, context));
+                let elem_width = elem_layout
+                    .as_ref()
+                    .and_then(SourceLayout::packed_width)
+                    .or_else(|| runtime_handle_width(elem_layout.as_ref()))
+                    .or_else(|| elem_ty.bit_width());
+                let l_elem = push_value(
+                    span,
+                    Some(elem_ty.clone()),
+                    elem_width,
+                    ProcessValueKind::Field {
+                        base: left,
+                        field: field_name.clone(),
+                    },
+                    context,
+                );
+                let r_elem = push_value(
+                    span,
+                    Some(elem_ty.clone()),
+                    elem_width,
+                    ProcessValueKind::Field {
+                        base: right,
+                        field: field_name,
+                    },
+                    context,
+                );
+                if let Some(layout) = elem_layout {
+                    context.process_ir.value_layouts[l_elem.0 as usize] = Some(layout.clone());
+                    context.process_ir.value_layouts[r_elem.0 as usize] = Some(layout);
+                }
+                let cmp = compare_values_eq(l_elem, r_elem, elem_ty, span, process, context)?;
+                acc = Some(match acc {
+                    Some(prev) => push_value(
+                        span,
+                        bool_ty.clone(),
+                        Some(1),
+                        ProcessValueKind::Binary {
+                            operation: ProcessBinaryOp::And,
+                            left: prev,
+                            right: cmp,
+                        },
+                        context,
+                    ),
+                    None => cmp,
+                });
+            }
+            acc
+        }
+        crate::types::Ty::Array {
+            elem,
+            len,
+            family: None,
+            low,
+        } if *len > 0 && needs_element_eq(elem, context) => {
+            let mut acc: Option<ProcessValueId> = None;
+            for k in 0..*len {
+                let idx_num = *low + i64::from(k);
+                let idx_val = push_value(
+                    span,
+                    Some(crate::types::Ty::Integer),
+                    Some(64),
+                    ProcessValueKind::Number(ProcessNumber::Integer(vec![idx_num as u64])),
+                    context,
+                );
+                let elem_layout = process_value_source_layout(left, context.process_ir)
+                    .and_then(|layout| match &layout.kind {
+                        LayoutKind::Array { element, .. } => Some((**element).clone()),
+                        _ => None,
+                    })
+                    .or_else(|| process_layout_for_type(elem, span, context));
+                let elem_width = elem_layout
+                    .as_ref()
+                    .and_then(SourceLayout::packed_width)
+                    .or_else(|| runtime_handle_width(elem_layout.as_ref()))
+                    .or_else(|| elem.bit_width());
+                let l_elem = push_value(
+                    span,
+                    Some((**elem).clone()),
+                    elem_width,
+                    ProcessValueKind::Index {
+                        base: left,
+                        index: idx_val,
+                    },
+                    context,
+                );
+                let r_elem = push_value(
+                    span,
+                    Some((**elem).clone()),
+                    elem_width,
+                    ProcessValueKind::Index {
+                        base: right,
+                        index: idx_val,
+                    },
+                    context,
+                );
+                if let Some(layout) = elem_layout {
+                    context.process_ir.value_layouts[l_elem.0 as usize] = Some(layout.clone());
+                    context.process_ir.value_layouts[r_elem.0 as usize] = Some(layout);
+                }
+                let cmp = compare_values_eq(l_elem, r_elem, elem, span, process, context)?;
+                acc = Some(match acc {
+                    Some(prev) => push_value(
+                        span,
+                        bool_ty.clone(),
+                        Some(1),
+                        ProcessValueKind::Binary {
+                            operation: ProcessBinaryOp::And,
+                            left: prev,
+                            right: cmp,
+                        },
+                        context,
+                    ),
+                    None => cmp,
+                });
+            }
+            acc
+        }
+        crate::types::Ty::Named(..) => {
+            if let Some(owner) = process_type_key(ty, context) {
+                if let Some(function) =
+                    context
+                        .functions
+                        .get_binary_operator("==", &owner, Some(&owner))
+                {
+                    if !context.inline_functions.contains(&function.span) {
+                        if let Some(inlined) = inline_process_function(
+                            function,
+                            span,
+                            Some(left),
+                            &[right],
+                            process,
+                            context,
+                            bool_ty.as_ref(),
+                        ) {
+                            return Some(inlined);
+                        }
+                    }
+                }
+            }
+            Some(push_value(
+                span,
+                bool_ty,
+                Some(1),
+                ProcessValueKind::Binary {
+                    operation: ProcessBinaryOp::Eq,
+                    left,
+                    right,
+                },
+                context,
+            ))
+        }
+        _ => Some(push_value(
+            span,
+            bool_ty,
+            Some(1),
+            ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::Eq,
+                left,
+                right,
+            },
+            context,
+        )),
+    }
+}
+
 fn inline_process_comparison(
     operator: &ast::BinOp,
     lhs: &ast::Expr,
@@ -13486,6 +13748,36 @@ fn inline_process_comparison(
     let symbol = crate::syntax::pretty::bin_op(operator);
     if !crate::syntax::ast::is_comparison_operator(symbol) {
         return None;
+    }
+    if matches!(operator, ast::BinOp::Eq | ast::BinOp::Ne)
+        && matches!(
+            left_type,
+            crate::types::Ty::Tuple(_)
+                | crate::types::Ty::Array {
+                    len: 1..,
+                    family: None,
+                    ..
+                }
+        )
+        && needs_element_eq(left_type, context)
+    {
+        let span = ast::expr_span(lhs).to(ast::expr_span(rhs));
+        let left = value_ref_with_type(lhs, process, context, Some(left_type));
+        let right = value_ref_with_type(rhs, process, context, right_type.or(Some(left_type)));
+        let eq = compare_values_eq(left, right, left_type, span, process, context)?;
+        if matches!(operator, ast::BinOp::Ne) {
+            return Some(push_value(
+                span,
+                bool_type(context.resolved),
+                Some(1),
+                ProcessValueKind::Unary {
+                    operation: ProcessUnaryOp::Not,
+                    operand: eq,
+                },
+                context,
+            ));
+        }
+        return Some(eq);
     }
     let owner = process_type_key(left_type, context)?;
     let input = right_type.and_then(|ty| process_type_key(ty, context));

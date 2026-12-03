@@ -1007,6 +1007,7 @@ impl Checker<'_> {
                 elem, family: None, ..
             } => self.first_without_equality(elem),
             Ty::Named(..) if self.enum_operand_name(ty).is_some() => None,
+            Ty::Named(def, _) if self.resolved.lang("String") == Some(*def) => None,
             Ty::Named(..)
                 if self
                     .type_kind_name(ty)
