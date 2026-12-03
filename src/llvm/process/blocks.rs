@@ -136,6 +136,40 @@ pub(super) fn block_is_supported(
                 ..
             } => runtime_instruction_supported(design, operation, arguments, format, values),
         };
+        if !supported && std::env::var("SIOX_DBG").is_ok() {
+            let k = format!("{:?}", instruction);
+            eprintln!("DBG unsupported {}", &k[..k.len().min(200)]);
+            let mut stack: Vec<ProcessValueId> = match instruction {
+                ProcessInstruction::Runtime { arguments, .. } => arguments.clone(),
+                ProcessInstruction::Assign { value, target, .. } => vec![*value, *target],
+                ProcessInstruction::Declare {
+                    initializer: Some(v),
+                    ..
+                } => vec![*v],
+                _ => vec![],
+            };
+            let mut seen = std::collections::HashSet::new();
+            while let Some(id) = stack.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let node = &design.process_ir.values[id.0 as usize];
+                if value(id) {
+                    continue;
+                }
+                let name = format!("{:?}", node.kind);
+                let name: String = name.chars().take(110).collect();
+                eprintln!(
+                    "DBG v{} w={:?} layout={} ty={:?} {}",
+                    id.0,
+                    node.bit_width,
+                    design.process_ir.value_layouts[id.0 as usize].is_some(),
+                    node.ty,
+                    name
+                );
+                stack.extend(siox::ir::process_value_dependencies(&node.kind));
+            }
+        }
         supported
     });
     let terminator = match &block.terminator {

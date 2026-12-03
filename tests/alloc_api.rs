@@ -83,16 +83,16 @@ fn a_method_needs_its_impls_bound() {
 pub struct P { pub x: integer }
 #[test] entity Tb {}
 impl Tb { process {
-    let names: Vec<String>;
-    names.sort();
     let ps: Vec<P>;
+    ps.sort();
     let c: Bool = ps.contains(P { .x = 1 });
 } }
 "#,
         Emit::Metadata,
     );
     assert!(
-        text.contains("`sort` needs `T: Ord<T>`, and `String` is not"),
+        // `String` orders (std's `Ord for String`); a plain struct does not.
+        text.contains("`sort` needs `T: Ord<T>`, and `P` is not"),
         "{text}"
     );
     assert!(
