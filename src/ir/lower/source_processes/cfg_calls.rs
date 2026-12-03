@@ -463,7 +463,8 @@ fn normalize_value(
             if matches!(
                 context.process_ir.values[result.0 as usize].kind,
                 ProcessValueKind::HostCall { .. } | ProcessValueKind::ForeignCall { .. }
-            ) {
+            ) && !(place && runtime_element_place(result, context).is_some())
+            {
                 capture_process_operand(result, context, process, *block)
             } else {
                 result
