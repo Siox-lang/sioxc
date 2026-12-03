@@ -119,6 +119,11 @@ impl Ty {
             } => {
                 if family.is_some() {
                     (*len != 0).then_some(*len)
+                } else if *len == 0 {
+                    // Runtime `String` / `Vec<T>` handles have no static bit
+                    // width of their own; returning `Some(0)` made tuples
+                    // containing a `String` report width 64 instead of 128 (#843).
+                    None
                 } else {
                     elem.bit_width()?.checked_mul(*len)
                 }
