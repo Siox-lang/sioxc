@@ -36,8 +36,13 @@ roundtrip() {
 
 passed=0
 failed=0
-for source in "$corpus"/*.siox; do
+sources=("$corpus"/*.siox)
+case=0
+for source in "${sources[@]}"; do
     name=$(basename "${source%.siox}")
+    case=$((case + 1))
+    # Progress for `ci-local.sh`'s live line.
+    echo "case $case/${#sources[@]}: $name"
     binary="$tmp/$name"
     vcd="$tmp/$name.vcd"
     if grep -q '#\[test\]' "$source"; then
