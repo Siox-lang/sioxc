@@ -22,6 +22,38 @@ else
     echo "warning: CI pins Rust ${pin:-<unknown>}; this run uses the default" \
          "toolchain, whose lints differ. rustup toolchain install ${pin:-1.90.0}"
 fi
+# How long a step took, as `1m05s`.
+duration() {
+    local seconds="$1"
+    if [ "$seconds" -ge 60 ]; then
+        printf '%dm%02ds' $((seconds / 60)) $((seconds % 60))
+    else
+        printf '%ds' "$seconds"
+    fi
+}
+# What a running step is doing, read from its log: the test binary running
+# (of all of them) and the failures so far for `cargo test`, the case for the
+# corpus and snapshot runs, else the crate being compiled.
+tests_total=$(( $(ls "$(dirname "$0")"/../tests/*.rs 2>/dev/null | wc -l) + 3 ))
+progress() {
+    local log="$1"
+    local last
+    last=$(grep -aE '^ *(Compiling|Checking) |^ *Running |^ *Doc-tests |^case [0-9]+/[0-9]+|^(ok|FAIL|FAILED): '         "$log" 2>/dev/null | tail -1)
+    case "$last" in
+    *Running*|*Doc-tests*)
+        local started failed current
+        started=$(grep -acE '^ *(Running|Doc-tests) ' "$log")
+        failed=$(grep -acE '^test .* FAILED$|^test result: FAILED' "$log")
+        current=$(sed -E 's/^ *(Running (unittests )?|Doc-tests )//; s/ \(.*//' <<<"$last")
+        printf '%s %d/%d' "$current" "$started" "$tests_total"
+        [ "$failed" -gt 0 ] && printf ', %d failing' "$failed"
+        ;;
+    *Compiling*|*Checking*)
+        sed -E 's/^ *//; s/ v[0-9].*//' <<<"$last"
+        ;;
+    *) printf '%s' "$last" ;;
+    esac
+}
 step() {
     local name="$1"; shift
     local log=/tmp/ci-local.log
@@ -35,12 +67,31 @@ step() {
         local file="${name//[^a-zA-Z0-9]/_}"
         log="$SIOX_CI_LOG_DIR/$file.log"
     fi
+    local start=$SECONDS
+    "$@" >"$log" 2>&1 &
+    local pid=$!
+    trap 'kill "$pid" 2>/dev/null; exit 130' INT TERM
+    # On a terminal, a live line: elapsed time and what the step is doing.
+    # Redirected (a log file), only the result line is written.
+    if [ -t 1 ]; then
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '\r\033[K%-44s %s  %s' "$name" "$(duration $((SECONDS - start)))" \
+                "$(progress "$log" | cut -c1-60)"
+            sleep 1
+        done
+        printf '\r\033[K'
+    fi
+    wait "$pid"
+    local status=$?
+    trap - INT TERM
+    local took
+    took=$(duration $((SECONDS - start)))
     printf '%-44s ' "$name"
-    if "$@" >"$log" 2>&1; then
-        echo "ok"
+    if [ "$status" -eq 0 ]; then
+        echo "ok    ($took)"
         return 0
     fi
-    echo "FAIL"
+    echo "FAIL  ($took)"
     tail -20 "$log" | sed 's/^/    /'
     fail=1
     return 1
