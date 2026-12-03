@@ -526,6 +526,40 @@ fn leading_values(
     chain
 }
 
+/// Bit width of `layout` in process-local storage, including 64-bit runtime
+/// handles (`String`, `Vec<T>`) and aggregates containing them (#848).
+fn layout_storage_width(layout: &SourceLayout) -> Option<u32> {
+    if let Some(width) = layout.packed_width() {
+        return Some(width);
+    }
+    match &layout.kind {
+        LayoutKind::Array { range: None, .. } => Some(64),
+        LayoutKind::Array {
+            range: Some(range),
+            element,
+        } => u32::try_from(range.len()?)
+            .ok()?
+            .checked_mul(layout_storage_width(element)?),
+        LayoutKind::Struct { fields, .. } => {
+            if layout.is_overlay() {
+                let tag = layout_storage_width(&fields.first()?.layout)?;
+                let mut payload = 0u32;
+                for field in fields.iter().skip(1) {
+                    payload = payload.max(layout_storage_width(&field.layout)?);
+                }
+                tag.checked_add(payload)
+            } else {
+                let mut total = 0u32;
+                for field in fields {
+                    total = total.checked_add(layout_storage_width(&field.layout)?)?;
+                }
+                (total != 0).then_some(total)
+            }
+        }
+        _ => None,
+    }
+}
+
 fn result_local(
     node: &ProcessValue,
     source: ProcessValueId,
@@ -559,8 +593,10 @@ fn result_local(
                 .and_then(|ty| process_layout_for_type(ty, node.span, context))
         })
         // An unsized family (`-> float` before its format is known) has no
-        // width; the value's own word is what the local holds.
-        .filter(|layout| layout.packed_width().is_some() || node.bit_width.is_none())
+        // width; the value's own word is what the local holds. Keep runtime
+        // handle layouts (`String`, `Vec<T>`) and aggregates containing them
+        // so formatters and array initializers retain their source layout (#848).
+        .filter(|layout| layout_storage_width(layout).is_some() || node.bit_width.is_none())
         .or_else(|| {
             node.bit_width.map(|width| SourceLayout {
                 span: node.span,

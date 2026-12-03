@@ -5720,8 +5720,9 @@ fn push_projection(
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     let ty = process_type_from_layout(layout, context.resolved);
-    let width =
-        source_value_width(&kind, ty.as_ref(), process, context).or_else(|| layout.packed_width());
+    let width = source_value_width(&kind, ty.as_ref(), process, context)
+        .or_else(|| layout.packed_width())
+        .or_else(|| runtime_handle_width(Some(layout)));
     let id = push_value(span, ty, width, kind, context);
     context.process_ir.value_layouts[id.0 as usize] = Some(layout.clone());
     id
@@ -11611,15 +11612,58 @@ fn runtime_array_copy(
     // A fixed array (`[1, 2]`, an `integer[4]` local) becomes a new runtime
     // array of its elements.
     let span = context.process_ir.values[value.0 as usize].span;
-    if let Some(crate::types::Ty::Array {
-        len, family: None, ..
-    }) = process_value_type(value, context).filter(
-        |fixed| matches!(fixed, crate::types::Ty::Array { len, family: None, .. } if *len > 0),
-    ) {
-        let width = process_layout_for_type(&element, span, context)
+    let fixed_len = match process_value_type(value, context) {
+        Some(crate::types::Ty::Array {
+            len, family: None, ..
+        }) if len > 0 => Some(len),
+        _ => match &context.process_ir.values[value.0 as usize].kind {
+            ProcessValueKind::Array(elements) if !elements.is_empty() => {
+                u32::try_from(elements.len()).ok()
+            }
+            _ => None,
+        },
+    };
+    if let Some(len) = fixed_len {
+        let elem_layout = process_layout_for_type(&element, span, context);
+        let packed_width = elem_layout
+            .as_ref()
             .and_then(|layout| layout.packed_width())
             .filter(|_| runtime_symbols(&element, span, context).is_none());
-        if let Some(width) = width {
+        let handle_width = packed_width
+            .is_none()
+            .then(|| runtime_handle_width(elem_layout.as_ref()))
+            .flatten();
+        if let Some(width) = packed_width.or(handle_width) {
+            let source = if handle_width.is_some() {
+                if let ProcessValueKind::Array(elements) =
+                    context.process_ir.values[value.0 as usize].kind.clone()
+                {
+                    let converted = elements
+                        .into_iter()
+                        .map(|elem_val| runtime_array_copy(elem_val, Some(&element), context))
+                        .collect::<Vec<_>>();
+                    let fixed_ty = crate::types::Ty::Array {
+                        elem: Box::new(element.clone()),
+                        len,
+                        family: None,
+                        low: 0,
+                    };
+                    let array_id = push_value(
+                        span,
+                        Some(fixed_ty.clone()),
+                        len.checked_mul(width),
+                        ProcessValueKind::Array(converted),
+                        context,
+                    );
+                    context.process_ir.value_layouts[array_id.0 as usize] =
+                        process_layout_for_type(&fixed_ty, span, context);
+                    array_id
+                } else {
+                    value
+                }
+            } else {
+                value
+            };
             let number = |n: u64, context: &mut LoweringContext<'_>| {
                 push_value(
                     span,
@@ -11637,7 +11681,7 @@ fn runtime_array_copy(
                 Some(64),
                 ProcessValueKind::HostCall {
                     operation: ProcessHostValueOp::ArrayFrom,
-                    arguments: vec![value, count, element_width],
+                    arguments: vec![source, count, element_width],
                 },
                 context,
             );
@@ -16272,15 +16316,46 @@ fn value_ref_with_type_inner(
             }
         }
         ast::Expr::Array { elems, .. } => {
-            let element_type = match ty.as_ref() {
-                Some(crate::types::Ty::Array { elem, .. }) => Some(elem.as_ref().clone()),
+            let expected_elem = match contextual_type {
+                Some(crate::types::Ty::Array { elem, .. })
+                    if runtime_array_element(Some(elem)).is_some()
+                        || is_runtime_string_ty(elem, context) =>
+                {
+                    Some(elem.as_ref().clone())
+                }
                 _ => None,
             };
+            let element_type = expected_elem.clone().or_else(|| match ty.as_ref() {
+                Some(crate::types::Ty::Array { elem, .. }) => Some(elem.as_ref().clone()),
+                _ => None,
+            });
+            let runtime_elem = element_type.as_ref().is_some_and(|elem| {
+                runtime_array_element(Some(elem)).is_some() || is_runtime_string_ty(elem, context)
+            });
+            if !elems.is_empty()
+                && (runtime_elem
+                    || matches!(ty, None | Some(crate::types::Ty::Array { len: 0, .. })))
+            {
+                if let (Some(elem), Ok(len)) = (element_type.clone(), u32::try_from(elems.len())) {
+                    ty = Some(crate::types::Ty::Array {
+                        elem: Box::new(elem),
+                        len,
+                        family: None,
+                        low: 0,
+                    });
+                }
+            }
             ProcessValueKind::Array(
                 elems
                     .iter()
                     .map(|element| {
-                        value_ref_with_type(element, process, context, element_type.as_ref())
+                        let lowered =
+                            value_ref_with_type(element, process, context, element_type.as_ref());
+                        if runtime_elem {
+                            runtime_array_copy(lowered, element_type.as_ref(), context)
+                        } else {
+                            lowered
+                        }
                     })
                     .collect(),
             )
