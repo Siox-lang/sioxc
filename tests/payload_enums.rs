@@ -378,3 +378,28 @@ impl Tb { process {
         "{out}"
     );
 }
+
+#[test]
+fn a_called_sum_type_matches_in_hardware() {
+    // `match mk(a)` in a hardware process: the scrutinee's hidden local takes
+    // the function's written result type; a function returning different
+    // variants from its branches has a hardware form.
+    let out = run(
+        "called",
+        r#"module m;
+use std::bits::unsigned;
+pub enum Op { Nop, Add(unsigned<8>) }
+fn mk(v: unsigned<8>) -> Op { if v == 0 { return Op::Nop; } return Op::Add(v); }
+pub entity Q { a: unsigned<8> in, y: unsigned<8> out }
+impl Q { process { match mk(a) { Op::Add(v) => { y = v; } Op::Nop => { y = 1; } } } }
+#[test] entity Tb {}
+impl Tb {
+    let a: unsigned<8> = 200;
+    let y: unsigned<8>;
+    let dut: Q = Q { .a = a, .y = y };
+    process { await 1ns; print!("<{}>", y); a = 0; await 1ns; print!("<{}>", y); }
+}
+"#,
+    );
+    assert!(out.contains("<200><1>"), "{out}");
+}
