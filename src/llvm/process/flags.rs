@@ -390,8 +390,23 @@ pub(super) fn emit_state_helpers<'ctx>(
                 observed = adapt_binding_value(context, &builder, design, source, target, observed)
                     .expect("validated observed logic conversion");
             }
-            value = insert_region(&builder, value, observed, offset, binding_width)
+            let active = overlay_active_predicate(
+                context,
+                module,
+                &builder,
+                design,
+                storage,
+                &binding.projection,
+            );
+            let updated = insert_region(&builder, value, observed, offset, binding_width)
                 .expect("validated observed storage region");
+            value = match active {
+                Some(active) => builder
+                    .build_select(active, updated, value, "overlay.obs")
+                    .unwrap()
+                    .into_int_value(),
+                None => updated,
+            };
             if let Some(meta) = metadata.as_mut() {
                 let binding_meta_width = binding_width
                     .checked_mul(4)
@@ -420,7 +435,7 @@ pub(super) fn emit_state_helpers<'ctx>(
                             .expect("validated observed metadata type")
                             .const_zero()
                     });
-                *meta = insert_region(
+                let updated_meta = insert_region(
                     &builder,
                     *meta,
                     observed,
@@ -428,6 +443,13 @@ pub(super) fn emit_state_helpers<'ctx>(
                     binding_meta_width,
                 )
                 .expect("validated observed metadata region");
+                *meta = match active {
+                    Some(active) => builder
+                        .build_select(active, updated_meta, *meta, "overlay.obs.meta")
+                        .unwrap()
+                        .into_int_value(),
+                    None => updated_meta,
+                };
             }
         }
         store_state(
@@ -626,8 +648,23 @@ pub(super) fn emit_state_helpers<'ctx>(
                 observed = adapt_binding_value(context, &builder, design, source, target, observed)
                     .expect("validated observed logic conversion");
             }
-            current = insert_region(&builder, current, observed, offset, binding_width)
+            let active = overlay_active_predicate(
+                context,
+                module,
+                &builder,
+                design,
+                storage,
+                &binding.projection,
+            );
+            let updated = insert_region(&builder, current, observed, offset, binding_width)
                 .expect("validated observed storage region");
+            current = match active {
+                Some(active) => builder
+                    .build_select(active, updated, current, "overlay.obs")
+                    .unwrap()
+                    .into_int_value(),
+                None => updated,
+            };
             if let Some(metadata) = meta_current.as_mut() {
                 let binding_meta_width = binding_width
                     .checked_mul(4)
@@ -656,7 +693,7 @@ pub(super) fn emit_state_helpers<'ctx>(
                             .expect("validated observed metadata type")
                             .const_zero()
                     });
-                *metadata = insert_region(
+                let updated_meta = insert_region(
                     &builder,
                     *metadata,
                     observed,
@@ -664,6 +701,13 @@ pub(super) fn emit_state_helpers<'ctx>(
                     binding_meta_width,
                 )
                 .expect("validated observed metadata region");
+                *metadata = match active {
+                    Some(active) => builder
+                        .build_select(active, updated_meta, *metadata, "overlay.obs.meta")
+                        .unwrap()
+                        .into_int_value(),
+                    None => updated_meta,
+                };
             }
         }
         store_state(
@@ -832,15 +876,124 @@ pub(super) fn emit_state_helpers<'ctx>(
     builder.build_return(Some(&result)).unwrap();
 }
 
+/// For a binding projection traversing one or more payload-enum overlays
+/// (e.g. `.Big.v0` or `.Wrap.v0.Big.v0`), return each `(tag_signal, discriminant)`
+/// guard that must hold for this leaf to be active (#845).
+fn overlay_guards(
+    design: &Design,
+    storage: &crate::ir::ProcessStorage,
+    projection: &str,
+) -> Vec<(SignalId, u64)> {
+    let Some(mut layout) = storage.layout.as_ref() else {
+        return Vec::new();
+    };
+    let mut guards = Vec::new();
+    let mut prefix = String::new();
+    let mut rest = projection;
+    while !rest.is_empty() {
+        if let Some(field) = rest.strip_prefix('.') {
+            let boundary = field.find(['.', '[']).unwrap_or(field.len());
+            let (name, tail) = field.split_at(boundary);
+            rest = tail;
+            if layout.is_overlay() && name != "tag" {
+                if let LayoutKind::Struct { fields, .. } = &layout.kind {
+                    if let Some(tag_enum) = fields.first().and_then(|tag| match &tag.layout.kind {
+                        LayoutKind::Scalar {
+                            domain: siox::ir::ScalarDomain::Enum(enum_name),
+                            ..
+                        } => Some(enum_name.as_str()),
+                        _ => None,
+                    }) {
+                        let disc = design.enum_syms.get(tag_enum).and_then(|syms| {
+                            syms.iter().find_map(|(&d, sym)| (sym == name).then_some(d))
+                        });
+                        let tag_proj = format!("{prefix}.tag");
+                        let tag_signal = storage
+                            .bindings
+                            .iter()
+                            .find(|b| b.projection == tag_proj)
+                            .map(|b| b.signal);
+                        if let (Some(signal), Some(disc)) = (tag_signal, disc) {
+                            guards.push((signal, disc));
+                        }
+                    }
+                }
+            }
+            let Some(child) = field_slice(layout, name) else {
+                break;
+            };
+            prefix.push('.');
+            prefix.push_str(name);
+            layout = child.layout;
+        } else if let Some(index) = rest.strip_prefix('[') {
+            let Some((idx, tail)) = index.split_once(']') else {
+                break;
+            };
+            rest = tail;
+            let Some(parsed) = idx.parse().ok() else {
+                break;
+            };
+            let Some(child) = array_slice(layout, parsed) else {
+                break;
+            };
+            prefix.push('[');
+            prefix.push_str(idx);
+            prefix.push(']');
+            layout = child.layout;
+        } else {
+            break;
+        }
+    }
+    guards
+}
+
+fn overlay_active_predicate<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: &crate::ir::ProcessStorage,
+    projection: &str,
+) -> Option<IntValue<'ctx>> {
+    let guards = overlay_guards(design, storage, projection);
+    if guards.is_empty() {
+        return None;
+    }
+    let mut active = context.bool_type().const_all_ones();
+    for (tag_signal, discriminant) in guards {
+        let tag_width = design.signal_width(tag_signal)?;
+        let tag_val = signal_value(
+            context,
+            module,
+            builder,
+            design,
+            &[tag_signal],
+            ProcessSignalState::Current,
+            tag_width,
+        )?;
+        let expected = tag_val.get_type().const_int(discriminant, false);
+        let matches = builder
+            .build_int_compare(IntPredicate::EQ, tag_val, expected, "overlay.tag.eq")
+            .ok()?;
+        active = builder.build_and(active, matches, "overlay.active").ok()?;
+    }
+    Some(active)
+}
+
 /// Whether a later observed binding of `storage` covers every bit of binding
 /// `index`. Observations are inserted in order, so such a binding's read
 /// would be overwritten unseen; skipping it leaves no dead reads behind.
+/// Overlay variant bindings are conditional on `tag`, so they never
+/// statically overwrite or get overwritten by sibling variants (#845).
 fn observation_overwritten(
     design: &Design,
     storage: &crate::ir::ProcessStorage,
     index: usize,
     observes: impl Fn(&LayoutDirection) -> bool,
 ) -> bool {
+    if !overlay_guards(design, storage, &storage.bindings[index].projection).is_empty() {
+        return false;
+    }
     let Some((offset, width)) =
         storage_binding_slice(design, storage.id, &storage.bindings[index].projection)
     else {
@@ -848,6 +1001,7 @@ fn observation_overwritten(
     };
     storage.bindings[index + 1..].iter().any(|later| {
         observes(&later.direction)
+            && overlay_guards(design, storage, &later.projection).is_empty()
             && storage_binding_slice(design, storage.id, &later.projection).is_some_and(
                 |(later_offset, later_width)| {
                     later_offset <= offset && offset + width <= later_offset + later_width
