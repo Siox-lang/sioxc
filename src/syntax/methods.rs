@@ -357,8 +357,13 @@ pub fn struct_defaults(modules: &mut [Module]) {
                     .and_then(|path| path.segments.last())
                     .is_some_and(|name| name.text == "Default") =>
             {
-                let Type::Path(target) = &implementation.target else {
-                    return None;
+                let target = match &implementation.target {
+                    Type::Path(target) => target,
+                    Type::Generic { base, .. } => match base.as_ref() {
+                        Type::Path(target) => target,
+                        _ => return None,
+                    },
+                    _ => return None,
                 };
                 let name = &target.segments.last()?.text;
                 with_fields.contains(name).then(|| name.clone())
@@ -411,10 +416,13 @@ pub fn struct_defaults(modules: &mut [Module]) {
             _ => None,
         })
         .collect();
-    let field_name = |ty: &Type| match ty {
-        Type::Path(path) => path.segments.last().map(|name| name.text.clone()),
-        _ => None,
-    };
+    fn field_name(ty: &Type) -> Option<String> {
+        match ty {
+            Type::Path(path) => path.segments.last().map(|name| name.text.clone()),
+            Type::Generic { base, .. } | Type::Indexed { base, .. } => field_name(base),
+            _ => None,
+        }
+    }
     let mut containing: HashSet<String> = HashSet::new();
     loop {
         let before = containing.len();
@@ -432,88 +440,125 @@ pub fn struct_defaults(modules: &mut [Module]) {
             break;
         }
     }
-    // The default value of a named type, if it has one other than zero.
-    fn default_value(
-        path: &Path,
+    // The default value of a type, if it has one other than zero (#708, #850).
+    fn default_for_type(
+        ty: &Type,
         defaulted: &HashSet<String>,
         containing: &HashSet<String>,
         declarations: &HashMap<String, StructDecl>,
         call_of: &impl Fn(&Path, &str) -> Expr,
         depth: usize,
     ) -> Option<Expr> {
-        let name = &path.segments.last()?.text;
-        if defaulted.contains(name) {
-            return Some(call_of(path, "default"));
-        }
-        if !containing.contains(name) || depth > 16 {
+        if depth > 16 {
             return None;
         }
-        let declaration = declarations.get(name)?;
-        let args = declaration
-            .fields
-            .iter()
-            .filter_map(|field| {
-                let Type::Path(field_path) = &field.ty else {
+        match ty {
+            Type::Path(path) => {
+                let name = &path.segments.last()?.text;
+                if defaulted.contains(name) {
+                    return Some(call_of(path, "default"));
+                }
+                if !containing.contains(name) {
+                    return None;
+                }
+                let declaration = declarations.get(name)?;
+                let args = declaration
+                    .fields
+                    .iter()
+                    .filter_map(|field| {
+                        let value = default_for_type(
+                            &field.ty,
+                            defaulted,
+                            containing,
+                            declarations,
+                            call_of,
+                            depth + 1,
+                        )?;
+                        Some(ConnectArg {
+                            field: Some(field.name.clone()),
+                            value: Some(value),
+                            span: field.span,
+                        })
+                    })
+                    .collect();
+                Some(Expr::Construct {
+                    ty: Some(Type::Path(path.clone())),
+                    args,
+                    // `T::default()` of a type with no `impl Default` is its
+                    // structural value, a path this pass leaves be.
+                    spread: Some(Box::new(call_of(path, "default"))),
+                    span: path.span,
+                })
+            }
+            Type::Generic { base, span, .. } => {
+                let Type::Path(path) = base.as_ref() else {
                     return None;
                 };
-                let value = default_value(
-                    field_path,
-                    defaulted,
-                    containing,
-                    declarations,
-                    call_of,
-                    depth + 1,
-                )?;
-                Some(ConnectArg {
-                    field: Some(field.name.clone()),
-                    value: Some(value),
-                    span: field.span,
+                let name = &path.segments.last()?.text;
+                if !defaulted.contains(name) {
+                    return None;
+                }
+                let mut call_path = path.clone();
+                call_path.segments.push(Ident {
+                    text: "default".to_string(),
+                    span: *span,
+                });
+                Some(Expr::Call {
+                    callee: Box::new(Expr::Path(call_path)),
+                    type_args: Vec::new(),
+                    qualifier: Some(Box::new(ty.clone())),
+                    args: Vec::new(),
+                    bang: false,
+                    span: *span,
                 })
-            })
-            .collect();
-        Some(Expr::Construct {
-            ty: Some(Type::Path(path.clone())),
-            args,
-            // `T::default()` of a type with no `impl Default` is its
-            // structural value, a path this pass leaves be.
-            spread: Some(Box::new(call_of(path, "default"))),
-            span: path.span,
-        })
-    }
-    let value_of =
-        |path: &Path| default_value(path, &defaulted, &containing, &declarations, &call_of, 0);
-    let mut give_default = |declaration: &mut LetDecl| {
-        if declaration.value.is_some() {
-            return;
-        }
-        declaration.value = match &declaration.ty {
-            Some(Type::Path(path)) => value_of(path),
-            // `let ps: Pt[2];`: each element its default.
-            Some(Type::Indexed {
+            }
+            // `let ps: Pt[2];` or `pts: Pt[2]`: each element its default.
+            Type::Indexed {
                 base,
                 index: Some(index),
                 ..
-            }) => match (base.as_ref(), index.as_ref()) {
-                (Type::Path(path), Expr::Int { text, span })
-                    if !text.contains('.') && !text.contains('\'') =>
-                {
+            } => match index.as_ref() {
+                Expr::Int { text, span } if !text.contains('.') && !text.contains('\'') => {
                     let count = text
                         .replace('_', "")
                         .parse::<usize>()
                         .ok()
-                        .filter(|n| *n <= 256);
-                    match (count, value_of(path)) {
-                        (Some(count), Some(element)) => Some(Expr::Array {
-                            elems: vec![element; count],
-                            span: *span,
-                        }),
-                        _ => None,
-                    }
+                        .filter(|n| *n <= 256)?;
+                    let element = default_for_type(
+                        base,
+                        defaulted,
+                        containing,
+                        declarations,
+                        call_of,
+                        depth + 1,
+                    )?;
+                    Some(Expr::Array {
+                        elems: vec![element; count],
+                        span: *span,
+                    })
                 }
                 _ => None,
             },
             _ => None,
-        };
+        }
+    }
+    let value_of = |path: &Path| {
+        default_for_type(
+            &Type::Path(path.clone()),
+            &defaulted,
+            &containing,
+            &declarations,
+            &call_of,
+            0,
+        )
+    };
+    let mut give_default = |declaration: &mut LetDecl| {
+        if declaration.value.is_some() {
+            return;
+        }
+        declaration.value = declaration.ty.as_ref().and_then(|ty| {
+            default_for_type(ty, &defaulted, &containing, &declarations, &call_of, 0)
+        });
         // A generated default spans its whole `let`, as no written
         // initializer does: lowering tells it apart for the undriven-signal
         // lint, which a written value silences (#708).
@@ -623,9 +668,8 @@ pub fn self_paths(modules: &mut [Module]) {
                     } => {
                         if let Expr::Path(path) = callee.as_mut() {
                             if starts_with_self(path) {
-                                let rest = path.segments.split_off(1);
-                                let constructor = rest.is_empty();
-                                path.segments = target.iter().cloned().chain(rest).collect();
+                                let constructor = path.segments.len() == 1;
+                                replace_self_prefix(path, &target);
                                 if constructor {
                                     if let (Some(args), true) = (&generic, type_args.is_empty()) {
                                         *type_args = args.clone();
@@ -636,18 +680,128 @@ pub fn self_paths(modules: &mut [Module]) {
                             }
                         }
                     }
+                    Expr::Match { arms, .. } => {
+                        for arm in arms {
+                            rewrite_self_pattern(&mut arm.pattern, &target);
+                        }
+                    }
                     Expr::Path(path) if path.segments.len() >= 2 && starts_with_self(path) => {
-                        let rest = path.segments.split_off(1);
-                        path.segments = target.iter().cloned().chain(rest).collect();
+                        replace_self_prefix(path, &target);
                     }
                     _ => {}
                 }
                 true
             };
             for member in &mut implementation.items {
+                rewrite_self_patterns_in_impl_item(member, &target);
                 crate::syntax::walk::walk_impl_item(member, &mut rewrite);
             }
         }
+    }
+}
+
+fn replace_self_prefix(path: &mut Path, target: &[Ident]) {
+    let self_span = path.segments[0].span;
+    let rest = path.segments.split_off(1);
+    path.segments = target
+        .iter()
+        .map(|seg| Ident {
+            text: seg.text.clone(),
+            span: self_span,
+        })
+        .chain(rest)
+        .collect();
+}
+
+fn rewrite_self_pattern(pattern: &mut Pattern, target: &[Ident]) {
+    match pattern {
+        Pattern::Path(path) if path.segments.len() >= 2 && path.segments[0].text == "Self" => {
+            replace_self_prefix(path, target);
+        }
+        Pattern::Variant { path, fields, .. } => {
+            if path.segments.len() >= 2 && path.segments[0].text == "Self" {
+                replace_self_prefix(path, target);
+            }
+            match fields {
+                VariantPatterns::Tuple(pats) => {
+                    for pat in pats {
+                        rewrite_self_pattern(pat, target);
+                    }
+                }
+                VariantPatterns::Struct { fields, .. } => {
+                    for (_, pat) in fields {
+                        rewrite_self_pattern(pat, target);
+                    }
+                }
+            }
+        }
+        Pattern::Or { alts, .. } => {
+            for alt in alts {
+                rewrite_self_pattern(alt, target);
+            }
+        }
+        Pattern::Tuple { elems, .. } => {
+            for elem in elems {
+                rewrite_self_pattern(elem, target);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_self_patterns_in_impl_item(item: &mut ImplItem, target: &[Ident]) {
+    match item {
+        ImplItem::Fn(function) => {
+            if let Some(body) = &mut function.body {
+                rewrite_self_patterns_in_block(body, target);
+            }
+        }
+        ImplItem::Process(process) => rewrite_self_patterns_in_block(&mut process.body, target),
+        ImplItem::Stmt(stmt) => rewrite_self_patterns_in_stmt(stmt, target),
+        ImplItem::Block(block) => {
+            for member in &mut block.items {
+                rewrite_self_patterns_in_impl_item(member, target);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_self_patterns_in_block(block: &mut Block, target: &[Ident]) {
+    for stmt in &mut block.stmts {
+        rewrite_self_patterns_in_stmt(stmt, target);
+    }
+}
+
+fn rewrite_self_patterns_in_stmt(stmt: &mut Stmt, target: &[Ident]) {
+    match stmt {
+        Stmt::Match(m) => {
+            for arm in &mut m.arms {
+                rewrite_self_pattern(&mut arm.pattern, target);
+                rewrite_self_patterns_in_block(&mut arm.body, target);
+            }
+        }
+        Stmt::If(chain) => {
+            rewrite_self_patterns_in_block(&mut chain.then, target);
+            let mut link = chain.else_.as_deref_mut();
+            while let Some(branch) = link {
+                match branch {
+                    ElseBranch::Block(block) => {
+                        rewrite_self_patterns_in_block(block, target);
+                        link = None;
+                    }
+                    ElseBranch::If(next) => {
+                        rewrite_self_patterns_in_block(&mut next.then, target);
+                        link = next.else_.as_deref_mut();
+                    }
+                }
+            }
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } => {
+            rewrite_self_patterns_in_block(body, target);
+        }
+        Stmt::Process(process) => rewrite_self_patterns_in_block(&mut process.body, target),
+        _ => {}
     }
 }
 
