@@ -8662,6 +8662,38 @@ fn sized_by_value(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<ast::LetDecl> {
+    // `let l: Logic[] = u.into();`: a `T[]` is never a runtime array (2026-11-05
+    // ruling), so an unsized local is as long as its value (#542). It was
+    // read as a runtime handle and the value's packed bits as one.
+    if let Some(ast::Type::Indexed {
+        base,
+        index: None,
+        span,
+    }) = declaration.ty.as_ref()
+    {
+        let text = matches!(base.as_ref(), ast::Type::Path(path)
+            if path.segments.last().is_some_and(|segment| segment.text == "Char"));
+        let value = declaration.value.as_ref()?;
+        if text {
+            return None;
+        }
+        let first = context.process_ir.values.len();
+        let lowered = value_ref(value, process, context);
+        let length = operand_source_layout(lowered, process, context)
+            .and_then(|layout| layout.index_range())
+            .and_then(|range| range.len());
+        truncate_process_values(context, first);
+        let mut sized = declaration.clone();
+        sized.ty = Some(ast::Type::Indexed {
+            base: base.clone(),
+            index: Some(Box::new(ast::Expr::Int {
+                text: length?.to_string(),
+                span: *span,
+            })),
+            span: *span,
+        });
+        return Some(sized);
+    }
     let Some(ast::Type::Indexed {
         base,
         index: Some(index),
