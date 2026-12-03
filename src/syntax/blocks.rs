@@ -1,4 +1,4 @@
-//! Scoped blocks in implementations (docs/proposals/scoped-blocks.md): a
+//! Scoped blocks in implementations (language.md, "Scoped blocks"): a
 //! `label: { … }` or `{ … }` member groups signals, instances, processes and
 //! concurrent statements under a scope of its own. Right after macro
 //! expansion this pass flattens every block into the implementation it sits

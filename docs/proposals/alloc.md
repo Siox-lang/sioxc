@@ -1,17 +1,16 @@
 # What siox takes from Rust's `alloc`
 
-Status: **implemented but three parts** (updated 2026-12-02). Landed: the
+Status: **implemented but one part** (updated 2026-12-03). Landed: the
 `std::alloc` layout and every collection of Rust's `alloc::collections`
 (#782–#787), `format!` and `String`'s growth API (#788), the string switch
 (#789, #790), composite elements (#815), `to_string()` with blanket impls
 (#822), the `Vec` API (#823), `to_vec()` (#825), iteration through
 `Iterator`/`IntoIterator` with associated types (#826), and `String`'s text
-methods with `Vec`'s `sort`, `dedup`, `reverse` and `join`. Remaining:
-`Option` results (payload enums, on hold); store primitives with `Vec`
-written in std (order of work, step 1: compiler foundations); and `String`
-elements in generic ordered code (`Ord` for `String`, so `BTreeSet<String>`
-and `sort` of a `Vec<String>`): a comparison in a generic CFG body does not
-reach the element's `Ord` impl yet. It widens [`vec.md`](vec.md): `Vec<T>` is
+methods with `Vec`'s `sort`, `dedup`, `reverse` and `join`, `Option`
+results where a lookup can find nothing (#834), and `String`'s `Ord`, so
+text keys `BTreeSet`/`BTreeMap`, fills a `BinaryHeap` and `sort`s (#838).
+Remaining: store primitives with `Vec` written in std (order of work, step
+1: compiler foundations). It widens [`vec.md`](vec.md): `Vec<T>` is
 one part of a small allocation layer for testbenches, and `String` is a
 dynamic string, with fixed text as `Char[N]`.
 
