@@ -1113,8 +1113,8 @@ impl Checker<'_> {
     }
 }
 
-/// A local `syntax::sum` introduces to evaluate a `match` scrutinee once:
-/// unannotated, typed by its initializer.
+/// A local `syntax::sum` introduces to evaluate a `match` scrutinee once, or
+/// `syntax::try_op` a `?` operand: unannotated, typed by its initializer.
 pub(super) fn is_synthetic_local(name: &str) -> bool {
-    name.starts_with("payload__match_")
+    name.starts_with("payload__match_") || name.starts_with("try__value_")
 }

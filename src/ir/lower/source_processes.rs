@@ -12499,6 +12499,12 @@ fn expand_process_function(
         .filter(|ty| is_concrete_type(ty, context))
         .cloned();
     let declared_struct = declared_generic_struct(function, context);
+    // The caller's own type for a struct result (`let r: Result<integer,
+    // integer> = Ok(x);`): it binds what the arguments cannot (`E`).
+    let caller_struct = caller_type.clone().filter(|ty| {
+        matches!(ty, crate::types::Ty::Named(own, arguments)
+            if Some(*own) == declared_struct && !arguments.is_empty())
+    });
     // A `-> Char[]` return is whatever fixed text a branch returns: as the
     // branches' context it overrode each literal's own length, so they had
     // no layout and the call could not be stored or printed (#778). (A
@@ -12608,7 +12614,11 @@ fn expand_process_function(
         arguments,
         process,
         context,
-    );
+    )
+    .map(|ty| match (&ty, &caller_struct) {
+        (crate::types::Ty::Named(_, bare), Some(caller)) if bare.is_empty() => caller.clone(),
+        _ => ty,
+    });
     context.process_ir.values[result.0 as usize].ty = ty.clone();
     let node = &context.process_ir.values[result.0 as usize];
     let width = node.bit_width;
@@ -12639,12 +12649,16 @@ fn expand_process_function(
             process,
             context,
         )
+        .or_else(|| struct_layout_with_arguments(caller_struct.as_ref()?, function.span, context))
         .filter(|layout| width.is_none_or(|width| layout.packed_width() == Some(width)));
         if let Some(applied) = &layout {
             width = applied.packed_width();
             context.process_ir.values[result.0 as usize].bit_width = width;
             context.process_ir.value_layouts[result.0 as usize] = Some(applied.clone());
         }
+    }
+    if let Some(laid) = &layout {
+        give_field_layouts(result, laid, context);
     }
     let id = push_value(
         call,
@@ -12864,6 +12878,75 @@ fn declared_generic_struct(
         .resolved
         .resolved(path.span)
         .filter(|definition| context.resolved.lang("vec") != Some(*definition))
+}
+
+/// A written generic struct type with its arguments (`Result<integer,
+/// integer>`), which [`process_declared_type`] drops: what a value stored as
+/// it is built as (`let r: Result<integer, integer> = Ok(x);` binds `E`).
+fn applied_declared_type(
+    ty: &ast::Type,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let ast::Type::Generic { base, args, .. } = ty else {
+        return None;
+    };
+    let ast::Type::Path(path) = base.as_ref() else {
+        return None;
+    };
+    let definition = context.resolved.resolved(path.span)?;
+    if context.resolved.lang("vec") == Some(definition)
+        || context.resolved.kind_of(definition) != Some(crate::resolve::DefKind::Struct)
+    {
+        return None;
+    }
+    let arguments = args
+        .iter()
+        .map(|arg| {
+            let written = match arg {
+                ast::GenericArg::PositionalType(ty) => ty.clone(),
+                ast::GenericArg::Positional(ast::Expr::Path(name)) => ast::Type::Path(name.clone()),
+                _ => return None,
+            };
+            process_declared_type(&written, context).filter(|ty| is_concrete_type(ty, context))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(crate::types::Ty::Named(definition, arguments))
+}
+
+/// Lay out a struct literal's nested literals from `layout`'s fields: the
+/// variant struct inside a payload enum's constructor (`Result__Ok<T> {
+/// .v0 = v }`) has no arguments of its own to be laid out from.
+fn give_field_layouts(
+    value: ProcessValueId,
+    layout: &SourceLayout,
+    context: &mut LoweringContext<'_>,
+) {
+    let (ProcessValueKind::Construct { fields, .. }, LayoutKind::Struct { fields: laid, .. }) = (
+        &context.process_ir.values[value.0 as usize].kind,
+        &layout.kind,
+    ) else {
+        return;
+    };
+    let nested: Vec<(ProcessValueId, SourceLayout)> = fields
+        .iter()
+        .filter_map(|field| {
+            let name = field.name.as_ref()?;
+            let value = field.value?;
+            let field_layout = laid.iter().find(|candidate| &candidate.name == name)?;
+            Some((value, field_layout.layout.clone()))
+        })
+        .collect();
+    for (value, field_layout) in nested {
+        let node = &context.process_ir.values[value.0 as usize];
+        if !matches!(node.kind, ProcessValueKind::Construct { .. })
+            || context.process_ir.value_layouts[value.0 as usize].is_some()
+        {
+            continue;
+        }
+        context.process_ir.values[value.0 as usize].bit_width = field_layout.packed_width();
+        context.process_ir.value_layouts[value.0 as usize] = Some(field_layout.clone());
+        give_field_layouts(value, &field_layout, context);
+    }
 }
 
 fn generic_return_argument(
@@ -13692,10 +13775,9 @@ fn inline_value_statements(
             Some((value, span))
         }
         Stmt::Let(declaration) => {
-            let declared = declaration
-                .ty
-                .as_ref()
-                .and_then(|ty| process_declared_type(ty, context));
+            let declared = declaration.ty.as_ref().and_then(|ty| {
+                applied_declared_type(ty, context).or_else(|| process_declared_type(ty, context))
+            });
             let value = value_ref_with_type(
                 declaration.value.as_ref()?,
                 process,

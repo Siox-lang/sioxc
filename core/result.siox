@@ -38,4 +38,13 @@ impl<T, E> Result<T, E> {
         }
         return self.Ok.v0;
     }
+
+    // Its error; an `Ok` stops the test, as Rust's `unwrap_err` panics.
+    pub fn unwrap_err() -> E {
+        match self {
+            Result::Err(error) => { return error; }
+            Result::Ok(_) => { error!("called `unwrap_err` on an `Ok`"); }
+        }
+        return self.Err.v0;
+    }
 }

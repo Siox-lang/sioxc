@@ -121,6 +121,14 @@ impl Lowering<'_> {
                         Val::Fields(fields) => fields,
                         Val::Scalar(_) => Vec::new(),
                     },
+                    // A payload enum's constructor sets only its own
+                    // variant (`syntax::sum`): the others start at their
+                    // defaults, or branches returning different variants
+                    // merge mismatched leaves and have no hardware form.
+                    None if layout.is_overlay() => match self.layout_default(layout) {
+                        Val::Fields(fields) => fields,
+                        Val::Scalar(_) => Vec::new(),
+                    },
                     None => Vec::new(),
                 };
                 for (position, argument) in args.iter().enumerate() {
