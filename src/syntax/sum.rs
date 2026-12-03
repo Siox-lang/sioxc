@@ -738,7 +738,7 @@ impl Lowering<'_> {
             },
             span: tag,
         };
-        if arms.iter().any(|arm| self.nests(&arm.pattern)) {
+        if arms.iter().any(|arm| nests(&arm.pattern)) {
             *arms = self.nested_arms(at, &base, std::mem::take(arms), statement);
             return;
         }
@@ -748,27 +748,6 @@ impl Lowering<'_> {
             if !bindings.is_empty() {
                 self.bind_and_substitute(&mut arm.body, arm.span, bindings, statement);
             }
-        }
-    }
-
-    /// Whether a variant pattern holds a pattern other than a name or `_` in
-    /// one of its fields (`Some(0..15)`).
-    fn nests(&self, pattern: &Pattern) -> bool {
-        match pattern {
-            Pattern::Or { alts, .. } => alts.iter().any(|alt| self.nests(alt)),
-            Pattern::Variant { fields, .. } => {
-                let inner: Vec<&Pattern> = match fields {
-                    VariantPatterns::Tuple(elems) => elems.iter().collect(),
-                    VariantPatterns::Struct { fields, .. } => {
-                        fields.iter().map(|(_, pattern)| pattern).collect()
-                    }
-                };
-                inner.into_iter().any(|pattern| {
-                    !matches!(pattern, Pattern::Wildcard)
-                        && !matches!(pattern, Pattern::Path(path) if path.segments.len() == 1)
-                })
-            }
-            _ => false,
         }
     }
 
@@ -787,24 +766,8 @@ impl Lowering<'_> {
         // Expand `A | B => body` into separate arms so each alternative is
         // routed to its variant's inner match (#840).
         let mut expanded: Vec<MatchArm> = Vec::with_capacity(arms.len());
-        fn push_expanded(arm: MatchArm, out: &mut Vec<MatchArm>) {
-            if let Pattern::Or { alts, .. } = arm.pattern {
-                for alt in alts {
-                    push_expanded(
-                        MatchArm {
-                            pattern: alt,
-                            body: arm.body.clone(),
-                            span: arm.span,
-                        },
-                        out,
-                    );
-                }
-            } else {
-                out.push(arm);
-            }
-        }
         for arm in arms {
-            push_expanded(arm, &mut expanded);
+            push_expanded_arm(arm, &mut expanded);
         }
         let arms = expanded;
         // Each variant an arm names, in order.
@@ -1122,6 +1085,44 @@ impl Lowering<'_> {
 }
 
 /// Whether an inner pattern takes every value: `_`, or a tuple of them.
+/// Whether a variant pattern holds a pattern other than a name or `_` in
+/// one of its fields (`Some(0..15)`).
+fn nests(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Or { alts, .. } => alts.iter().any(nests),
+        Pattern::Variant { fields, .. } => {
+            let inner: Vec<&Pattern> = match fields {
+                VariantPatterns::Tuple(elems) => elems.iter().collect(),
+                VariantPatterns::Struct { fields, .. } => {
+                    fields.iter().map(|(_, pattern)| pattern).collect()
+                }
+            };
+            inner.into_iter().any(|pattern| {
+                !matches!(pattern, Pattern::Wildcard)
+                    && !matches!(pattern, Pattern::Path(path) if path.segments.len() == 1)
+            })
+        }
+        _ => false,
+    }
+}
+
+fn push_expanded_arm(arm: MatchArm, out: &mut Vec<MatchArm>) {
+    if let Pattern::Or { alts, .. } = arm.pattern {
+        for alt in alts {
+            push_expanded_arm(
+                MatchArm {
+                    pattern: alt,
+                    body: arm.body.clone(),
+                    span: arm.span,
+                },
+                out,
+            );
+        }
+    } else {
+        out.push(arm);
+    }
+}
+
 fn irrefutable(pattern: &Pattern) -> bool {
     match pattern {
         Pattern::Wildcard => true,
