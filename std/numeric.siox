@@ -32,8 +32,12 @@ pub enum Overflow {
 // How bits below a format's last step are dropped, for the `resize` of
 // `ufixed`/`sfixed`/`float` (VHDL's `fixed_round_style_type`).
 pub enum Rounding {
-    Nearest,    // to the nearest step: ties away from zero for fixed point,
-                // to even for floating point
-    Truncate,   // fixed point: toward minus infinity (drop the bits);
-                // floating point: toward zero
+    Nearest,     // to the nearest step: ties away from zero for fixed point,
+                 // to even for floating point (IEEE roundTiesToEven)
+    Truncate,    // fixed point: toward minus infinity (drop the bits);
+                 // floating point: toward zero (IEEE roundTowardZero)
+    Ceil,        // toward plus infinity (IEEE roundTowardPositive)
+    Floor,       // toward minus infinity (IEEE roundTowardNegative)
+    NearestAway, // to the nearest step, ties away from zero (IEEE
+                 // roundTiesToAway); fixed point's `Nearest`
 }
