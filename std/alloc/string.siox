@@ -177,6 +177,28 @@ impl String {
 }
 
 // Space, tab, line feed or carriage return.
+// Ordered character by character, a prefix first, as Rust's `String`: so
+// `BTreeSet<String>`, `BTreeMap<String, V>`, `BinaryHeap<String>` and
+// `sort` take text.
+impl Ord<String> for String {
+    fn lt(rhs: String) -> Bool {
+        let shorter: integer = self'length;
+        if rhs'length < shorter { shorter = rhs'length; }
+        // `while`, not `for k in 0 .. shorter - 1`: with an empty string
+        // that range would count down.
+        let k: integer = 0;
+        while k < shorter {
+            if self[k] != rhs[k] { return self[k] < rhs[k]; }
+            k = k + 1;
+        }
+        return self'length < rhs'length;
+    }
+
+    fn le(rhs: String) -> Bool {
+        return not (rhs < self);
+    }
+}
+
 fn is_space(c: Char) -> Bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r';
 }

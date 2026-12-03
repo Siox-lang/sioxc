@@ -836,13 +836,20 @@ fn inline_call_once(
     for (parameter, argument) in parameters.iter().zip(arguments) {
         let definition = context.resolved.declared(parameter.name.as_ref()?.span)?;
         let argument = normalize_value(*argument, true, block, process, context, memo)?;
+        // `key: K` of a `BTreeMap<String, integer>`: the receiver binds `K`
+        // to `String`, so fixed text (`m.insert("b", 2)`) is stored as one.
+        let converted = text_for_string_parameter(parameter, argument, receiver, process, context);
+        // A converted text is a fresh string the parameter owns: a local, as
+        // a written parameter's argument is, not a value read again.
+        let owned = converted != argument;
+        let argument = converted;
         let argument = if framed {
             frame_arguments.push(argument);
             let copy = frame_copy(argument, process, context, *block);
             frame_parameters.push(copy);
             copy
         } else {
-            let written = function_writes_parameter(function, Some(parameter));
+            let written = function_writes_parameter(function, Some(parameter)) || owned;
             capture_parameter_argument(argument, written, context, process, *block)
         };
         bindings.insert(definition, argument);
@@ -1444,4 +1451,49 @@ pub(super) fn length_generics(
         }
     }
     bound
+}
+
+/// `argument` as a runtime string when `parameter` is written as a type
+/// parameter the receiver binds to `String` and the argument is fixed text.
+pub(super) fn text_for_string_parameter(
+    parameter: &ast::FnParam,
+    argument: ProcessValueId,
+    receiver: Option<ProcessValueId>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let runtime = crate::types::Ty::Array {
+        elem: Box::new(crate::types::Ty::Char),
+        len: 0,
+        family: None,
+        low: 0,
+    };
+    let Some(ast::Type::Path(path)) = parameter.ty.as_ref() else {
+        return argument;
+    };
+    let [name] = path.segments.as_slice() else {
+        return argument;
+    };
+    // A type parameter only (`K`); a written type (`text: String`) is its
+    // own, and its argument converts where any argument does.
+    if process_declared_type(&ast::Type::Path(path.clone()), context).is_some() {
+        return argument;
+    }
+    let fixed = process_value_is_string_literal(argument, context)
+        || matches!(process_value_type(argument, context),
+            Some(crate::types::Ty::Array { elem, len, family: None, .. })
+                if len > 0 && matches!(elem.as_ref(), crate::types::Ty::Char));
+    let bound = receiver
+        .and_then(|receiver| receiver_type_argument(receiver, &name.text, process, context));
+    let string = context.resolved.lang("String");
+    let is_string = match &bound {
+        Some(crate::types::Ty::Named(definition, _)) => Some(*definition) == string,
+        Some(ty) => *ty == runtime,
+        None => false,
+    };
+    if fixed && is_string {
+        runtime_array_copy(argument, Some(&runtime), context)
+    } else {
+        argument
+    }
 }

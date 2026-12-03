@@ -3157,6 +3157,21 @@ fn lower_statement(
                     .filter(|layout| layout.packed_width().is_some())
                 {
                     process.locals[local.0 as usize].layout = Some(layout);
+                } else if let Some(layout) = initializer
+                    .and_then(|value| operand_source_layout(value, process, context))
+                    .filter(|layout| runtime_handle_width(Some(layout)).is_some())
+                    .filter(|_| {
+                        matches!(
+                            process.locals[local.0 as usize].ty,
+                            None | Some(crate::types::Ty::Error)
+                        )
+                    })
+                {
+                    // `let top: T = self.data[0];` with `T` a `String`: the
+                    // element is a runtime handle, and so is the local.
+                    process.locals[local.0 as usize].ty =
+                        process_type_from_layout(&layout, context.resolved);
+                    process.locals[local.0 as usize].layout = Some(layout);
                 }
             }
             // `let fixed: integer[4] = xs;`: declared, then copied element by
@@ -4387,7 +4402,17 @@ fn inline_process_procedure_call(
                 .and_then(|n| context.resolved.declared(n.span))
                 == Some(*name)
         });
-        let written = function_writes_parameter(function, parameter);
+        // Fixed text for a parameter the receiver binds to `String`
+        // (`q.push_front("w")`) is stored as one, a fresh string it owns.
+        let converted = match parameter {
+            Some(parameter) => {
+                cfg_calls::text_for_string_parameter(parameter, *value, receiver, process, context)
+            }
+            None => *value,
+        };
+        let owned = converted != *value;
+        *value = converted;
+        let written = function_writes_parameter(function, parameter) || owned;
         *value = capture_parameter_argument(*value, written, context, process, block);
     }
     let bindings = bindings.into_iter().collect();
@@ -11287,6 +11312,38 @@ fn literal_type(value: &ast::Expr, ty: Option<&crate::types::Ty>) -> Option<crat
 
 /// `value` assigned to a runtime array of type `ty`: its own copy, unless it
 /// is fresh from a read or a copy already.
+/// An element read untyped from a `Vec<String>` store (`self.keys[at]` in a
+/// generic body): a runtime string, though nothing typed it. Typed here.
+fn string_store_element(
+    value: ProcessValueId,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> bool {
+    let runtime = crate::types::Ty::Array {
+        elem: Box::new(crate::types::Ty::Char),
+        len: 0,
+        family: None,
+        low: 0,
+    };
+    if process_value_type(value, context).is_some() {
+        return false;
+    }
+    let element = match &context.process_ir.values[value.0 as usize].kind {
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringIndex,
+            arguments,
+        } => arguments
+            .first()
+            .and_then(|store| store_element_type(*store, process, context)),
+        _ => None,
+    };
+    if element != Some(runtime.clone()) {
+        return false;
+    }
+    context.process_ir.values[value.0 as usize].ty = Some(runtime);
+    true
+}
+
 fn runtime_array_copy(
     value: ProcessValueId,
     ty: Option<&crate::types::Ty>,
@@ -15434,10 +15491,12 @@ fn value_ref_with_type_inner(
                         Some(crate::types::Ty::Array { elem, len: 0, family: None, .. })
                             if !matches!(elem.as_ref(), crate::types::Ty::Char))
                 };
-                let mut left_handle = process_value_is_runtime_string(left, process, context)
-                    && text(left, context);
-                let mut right_handle = process_value_is_runtime_string(right, process, context)
-                    && text(right, context);
+                let mut left_handle = string_store_element(left, process, context)
+                    || process_value_is_runtime_string(left, process, context)
+                        && text(left, context);
+                let mut right_handle = string_store_element(right, process, context)
+                    || process_value_is_runtime_string(right, process, context)
+                        && text(right, context);
                 // Fixed text beside a `String` (`s == u` of a `Char[5]` and a
                 // `String`) compares as text: it becomes a runtime string.
                 let fixed_text = |value: ProcessValueId, context: &LoweringContext<'_>| {
@@ -15491,6 +15550,80 @@ fn value_ref_with_type_inner(
                         ProcessValueKind::Unary {
                             operation: ProcessUnaryOp::Not,
                             operand: equals,
+                        },
+                        context,
+                    );
+                }
+            }
+            // Two `String`s order by their text: std's `Ord for String`.
+            // A generic body (`BTreeSet<String>`'s search) reached neither
+            // it nor the element's type: a store element reads untyped, and
+            // a key argument stays the fixed text it was written as.
+            if matches!(
+                op,
+                ast::BinOp::Lt | ast::BinOp::Le | ast::BinOp::Gt | ast::BinOp::Ge
+            ) {
+                let runtime = crate::types::Ty::Array {
+                    elem: Box::new(crate::types::Ty::Char),
+                    len: 0,
+                    family: None,
+                    low: 0,
+                };
+                let left_element = string_store_element(left, process, context);
+                let right_element = string_store_element(right, process, context);
+                let text = |value: ProcessValueId, context: &LoweringContext<'_>| {
+                    matches!(process_value_type(value, context),
+                        Some(crate::types::Ty::Array { elem, family: None, .. })
+                            if matches!(elem.as_ref(), crate::types::Ty::Char))
+                };
+                let runtime_text = |value: ProcessValueId, context: &mut LoweringContext<'_>| {
+                    match process_value_type(value, context) {
+                        Some(crate::types::Ty::Array { len, .. }) if len > 0 => {
+                            runtime_array_copy(value, Some(&runtime), context)
+                        }
+                        Some(_) => value,
+                        None => {
+                            context.process_ir.values[value.0 as usize].ty = Some(runtime.clone());
+                            value
+                        }
+                    }
+                };
+                let strings = (left_element
+                    || right_element
+                    || process_value_is_runtime_string(left, process, context)
+                    || process_value_is_runtime_string(right, process, context))
+                    && text(left, context)
+                    && text(right, context);
+                if strings {
+                    let left = runtime_text(left, context);
+                    let right = runtime_text(right, context);
+                    let (method, receiver, argument) = match op {
+                        ast::BinOp::Lt => ("lt", left, right),
+                        ast::BinOp::Le => ("le", left, right),
+                        ast::BinOp::Gt => ("lt", right, left),
+                        _ => ("le", right, left),
+                    };
+                    // `receiver.lt(argument)`, left for the CFG: the body
+                    // loops, so it is no single value to inline.
+                    let callee = push_value(
+                        span,
+                        None,
+                        None,
+                        ProcessValueKind::Field {
+                            base: receiver,
+                            field: method.to_string(),
+                        },
+                        context,
+                    );
+                    return push_value(
+                        span,
+                        ty.clone(),
+                        Some(1),
+                        ProcessValueKind::Call {
+                            callee,
+                            type_arguments: Vec::new(),
+                            arguments: vec![argument],
+                            bang: false,
                         },
                         context,
                     );

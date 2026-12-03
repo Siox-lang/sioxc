@@ -659,6 +659,44 @@ pub(super) fn process_entry<'ctx>(
                 ),
             };
             if emitted.is_none() {
+                if std::env::var("SIOX_DBG").is_ok() {
+                    let k = format!("{:?}", instruction);
+                    eprintln!(
+                        "DBG emit failed block {:?}: {}",
+                        block.id,
+                        &k[..k.len().min(300)]
+                    );
+                    let roots: Vec<ProcessValueId> = match instruction {
+                        ProcessInstruction::Declare {
+                            initializer: Some(v),
+                            ..
+                        } => vec![*v],
+                        ProcessInstruction::Assign { value, .. } => vec![*value],
+                        ProcessInstruction::Runtime { arguments, .. } => arguments.clone(),
+                        _ => vec![],
+                    };
+                    let mut stack = roots;
+                    let mut seen = std::collections::HashSet::new();
+                    while let Some(id) = stack.pop() {
+                        if !seen.insert(id) {
+                            continue;
+                        }
+                        let node = &design.process_ir.values[id.0 as usize];
+                        let name = format!("{:?}", node.kind);
+                        let name: String = name.chars().take(140).collect();
+                        eprintln!(
+                            "DBG  v{} w={:?} layout={:?} ty={:?} {}",
+                            id.0,
+                            node.bit_width,
+                            design.process_ir.value_layouts[id.0 as usize]
+                                .as_ref()
+                                .map(|l| l.bit_width()),
+                            node.ty,
+                            name
+                        );
+                        stack.extend(siox::ir::process_value_dependencies(&node.kind));
+                    }
+                }
                 failed = true;
                 break;
             }
