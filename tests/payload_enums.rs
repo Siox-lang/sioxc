@@ -403,3 +403,27 @@ impl Tb {
     );
     assert!(out.contains("<200><1>"), "{out}");
 }
+
+#[test]
+fn signed_checked_arithmetic_returns_an_option() {
+    let out = run(
+        "signed_checked",
+        r#"module m;
+use std::bits::signed;
+#[test] entity Tb {}
+impl Tb { process {
+    let p: signed<8> = 100; let n: signed<8> = -100; let s: signed<8> = 20;
+    let m1: signed<8> = -1; let mn: signed<8> = -128; let z: signed<8> = 0;
+    let t: signed<8> = 12; let u: signed<8> = -11; let f: signed<8> = 5;
+    print!("<{} {} {} {}>", p.checked_add(p), p.checked_add(s), n.checked_add(n), n.checked_add(p));
+    print!("<{} {} {} {}>", n.checked_sub(p), p.checked_sub(n), p.checked_sub(s), z.checked_sub(mn));
+    print!("<{} {} {} {} {} {}>", t.checked_mul(t), t.checked_mul(u), mn.checked_mul(m1),
+        m1.checked_mul(mn), m1.checked_mul(s), f.checked_mul(u));
+} }
+"#,
+    );
+    assert!(
+        out.contains("<None Some(120) None Some(0)><None None Some(80) None><None None None None Some(-20) Some(-55)>"),
+        "{out}"
+    );
+}
