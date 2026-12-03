@@ -427,3 +427,33 @@ impl Tb { process {
         "{out}"
     );
 }
+
+#[test]
+fn a_generic_functions_option_matches_in_hardware() {
+    // `match wrap(a)` with `wrap<T>(x: T) -> Option<T>`: the scrutinee's
+    // hidden local binds `T` from the argument's written type (a port, a
+    // block local).
+    let out = run(
+        "generic_hardware",
+        r#"module m;
+use std::bits::unsigned;
+fn wrap<T>(x: T) -> Option<T> { return Some(x); }
+fn nonzero<T>(x: T, zero: Bool) -> Option<T> { if zero { return None; } return Some(x); }
+pub entity Q { a: unsigned<8> in, z: Bit in, y: unsigned<8> out, w: unsigned<8> out }
+impl Q {
+    process { match wrap(a) { Some(v) => { y = v; } None => { y = 1; } } }
+    process { let b: unsigned<8> = a + 1; match nonzero(b, z == '1') { Some(v) => { w = v; } None => { w = 7; } } }
+}
+#[test] entity Tb {}
+impl Tb {
+    let a: unsigned<8> = 200;
+    let z: Bit = '0';
+    let y: unsigned<8>;
+    let w: unsigned<8>;
+    let dut: Q = Q { .a = a, .z = z, .y = y, .w = w };
+    process { await 1ns; print!("<{} {}>", y, w); z = '1'; await 1ns; print!("<{} {}>", y, w); }
+}
+"#,
+    );
+    assert!(out.contains("<200 201><200 7>"), "{out}");
+}

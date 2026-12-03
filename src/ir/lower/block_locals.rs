@@ -627,15 +627,41 @@ impl<'a> Lowering<'a> {
         // An unannotated local (`match mk(a)`'s scrutinee, `syntax::sum`)
         // holding a call to a non-generic function has that function's
         // written result type.
+        // A generic function's (`wrap<T>(x: T) -> Option<T>`) binds each
+        // type parameter to the written type of the argument passed for it:
+        // a block local's, or a port's of the entity being lowered.
         let returned = || {
-            let ast::Expr::Call { callee, .. } = declaration.value.as_ref()? else {
+            let ast::Expr::Call { callee, args, .. } = declaration.value.as_ref()? else {
                 return None;
             };
             let function = self.free_fns.get(callee)?;
-            if !function.generics.params.is_empty() {
-                return None;
+            let written = function.ret.clone()?;
+            if function.generics.params.is_empty() {
+                return Some(written);
             }
-            function.ret.clone()
+            let mut bound: HashMap<String, ast::Type> = HashMap::new();
+            let parameters = function
+                .params
+                .iter()
+                .filter(|parameter| !parameter.is_self);
+            for (parameter, argument) in parameters.zip(args) {
+                let Some(ast::Type::Path(path)) = &parameter.ty else {
+                    continue;
+                };
+                let [name] = path.segments.as_slice() else {
+                    continue;
+                };
+                if !function
+                    .generics
+                    .params
+                    .iter()
+                    .any(|g| g.name.text == name.text)
+                {
+                    continue;
+                }
+                bound.insert(name.text.clone(), self.argument_written_type(argument)?);
+            }
+            Some(subst_type_params(&written, &bound))
         };
         let Some(ty) = declaration.ty.clone().or_else(returned) else {
             return;
@@ -655,6 +681,25 @@ impl<'a> Lowering<'a> {
                 declaration.span,
             );
         }
+    }
+
+    /// The written type of a call argument: a block local's, or a port's of
+    /// the entity being lowered.
+    fn argument_written_type(&self, argument: &ast::Expr) -> Option<ast::Type> {
+        self.block_local_type(argument).or_else(|| {
+            let ast::Expr::Path(path) = argument else {
+                return None;
+            };
+            let [name] = path.segments.as_slice() else {
+                return None;
+            };
+            let entity = self.entities.get(self.lower_stack.last()?)?;
+            entity
+                .ports
+                .iter()
+                .find(|port| port.name.text == name.text)
+                .map(|port| port.ty.clone())
+        })
     }
 
     pub(super) fn store_block_local(
