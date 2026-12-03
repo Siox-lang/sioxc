@@ -92,6 +92,10 @@ step() {
         return 0
     fi
     echo "FAIL  ($took)"
+    # What failed first (a corpus case, a panicking test), which the progress
+    # lines can push out of the tail, then the tail.
+    grep -aE '^FAILED: |panicked at |^error(\[|:)|^test result: FAILED' "$log" \
+        | head -12 | sed 's/^/  ! /'
     tail -20 "$log" | sed 's/^/    /'
     fail=1
     return 1
