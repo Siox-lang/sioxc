@@ -371,11 +371,95 @@ struct Rewrite<'r> {
 impl Rewrite<'_> {
     fn item(&self, item: &mut ImplItem, sink: &mut DiagnosticSink) {
         let locals = bound_names(item);
-        crate::syntax::walk::walk_impl_item(item, &mut |e| self.expr(e, &locals, sink));
+        match item {
+            ImplItem::Fn(function) => {
+                if let Some(body) = &mut function.body {
+                    self.block(body, &locals, sink);
+                }
+            }
+            ImplItem::Process(process) => self.block(&mut process.body, &locals, sink),
+            ImplItem::Stmt(statement) => self.stmt(statement, &locals, sink),
+            other => {
+                crate::syntax::walk::walk_impl_item(other, &mut |e| self.expr(e, &locals, sink));
+            }
+        }
+    }
+
+    fn block(&self, block: &mut Block, locals: &HashSet<String>, sink: &mut DiagnosticSink) {
+        for statement in &mut block.stmts {
+            self.stmt(statement, locals, sink);
+        }
+    }
+
+    fn stmt(&self, statement: &mut Stmt, locals: &HashSet<String>, sink: &mut DiagnosticSink) {
+        match statement {
+            Stmt::Match(m) => {
+                crate::syntax::walk::walk_expr(&mut m.scrutinee, &mut |e| {
+                    self.expr(e, locals, sink)
+                });
+                for arm in &mut m.arms {
+                    let mut arm_bindings = HashSet::new();
+                    pattern_bindings(&arm.pattern, &mut arm_bindings);
+                    if arm_bindings.is_empty() {
+                        self.block(&mut arm.body, locals, sink);
+                    } else {
+                        let mut arm_locals = locals.clone();
+                        arm_locals.extend(arm_bindings);
+                        self.block(&mut arm.body, &arm_locals, sink);
+                    }
+                }
+            }
+            Stmt::If(chain) => {
+                crate::syntax::walk::walk_expr(&mut chain.cond, &mut |e| {
+                    self.expr(e, locals, sink)
+                });
+                self.block(&mut chain.then, locals, sink);
+                match chain.else_.as_deref_mut() {
+                    Some(ElseBranch::Block(block)) => self.block(block, locals, sink),
+                    Some(ElseBranch::If(next)) => {
+                        let mut wrapper = Stmt::If(next.clone());
+                        self.stmt(&mut wrapper, locals, sink);
+                        if let Stmt::If(updated) = wrapper {
+                            *next = updated;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Stmt::For { range, body, .. } => {
+                crate::syntax::walk::walk_expr(range, &mut |e| self.expr(e, locals, sink));
+                self.block(body, locals, sink);
+            }
+            Stmt::While { cond, body, .. } => {
+                crate::syntax::walk::walk_expr(cond, &mut |e| self.expr(e, locals, sink));
+                self.block(body, locals, sink);
+            }
+            Stmt::Process(process) => self.block(&mut process.body, locals, sink),
+            other => {
+                crate::syntax::walk::walk_stmt(other, &mut |e| self.expr(e, locals, sink));
+            }
+        }
     }
 
     fn expr(&self, e: &mut Expr, locals: &HashSet<String>, sink: &mut DiagnosticSink) -> bool {
         match e {
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                crate::syntax::walk::walk_expr(scrutinee, &mut |sub| self.expr(sub, locals, sink));
+                for arm in arms {
+                    let mut arm_bindings = HashSet::new();
+                    pattern_bindings(&arm.pattern, &mut arm_bindings);
+                    if arm_bindings.is_empty() {
+                        self.block(&mut arm.body, locals, sink);
+                    } else {
+                        let mut arm_locals = locals.clone();
+                        arm_locals.extend(arm_bindings);
+                        self.block(&mut arm.body, &arm_locals, sink);
+                    }
+                }
+                false
+            }
             Expr::Path(path) if path.segments.len() == 1 => {
                 let name = path.segments[0].text.clone();
                 let name = &name;
@@ -522,6 +606,45 @@ pub(super) fn bound_names(item: &ImplItem) -> HashSet<String> {
         }
     }
     names
+}
+
+/// Bindings introduced by a `match` arm pattern (`Some(x)`, `Write { addr, .. }`),
+/// which shadow outer block members inside that arm (#847).
+fn pattern_bindings(pattern: &Pattern, names: &mut HashSet<String>) {
+    match pattern {
+        Pattern::Variant { fields, .. } => match fields {
+            VariantPatterns::Tuple(pats) => {
+                for pat in pats {
+                    collect_payload_bindings(pat, names);
+                }
+            }
+            VariantPatterns::Struct { fields, .. } => {
+                for (_, pat) in fields {
+                    collect_payload_bindings(pat, names);
+                }
+            }
+        },
+        Pattern::Or { alts, .. } => {
+            for alt in alts {
+                pattern_bindings(alt, names);
+            }
+        }
+        Pattern::Tuple { elems, .. } => {
+            for elem in elems {
+                pattern_bindings(elem, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_payload_bindings(pattern: &Pattern, names: &mut HashSet<String>) {
+    match pattern {
+        Pattern::Path(path) if path.segments.len() == 1 => {
+            names.insert(path.segments[0].text.clone());
+        }
+        other => pattern_bindings(other, names),
+    }
 }
 
 fn impl_item_span(item: &ImplItem) -> Span {

@@ -132,7 +132,7 @@ impl<T> Vec<T> {
 
     // Shortens it to `length` elements; a longer `length` changes nothing.
     pub fn truncate(length: integer) {
-        if length == 0 {
+        if length <= 0 {
             self = [];
         } else if length < self'length {
             self = self[0 .. length - 1];
@@ -196,10 +196,14 @@ impl<T: Eq<T>> Eq<Vec<T>> for Vec<T> {
         if self'length != rhs'length {
             return false;
         }
-        for k in 0 .. self'length - 1 {
+        // `while`, not `for k in 0 .. self'length - 1`: when empty that range
+        // would count down from 0 to -1 and index out of bounds (#842).
+        let k: integer = 0;
+        while k < self'length {
             if self[k] != rhs[k] {
                 return false;
             }
+            k = k + 1;
         }
         return true;
     }
