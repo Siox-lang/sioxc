@@ -4590,6 +4590,10 @@ fn capture_process_argument(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> ProcessValueId {
+    let is_place = |id: ProcessValueId, context: &LoweringContext<'_>| {
+        process_place_assignment(id, context.process_ir).is_some()
+            || runtime_element_place(id, context).is_some()
+    };
     let node = context.process_ir.values[value.0 as usize].clone();
     let kind = match node.kind {
         ProcessValueKind::Local { .. }
@@ -4603,41 +4607,45 @@ fn capture_process_argument(
         | ProcessValueKind::Char(_)
         | ProcessValueKind::String(_)
         | ProcessValueKind::Default => return value,
-        ProcessValueKind::Field { base, field }
-            if process_place_assignment(base, context.process_ir).is_some() =>
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringIndex,
+            ref arguments,
+        } if arguments.len() == 2
+            && runtime_array_element(process_value_type(arguments[0], context).as_ref())
+                .is_some() =>
         {
+            let handle = capture_process_argument(arguments[0], context, process, block);
+            let index = capture_process_operand(arguments[1], context, process, block);
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::StringIndex,
+                arguments: vec![handle, index],
+            }
+        }
+        ProcessValueKind::Field { base, field } if is_place(base, context) => {
             ProcessValueKind::Field {
                 base: capture_process_argument(base, context, process, block),
                 field,
             }
         }
-        ProcessValueKind::Index { base, index }
-            if process_place_assignment(base, context.process_ir).is_some() =>
-        {
+        ProcessValueKind::Index { base, index } if is_place(base, context) => {
             ProcessValueKind::Index {
                 base: capture_process_argument(base, context, process, block),
                 index: capture_process_operand(index, context, process, block),
             }
         }
-        ProcessValueKind::PackedSlice { base, left, right }
-            if process_place_assignment(base, context.process_ir).is_some() =>
-        {
+        ProcessValueKind::PackedSlice { base, left, right } if is_place(base, context) => {
             ProcessValueKind::PackedSlice {
                 base: capture_process_argument(base, context, process, block),
                 left,
                 right,
             }
         }
-        ProcessValueKind::Concat(parts)
-            if process_place_assignment(value, context.process_ir).is_some() =>
-        {
-            ProcessValueKind::Concat(
-                parts
-                    .into_iter()
-                    .map(|part| capture_process_argument(part, context, process, block))
-                    .collect(),
-            )
-        }
+        ProcessValueKind::Concat(parts) if is_place(value, context) => ProcessValueKind::Concat(
+            parts
+                .into_iter()
+                .map(|part| capture_process_argument(part, context, process, block))
+                .collect(),
+        ),
         _ => return capture_process_operand(value, context, process, block),
     };
     let layout = context.process_ir.value_layouts[value.0 as usize].clone();
