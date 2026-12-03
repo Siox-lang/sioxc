@@ -754,19 +754,22 @@ impl Lowering<'_> {
     /// Whether a variant pattern holds a pattern other than a name or `_` in
     /// one of its fields (`Some(0..15)`).
     fn nests(&self, pattern: &Pattern) -> bool {
-        let Pattern::Variant { fields, .. } = pattern else {
-            return false;
-        };
-        let inner: Vec<&Pattern> = match fields {
-            VariantPatterns::Tuple(elems) => elems.iter().collect(),
-            VariantPatterns::Struct { fields, .. } => {
-                fields.iter().map(|(_, pattern)| pattern).collect()
+        match pattern {
+            Pattern::Or { alts, .. } => alts.iter().any(|alt| self.nests(alt)),
+            Pattern::Variant { fields, .. } => {
+                let inner: Vec<&Pattern> = match fields {
+                    VariantPatterns::Tuple(elems) => elems.iter().collect(),
+                    VariantPatterns::Struct { fields, .. } => {
+                        fields.iter().map(|(_, pattern)| pattern).collect()
+                    }
+                };
+                inner.into_iter().any(|pattern| {
+                    !matches!(pattern, Pattern::Wildcard)
+                        && !matches!(pattern, Pattern::Path(path) if path.segments.len() == 1)
+                })
             }
-        };
-        inner.into_iter().any(|pattern| {
-            !matches!(pattern, Pattern::Wildcard)
-                && !matches!(pattern, Pattern::Path(path) if path.segments.len() == 1)
-        })
+            _ => false,
+        }
     }
 
     /// Arms with nested field patterns: one tag arm per variant, holding a
@@ -781,6 +784,29 @@ impl Lowering<'_> {
         arms: Vec<MatchArm>,
         statement: bool,
     ) -> Vec<MatchArm> {
+        // Expand `A | B => body` into separate arms so each alternative is
+        // routed to its variant's inner match (#840).
+        let mut expanded: Vec<MatchArm> = Vec::with_capacity(arms.len());
+        fn push_expanded(arm: MatchArm, out: &mut Vec<MatchArm>) {
+            if let Pattern::Or { alts, .. } = arm.pattern {
+                for alt in alts {
+                    push_expanded(
+                        MatchArm {
+                            pattern: alt,
+                            body: arm.body.clone(),
+                            span: arm.span,
+                        },
+                        out,
+                    );
+                }
+            } else {
+                out.push(arm);
+            }
+        }
+        for arm in arms {
+            push_expanded(arm, &mut expanded);
+        }
+        let arms = expanded;
         // Each variant an arm names, in order.
         let mut named: Vec<(Path, String)> = Vec::new();
         for arm in &arms {
@@ -812,6 +838,18 @@ impl Lowering<'_> {
                     _ => false,
                 })
                 .collect();
+            // Unit variants have no payload fields: emit the matching arm body
+            // directly instead of an invalid `match () { _ => ... }` (#840).
+            if declared.is_empty() {
+                if let Some(first) = candidates.first() {
+                    lowered.push(MatchArm {
+                        pattern: Pattern::Path(tag_path(path)),
+                        body: first.body.clone(),
+                        span: first.span,
+                    });
+                }
+                continue;
+            }
             // The fields' reads, one span each (inside the keyword, past the
             // tag's).
             let reads: Vec<Expr> = declared
@@ -843,7 +881,20 @@ impl Lowering<'_> {
                 let mut positions: Vec<Pattern> = vec![Pattern::Wildcard; declared.len()];
                 if let Pattern::Variant { fields, span, .. } = &arm.pattern {
                     let given: Vec<(usize, &Pattern)> = match fields {
-                        VariantPatterns::Tuple(elems) => elems.iter().enumerate().collect(),
+                        VariantPatterns::Tuple(elems) => {
+                            if elems.len() != declared.len() {
+                                self.sink.emit(
+                                    Diagnostic::error(format!(
+                                        "`{variant}` carries {} value(s), not {}",
+                                        declared.len(),
+                                        elems.len()
+                                    ))
+                                    .with_code(codes::TYPE_MISMATCH)
+                                    .at(*span),
+                                );
+                            }
+                            elems.iter().enumerate().collect()
+                        }
                         VariantPatterns::Struct { fields, .. } => fields
                             .iter()
                             .filter_map(|(name, pattern)| {
@@ -893,31 +944,53 @@ impl Lowering<'_> {
                     span: arm.span,
                 });
             }
-            let inner_scrutinee = match reads.len() {
+            // If every candidate for this variant collapsed to a single
+            // irrefutable arm (e.g. `Msg::Pair(_, _) => 99`), emit its body
+            // directly instead of a redundant `match (a, b) { (_, _) => ... }` (#840).
+            if inner_arms.len() == 1 && irrefutable(&inner_arms[0].pattern) {
+                let only = inner_arms.remove(0);
+                lowered.push(MatchArm {
+                    pattern: Pattern::Path(tag_path(path)),
+                    body: only.body,
+                    span: only.span,
+                });
+                continue;
+            }
+            let mut inner_scrutinee = match reads.len() {
                 1 => reads[0].clone(),
                 _ => Expr::Tuple {
                     elems: reads.clone(),
                     span: within_keyword(at, 3 + u32::try_from(reads.len()).unwrap_or(0)),
                 },
             };
-            let span = arms.first().map_or(at, |arm| arm.span);
+            let span = inner_arms.first().map_or(at, |arm| arm.span);
+            let inner_at = span;
+            let mut inner_before = Vec::new();
+            self.lower_match(
+                inner_at,
+                &mut inner_scrutinee,
+                &mut inner_arms,
+                &mut inner_before,
+                statement,
+            );
             let inner = if statement {
                 Stmt::Match(MatchStmt {
                     scrutinee: inner_scrutinee,
                     arms: inner_arms,
-                    span: at,
+                    span: inner_at,
                 })
             } else {
                 Stmt::Expr(Expr::Match {
                     scrutinee: Box::new(inner_scrutinee),
                     arms: inner_arms,
-                    span: within_keyword(at, 4 + u32::try_from(reads.len()).unwrap_or(0)),
+                    span: inner_at,
                 })
             };
+            inner_before.push(inner);
             lowered.push(MatchArm {
                 pattern: Pattern::Path(tag_path(path)),
                 body: Block {
-                    stmts: vec![inner],
+                    stmts: inner_before,
                     span,
                 },
                 span,
