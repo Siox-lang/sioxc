@@ -1527,18 +1527,32 @@ pub(super) fn process_value<'ctx>(
                         return None;
                     };
                     let fixed_width = design.process_ir.values.get(fixed.0 as usize)?.bit_width?;
-                    let bits = process_value_at(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        *fixed,
-                        fixed_width,
-                        false,
-                        active,
-                        index_sites,
-                        cache,
-                    )?;
+                    let bits = if let Some(layout) = process_value_layout(design, *fixed) {
+                        process_value_in_layout(
+                            context,
+                            module,
+                            builder,
+                            design,
+                            *fixed,
+                            layout,
+                            active,
+                            index_sites,
+                            cache,
+                        )?
+                    } else {
+                        process_value_at(
+                            context,
+                            module,
+                            builder,
+                            design,
+                            *fixed,
+                            fixed_width,
+                            false,
+                            active,
+                            index_sites,
+                            cache,
+                        )?
+                    };
                     let count = scalar_argument(*count, cache)?.into_int_value();
                     let element_width = scalar_argument(*element_width, cache)?.into_int_value();
                     let made =
