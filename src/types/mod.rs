@@ -516,6 +516,9 @@ struct Checker<'a> {
     /// Generic methods by (type head, name): their parameters and declared
     /// value parameter types, for call-site bound checks (#477).
     generic_methods: HashMap<(String, String), GenericFnSignature>,
+    /// `(type_key, method_name)` -> parameter types of `static fn` impl members,
+    /// used to check generic sum-type constructors against an expected target (#841).
+    static_method_params: HashMap<(String, String), Vec<Option<Type>>>,
     /// Declared free function -> its parameter count, for call-arity checking.
     /// Covers module `fn`s and `extern "C"` declarations; runtime-provided std
     /// functions (rand/fs) have no declaration and are not listed.

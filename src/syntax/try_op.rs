@@ -23,6 +23,8 @@
 //! condition, a `while` condition, an `if`/`match` expression's branch, the
 //! right of `and`/`or`) is an error: lifting it ahead would run it always.
 
+use std::collections::HashMap;
+
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
 use crate::syntax::walk;
@@ -34,9 +36,51 @@ enum Family {
     Result,
 }
 
+/// Resolve a function return type through `type` aliases to `Option` or `Result` (#841).
+fn resolve_family(ty: &Type, aliases: &HashMap<String, Type>, depth: usize) -> Option<Family> {
+    if depth > 16 {
+        return None;
+    }
+    match ty {
+        Type::Generic { base, .. } => match base.as_ref() {
+            Type::Path(path) => match path.segments.last().map(|s| s.text.as_str()) {
+                Some("Option") => Some(Family::Option),
+                Some("Result") => Some(Family::Result),
+                Some(name) => aliases
+                    .get(name)
+                    .and_then(|target| resolve_family(target, aliases, depth + 1)),
+                None => None,
+            },
+            _ => None,
+        },
+        Type::Path(path) => path
+            .segments
+            .last()
+            .and_then(|s| aliases.get(s.text.as_str()))
+            .and_then(|target| resolve_family(target, aliases, depth + 1)),
+        _ => None,
+    }
+}
+
 /// Lower every `e?` in `modules`.
 pub fn lower(modules: &mut [Module], sink: &mut DiagnosticSink) {
-    let mut lowering = Lowering { sink, next: 0 };
+    let mut aliases = HashMap::new();
+    for module in modules.iter() {
+        for item in &module.items {
+            if let Item::Using(Using {
+                kind: UsingKind::Alias { name, ty, .. },
+                ..
+            }) = item
+            {
+                aliases.insert(name.text.clone(), ty.clone());
+            }
+        }
+    }
+    let mut lowering = Lowering {
+        sink,
+        aliases: &aliases,
+        next: 0,
+    };
     for module in modules.iter_mut() {
         for item in &mut module.items {
             match item {
@@ -101,6 +145,7 @@ fn take_marker(e: &mut Expr) -> Option<(Span, Expr)> {
 
 struct Lowering<'a> {
     sink: &'a mut DiagnosticSink,
+    aliases: &'a HashMap<String, Type>,
     next: usize,
 }
 
@@ -172,17 +217,10 @@ fn method(base: Expr, method: &str, field: Span, span: Span) -> Expr {
 
 impl Lowering<'_> {
     fn function(&mut self, function: &mut FnDecl) {
-        let family = match &function.ret {
-            Some(Type::Generic { base, .. }) => match base.as_ref() {
-                Type::Path(path) => match path.segments.last().map(|s| s.text.as_str()) {
-                    Some("Option") => Some(Family::Option),
-                    Some("Result") => Some(Family::Result),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        };
+        let family = function
+            .ret
+            .as_ref()
+            .and_then(|ret| resolve_family(ret, self.aliases, 0));
         let (Some(family), Some(body)) = (family, &mut function.body) else {
             return;
         };
