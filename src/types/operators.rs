@@ -632,12 +632,109 @@ impl<'a> Checker<'a> {
     /// (`unsigned<8>`, `Logic[8]`) are different types there; an `impl Into`
     /// converts between them, and the site is recorded for lowering. A
     /// literal or constructor keeps reading through its target.
+    /// Check a call to a generic constructor / static factory (such as
+    /// `Some(v)`, `Ok(v)`, `Err(e)`) against the concrete type arguments of
+    /// `lhs`: bind the return type's generic parameters from `lhs`, verify
+    /// every argument with `site_assignable` (which also records `Into`
+    /// conversions), and record `lhs` as the call's expression type (#841).
+    fn check_generic_constructor_call(
+        &mut self,
+        lhs: &Ty,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> Option<bool> {
+        let Ty::Named(lhs_def, lhs_args) = lhs else {
+            return None;
+        };
+        if lhs_args.is_empty() {
+            return None;
+        }
+        let Expr::Call {
+            callee,
+            args,
+            bang: false,
+            ..
+        } = value
+        else {
+            return None;
+        };
+        let Expr::Path(path) = callee.as_ref() else {
+            return None;
+        };
+        let (declared_ret, params) = if let Some(function) = self.function_id(path) {
+            let ret = self.fn_return_types.get(&function)?.as_ref()?.clone();
+            let params = self.fn_param_types.get(&function)?.clone();
+            (ret, params)
+        } else {
+            let method_name = &path.segments.last()?.text;
+            let owner = self.associated_owner_key(path).or_else(|| {
+                (path.segments.len() == 1)
+                    .then(|| self.static_owners.get(method_name).cloned().flatten())
+                    .flatten()
+            })?;
+            let key = (owner, method_name.clone());
+            let ret = self.methods.get(&key)?.as_ref()?.clone();
+            let params = self.static_method_params.get(&key)?.clone();
+            (ret, params)
+        };
+        let Type::Generic {
+            base,
+            args: ret_args,
+            ..
+        } = &declared_ret
+        else {
+            return None;
+        };
+        if ret_args.len() != lhs_args.len() {
+            return None;
+        }
+        let saved = self.type_bindings.replace(HashMap::new());
+        let base_ty = self.ast_ty(base);
+        self.type_bindings.replace(saved);
+        if !matches!(base_ty, Ty::Named(def, _) if def == *lhs_def) {
+            return None;
+        }
+        let mut bindings = HashMap::new();
+        for (ret_arg, concrete) in ret_args.iter().zip(lhs_args.iter()) {
+            if let Some(Type::Path(p)) = ret_arg.as_type() {
+                if p.segments.len() == 1 {
+                    bindings.insert(p.segments[0].text.clone(), concrete.clone());
+                }
+            }
+        }
+        if bindings.is_empty() {
+            return None;
+        }
+        if params.len() != args.len() {
+            return None;
+        }
+        let mut wanted = Vec::with_capacity(params.len());
+        let saved = self.type_bindings.replace(bindings);
+        for pty in &params {
+            wanted.push(pty.as_ref().map(|t| self.ast_ty(t)));
+        }
+        self.type_bindings.replace(saved);
+        for (arg, want) in args.iter().zip(wanted.iter()) {
+            let Some(want) = want else { continue };
+            if !matches!(want, Ty::Error) && !self.site_assignable(want, arg, sym) {
+                return Some(false);
+            }
+        }
+        self.expr_types
+            .borrow_mut()
+            .insert(expr_span(value), lhs.clone());
+        Some(true)
+    }
+
     pub(super) fn site_assignable(
         &mut self,
         lhs: &Ty,
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) -> bool {
+        if let Some(ok) = self.check_generic_constructor_call(lhs, value, sym) {
+            return ok;
+        }
         // A literal or constructor reads through its target, and typing it
         // alone here would record its standalone type for it.
         let contextual = matches!(

@@ -190,6 +190,7 @@ impl<'a> Checker<'a> {
             blanket_array_impls: HashMap::new(),
             generic_fns: HashMap::new(),
             generic_methods: HashMap::new(),
+            static_method_params: HashMap::new(),
             fn_arity: HashMap::new(),
             fn_param_types: HashMap::new(),
             fn_return_types: HashMap::new(),
@@ -415,6 +416,13 @@ impl<'a> Checker<'a> {
                                 let key = (ty.clone(), f.name.text.clone());
                                 self.methods.insert(key.clone(), f.ret.clone());
                                 if f.is_static {
+                                    let params = f
+                                        .params
+                                        .iter()
+                                        .filter(|parameter| !parameter.is_self)
+                                        .map(|parameter| parameter.ty.clone())
+                                        .collect();
+                                    self.static_method_params.insert(key.clone(), params);
                                     self.static_owners
                                         .entry(f.name.text.clone())
                                         .and_modify(|owner| {

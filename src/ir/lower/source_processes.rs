@@ -631,7 +631,25 @@ fn process_declared_type_inner(
                 low: 0,
             })
         }
-        ast::Type::Generic { base, .. } => process_declared_type_inner(base, context, aliases),
+        ast::Type::Generic { base, args, .. } => {
+            match process_declared_type_inner(base, context, aliases)? {
+                crate::types::Ty::Named(id, existing) if existing.is_empty() => {
+                    let concrete: Vec<_> = args
+                        .iter()
+                        .filter_map(|arg| {
+                            process_declared_type_inner(&arg.as_type()?, context, aliases)
+                        })
+                        .collect();
+                    let type_args = if concrete.len() == args.len() {
+                        concrete
+                    } else {
+                        Vec::new()
+                    };
+                    Some(crate::types::Ty::Named(id, type_args))
+                }
+                other => Some(other),
+            }
+        }
         ast::Type::View { target, .. } => process_declared_type_inner(target, context, aliases),
         // Rewritten to `(,)<..>` before lowering (`types::lower_tuples`).
         ast::Type::Tuple { .. } => None,
@@ -12006,21 +12024,57 @@ fn inline_process_call(
         }
         _ => (context.functions.get(callee)?, None),
     };
+    // When calling a generic constructor / static factory (`Some(10)`,
+    // `Some("hello")`, `Err(e)`) with a concrete expected return type
+    // (`Option<unsigned<8>>`, `Option<String>`, `Result<integer, ErrB>`),
+    // bind the return type's generic parameters so contextual literals and
+    // runtime strings lower to the expected element type (#841).
+    let mut ret_bindings = std::collections::HashMap::new();
+    if let (
+        Some(crate::types::Ty::Named(_, concrete_args)),
+        Some(ast::Type::Generic {
+            args: declared_args,
+            ..
+        }),
+    ) = (return_type, function.ret.as_ref())
+    {
+        if declared_args.len() == concrete_args.len() {
+            for (declared_arg, concrete) in declared_args.iter().zip(concrete_args.iter()) {
+                if let Some(ast::Type::Path(p)) = declared_arg.as_type() {
+                    if p.segments.len() == 1 {
+                        ret_bindings.insert(p.segments[0].text.clone(), concrete.clone());
+                    }
+                }
+            }
+        }
+    }
     let parameter_types = function
         .params
         .iter()
         .filter(|parameter| !parameter.is_self)
         .map(|parameter| {
-            parameter
-                .ty
-                .as_ref()
-                .and_then(|ty| process_declared_type(ty, context))
+            let ty = parameter.ty.as_ref()?;
+            process_declared_type(ty, context).or_else(|| match ty {
+                ast::Type::Path(p) if p.segments.len() == 1 => {
+                    ret_bindings.get(p.segments[0].text.as_str()).cloned()
+                }
+                _ => None,
+            })
         })
         .collect::<Vec<_>>();
     if args.len() != parameter_types.len() {
         return None;
     }
-    let arguments = lower_call_arguments(args, &parameter_types, receiver, process, context);
+    let mut arguments = lower_call_arguments(args, &parameter_types, receiver, process, context);
+    if !ret_bindings.is_empty() {
+        for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
+            if let Some(expected) = expected {
+                if is_runtime_string_ty(expected, context) {
+                    *argument = runtime_array_copy(*argument, Some(expected), context);
+                }
+            }
+        }
+    }
     let result = inline_process_function(
         function,
         ast::expr_span(expression),
@@ -12106,6 +12160,15 @@ fn lower_call_arguments(
             declared => declared.clone(),
         };
         let value = value_ref_with_type(argument, process, context, ty.as_ref());
+        let value = if matches!(
+            ty.as_ref(),
+            Some(crate::types::Ty::Named(def, _)) if context.resolved.lang("String") == Some(*def)
+        ) || runtime_array_element(ty.as_ref()).is_some()
+        {
+            runtime_array_copy(value, ty.as_ref(), context)
+        } else {
+            value
+        };
         sized.extend(process_value_type(value, context));
         arguments.push(value);
     }
