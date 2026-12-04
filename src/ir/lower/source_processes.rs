@@ -12069,7 +12069,9 @@ fn inline_process_call(
     if !ret_bindings.is_empty() {
         for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
             if let Some(expected) = expected {
-                if is_runtime_string_ty(expected, context) {
+                if is_runtime_string_ty(expected, context)
+                    || runtime_array_element(Some(expected)).is_some()
+                {
                     *argument = runtime_array_copy(*argument, Some(expected), context);
                 }
             }
@@ -12160,15 +12162,6 @@ fn lower_call_arguments(
             declared => declared.clone(),
         };
         let value = value_ref_with_type(argument, process, context, ty.as_ref());
-        let value = if matches!(
-            ty.as_ref(),
-            Some(crate::types::Ty::Named(def, _)) if context.resolved.lang("String") == Some(*def)
-        ) || runtime_array_element(ty.as_ref()).is_some()
-        {
-            runtime_array_copy(value, ty.as_ref(), context)
-        } else {
-            value
-        };
         sized.extend(process_value_type(value, context));
         arguments.push(value);
     }
