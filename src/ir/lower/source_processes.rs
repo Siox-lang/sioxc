@@ -12095,6 +12095,7 @@ fn inline_process_call(
             if let Some(layout) = unsized_call_layout(
                 function,
                 ast::expr_span(expression),
+                receiver,
                 &arguments,
                 process,
                 context,
@@ -16481,15 +16482,26 @@ fn value_ref_with_type_inner(
                     process_value_type(receiver, context)
                         .and_then(|ty| process_type_key(&ty, context))
                         .and_then(|owner| context.functions.get_associated(&owner, &field.text))
-                        .filter(|function| returns_receiver_type(function, receiver, context))
-                        .and_then(|_| {
-                            process_value_source_layout(receiver, context.process_ir).cloned()
+                        .and_then(|function| {
+                            if returns_receiver_type(function, receiver, context) {
+                                process_value_source_layout(receiver, context.process_ir).cloned()
+                            } else {
+                                unsized_call_layout(
+                                    function,
+                                    ast::expr_span(expression),
+                                    Some(receiver),
+                                    arguments,
+                                    process,
+                                    context,
+                                )
+                            }
                         })
                 }
                 _ => context.functions.get(callee).and_then(|function| {
                     unsized_call_layout(
                         function,
                         ast::expr_span(expression),
+                        None,
                         arguments,
                         process,
                         context,
@@ -16547,10 +16559,26 @@ fn value_ref_with_type_inner(
 fn unsized_call_layout(
     function: &ast::FnDecl,
     span: crate::diag::Span,
+    receiver: Option<ProcessValueId>,
     arguments: &[ProcessValueId],
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
 ) -> Option<SourceLayout> {
+    unsized_call_layout_inner(function, span, receiver, arguments, process, context, 0)
+}
+
+fn unsized_call_layout_inner(
+    function: &ast::FnDecl,
+    span: crate::diag::Span,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+    depth: usize,
+) -> Option<SourceLayout> {
+    if depth > 8 {
+        return None;
+    }
     let declared = process_declared_type(function.ret.as_ref()?, context)?;
     if !matches!(declared, crate::types::Ty::Array { len: 0, .. }) {
         return None;
@@ -16559,20 +16587,113 @@ fn unsized_call_layout(
         .params
         .iter()
         .filter(|parameter| !parameter.is_self);
+    let resolve_param = |name: &str| -> Option<ProcessValueId> {
+        if name == "self" {
+            return receiver;
+        }
+        let index = parameters
+            .clone()
+            .position(|parameter| parameter.name.as_ref().is_some_and(|n| n.text == name))?;
+        arguments.get(index).copied()
+    };
+    // Follow a thin forwarding wrapper (`impl Into<Logic[]> for unsigned { fn
+    // into() -> Logic[] { return elements(self); } }`) to the callee that
+    // declares the returned local's length (#542).
+    if let Some(body) = &function.body {
+        if let [ast::Stmt::Return {
+            value:
+                Some(ast::Expr::Call {
+                    callee,
+                    args,
+                    bang: false,
+                    ..
+                }),
+            ..
+        }] = body.stmts.as_slice()
+        {
+            if let Some(helper) = context.functions.get(callee) {
+                let forwarded: Option<Vec<ProcessValueId>> = args
+                    .iter()
+                    .map(|arg| match arg {
+                        ast::Expr::Path(path) if path.segments.len() == 1 => {
+                            resolve_param(&path.segments[0].text)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(forwarded) = forwarded {
+                    if let Some(layout) = unsized_call_layout_inner(
+                        helper,
+                        span,
+                        None,
+                        &forwarded,
+                        process,
+                        context,
+                        depth + 1,
+                    ) {
+                        return Some(layout);
+                    }
+                }
+            }
+        }
+    }
     super::source_bindings::returned_shapes(function)
         .into_iter()
         .find_map(|(name, ty)| match ty {
             Some(ty) => {
-                let declared = process_declared_type(ty, context)?;
-                let mut layout = process_layout_for_type(&declared, span, context)?;
-                apply_process_declared_ranges(&mut layout, ty, context, &mut Default::default())?;
-                layout.bit_width().is_some().then_some(layout)
+                if let Some(declared) = process_declared_type(ty, context) {
+                    if let Some(mut layout) = process_layout_for_type(&declared, span, context) {
+                        if apply_process_declared_ranges(
+                            &mut layout,
+                            ty,
+                            context,
+                            &mut Default::default(),
+                        )
+                        .is_some()
+                            && layout.bit_width().is_some()
+                        {
+                            return Some(layout);
+                        }
+                    }
+                }
+                // `let r: Logic[value'length]; return r;` where `value` is a
+                // parameter or `self` with a known layout (#542).
+                if let ast::Type::Indexed {
+                    base,
+                    index: Some(index),
+                    ..
+                } = ty
+                {
+                    if let ast::Expr::SysAttr {
+                        base: attr_base,
+                        attr,
+                        ..
+                    } = index.as_ref()
+                    {
+                        if attr.text == "length" {
+                            if let ast::Expr::Path(path) = attr_base.as_ref() {
+                                if path.segments.len() == 1 {
+                                    let arg = resolve_param(&path.segments[0].text)?;
+                                    let len = operand_source_layout(arg, process, context)?
+                                        .index_range()?
+                                        .len()?;
+                                    let elem = process_declared_type(base, context)?;
+                                    let sized = crate::types::Ty::Array {
+                                        elem: Box::new(elem),
+                                        len: u32::try_from(len).ok().filter(|n| *n > 0)?,
+                                        family: None,
+                                        low: 0,
+                                    };
+                                    return process_layout_for_type(&sized, span, context);
+                                }
+                            }
+                        }
+                    }
+                }
+                None
             }
             None => {
-                let index = parameters.clone().position(|parameter| {
-                    parameter.name.as_ref().is_some_and(|n| n.text == name)
-                })?;
-                let argument = *arguments.get(index)?;
+                let argument = resolve_param(name)?;
                 // A string literal argument is its `Char[N]`, whatever the
                 // `string` parameter typed it as (#737).
                 if let ProcessValueKind::String(text) =

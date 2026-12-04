@@ -38,3 +38,87 @@ impl Tb { process {
     let out = String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).into_owned();
     assert!(out.contains("<8 0101UX10>"), "{out}");
 }
+
+#[test]
+fn unsigned_and_signed_into_logic_unconstrained_in_testbench() {
+    let dir = std::env::temp_dir().join(format!("siox_issue_542_tb_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let binary = dir.join("into_tb");
+    let source = r#"module m;
+use std::logic::Logic;
+use std::bits::{unsigned, signed};
+#[test] entity Tb {}
+impl Tb { process {
+    let u: unsigned<8> = 42;
+    let l: Logic[] = u.into();
+    let s: signed<8> = -1;
+    let ls: Logic[] = s.into();
+    print!("<{} {}|{} {}>", l'length, l, ls'length, ls);
+} }
+"#;
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("into_tb.siox"), source.to_string()),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let output = Command::new(&binary).output().unwrap();
+    assert!(
+        output.status.success(),
+        "test binary failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("<8 00101010|8 11111111>"), "{out}");
+}
+
+#[test]
+fn unsigned_into_logic_in_hardware_continuous_assignment() {
+    let dir = std::env::temp_dir().join(format!("siox_issue_542_hw_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let binary = dir.join("into_hw");
+    let source = r#"module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+entity Dut { u: unsigned<8> in, l: Logic[8] out }
+impl Dut { l = u.into(); }
+#[test] entity Tb {}
+impl Tb {
+    let u: unsigned<8> = 42;
+    let l: Logic[8];
+    let dut: Dut = { .u = u, .l = l };
+    process {
+        await 1ns;
+        print!("<{}>", l);
+    }
+}
+"#;
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("into_hw.siox"), source.to_string()),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let output = Command::new(&binary).output().unwrap();
+    assert!(
+        output.status.success(),
+        "test binary failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("<00101010>"), "{out}");
+}

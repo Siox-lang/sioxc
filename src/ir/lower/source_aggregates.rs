@@ -216,7 +216,23 @@ impl Lowering<'_> {
                 LayoutKind::Array { range: Some(_), .. },
             ) => self.lower_source_array_operator(expression, env, layout),
             _ => {
-                let value = self.lower_val_env(expression, env);
+                let value = match expression {
+                    ast::Expr::Call {
+                        callee,
+                        args,
+                        bang: false,
+                        ..
+                    } if matches!(callee.as_ref(), ast::Expr::Field { .. })
+                        && matches!(
+                            layout.kind,
+                            LayoutKind::Array { .. } | LayoutKind::Struct { .. }
+                        ) =>
+                    {
+                        self.lower_method_call_with_layout(callee, args, env, Some(layout.clone()))
+                            .unwrap_or_else(|| self.lower_val_env(expression, env))
+                    }
+                    _ => self.lower_val_env(expression, env),
+                };
                 if matches!(
                     layout.kind,
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
@@ -224,8 +240,11 @@ impl Lowering<'_> {
                     let converted = self.conversions.contains_key(&ast::expr_span(expression));
                     let value = match self
                         .source_operand_layout(expression, env)
-                        .filter(|source| !converted && !has_open_parameter(source))
-                    {
+                        .filter(|source| {
+                            !converted
+                                && !has_open_parameter(source)
+                                && !matches!(source.kind, LayoutKind::Array { range: None, .. })
+                        }) {
                         Some(source) => reindex_aggregate_value(value, &source, layout)
                             .unwrap_or(Val::Scalar(Expr::Unknown)),
                         None => value,
@@ -355,7 +374,11 @@ impl Lowering<'_> {
         let converted = self.conversions.contains_key(&ast::expr_span(value));
         let source_layout = self
             .source_operand_layout(value, &env)
-            .filter(|layout| !converted && !has_open_parameter(layout))
+            .filter(|layout| {
+                !converted
+                    && !has_open_parameter(layout)
+                    && !matches!(layout.kind, LayoutKind::Array { range: None, .. })
+            })
             .unwrap_or_else(|| target_layout.clone());
         let value = self.lower_shaped_source(value, &env, &source_layout);
         let Val::Fields(fields) = value else {
