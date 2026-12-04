@@ -1400,19 +1400,42 @@ pub(super) fn process_value<'ctx>(
                     };
                     let handle = scalar_argument(*handle, cache)?.into_int_value();
                     let index = scalar_argument(*index, cache)?.into_int_value();
-                    let stored_width = design.process_ir.values.get(stored.0 as usize)?.bit_width?;
-                    let bits = process_value_at(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        *stored,
-                        stored_width,
-                        false,
-                        active,
-                        index_sites,
-                        cache,
-                    )?;
+                    let composite = process_value_layout(design, *stored).filter(|layout| {
+                        matches!(
+                            layout.kind,
+                            siox::ir::LayoutKind::Struct { .. }
+                                | siox::ir::LayoutKind::Array { range: Some(_), .. }
+                        )
+                    });
+                    let bits = match composite {
+                        Some(layout) => process_value_in_layout(
+                            context,
+                            module,
+                            builder,
+                            design,
+                            *stored,
+                            layout,
+                            active,
+                            index_sites,
+                            cache,
+                        )?,
+                        None => {
+                            let stored_width =
+                                design.process_ir.values.get(stored.0 as usize)?.bit_width?;
+                            process_value_at(
+                                context,
+                                module,
+                                builder,
+                                design,
+                                *stored,
+                                stored_width,
+                                false,
+                                active,
+                                index_sites,
+                                cache,
+                            )?
+                        }
+                    };
                     emit_array_store(context, module, builder, handle, index, bits)?;
                     emit_host_read_check(context, module, builder, value.span)?;
                     return fit(builder, context.i64_type().const_zero(), width);
