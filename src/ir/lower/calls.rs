@@ -1193,6 +1193,16 @@ impl<'a> Lowering<'a> {
         args: &[ast::Expr],
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
+        self.lower_method_call_with_layout(callee, args, env, None)
+    }
+
+    pub(super) fn lower_method_call_with_layout(
+        &self,
+        callee: &ast::Expr,
+        args: &[ast::Expr],
+        env: &HashMap<String, Val>,
+        result: Option<SourceLayout>,
+    ) -> Option<Val> {
         let ast::Expr::Field { base, field, .. } = callee else {
             return None;
         };
@@ -1209,7 +1219,7 @@ impl<'a> Lowering<'a> {
             _ => self.operand_type_name(arg),
         });
         let f = self.find_method(&ty, &field.text, input.as_deref())?;
-        self.inline_method(f, &ty, &field.text, callee, base, args, env, None)
+        self.inline_method(f, &ty, &field.text, callee, base, args, env, result)
     }
 
     /// Inline method `f` on the receiver `base`, called as `callee`: what
