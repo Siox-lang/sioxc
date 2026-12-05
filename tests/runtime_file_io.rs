@@ -195,7 +195,7 @@ fn native_tests_own_and_read_the_current_runtime_files() {
            assert!(message == \"hé🦀\", \"runtime text: {}\", message);\n\
            assert!(message == again, \"two runtime strings compare by value\");\n\
            assert!(message == alias, \"read type aliases preserve UTF-8 semantics\");\n\
-           assert!(message'length == 3, \"Unicode length is code points\");\n\
+           assert!(message::length == 3, \"Unicode length is code points\");\n\
            assert!(unicode(message[1]) == 233, \"Unicode indexing\");\n\
            assert!(unicode(message[2]) == 129408, \"dynamic array indexing\");\n\
            assert!(total == 129745, \"dynamic string iteration\");\n\
@@ -445,7 +445,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
          let steps: integer = 0;\n\
          for b in bytes { await 1ns; steps = steps + 1; }\n\
          print!(\"n={} total={} first={} last={} byte={} steps={}\\n\",\n\
-             words'length, total(words), words[0], words[4], bytes[0], steps);",
+             words::length, total(words), words[0], words[4], bytes[0], steps);",
     );
     assert!(
         report.contains("n=5 total=510 first=1 last=500 byte=-1 steps=3"),
@@ -467,7 +467,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     let report = compile(
         "partial",
         "let words: Vec<unsigned<16>> = read<Vec<unsigned<16>>>(\"odd.bin\");\n\
-         print!(\"unreachable {}\\n\", words'length);",
+         print!(\"unreachable {}\\n\", words::length);",
     );
     assert!(
         report.contains("3 bytes is not a whole number of 2-byte elements"),
@@ -489,7 +489,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
              xs[0], xs[1], xs[2], ys[0], ys[1], ys[2], zs[0], zs[1], zs[2]);\n\
          let lit: Vec<integer> = [4, 5, 6];\n\
          lit[1] = 50;\n\
-         print!(\"total={} lit={} {}\\n\", total(ys), lit'length, lit[1]);\n\
+         print!(\"total={} lit={} {}\\n\", total(ys), lit::length, lit[1]);\n\
          xs[5] = 1;\n\
          print!(\"unreachable\\n\");",
     );
@@ -526,7 +526,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     let report = compile(
         "growable",
         "let xs: Vec<integer>;\n\
-         print!(\"empty={}\\n\", xs'length);\n\
+         print!(\"empty={}\\n\", xs::length);\n\
          for i in 1..5 { xs.push(i * i); }\n\
          let ys: Vec<integer> = xs;\n\
          ys.push(99);\n\
@@ -536,8 +536,8 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
          rs.push(7);\n\
          let big: Vec<integer>;\n\
          for i in 0..99999 { big.push(i); }\n\
-         print!(\"xs={} {} ys={} {} ws={} {} rs={} {} big={} {}\\n\", xs'length, xs[4], \
-             ys'length, ys[5], ws'length, ws[0], rs'length, rs[5], big'length, big[99999]);\n\
+         print!(\"xs={} {} ys={} {} ws={} {} rs={} {} big={} {}\\n\", xs::length, xs[4], \
+             ys::length, ys[5], ws::length, ws[0], rs::length, rs[5], big::length, big[99999]);\n\
          print!(\"{}\\n\", xs[5]);",
     );
     assert!(report.contains("empty=0"), "{report}");
@@ -568,8 +568,8 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
          copy[0][0] = 55;\n\
          let t: integer = 0;\n\
          for row in rows { for x in row { t = t + x; } }\n\
-         print!(\"rows={} {} {} r0={} {} r1={} r2={} copy={} t={}\\n\", rows'length, \
-             rows[0]'length, rows[2]'length, rows[0][0], rows[0][1], rows[1][0], rows[2][1], \
+         print!(\"rows={} {} {} r0={} {} r1={} r2={} copy={} t={}\\n\", rows::length, \
+             rows[0]::length, rows[2]::length, rows[0][0], rows[0][1], rows[1][0], rows[2][1], \
              copy[0][0], t);\n\
          let names: Vec<String>;\n\
          let s: String = \"abc\";\n\
@@ -577,8 +577,8 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
          names.push(\"de\");\n\
          let five: Char[5] = \"hello\";\n\
          let unset: String;\n\
-         print!(\"names={} [{}] [{}] {} five={} unset=[{}] {}\\n\", names'length, names[0], \
-             names[1], names[1]'length, five, unset, unset'length);",
+         print!(\"names={} [{}] [{}] {} five={} unset=[{}] {}\\n\", names::length, names[0], \
+             names[1], names[1]::length, five, unset, unset::length);",
     );
     assert!(
         report.contains("rows=3 2 2 r0=1 20 r1=100 r2=8 copy=55 t=138"),
@@ -594,7 +594,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     let report = compile(
         "symbols",
         "let ls: Vec<Logic> = read<Vec<Logic>>(\"logic.txt\");\n\
-         print!(\"n={} {} {} {} {}\\n\", ls'length, ls[0], ls[1], ls[8], ls[10]);\n\
+         print!(\"n={} {} {} {} {}\\n\", ls::length, ls[0], ls[1], ls[8], ls[10]);\n\
          ls[2] = 'Z';\n\
          ls.push('H');\n\
          let unknown: integer = 0;\n\
@@ -648,7 +648,7 @@ fn runtime_arrays_hold_elements_wider_than_a_word() {
             let count: integer = 0;\n\
             for x in xs { if x != 0 { count = count + 1; } }\n\
             print!(\"n={} first={} last={:x} y0={:x} count={}\\n\", \
-                xs'length, xs[0], xs[2], ys[0], count);\n\
+                xs::length, xs[0], xs[2], ys[0], count);\n\
             let one: unsigned<128> = 1;\n\
             xs[1] = one << 120;\n\
             print!(\"stored={}\\n\", xs[1] >> 120);\n\

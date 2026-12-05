@@ -14,8 +14,8 @@ use core::intrinsics;
 //   float<64, 52>   binary64
 //
 // Internally the word is indexed as VHDL's float is — sign at the top index,
-// exponent down to 0, fraction from -1 — so `x'high` is the exponent width E
-// (W - M - 1), `-x'low` the fraction width M, and the exponent bias is
+// exponent down to 0, fraction from -1 — so `x::high` is the exponent width E
+// (W - M - 1), `-x::low` the fraction width M, and the exponent bias is
 // 2^(E-1) - 1. Results round to nearest, ties to even. Zero, subnormals
 // (gradual underflow), infinity and NaN follow IEEE-754 (owner, 2026-12-03:
 // always, as Rust's `f32`/`f64` and VHDL-2008's `denormalize => true`).
@@ -193,10 +193,10 @@ fn pow2(k: integer) -> real {
 
 impl Mul<float, float> for float {
     fn mul(rhs: float) -> float {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
-        if self'high - self'low + 1 > 64 {
-            return unsigned<self'length>(wmul(unsigned<256>(self), unsigned<256>(rhs), e, f));
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
+        if self::high - self::low + 1 > 64 {
+            return unsigned<self::length>(wmul(unsigned<256>(self), unsigned<256>(rhs), e, f));
         }
         let a: integer = integer(self);
         let b: integer = integer(rhs);
@@ -234,10 +234,10 @@ impl Add<float, float> for float {
     fn add(rhs: float) -> float {
         // Statements first, as `sub`: a lone choice between the wide and
         // the narrow word read as one value of two widths.
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
-        if self'high - self'low + 1 > 64 {
-            return unsigned<self'length>(wadd(unsigned<256>(self), unsigned<256>(rhs), e, f));
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
+        if self::high - self::low + 1 > 64 {
+            return unsigned<self::length>(wadd(unsigned<256>(self), unsigned<256>(rhs), e, f));
         }
         return add_words(integer(self), integer(rhs), e, f);
     }
@@ -245,10 +245,10 @@ impl Add<float, float> for float {
 
 impl Sub<float, float> for float {
     fn sub(rhs: float) -> float {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
-        if self'high - self'low + 1 > 64 {
-            return unsigned<self'length>(
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
+        if self::high - self::low + 1 > 64 {
+            return unsigned<self::length>(
                 wadd(unsigned<256>(self), unsigned<256>(wneg(unsigned<256>(rhs), e, f)), e, f)
             );
         }
@@ -263,10 +263,10 @@ impl Sub<float, float> for float {
 // and `inf / inf` are NaN, and `x / inf` is zero.
 impl Div<float, float> for float {
     fn div(rhs: float) -> float {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
-        if self'high - self'low + 1 > 64 {
-            return unsigned<self'length>(wdiv(unsigned<256>(self), unsigned<256>(rhs), e, f));
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
+        if self::high - self::low + 1 > 64 {
+            return unsigned<self::length>(wdiv(unsigned<256>(self), unsigned<256>(rhs), e, f));
         }
         let a: integer = integer(self);
         let b: integer = integer(rhs);
@@ -319,8 +319,8 @@ impl Div<float, float> for float {
 fn root_with_sticky<T>(r: integer, format: T) -> integer {
     let rest: integer = r;
     let root: integer = 0;
-    let one: integer = 1 << (2 * (0 - format'low) + 4);
-    for k in 0..(0 - format'low) + 2 {
+    let one: integer = 1 << (2 * (0 - format::low) + 4);
+    for k in 0..(0 - format::low) + 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;
@@ -336,8 +336,8 @@ fn root_with_sticky<T>(r: integer, format: T) -> integer {
 fn wide_root_with_sticky<T>(r: unsigned<128>, format: T) -> integer {
     let rest: unsigned<128> = r;
     let root: unsigned<128> = 0;
-    let one: unsigned<128> = unsigned<128>(1) << (2 * (0 - format'low) + 4);
-    for k in 0..(0 - format'low) + 2 {
+    let one: unsigned<128> = unsigned<128>(1) << (2 * (0 - format::low) + 4);
+    for k in 0..(0 - format::low) + 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;
@@ -400,9 +400,9 @@ fn is_nan_word(w: integer, e: integer, f: integer) -> Bool {
 
 impl Eq<float> for float {
     fn eq(rhs: float) -> Bool {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
-        if self'high - self'low + 1 > 64 { return weq(unsigned<256>(self), unsigned<256>(rhs), e, f); }
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
+        if self::high - self::low + 1 > 64 { return weq(unsigned<256>(self), unsigned<256>(rhs), e, f); }
         let a: integer = integer(self);
         let b: integer = integer(rhs);
         if is_nan_word(a, e, f) or is_nan_word(b, e, f) { return false; }
@@ -413,9 +413,9 @@ impl Eq<float> for float {
 
 impl Ord<float> for float {
     fn lt(rhs: float) -> Bool {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
-        if self'high - self'low + 1 > 64 { return wlt(unsigned<256>(self), unsigned<256>(rhs), e, f); }
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
+        if self::high - self::low + 1 > 64 { return wlt(unsigned<256>(self), unsigned<256>(rhs), e, f); }
         let a: integer = integer(self);
         let b: integer = integer(rhs);
         if is_nan_word(a, e, f) or is_nan_word(b, e, f) { return false; }
@@ -434,10 +434,10 @@ impl Ord<float> for float {
 // every value including zero, infinity and NaN).
 impl Neg<float> for float {
     fn neg() -> float {
-        if self'high - self'low + 1 > 64 {
-            return unsigned<self'length>(wneg(unsigned<256>(self), self'high, 0 - self'low));
+        if self::high - self::low + 1 > 64 {
+            return unsigned<self::length>(wneg(unsigned<256>(self), self::high, 0 - self::low));
         }
-        let w: integer = self'high - self'low;
+        let w: integer = self::high - self::low;
         let a: integer = integer(self);
         return a + ((1 - 2 * low_bits(a >> w, 1)) << w);
     }
@@ -448,25 +448,25 @@ impl Neg<float> for float {
 impl float {
     // The format: `x'exponent` and `x'mantissa` bits (8 and 23 for
     // `float<32, 23>`), and the exponent bias (127).
-    pub attr exponent: integer = self'high;
-    pub attr mantissa: integer = 0 - self'low;
-    pub attr bias: integer = (1 << (self'exponent - 1)) - 1;
+    pub attr exponent: integer = self::high;
+    pub attr mantissa: integer = 0 - self::low;
+    pub attr bias: integer = (1 << (self::exponent - 1)) - 1;
 
     pub fn is_nan() -> Bool {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
         return low_bits(integer(self) >> f, e) == (1 << e) - 1 and low_bits(integer(self), f) != 0;
     }
 
     pub fn is_infinite() -> Bool {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
         return low_bits(integer(self) >> f, e) == (1 << e) - 1 and low_bits(integer(self), f) == 0;
     }
 
     // Zero, of either sign (a subnormal is not zero).
     pub fn is_zero() -> Bool {
-        return low_bits(integer(self), self'high - self'low) == 0;
+        return low_bits(integer(self), self::high - self::low) == 0;
     }
 }
 
@@ -483,10 +483,10 @@ impl Sqrt for float {
     // roots. The radicand needs `2f + 6` bits of the 64-bit kernel word, so
     // it holds up to 28 mantissa bits (binary16, binary32), as `*` and `/` do.
     fn sqrt() -> float {
-        let e: integer = self'high;
-        let f: integer = 0 - self'low;
-        if self'high - self'low + 1 > 64 {
-            return unsigned<self'length>(wsqrt(unsigned<256>(self), e, f, self));
+        let e: integer = self::high;
+        let f: integer = 0 - self::low;
+        if self::high - self::low + 1 > 64 {
+            return unsigned<self::length>(wsqrt(unsigned<256>(self), e, f, self));
         }
         let a: integer = integer(self);
         let sign: integer = low_bits(a >> (e + f), 1);
@@ -548,18 +548,18 @@ impl Into<Logic[]> for float {
 // `unsigned(value)` keeps the bits (there is no numeric `From` from a format
 // to `unsigned`), metavalues included.
 fn elements<T>(value: T) -> Logic[] {
-    let bits: unsigned<value'length> = unsigned(value);
-    let r: Logic[value'length];
-    for k in 0..value'length - 1 {
-        r[k] = bits[value'length - 1 - k];
+    let bits: unsigned<value::length> = unsigned(value);
+    let r: Logic[value::length];
+    for k in 0..value::length - 1 {
+        r[k] = bits[value::length - 1 - k];
     }
     return r;
 }
 
 impl From<float> for real {
     static fn from(value: float) -> real {
-        let e: integer = value'high;
-        let f: integer = 0 - value'low;
+        let e: integer = value::high;
+        let f: integer = 0 - value::low;
         // A word past the kernel's 64 bits (`float<80, 64>`) is read over
         // `unsigned<128>` (#538).
         if e + f + 1 > 64 {
@@ -581,15 +581,15 @@ impl From<float> for real {
     }
 }
 
-// `float<32, 23>(1.5)`: a number in the format being built — `Self'high`
-// exponent and `-Self'low` fraction bits — rounded to nearest even; beyond
+// `float<32, 23>(1.5)`: a number in the format being built — `Self::high`
+// exponent and `-Self::low` fraction bits — rounded to nearest even; beyond
 // the range it is infinite, below it zero.
 impl From<real> for float {
     static fn from(value: real) -> float {
-        if Self'high + (0 - Self'low) + 1 > 64 {
-            return unsigned<Self'length>(wide_float_word(value, Self'high, 0 - Self'low));
+        if Self::high + (0 - Self::low) + 1 > 64 {
+            return unsigned<Self::length>(wide_float_word(value, Self::high, 0 - Self::low));
         }
-        return float_word(value, Self'high, 0 - Self'low);
+        return float_word(value, Self::high, 0 - Self::low);
     }
 }
 
@@ -597,19 +597,19 @@ impl From<real> for float {
 // format cannot hold it: integer arithmetic, so it lowers to hardware.
 impl From<integer> for float {
     static fn from(value: integer) -> float {
-        return fixed_to_float(value, 0, Self'high, 0 - Self'low);
+        return fixed_to_float(value, 0, Self::high, 0 - Self::low);
     }
 }
 
 impl From<unsigned> for float {
     static fn from(value: unsigned) -> float {
-        return fixed_to_float(fixed_word(value, false), 0, Self'high, 0 - Self'low);
+        return fixed_to_float(fixed_word(value, false), 0, Self::high, 0 - Self::low);
     }
 }
 
 impl From<signed> for float {
     static fn from(value: signed) -> float {
-        return fixed_to_float(fixed_word(value, true), 0, Self'high, 0 - Self'low);
+        return fixed_to_float(fixed_word(value, true), 0, Self::high, 0 - Self::low);
     }
 }
 
@@ -617,7 +617,7 @@ impl From<signed> for float {
 // beyond the range and zero below it.
 impl From<float> for float {
     static fn from(value: float) -> float {
-        return refloat(integer(value), value'high, 0 - value'low, Self'high, 0 - Self'low, 0);
+        return refloat(integer(value), value::high, 0 - value::low, Self::high, 0 - Self::low, 0);
     }
 }
 
@@ -628,7 +628,7 @@ impl From<float> for float {
 impl float {
     pub static fn resize(value: float, rounding: Rounding) -> float {
         return refloat(
-            integer(value), value'high, 0 - value'low, Self'high, 0 - Self'low,
+            integer(value), value::high, 0 - value::low, Self::high, 0 - Self::low,
             rounding_mode(rounding)
         );
     }
@@ -654,13 +654,13 @@ fn refloat(a: integer, ea: integer, fa: integer, e: integer, f: integer, mode: i
 // `float<32, 23>(x)` from a fixed-point number: rounded to nearest even.
 impl From<ufixed> for float {
     static fn from(value: ufixed) -> float {
-        return fixed_to_float(fixed_word(value, false), 0 - value'low, Self'high, 0 - Self'low);
+        return fixed_to_float(fixed_word(value, false), 0 - value::low, Self::high, 0 - Self::low);
     }
 }
 
 impl From<sfixed> for float {
     static fn from(value: sfixed) -> float {
-        return fixed_to_float(fixed_word(value, true), 0 - value'low, Self'high, 0 - Self'low);
+        return fixed_to_float(fixed_word(value, true), 0 - value::low, Self::high, 0 - Self::low);
     }
 }
 
@@ -670,7 +670,7 @@ impl From<sfixed> for float {
 impl From<float> for ufixed {
     static fn from(value: float) -> ufixed {
         return float_to_fixed(
-            integer(value), value'high, 0 - value'low, Self'high, Self'low, false
+            integer(value), value::high, 0 - value::low, Self::high, Self::low, false
         );
     }
 }
@@ -678,15 +678,15 @@ impl From<float> for ufixed {
 impl From<float> for sfixed {
     static fn from(value: float) -> sfixed {
         return float_to_fixed(
-            integer(value), value'high, 0 - value'low, Self'high, Self'low, true
+            integer(value), value::high, 0 - value::low, Self::high, Self::low, true
         );
     }
 }
 
 // A fixed-point value's number of steps, sign-extended when `is_signed`.
 fn fixed_word<T>(value: T, is_signed: Bool) -> integer {
-    let w: integer = integer(value) - ((integer(value) >> value'length) << value'length);
-    if is_signed and (w >> (value'length - 1)) == 1 { return w - (1 << value'length); }
+    let w: integer = integer(value) - ((integer(value) >> value::length) << value::length);
+    if is_signed and (w >> (value::length - 1)) == 1 { return w - (1 << value::length); }
     return w;
 }
 
@@ -1002,8 +1002,8 @@ fn wlt(a: unsigned<256>, b: unsigned<256>, e: integer, f: integer) -> Bool {
 fn wroot_with_sticky<T>(r: unsigned<256>, format: T) -> unsigned<256> {
     let rest: unsigned<256> = r;
     let root: unsigned<256> = 0;
-    let one: unsigned<256> = unsigned<256>(1) << (2 * (0 - format'low) + 4);
-    for k in 0..(0 - format'low) + 2 {
+    let one: unsigned<256> = unsigned<256>(1) << (2 * (0 - format::low) + 4);
+    for k in 0..(0 - format::low) + 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;

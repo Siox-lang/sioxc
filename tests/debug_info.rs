@@ -28,7 +28,7 @@ fn inspect_payload(value: Payload) -> integer {
 }
 fn count(value: String) -> integer {
     let copy: String = value;
-    return copy'length; // expression string return stop
+    return copy::length; // expression string return stop
 }
 fn echo_text(value: String) -> String {
     let copy: String = value;
@@ -78,7 +78,7 @@ impl T {
         let folded_nested: integer = count(echo_text(echo_text("μ\0🙂"))); // nested folded string call
         let selected_literal: integer = if start > 0 { count(echo_text("μ\0🙂")) } else { count(echo_text("untaken")) }; // selected folded string call
         let selected_empty: integer = if start < 0 { count(echo_text("")) } else { 17 };
-        let inactive_length: integer = if start < 0 { echo_text("")'length } else { 19 }; // inactive folded length
+        let inactive_length: integer = if start < 0 { echo_text("")::length } else { 19 }; // inactive folded length
         let reused_literal: integer = reuse_text("μ\0🙂", 5); // reused literal string call
         let reused_empty: integer = reuse_text("", 5); // reused empty string call
         let first_only: integer = reuse_text("", 10); // first-only empty string call
@@ -1645,10 +1645,10 @@ impl A {
         let first: String = echo_text(runtime);
         await 1ns;
         let second: String = echo_text(first);
-        let literal: integer = echo_text("μ\0🙂")'length;
-        let single: integer = echo_text("μ")'length;
-        let empty: integer = echo_text("")'length;
-        assert!(first == runtime and second == runtime and second'length == 3, "runtime string return after await");
+        let literal: integer = echo_text("μ\0🙂")::length;
+        let single: integer = echo_text("μ")::length;
+        let empty: integer = echo_text("")::length;
+        assert!(first == runtime and second == runtime and second::length == 3, "runtime string return after await");
         assert!(literal == 3 and single == 1 and empty == 0, "literal/empty string returns");
     }
 }
@@ -1657,10 +1657,10 @@ impl B {
     stimulus: process {
         let runtime: String = read<String>("b.txt");
         let borrowed: String = echo_text(runtime);
-        let literal: integer = echo_text("μ\0🙂")'length;
-        let single: integer = echo_text("μ")'length;
-        let empty: integer = echo_text("")'length;
-        assert!(borrowed == runtime and borrowed'length == 3, "next root string return");
+        let literal: integer = echo_text("μ\0🙂")::length;
+        let single: integer = echo_text("μ")::length;
+        let empty: integer = echo_text("")::length;
+        assert!(borrowed == runtime and borrowed::length == 3, "next root string return");
         assert!(literal == 3 and single == 1 and empty == 0, "next root literal/empty returns");
     }
 }
@@ -4873,11 +4873,11 @@ fn check_wide(value: unsigned<81>) {
 }
 fn check_string(value: String) {
     await 1ns;
-    assert!(value'length == 3, "string parameter stop");
+    assert!(value::length == 3, "string parameter stop");
 }
 fn check_empty(value: String) {
     await 1ns;
-    assert!(value'length == 0, "empty parameter stop");
+    assert!(value::length == 0, "empty parameter stop");
 }
 fn check_logic(value: unsigned<9>) {
     await 1ns;
@@ -5304,7 +5304,7 @@ impl T {
         text = read<String>("replacement.txt");
         local_text = text;
         await 1ns;
-        assert!(text'length == 2 and local_text'length == 2 and local_text[0] == 'β' and local_text == "β🙂", "string updates");
+        assert!(text::length == 2 and local_text::length == 2 and local_text[0] == 'β' and local_text == "β🙂", "string updates");
         for i in 0..1 {
             await 1ns;
             assert!(i >= 0, "loop index");
@@ -5316,7 +5316,7 @@ impl Reset {
     let text: String = read<String>("short.txt"); // reset init
     process {
         await 1ns;
-        assert!(text'length == 1, "reset strings");
+        assert!(text::length == 1, "reset strings");
     }
 }"#
     .to_owned();

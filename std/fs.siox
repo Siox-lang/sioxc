@@ -11,7 +11,7 @@ module std::fs;
 //   read<integer>(path)    reads raw little-endian binary integers.
 //   read<Vec<T>>(path)     in a #[test], reads the whole file into a
 //                          `Vec<T>` (`integer` or a packed numeric of any
-//                          width): ceil(T'length / 8) bytes per element, a
+//                          width): ceil(T::length / 8) bytes per element, a
 //                          trailing partial element is an error. A `T[]`
 //                          cannot hold it: its length is its value's. A
 //                          character enum (`read<Vec<Logic>>`,
@@ -20,7 +20,7 @@ module std::fs;
 //   read<T>(path)          reads those integers and constructs T from each one,
 //                          e.g. `let rom: unsigned<16>[256] =
 //                          read<unsigned<16>>("rom.bin");`. Each value consumes
-//                          ceil(T'length / 8) bytes. Short data zero-fills; data
+//                          ceil(T::length / 8) bytes. Short data zero-fills; data
 //                          beyond the scalar/array target is an error. Hardware
 //                          reads occur during compilation; #[test] reads occur
 //                          in the generated executable.

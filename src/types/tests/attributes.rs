@@ -5,7 +5,7 @@ use super::*;
 #[test]
 /// The analogue `'ddt` attribute is rejected as Phase-2 syntax (E-P010).
 fn rejects_phase2_ddt() {
-    let errors = check_src("module m;\nentity E { y: Bit out, }\nimpl E {\n  y = x'ddt;\n}\n");
+    let errors = check_src("module m;\nentity E { y: Bit out, }\nimpl E {\n  y = x::ddt;\n}\n");
     assert_eq!(errors, 1);
 }
 
@@ -13,7 +13,7 @@ fn rejects_phase2_ddt() {
 /// The digital system attributes are accepted.
 fn accepts_digital_sysattrs() {
     let errors = check_src(
-            "module m;\nentity E { clk: Bit in, q: Bit out, }\nimpl E {\n  if clk.rising() {\n    q = clk'old;\n  }\n}\n",
+            "module m;\nentity E { clk: Bit in, q: Bit out, }\nimpl E {\n  if clk.rising() {\n    q = clk::old;\n  }\n}\n",
         );
     assert_eq!(errors, 0);
 }
@@ -54,12 +54,12 @@ fn attribute_value_type_is_checked() {
 fn unknown_system_attribute_is_reported() {
     let attr = |a: &str| {
         check_src(&format!(
-                "module m;\nentity E {{ x: unsigned<8> in, y: unsigned<8> out, }}\nimpl E {{ y = x'{a}; }}\n"
+                "module m;\nentity E {{ x: unsigned<8> in, y: unsigned<8> out, }}\nimpl E {{ y = x::{a}; }}\n"
             ))
     };
     // Every implemented attribute still passes.
     for a in ["length", "high", "low", "left", "right"] {
-        assert_eq!(attr(a), 0, "`'{a}` is implemented");
+        assert_eq!(attr(a), 0, "`::{a}` is implemented");
     }
     assert_eq!(attr("bogus"), 1, "an invented attribute is reported");
     // The edge helpers became ClockLike methods; they are not attributes.
@@ -86,7 +86,7 @@ fn a_bound_value_must_match_the_declared_type() {
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         crate::syntax::attributes::attach(std::slice::from_mut(&mut module), &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_ref(&module), &mut sink);
+        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
         check(std::slice::from_ref(&module), &resolved, &mut sink);
         sink.diagnostics()
             .iter()
@@ -158,36 +158,36 @@ fn attributes_with_no_effect_are_flagged() {
 /// name, and a private one is read only inside its type's implementation.
 fn type_attributes_are_shape_facts() {
     let base = "module m;\nstruct Q(Logic[7..0]);\n\
-                impl Q {\n  pub attr ints: integer = self'high + 1;\n  ATTR\n  \
-                pub static fn get(v: Q) -> integer { return Self'ints + v'ints; }\n}\n\
+                impl Q {\n  pub attr ints: integer = self::high + 1;\n  ATTR\n  \
+                pub static fn get(v: Q) -> integer { return Self::ints + v::ints; }\n}\n\
                 entity E { q: Q in, y: integer out, }\nimpl E {\n  y = READ;\n}\n";
     let codes =
         |attr: &str, read: &str| diag_codes(&base.replace("ATTR", attr).replace("READ", read));
     let fine = codes(
-        "pub attr twice: integer = self'ints * 2;",
-        "q'ints + q'twice",
+        "pub attr twice: integer = self::ints * 2;",
+        "q::ints + q::twice",
     );
     assert!(fine.iter().all(|c| c == "None"), "{fine:?}");
     // The value, not its shape.
-    let value = codes("attr bad: integer = integer(self) + 1;", "q'ints");
+    let value = codes("attr bad: integer = integer(self) + 1;", "q::ints");
     assert!(
         value.contains(&format!("{:?}", Some(codes::INVALID_TYPE_ATTR))),
         "{value:?}"
     );
     // A system attribute's name, and a metadata attribute's.
-    let system = codes("attr high: integer = 1;", "q'ints");
+    let system = codes("attr high: integer = 1;", "q::ints");
     assert!(
         system.contains(&format!("{:?}", Some(codes::INVALID_TYPE_ATTR))),
         "{system:?}"
     );
     // Private outside the type's implementation.
-    let private = codes("attr hidden: integer = self'low;", "q'hidden");
+    let private = codes("attr hidden: integer = self::low;", "q::hidden");
     assert!(
         private.contains(&format!("{:?}", Some(codes::PRIVATE_MEMBER))),
         "{private:?}"
     );
     // An unknown one is still unknown.
-    let unknown = codes("", "q'nothing");
+    let unknown = codes("", "q::nothing");
     assert!(
         unknown.contains(&format!("{:?}", Some(codes::UNKNOWN_NAME))),
         "{unknown:?}"

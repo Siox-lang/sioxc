@@ -4,7 +4,7 @@
 //!   is warned like a named one and leaves the rest at the default;
 //! - sioxc #570: a width-less vector with no initializer (`let u: unsigned;`)
 //!   is reported, while one sized by its initializer still runs;
-//! - sioxc #571: `'length` and the other range attributes on a struct or a
+//! - sioxc #571: `::length` and the other range attributes on a struct or a
 //!   tuple are reported.
 
 use std::process::Command;
@@ -66,11 +66,11 @@ fn range_attributes_on_a_struct_or_tuple_are_reported() {
     let (ok, text, _) = compile("attrs", ATTRS);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("`'length` reads an array's range, and `p571::Point` has fields"),
+        text.contains("`::length` reads an array's range, and `p571::Point` has fields"),
         "{text}"
     );
     assert!(
-        text.contains("`'high` reads an array's range, and `(integer, integer)` has fields"),
+        text.contains("`::high` reads an array's range, and `(integer, integer)` has fields"),
         "{text}"
     );
     assert_eq!(text.matches("error[").count(), 2, "{text}");
@@ -170,7 +170,7 @@ impl TB {
         let t: (integer, integer) = (1, 2);
         let v: unsigned<8> = 3;
         let b: Byte = Byte(v);
-        print!("{} {} {} {}\n", p'length, t'high, v'length, b'length);
+        print!("{} {} {} {}\n", p::length, t::high, v::length, b::length);
     }
 }
 "#;

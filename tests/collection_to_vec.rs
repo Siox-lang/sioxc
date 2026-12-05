@@ -25,7 +25,7 @@ impl Tb { process {
     print!("<{} {} {}>\n", q.to_vec(), total, q.front().unwrap());
     let h: BinaryHeap<integer>;
     h.push(3); h.push(9); h.push(5);
-    print!("<{} {}>\n", h.to_vec()[0], h.to_vec()'length);
+    print!("<{} {}>\n", h.to_vec()[0], h.to_vec()::length);
     let l: LinkedList<integer>;
     l.push_back(2); l.push_front(1);
     print!("<{}>\n", l.to_vec());

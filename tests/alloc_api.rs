@@ -41,7 +41,7 @@ impl Tb { process {
     print!("<{}>\n", t.replace("l", "L"));
     let csv: String = "a,b,,c";
     let parts: Vec<String> = csv.split(",");
-    print!("<{} {} {}>\n", parts, parts'length, parts.join("+"));
+    print!("<{} {} {}>\n", parts, parts::length, parts.join("+"));
     let ab: String = "ab";
     let blank: String = "   ";
     print!("<{}|{}>\n", ab.repeat(3), blank.trim());

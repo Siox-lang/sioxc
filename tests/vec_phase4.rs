@@ -58,7 +58,7 @@ impl T {
         let e: Vec<integer>;
         print!("v={} u={} s={} r={} c={} n={} b={} e={}\n", v, u, s, r, c, n, b, e);
         print!("dbg c={:?} n={:?}\n", c, n);
-        print!("low={} high={} left={} right={} asc={} elow={} ehigh={}\n", v'low, v'high, v'left, v'right, v'ascending, e'low, e'high);
+        print!("low={} high={} left={} right={} asc={} elow={} ehigh={}\n", v::low, v::high, v::left, v::right, v::ascending, e::low, e::high);
         assert!(v.len() == 2, "v={}", v);
     }
 }

@@ -47,7 +47,7 @@ const TOP: integer = HI + 1;
 
 entity TopPortRangeAttr {
     x: unsigned<HI..LO> in,
-    y: unsigned<x'length> out,
+    y: unsigned<x::length> out,
 }
 impl TopPortRangeAttr {
     y = x;
@@ -55,7 +55,7 @@ impl TopPortRangeAttr {
 
 entity TopLeft {
     x: unsigned<7..0> in,
-    y: unsigned<x'left + 1> out,
+    y: unsigned<x::left + 1> out,
 }
 impl TopLeft {
     y = x;
@@ -72,8 +72,8 @@ impl Tb {
     let two: TopLeft = { .x = c, .y = d };
     process {
         await 1ns;
-        let e: integer = unsigned<6..4>(5)'left;
-        let f: integer = unsigned<TOP..LO>(5)'left;
+        let e: integer = unsigned<6..4>(5)::left;
+        let f: integer = unsigned<TOP..LO>(5)::left;
         print!("{} {} {} {}\n", b, d, e, f);
         assert!(b == 9 and d == 200 and e == 6 and f == 6);
         print!("done\n");

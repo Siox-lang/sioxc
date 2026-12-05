@@ -578,13 +578,13 @@ pub mod codes {
     /// Keep the code reserved; the fixed Process runtime schedules every CFG.
     pub const TEST_PROCESS_SCHEDULING: &str = "E-P028";
     /// An attribute binding or read names no declaration it can apply to
-    /// (`attr keep for nothing = true;`, `ghost'keep`), or an objectless
+    /// (`attr keep for nothing = true;`, `ghost::keep`), or an objectless
     /// binding sits where there is no enclosing item to bind.
     pub const UNKNOWN_ATTR_OBJECT: &str = "E-P029";
     /// One attribute bound twice on one declaration. Unlike drivers, a later
     /// binding does not override an earlier one.
     pub const DUPLICATE_ATTR_BINDING: &str = "E-P030";
-    /// A read (`x'name`) of an attribute that is neither bound on `x` nor
+    /// A read (`x::name`) of an attribute that is neither bound on `x` nor
     /// declared with a default, so it has no value.
     pub const ATTR_WITHOUT_VALUE: &str = "E-P031";
     /// `#[...]` used for metadata. `#[...]` is reserved for compiler
@@ -606,7 +606,7 @@ pub mod codes {
     /// naming nothing, or one role bound twice; or `extern "intrinsic"`
     /// outside `core`.
     pub const LANG_ITEM: &str = "E-P036";
-    /// A type attribute (`attr integers: integer = self'high + 1;` in an
+    /// A type attribute (`attr integers: integer = self::high + 1;` in an
     /// implementation) that is not a shape fact: its value reads something
     /// other than `self`'s attributes and constants, or its name is taken.
     pub const INVALID_TYPE_ATTR: &str = "E-P037";
@@ -620,6 +620,8 @@ pub mod codes {
     /// scrutinee: it has no value to produce for the rest. (A non-exhaustive
     /// statement is the W-P007 lint.)
     pub const NON_EXHAUSTIVE_MATCH_VALUE: &str = "E-P039";
+    /// The retired apostrophe attribute accessor; attributes now use `::`.
+    pub const RETIRED_ATTRIBUTE_ACCESS: &str = "E-P041";
 
     // Warnings
     // W-P001 retired: parallel drivers are legal when their type implements

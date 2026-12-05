@@ -189,7 +189,7 @@ impl Lowering<'_> {
         // The body reads its operands as kernel words, so `self - rhs` in it
         // is the built-in operator, not this impl again; their widths are the
         // operands' own, which a call in the body passes on (`word(self)`
-        // reads `self'length`).
+        // reads `self::length`).
         let saved = hidden
             .into_iter()
             .map(|(name, operand_width)| {

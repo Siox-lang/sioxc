@@ -2568,9 +2568,9 @@ mod tests {
         let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n");
         let src = src.as_str();
         let mut sink = DiagnosticSink::new();
-        let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
+        let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
-        let modules = std::slice::from_ref(&module);
+        let modules = std::slice::from_mut(&mut module);
         let resolved = crate::resolve::resolve(modules, &mut sink);
         let typed = crate::types::check(modules, &resolved, &mut sink);
         let before = sink.error_count();
@@ -2582,9 +2582,9 @@ mod tests {
     fn check_src(src: &str) -> usize {
         let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n");
         let mut sink = DiagnosticSink::new();
-        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
-        let modules = std::slice::from_ref(&module);
+        let modules = std::slice::from_mut(&mut module);
         let resolved = crate::resolve::resolve(modules, &mut sink);
         let typed = crate::types::check(modules, &resolved, &mut sink);
         let before = sink.error_count();
@@ -2615,11 +2615,11 @@ mod tests {
             ),
         ];
         let mut sink = DiagnosticSink::new();
-        let modules: Vec<Module> = sources
+        let mut modules: Vec<Module> = sources
             .iter()
             .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
             .collect();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = elaborate(&modules, &resolved, &typed, &mut sink);
 
@@ -2863,8 +2863,8 @@ mod tests {
             }\n\
             struct unsigned(Logic[]);\nstruct signed(Logic[]);\n";
         let mut sink = DiagnosticSink::new();
-        let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
-        let modules = std::slice::from_ref(&module);
+        let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
+        let modules = std::slice::from_mut(&mut module);
         let resolved = crate::resolve::resolve(modules, &mut sink);
         let typed = crate::types::check(modules, &resolved, &mut sink);
         let before = sink.error_count();

@@ -685,9 +685,8 @@ pub fn self_paths(modules: &mut [Module]) {
                             rewrite_self_pattern(&mut arm.pattern, &target);
                         }
                     }
-                    Expr::Path(path) if path.segments.len() >= 2 && starts_with_self(path) => {
-                        replace_self_prefix(path, &target);
-                    }
+                    // Non-call Self::name may be an applied type attribute.
+                    // Resolution classifies it before rewriting namespace members.
                     _ => {}
                 }
                 true
@@ -2537,10 +2536,10 @@ fn drop_after_awaits(block: &mut Block, drops: &[Stmt], settles: &HashSet<Span>)
 }
 
 /// Whether a condition is a clock edge: `.rising()`, `.falling()`,
-/// `.edge()` or `'event`, possibly combined with other terms.
+/// `.edge()` or `::event`, possibly combined with other terms.
 fn is_edge(cond: &Expr) -> bool {
     let text = crate::syntax::pretty::expr_string(cond);
-    [".rising()", ".falling()", ".edge()", "'event"]
+    [".rising()", ".falling()", ".edge()", "::event"]
         .iter()
         .any(|edge| text.contains(edge))
 }

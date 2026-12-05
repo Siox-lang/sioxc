@@ -217,6 +217,31 @@ Then fast-forward push SAME PR798 and require new combined CI,not old049 CI.
 No force-push/admin bypass; no unfinished foundations work. All-five goal stays
 active,with only completed sections1–2 authorized for this first merge.
 
+### 2026-12-04 — Codex — own qualified attribute syntax migration
+
+User explicitly requests replacing apostrophe attribute access with :: while
+leaving ranges and slice syntax unchanged. Work on isolated branch
+feat/qualified-attributes at upstream main79e586f0. Own parser/lexer/resolver,
+attribute consumers/printers,std/core,embedded tests and canonical docs needed
+for this syntax change. Preserve character literals,namespace/enum/static
+access,instance fields/methods,source spans and diagnostic behavior. Migrate
+the actual sibling corpus without sweeping in its existing untracked fixtures.
+No unfinished foundations changes included. Normal main/peer worktrees stay
+untouched apart from the shared coordination notice. Full guarded Cargo,
+actual-corpus and direct native gates required before a source commit; no push
+or merge without separate authority.
+
+### 2026-12-04 — Codex — preserve applied Self attributes during syntax migration
+
+Initial migrated no-default-feature library matrix passes519tests in guarded
+unit1275665(success/0). This is not full/native acceptance. Own the direct
+self_paths interaction in syntax/methods.rs: leave non-call Self qualified
+reads for resolution to classify,then normalize only namespace members.
+Otherwise Self::high/low would lose the instantiated format used by From and
+fixed-point bodies. Existing static calls/constructors and pattern rewriting
+must keep their behavior. Add explicit namespace/attribute/span/legacy-error
+regressions before proceeding to native/corpus validation.
+
 ### 2026-11-29 — Codex — include documentation-only main update
 
 Completed tested d53 integration as f827fde7,then normal no-commit merge of main
@@ -229,3 +254,85 @@ rewrite of pushed049. Commit this prose-only integration with estimate/trailers,
 then one fast-forward push and fresh PR798 CI. Source feature delta against main
 must remain diagnostics-only. All-five goal remains active; nothing from the
 unfinished constant/registry/hook branch is included.
+
+### 2026-12-04 — Codex — qualified-access pipeline compatibility checks
+
+Own syntax/imports.rs, syntax/sum.rs and existing mutable walker interactions
+for this syntax migration. Receiver qualification must survive import expansion;
+sum constructors must still lower Self::Empty before resolution, without eagerly
+rewriting applied Self shape attributes. Preserve all prior sum validation.
+First native QualifiedAttributes simulation passes; the initial full matrix
+found the Self payload-variant regression and is not an acceptance result.
+Add regression coverage for bounds/targets/payloads and primitive clock edges,
+then rerun all guards on the final source before any source commit.
+
+### 2026-12-05 — Codex — isolate corpus acceptance from unfinished foundations
+
+Qualified-attribute smoke now passes native execution,VCD validation and the
+E-P041 JSON edit/recompile check. The normal corpus checkout is based on38f4e01,
+not matching origin/mainfc2bba8,and its seven UI failures reproduce on pristine
+compiler79e586f0 (including unchecked layout-constant division overflow and
+unfinished trait/Into diagnostics). No waiver or unrelated source fix included.
+Following the owner's earlier separate-corpus-worktree approval,create another
+worktree of the SAME sibling repository at origin/main for this isolated main-
+based feature. Migrate its syntax and add only this feature's completed fixtures.
+Preserve normal corpus WIP and peer untracked files; record its failures
+separately. Final acceptance must use complete fresh guarded default/bitpack
+Cargo,corpus,UI/JSON,native and lint checks before any source commit.
+
+### 2026-12-05 — Codex — finish token consumers and recursive-parser safety
+
+Matching-main corpus initially passed247/248; its sole failure exposed the
+macro argument-count token consumer,now migrated to $xs::length. Legacy
+$xs'length emits E-P041 with the same exact machine edit as ordinary reads.
+Both old-accessor UI/JSON cases apply and recompile;67cases cover58codes.
+The next full Cargo run exposed recursive-macro test stack overflow. Move
+migration diagnostic construction out of recursive parser/expander frames into
+one cold non-inlined reporter;all18macro tests then pass unchanged,no recursion-
+limit or stack-size increase. Preserve the existing failing-foundations boundary.
+
+Frozen compiled-input hash75044519c4c212c8389fd052a37dede7b27accf749fa1f2913bd4feb6dbffb14.
+Complete acceptance job1577312 (full unit/log paths in local siox-jobs cache)
+is running with12GiB/11GiB,swap0,core0:the previous float conformance run
+measured8,788,492,288bytes and passed without OOM. Current front523,macro18,
+strict all-target/all-feature Clippy,native/VCD and67UI/67JSON checks pass.
+Default/bitpack full Cargo and248-program corpora must still finish before
+committing. No source or assertion waiver;no push/merge authorization inferred.
+
+### 2026-12-05 — Codex — qualified-access migration accepted locally
+
+Final guarded unit siox-job-3000-1796473586091687263-1577312.service completed
+exited/success/0,peak9,183,633,408bytes under12GiB/11GiB,swap0/core0. Frozen
+source75044519c4c212c8389fd052a37dede7b27accf749fa1f2913bd4feb6dbffb14 and
+matching-main corpus30a360b0803e11828dc6e514739198d192f889d987bb078eb020961de019de48
+match before/after. Cargo.toml,Cargo.lock,build.rs and submodule pin unchanged.
+All523 frontend,579/558 default/bitpack library tests,ALL314 integration targets
+per mode,ALL23 DWARF tests per mode,both248 corpora,both67UI/67JSON matrices
+(58codes/four applied fixes),strict all-target/all-feature Clippy,fmt,24runner
+tests and explicit native/VCD smoke pass. Recursive-macro assertions and limits
+unchanged. Guarded-run driver independently passes literal args,status,shared
+serialization and deliberate isolated64MiB OOM without killing its parent.
+AST-only graph update succeeds (7920nodes);no API or graph files added to Git.
+
+Commit only this tested feature and its matching-main corpus/docs branches with
+estimates and session trailers. Normal unfinished-foundations fixtures remain
+separate;their baseline failures are not waived or swept into these commits.
+No push or merge. Compiler and corpus syntax commits need coordinated landing
+when published;the broader foundations goal is still unfinished.
+
+Final paper audit also migrated the Typst chapters,appendix and bundled syntax
+highlighter/theme;README no longer claims tick access. Guarded Typst0.15.1 build
+1682829 finishes exited/success/0,peak103,034,880bytes;theme XML validates and the
+rebuilt PDF is included with explicit binary Git attributes. These documentation
+changes do not alter the accepted compiler/corpus hashes. No wiki publication.
+
+Companion commits: siox-tests e9d6d119025e7e91d2f791641e8771d9e6a58c7d on
+feat/qualified-attributes-main; siox-paper72ea3bc48adda053c7884e0950764fbca9c67aea
+on feat/qualified-attributes. Normal corpus is restored to its original
+integrate/foundations-main-20261105 branch at38f4e01 with all peer untracked
+files preserved. Verified all46tracked differences were exactly this migration,
+saved them as cache/tmp/qualified-attributes-foundations-corpus-migration.patch,
+then reversed only those edits and our six accessor substitutions in two peer
+untracked programs. Removed only duplicate owned fixtures already committed on
+the tested branch. The saved patch applies cleanly for the later foundations
+port;no peer data or work was reset. No unfinished-foundations source included.

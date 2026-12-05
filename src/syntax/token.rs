@@ -97,7 +97,7 @@ pub enum TokenKind {
     Return,
     /// The `extern` keyword.
     Extern,
-    /// The `self` receiver, also the base of `self'event`. `true`/`false` are
+    /// The `self` receiver, also the base of `self::event`. `true`/`false` are
     /// not keywords — they stay identifiers, being enum variants.
     SelfKw,
 
@@ -184,8 +184,8 @@ pub enum TokenKind {
     Pound,
     /// `$` — a macro parameter, `$x`.
     Dollar,
-    /// `'` — the VHDL-style attribute accessor in `sig'event`. A `'c'`-shaped
-    /// run is lexed as a [`TokenKind::CharacterLit`] instead; see the lexer.
+    /// Retired attribute accessor, retained for migration diagnostics.
+    /// A `'c'`-shaped run is [`TokenKind::CharacterLit`] instead.
     Tick,
 
     // Trivia / control

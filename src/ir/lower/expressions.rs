@@ -268,10 +268,10 @@ impl<'a> Lowering<'a> {
                 if let Some(Val::Scalar(value)) = self.computed_field(e, &HashMap::new()) {
                     return value;
                 }
-                // `p'old.valid` / `xs'old[0]`: a struct or array is stored as
+                // `p::old.valid` / `xs::old[0]`: a struct or array is stored as
                 // leaf signals, so there is no one signal to take the previous
                 // value of. The attribute belongs on the leaf, and
-                // `p.valid'old` means the same thing (spec 3.9 writes the
+                // `p.valid::old` means the same thing (spec 3.9 writes the
                 // first form).
                 if let Some(sunk) = sunk_sysattr(e) {
                     return self.lower_expr(&sunk);
@@ -609,7 +609,7 @@ impl<'a> Lowering<'a> {
 
     /// The width to bind for an operand of an inlined impl. A bare integer
     /// literal has no width of its own — `2` is two bits, and its top bit is
-    /// set — so `rhs'length` made every positive literal look negative:
+    /// set — so `rhs::length` made every positive literal look negative:
     /// `s / 2` took signed division's both-operands-negative branch and
     /// returned |s| / |2| with the sign dropped, 28 where -28 was meant. A
     /// literal operand is as wide as the value it is used with, the same rule
@@ -655,12 +655,12 @@ impl<'a> Lowering<'a> {
                 .max()
                 .unwrap_or(1),
             // `not x` is as wide as `x`. Without this the fallback gave 1, so
-            // `sext(not s)` bound `x'length` to 1 and returned 0 where the
+            // `sext(not s)` bound `x::length` to 1 and returned 0 where the
             // testbench — which does look through the unary — said 55.
             ast::Expr::Unary { rhs, .. } => self.ast_width(rhs),
             // Arithmetic and shifts are as wide as their operands. Without
             // this the fallback below gave 1, so `sext(s + 0)` bound
-            // `x'length` to 1 and tested bit 0 for the sign: -56 came back
+            // `x::length` to 1 and tested bit 0 for the sign: -56 came back
             // as 200, while `sext(s)` — the same value, named — was right.
             ast::Expr::Binary { op, lhs, rhs, .. } if op.keeps_operand_family() => {
                 self.ast_width(lhs).max(self.ast_width(rhs))
@@ -742,7 +742,7 @@ impl<'a> Lowering<'a> {
                 }
                 // An ordinary call is as wide as its declared return type. The
                 // 64 below is the kernel-integer default; taking it for a
-                // `signed<8>` result made a nested inline read `self'length`
+                // `signed<8>` result made a nested inline read `self::length`
                 // as 64 and test bit 63 for the sign.
                 _ => self
                     .free_fns
@@ -770,7 +770,7 @@ impl<'a> Lowering<'a> {
             ast::Expr::Int { text, .. } => {
                 (u64::BITS - parse_int(text).unwrap_or(0).leading_zeros()).max(1)
             }
-            // `x'old` is as wide as `x`.
+            // `x::old` is as wide as `x`.
             ast::Expr::SysAttr { base, attr, .. } if attr.text == "old" => self.ast_width(base),
             // A bit-string literal has an explicit digit-count width.
             ast::Expr::BitStrLit { base, digits, .. } => (crate::syntax::radix_digits(digits)
@@ -1065,7 +1065,7 @@ impl<'a> Lowering<'a> {
                     .or_else(|| self.persisted_range(&path))
             }
             // A custom operator's impl that writes its result's range gives
-            // that range: `(a clip b)'right` of an `-> unsigned<3>` is 2, not
+            // that range: `(a clip b)::right` of an `-> unsigned<3>` is 2, not
             // the right of `a` (#143), and an alias of one keeps its labels.
             ast::Expr::Binary {
                 op: ast::BinOp::Custom { symbol, .. },
@@ -1081,7 +1081,7 @@ impl<'a> Lowering<'a> {
                 .or_else(|| self.operand_range(rhs, env)),
             ast::Expr::Unary { rhs, .. } => self.operand_range(rhs, env),
             // Both branches have the checked type: `(if c { a } else { b }) * x`
-            // read no `self'low` in the fixed-point body.
+            // read no `self::low` in the fixed-point body.
             ast::Expr::IfExpr { then, els, .. } => self
                 .operand_range(then, env)
                 .or_else(|| self.operand_range(els, env)),
@@ -1141,9 +1141,9 @@ impl<'a> Lowering<'a> {
         self.declared_range(self.resolve_alias(function.ret.as_ref()?), &self.cur_env)
     }
 
-    /// Bind `name'left`/`'right`/`'high`/`'low` for an inlined body, beside
-    /// the `name'length` its callers already bind, so a library body can read
-    /// its operand's declared range (`self'low` in `std::fixed`).
+    /// Bind `name::left`/`'right`/`'high`/`'low` for an inlined body, beside
+    /// the `name::length` its callers already bind, so a library body can read
+    /// its operand's declared range (`self::low` in `std::fixed`).
     pub(super) fn bind_range_attrs(
         &self,
         fenv: &mut HashMap<String, Val>,
@@ -1496,7 +1496,7 @@ impl<'a> Lowering<'a> {
             ty = alias;
         }
     }
-    /// Bind `name'left`, `'right`, `'high` and `'low` for an index range.
+    /// Bind `name::left`, `'right`, `'high` and `'low` for an index range.
     pub(super) fn bind_format_attrs(
         &self,
         fenv: &mut HashMap<String, Val>,

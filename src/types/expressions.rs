@@ -8,7 +8,7 @@ impl<'a> Checker<'a> {
     pub(super) fn check_expr(&mut self, e: &Expr, sym: &HashMap<String, Ty>) {
         match e {
             Expr::SysAttr { base, attr, span } => {
-                // `integer'low`, `Logic[8]'length`: a type's shape attribute
+                // `integer::low`, `Logic[8]::length`: a type's shape attribute
                 // is a constant, recorded here; the base is no value (#539).
                 if matches!(
                     attr.text.as_str(),
@@ -22,7 +22,7 @@ impl<'a> Checker<'a> {
                         codes::PHASE2_SYNTAX,
                         *span,
                         format!(
-                            "`'{}` is Phase-2 analogue syntax, not available in Phase 1",
+                            "`::{}` is Phase-2 analogue syntax, not available in Phase 1",
                             attr.text
                         ),
                     );
@@ -31,8 +31,8 @@ impl<'a> Checker<'a> {
                     // analogue expression into unrelated value/type errors.
                     return;
                 }
-                // `'event` and `'old` are a signal's history: a computed value
-                // (`(a and b)'event`) has none, and lowering failed (#248).
+                // `::event` and `::old` are a signal's history: a computed value
+                // (`(a and b)::event`) has none, and lowering failed (#248).
                 if matches!(attr.text.as_str(), "event" | "old")
                     && !matches!(
                         base.as_ref(),
@@ -43,12 +43,12 @@ impl<'a> Checker<'a> {
                         codes::TYPE_MISMATCH,
                         expr_span(base),
                         format!(
-                            "`'{}` reads a signal's history, and `{}` is a computed value",
+                            "`::{}` reads a signal's history, and `{}` is a computed value",
                             attr.text,
                             crate::syntax::pretty::expr_string(base)
                         ),
                         format!(
-                            "apply it to the signals instead, e.g. `a'{} or b'{}`",
+                            "apply it to the signals instead, e.g. `a::{} or b::{}`",
                             attr.text, attr.text
                         ),
                     );
@@ -67,8 +67,8 @@ impl<'a> Checker<'a> {
                 if let Some((owner, declaration)) = &type_attr {
                     self.check_type_attr_read(owner, declaration, *span);
                 }
-                // A declared attribute's read was folded into its value before
-                // resolution; one left here already failed with its reason.
+                // Metadata reads were folded after resolution; one left here
+                // already failed with its reason.
                 if type_attr.is_none()
                     && !PHASE2_ATTRS.contains(&a)
                     && !SYS_ATTRS.contains(&a)
@@ -83,7 +83,7 @@ impl<'a> Checker<'a> {
                             "known system attributes: {}",
                             SYS_ATTRS
                                 .iter()
-                                .map(|s| format!("`'{s}`"))
+                                .map(|s| format!("`::{s}`"))
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         )
@@ -91,11 +91,11 @@ impl<'a> Checker<'a> {
                     self.error_with_help(
                         codes::UNKNOWN_NAME,
                         *span,
-                        format!("unknown system attribute `'{a}`"),
+                        format!("unknown system attribute `::{a}`"),
                         help,
                     );
                 }
-                // A struct or a tuple has fields, not a range: `p'length`
+                // A struct or a tuple has fields, not a range: `p::length`
                 // passed here and failed in lowering (#571).
                 if matches!(
                     attr.text.as_str(),
@@ -114,7 +114,7 @@ impl<'a> Checker<'a> {
                             codes::INVALID_ATTR_TARGET,
                             *span,
                             format!(
-                                "`'{}` reads an array's range, and `{name}` has fields, not a range",
+                                "`::{}` reads an array's range, and `{name}` has fields, not a range",
                                 attr.text
                             ),
                         );
@@ -122,7 +122,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if matches!(attr.text.as_str(), "event" | "old") {
-                    self.report_variable_edge(base, &format!("`'{}`", attr.text), *span);
+                    self.report_variable_edge(base, &format!("`::{}`", attr.text), *span);
                     let base_ty = self.type_of(base, sym);
                     // An unresolved receiver (notably generic `self` in a
                     // trait method) cannot be classified here; avoid a

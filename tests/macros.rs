@@ -248,7 +248,7 @@ fn builtin_macros_still_work() {
 }
 
 /// `...` takes the remaining arguments; `for macro` repeats over them,
-/// `join` separates the repetitions, `$xs` forwards them, and `$xs'length`
+/// `join` separates the repetitions, `$xs` forwards them, and `$xs::length`
 /// counts them.
 #[test]
 fn repetition_unrolls_at_expansion_time() {
@@ -257,7 +257,7 @@ fn repetition_unrolls_at_expansion_time() {
         "module main;\n\
          macro all($cs: expr...) { for macro $c in $cs { assert!($c); } }\n\
          macro both($cs: expr...) { for macro $c in $cs join and { $c } }\n\
-         macro count($xs: tokens...) { $xs'length }\n\
+         macro count($xs: tokens...) { $xs::length }\n\
          macro sum($xs: expr...) { 0 for macro $x in $xs { + $x } }\n\
          macro trace($fmt: expr, $args: expr...) { print!($fmt, $args); }\n\
          #[test]\nentity T {}\n\

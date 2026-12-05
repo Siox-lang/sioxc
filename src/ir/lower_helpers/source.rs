@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// `p'old.valid` -> `p.valid'old`, `xs'old[0]` -> `xs[0]'old`. Only the two
+/// `p::old.valid` -> `p.valid::old`, `xs::old[0]` -> `xs[0]::old`. Only the two
 /// value primitives move: `'length` and the range bounds describe the whole
 /// aggregate, so pushing them at a leaf would change what is asked.
 pub(in crate::ir) fn sunk_sysattr(e: &ast::Expr) -> Option<ast::Expr> {

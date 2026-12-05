@@ -63,7 +63,7 @@ struct LoweringContext<'a> {
     /// its local.
     family_locals: std::collections::HashMap<crate::diag::Span, ProcessLocalId>,
     /// A value carrying the format a family `From` impl is building, which
-    /// its body reads as `Self'high` (`lower_process_family_from`).
+    /// its body reads as `Self::high` (`lower_process_family_from`).
     self_formats: Vec<ProcessValueId>,
     /// Operands being widened now (spec 3.17): their source value is
     /// lowered as written.
@@ -8712,7 +8712,7 @@ fn apply_process_declared_ranges(
 }
 
 /// A declaration whose width reads a bound value (`let r:
-/// unsigned<value'length>` in an inlined body), with that width folded to a
+/// unsigned<value::length>` in an inlined body), with that width folded to a
 /// literal: declared types evaluate only module constants.
 fn sized_by_value(
     declaration: &ast::LetDecl,
@@ -10013,7 +10013,7 @@ fn numeric_operand(
 }
 
 /// A conversion's result with its target's vector layout, which a method on
-/// it reads (`unsigned<8>(x).reverse_bits()` slices `self[self'low..]`).
+/// it reads (`unsigned<8>(x).reverse_bits()` slices `self[self::low..]`).
 fn push_converted(
     span: crate::diag::Span,
     target: crate::types::Ty,
@@ -10144,7 +10144,7 @@ fn custom_index_value(
 }
 
 /// `float<32, 23>(1.5)`: a family's `From<Source>` impl, inlined with `Self`
-/// standing for the format being built, so the body can read `Self'high`.
+/// standing for the format being built, so the body can read `Self::high`.
 /// `None` when the family has no impl for the argument's type, and the
 /// conversion is the kernel's raw resize.
 fn lower_process_family_from(
@@ -10216,7 +10216,7 @@ fn lower_process_family_from(
         let target_type = return_type
             .filter(|ty| !matches!(ty, crate::types::Ty::Error))
             .cloned()?;
-        // The body builds the operand's own width (`unsigned<value'length>`);
+        // The body builds the operand's own width (`unsigned<value::length>`);
         // a wider or narrower format resizes that, as `resize(unsigned(a), 8)`
         // does. Typed as the format, `unsigned<8>(a)` of a `Logic[4]` did
         // not lower.
@@ -12114,7 +12114,7 @@ fn inline_process_call(
     // `y.negate().to_real()`: a method returning its receiver's type keeps
     // the receiver's format, as an operator does.
     // Its width too: `a.rem(m)` on a `signed<8>` is a `signed<8>`, so a
-    // comparison on it reads `self'length` as 8 rather than the word's 64.
+    // comparison on it reads `self::length` as 8 rather than the word's 64.
     if let (Some(result), Some(receiver)) = (result, receiver) {
         if returns_receiver_type(function, receiver, context) {
             let receiver_type = context.process_ir.values[receiver.0 as usize].ty.clone();
@@ -13525,7 +13525,7 @@ fn inline_process_binary_operator(
     };
     // Operator selection lets a kernel integer adopt the receiver family.
     // Bind the value under that same contextual type: source implementations
-    // legitimately inspect `rhs'length`, and keeping a literal/expression as
+    // legitimately inspect `rhs::length`, and keeping a literal/expression as
     // an unbounded integer here would make the selected `signed<N>` contract
     // disappear between overload resolution and body inlining.
     // Not where the selected impl declares the operand `integer`
@@ -13578,7 +13578,7 @@ fn inline_process_binary_operator(
 
 /// An operator impl that writes its result's range (`-> unsigned<6..4>`, or
 /// an alias of one) labels the result so: the checked type carries only the
-/// width, and `(a clip b)'left` read 0 where hardware read 6 (#144).
+/// width, and `(a clip b)::left` read 0 where hardware read 6 (#144).
 fn label_declared_result(
     result: ProcessValueId,
     declared: Option<&ast::Type>,
@@ -14137,7 +14137,7 @@ fn narrow_to_type(
 
 /// An operator that returns its receiver's own type keeps the receiver's
 /// format: `a + b` on `ufixed<8, 4>` is a `ufixed<8, 4>`, so a body applied
-/// to that result (`(a + b) * c`, reading `self'low`) still finds its index
+/// to that result (`(a + b) * c`, reading `self::low`) still finds its index
 /// range. Without a layout the result was a bare word with no bounds.
 fn inherit_receiver_layout(
     result: ProcessValueId,
@@ -15713,7 +15713,7 @@ fn value_ref_with_type_inner(
                         operation: ProcessHostValueOp::StringIndex,
                         arguments: vec![base, index],
                     };
-                    // An attribute's base (`rows[i]'length`) has no recorded
+                    // An attribute's base (`rows[i]::length`) has no recorded
                     // type: the element type is the array's.
                     let ty = ty
                         .filter(|ty| !matches!(ty, crate::types::Ty::Error))
@@ -15769,7 +15769,7 @@ fn value_ref_with_type_inner(
                 let bounds = base_layout
                     .as_ref()
                     .and_then(|layout| packed_slice_bounds(index, layout, context));
-                // `self[self'right..self'left]` in a function: attribute
+                // `self[self::right..self::left]` in a function: attribute
                 // bounds fold once the receiver's layout is known.
                 let bounds = match (bounds, index.as_ref()) {
                     (None, ast::Expr::Range { lo, hi, .. })
@@ -16472,7 +16472,7 @@ fn value_ref_with_type_inner(
         } => match expression {
             // A deferred method call returning its receiver's type has the
             // receiver's format, as an inlined one does (`x.sqrt().to_real()`
-            // reads the result's `self'high`).
+            // reads the result's `self::high`).
             ast::Expr::Call { callee, .. } => match (
                 callee.as_ref(),
                 &context.process_ir.values[callee_value.0 as usize].kind,
@@ -16656,7 +16656,7 @@ fn unsized_call_layout_inner(
                         }
                     }
                 }
-                // `let r: Logic[value'length]; return r;` where `value` is a
+                // `let r: Logic[value::length]; return r;` where `value` is a
                 // parameter or `self` with a known layout (#542).
                 if let ast::Type::Indexed {
                     base,
@@ -18157,7 +18157,7 @@ mod tests {
              impl Not<Bool> for Bool { fn not() -> Bool { return self; } } \
              impl<T: Not<T>> Not<T> for T[] { \
                fn not() -> T[] { let result: T[] = self; \
-                 for i in self'range { result[i] = not self[i]; } return result; } } \
+                 for i in self::range { result[i] = not self[i]; } return result; } } \
              pub trait Suffix<symbol: Char[], input> { static fn suffix(data: input) {} } \
              attr lang for Suffix = \"suffix\";",
             "module std::prelude; pub use std::logic::Bool; pub use std::attrs::test; \
@@ -18168,14 +18168,14 @@ mod tests {
              }",
         ];
         let mut sink = DiagnosticSink::new();
-        let modules: Vec<Module> = sources
+        let mut modules: Vec<Module> = sources
             .iter()
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
         let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -18550,7 +18550,7 @@ mod tests {
                let state: State = State::Run;\n\
                let text: string = \"hello\";\n\
                run: process {\n\
-                 print!(\"{} {} {} {}\", flags'ascending, state, State::Done,\n\
+                 print!(\"{} {} {} {}\", flags::ascending, state, State::Done,\n\
                    if true { state } else { State::Idle });\n\
                  print!(\"{} {}\", text, text[2]);\n\
                }\n\
@@ -18564,14 +18564,14 @@ mod tests {
              pub use std::ops::Boolean; pub use std::text::string;",
         ];
         let mut sink = DiagnosticSink::new();
-        let modules = sources
+        let mut modules = sources
             .iter()
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect::<Vec<_>>();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
         let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -18669,14 +18669,14 @@ mod tests {
              pub use std::ops::Boolean;",
         ];
         let mut sink = DiagnosticSink::new();
-        let modules = sources
+        let mut modules = sources
             .iter()
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect::<Vec<_>>();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
         let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -18728,14 +18728,14 @@ mod tests {
             "module std::prelude; pub use std::logic::Bool; pub use std::ops::Boolean;",
         ];
         let mut sink = DiagnosticSink::new();
-        let modules = sources
+        let mut modules = sources
             .iter()
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect::<Vec<_>>();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
         let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -18807,14 +18807,14 @@ mod tests {
              pub use std::attrs::test; pub use std::ops::Boolean;",
         ];
         let mut sink = DiagnosticSink::new();
-        let modules = sources
+        let mut modules = sources
             .iter()
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect::<Vec<_>>();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
         let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -18885,14 +18885,14 @@ mod tests {
              impl Boolean for Bool { fn as_bool() -> Bool { return self; } }",
         ];
         let mut sink = DiagnosticSink::new();
-        let modules = sources
+        let mut modules = sources
             .iter()
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect::<Vec<_>>();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
         let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -18982,14 +18982,14 @@ mod tests {
              struct Plain(integer); impl Meter for Plain {}",
         ];
         let mut sink = DiagnosticSink::new();
-        let modules = sources
+        let mut modules = sources
             .iter()
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect::<Vec<_>>();
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
 
         let functions = process_functions(&modules, &resolved);
@@ -19017,8 +19017,8 @@ mod tests {
                 } \
             }";
         let mut sink = DiagnosticSink::new();
-        let modules = vec![crate::syntax::parse_module(FileId(0), source, &mut sink)];
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let mut modules = vec![crate::syntax::parse_module(FileId(0), source, &mut sink)];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
 
         let suffixes = constant_suffixes(&modules, &resolved);

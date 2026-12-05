@@ -405,7 +405,7 @@ struct Lowering<'a> {
     /// through interior mutability and emitted after the design is lowered.
     unelaborated_instance_uses: std::cell::RefCell<Vec<UnelaboratedInstanceUse>>,
     /// The receiver signal bound to `self` while inlining a method body, so a
-    /// `self'event`/`self'old` sysattr in the body resolves to the receiver's
+    /// `self::event`/`self::old` sysattr in the body resolves to the receiver's
     /// signal (the `ClockLike` edge methods are defined this way in std).
     self_signal: std::cell::Cell<Option<SignalId>>,
     /// Type-family of each generic-fn parameter during inlining (param name ->
@@ -425,7 +425,7 @@ struct Lowering<'a> {
     param_integers: std::cell::RefCell<HashSet<String>>,
     /// A bound parameter's width, alongside its family in `param_types`. The
     /// family alone let the body dispatch `signed`'s operators while
-    /// `self'length` inside them fell back to 1, so the sign-bit test shifted
+    /// `self::length` inside them fell back to 1, so the sign-bit test shifted
     /// by 0 and `abs(-5)` returned 251.
     param_widths: std::cell::RefCell<HashMap<String, u32>>,
     /// What a function's `let`s registered in `param_types`, `param_widths`

@@ -247,7 +247,7 @@ impl BlkGenRegDut {
         for k in 0..1 {
             let r: unsigned<8>;
             process {
-                if clk'event and clk == '1' {
+                if clk::event and clk == '1' {
                     r = r + unsigned<8>(k + 1);
                 }
             }

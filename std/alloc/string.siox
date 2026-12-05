@@ -13,12 +13,12 @@ attr lang for String = "String";
 impl String {
     // The number of characters.
     pub fn len() -> integer {
-        return self'length;
+        return self::length;
     }
 
     // Whether it holds no characters.
     pub fn is_empty() -> Bool {
-        return self'length == 0;
+        return self::length == 0;
     }
 
     // Appends a character.
@@ -40,11 +40,11 @@ impl String {
 
     // Whether `pattern` occurs at character `at`.
     fn matches_at(pattern: String, at: integer) -> Bool {
-        let width: integer = pattern'length;
+        let width: integer = pattern::length;
         if width == 0 {
             return true;
         }
-        if at < 0 or at + width > self'length {
+        if at < 0 or at + width > self::length {
             return false;
         }
         return self[at .. at + width - 1] == pattern;
@@ -52,10 +52,10 @@ impl String {
 
     // Whether `pattern` occurs anywhere.
     pub fn contains(pattern: String) -> Bool {
-        if pattern'length == 0 {
+        if pattern::length == 0 {
             return true;
         }
-        let last: integer = self'length - pattern'length;
+        let last: integer = self::length - pattern::length;
         if last < 0 {
             return false;
         }
@@ -74,14 +74,14 @@ impl String {
 
     // Whether it ends with `pattern`.
     pub fn ends_with(pattern: String) -> Bool {
-        return self.matches_at(pattern, self'length - pattern'length);
+        return self.matches_at(pattern, self::length - pattern::length);
     }
 
     // The text without leading and trailing whitespace (space, tab, line
     // breaks).
     pub fn trim() -> String {
         let first: integer = 0;
-        let last: integer = self'length - 1;
+        let last: integer = self::length - 1;
         while first <= last and is_space(self[first]) {
             first = first + 1;
         }
@@ -127,15 +127,15 @@ impl String {
 
     // Every `from` replaced by `to`, left to right without overlap.
     pub fn replace(from: String, to: String) -> String {
-        if from'length == 0 {
+        if from::length == 0 {
             return self;
         }
         let result: String = "";
         let at: integer = 0;
-        while at < self'length {
+        while at < self::length {
             if self.matches_at(from, at) {
                 result.push_str(to);
-                at = at + from'length;
+                at = at + from::length;
             } else {
                 result.push(self[at]);
                 at = at + 1;
@@ -150,11 +150,11 @@ impl String {
         let pieces: Vec<String> = [];
         let piece: String = "";
         let at: integer = 0;
-        while at < self'length {
-            if separator'length > 0 and self.matches_at(separator, at) {
+        while at < self::length {
+            if separator::length > 0 and self.matches_at(separator, at) {
                 pieces.push(piece);
                 piece = "";
-                at = at + separator'length;
+                at = at + separator::length;
             } else {
                 piece.push(self[at]);
                 at = at + 1;
@@ -182,8 +182,8 @@ impl String {
 // `sort` take text.
 impl Ord<String> for String {
     fn lt(rhs: String) -> Bool {
-        let shorter: integer = self'length;
-        if rhs'length < shorter { shorter = rhs'length; }
+        let shorter: integer = self::length;
+        if rhs::length < shorter { shorter = rhs::length; }
         // `while`, not `for k in 0 .. shorter - 1`: with an empty string
         // that range would count down.
         let k: integer = 0;
@@ -191,7 +191,7 @@ impl Ord<String> for String {
             if self[k] != rhs[k] { return self[k] < rhs[k]; }
             k = k + 1;
         }
-        return self'length < rhs'length;
+        return self::length < rhs::length;
     }
 
     fn le(rhs: String) -> Bool {

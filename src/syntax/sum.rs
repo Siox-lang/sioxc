@@ -470,8 +470,44 @@ impl Lowering<'_> {
             }
             _ => {}
         }
-        // Constructors, everywhere once (bodies, constants, initializers).
-        walk::walk_item(item, &mut |e| !self.construct(e));
+        let target = match &*item {
+            Item::Impl(implementation) => {
+                let mut ty = &implementation.target;
+                while let Type::Generic { base, .. } | Type::Indexed { base, .. } = ty {
+                    ty = base;
+                }
+                match ty {
+                    Type::Path(path) => Some(path),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+        .cloned();
+        // Sum constructors lower before resolution; leave other Self reads
+        // untouched so their instantiated shape is preserved.
+        walk::walk_item(item, &mut |e| {
+            if let (Some(target), Expr::Path(path)) = (&target, &mut *e) {
+                if path.segments.len() == 2
+                    && path.segments[0].text == "Self"
+                    && target
+                        .segments
+                        .last()
+                        .and_then(|owner| self.sums.get(&owner.text))
+                        .is_some_and(|sum| sum.variant(&path.segments[1].text).is_some())
+                {
+                    let at = path.segments[0].span;
+                    path.segments.splice(
+                        ..1,
+                        target.segments.iter().cloned().map(|mut name| {
+                            name.span = at;
+                            name
+                        }),
+                    );
+                }
+            }
+            !self.construct(e)
+        });
     }
 
     fn impl_items(&mut self, items: &mut Vec<ImplItem>) {

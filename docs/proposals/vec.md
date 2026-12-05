@@ -117,7 +117,7 @@ methods written over it:
 
 | | |
 | --- | --- |
-| built in | `let v: Vec<T>;` (empty), `v.push(x)`, `v[i]` (checked at run time), `v'length`, `for x in v` |
+| built in | `let v: Vec<T>;` (empty), `v.push(x)`, `v[i]` (checked at run time), `v::length`, `for x in v` |
 | std methods | `len()`, `is_empty()`, `last()`, `pop()`, `clear()` |
 
 Later phases add Rust's remaining growth API (`insert`, `remove`,
