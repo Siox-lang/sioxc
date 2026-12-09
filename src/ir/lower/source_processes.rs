@@ -16868,6 +16868,19 @@ fn push_value(
         | ProcessValueKind::String(_) => ty
             .as_ref()
             .and_then(|ty| process_aggregate_layout_for_type(ty, span, context)),
+        // A call left for later returning a struct (`fact_opt(n - 1)` inside
+        // `fact_opt`, a recursion that stays a call): laid out from its type,
+        // a generic one's arguments included, so its fields (`?`'s
+        // `.Some.v0`, `fib_pair(n).a`) can be read (#872).
+        ProcessValueKind::Call { .. } => match ty.as_ref() {
+            Some(applied @ crate::types::Ty::Named(_, arguments)) if !arguments.is_empty() => {
+                struct_layout_with_arguments(applied, span, context)
+            }
+            Some(named @ crate::types::Ty::Named(..)) => {
+                process_aggregate_layout_for_type(named, span, context)
+            }
+            _ => None,
+        },
         // A match of aggregates (`"one"`/`"two"`, `Char[3]`) has its arms'
         // layout when they share one, as a `Select` does (#778).
         ProcessValueKind::Match { arms, .. } => {
