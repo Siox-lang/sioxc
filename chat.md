@@ -336,3 +336,15 @@ then reversed only those edits and our six accessor substitutions in two peer
 untracked programs. Removed only duplicate owned fixtures already committed on
 the tested branch. The saved patch applies cleanly for the later foundations
 port;no peer data or work was reset. No unfinished-foundations source included.
+
+### 2026-12-06 — Codex — finish the Siox source spelling audit
+
+Updating remaining attribute spellings in std comments and matching-main
+corpus comments/assertion messages on the isolated feature branches. Keep
+deliberately invalid migration tests and shared foundations checkouts intact.
+
+### 2026-12-09 — Codex — pair compiler CI with the migrated corpus
+
+PR #873 passed the frontend and default backend on GitHub but failed when
+its GDB step compiled the old corpus. Pin its corpus checkout to the tested
+revision from siox-tests #49. Leave the shared main and foundations trees alone.

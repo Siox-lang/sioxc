@@ -446,7 +446,7 @@ impl Neg<float> for float {
 // --- inspection and conversion -------------------------------------------------
 
 impl float {
-    // The format: `x'exponent` and `x'mantissa` bits (8 and 23 for
+    // The format: `x::exponent` and `x::mantissa` bits (8 and 23 for
     // `float<32, 23>`), and the exponent bias (127).
     pub attr exponent: integer = self::high;
     pub attr mantissa: integer = 0 - self::low;
