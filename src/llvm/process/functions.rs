@@ -186,9 +186,10 @@ pub(super) fn recursive_function(design: &Design, function: siox::ir::ProcessFun
 
 /// The LLVM function for `shared`, emitted on first use: its parameters bind
 /// the body's `Parameter` values and it returns the body's result.
-/// A shared function's result. A payload enum's is built in its layout:
-/// its variants share bits that only the layout places, and the plain
-/// emitter could not build one from its branches.
+/// A shared function's result. A struct's, a payload enum's included, is
+/// built in its layout: a payload enum's variants share bits that only the
+/// layout places, and the plain emitter could build neither from branches
+/// (#872: a recursive function returning one).
 #[allow(clippy::too_many_arguments)]
 fn shared_result_value<'ctx>(
     context: &'ctx Context,
@@ -205,7 +206,7 @@ fn shared_result_value<'ctx>(
         .value_layouts
         .get(id.0 as usize)
         .and_then(Option::as_ref)
-        .filter(|layout| layout.is_overlay())
+        .filter(|layout| matches!(layout.kind, siox::ir::LayoutKind::Struct { .. }))
     {
         Some(layout) => process_value_in_layout(
             context,
