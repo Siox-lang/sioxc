@@ -1,4 +1,4 @@
-//! Proof of concept for `docs/proposals/vec.md`: `std::vec::Vec<T>` names
+//! Proof of concept for the `Vec` proposal (implemented): `std::vec::Vec<T>` names
 //! the simulator's growable store, its methods are written in siox, and a
 //! hardware `Vec` is reported where it is declared.
 

@@ -11,4 +11,4 @@ pub use std::logic::{Bit, Logic};
 pub use std::bits::{unsigned, signed, sext};
 pub use std::sim::{time, frequency};
 pub use std::alloc::string::String;
-pub use std::alloc::vec::Vec;
+pub use std::alloc::vec::{Vec, vec};
