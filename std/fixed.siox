@@ -11,7 +11,7 @@ use std::numeric::{Overflow, Rounding};
 //   sfixed<16, 8>   8.8 in two's complement
 //
 // Internally the word is indexed as VHDL's `ufixed(3 downto -4)` is, so
-// `x'high + 1` is the integer width and `-x'low` the fraction width, and the
+// `x::high + 1` is the integer width and `-x::low` the fraction width, and the
 // types are ordinary newtypes over `Logic[]`, like `unsigned`/`signed`.
 //
 // Operands of one format give that format. A sum wraps on overflow, as
@@ -38,11 +38,11 @@ impl Sub<ufixed, ufixed> for ufixed {
 // multiply over `unsigned<128>`; the product wrapped at 64 bits (#420).
 impl Mul<ufixed, ufixed> for ufixed {
     fn mul(rhs: ufixed) -> ufixed {
-        if self'length + rhs'length > 62 {
+        if self::length + rhs::length > 62 {
             let product: unsigned<128> = unsigned<128>(word(self)) * unsigned<128>(word(rhs));
-            return low_word(product >> (0 - self'low), self'length);
+            return low_word(product >> (0 - self::low), self::length);
         }
-        return (self * rhs) >> (0 - self'low);
+        return (self * rhs) >> (0 - self::low);
     }
 }
 
@@ -50,12 +50,12 @@ impl Mul<ufixed, ufixed> for ufixed {
 // words is in the format.
 impl Div<ufixed, ufixed> for ufixed {
     fn div(rhs: ufixed) -> ufixed {
-        if self'length - self'low > 62 {
+        if self::length - self::low > 62 {
             if word(rhs) == 0 { return 0; }
-            let scaled: unsigned<128> = unsigned<128>(word(self)) << (0 - self'low);
-            return low_word(scaled / unsigned<128>(word(rhs)), self'length);
+            let scaled: unsigned<128> = unsigned<128>(word(self)) << (0 - self::low);
+            return low_word(scaled / unsigned<128>(word(rhs)), self::length);
         }
-        return floor_div(word(self) << (0 - self'low), word(rhs));
+        return floor_div(word(self) << (0 - self::low), word(rhs));
     }
 }
 
@@ -82,16 +82,16 @@ impl Display for sfixed {
 }
 
 impl ufixed {
-    // The format: `x'integers` bits above the binary point, `x'fractions`
+    // The format: `x::integers` bits above the binary point, `x::fractions`
     // below it (4 and 4 for `ufixed<8, 4>`).
-    pub attr integers: integer = self'high + 1;
-    pub attr fractions: integer = 0 - self'low;
+    pub attr integers: integer = self::high + 1;
+    pub attr fractions: integer = 0 - self::low;
 }
 
 // `real(x)`: the number a fixed-point value holds.
 impl From<ufixed> for real {
     static fn from(value: ufixed) -> real {
-        return unsigned_real(word(value)) / pow2(0 - value'low);
+        return unsigned_real(word(value)) / pow2(0 - value::low);
     }
 }
 
@@ -100,12 +100,12 @@ impl From<ufixed> for real {
 // `W + F + 2` bits of the 64-bit kernel word.
 impl Sqrt for ufixed {
     fn sqrt() -> ufixed {
-        let root: integer = if self'length - self'low + 2 > 62 {
-            wide_isqrt(unsigned<128>(word(self)) << (2 - self'low), self)
+        let root: integer = if self::length - self::low + 2 > 62 {
+            wide_isqrt(unsigned<128>(word(self)) << (2 - self::low), self)
         } else {
-            isqrt(word(self) << (2 - self'low), self)
+            isqrt(word(self) << (2 - self::low), self)
         };
-        return clamp((root + 1) >> 1, 0, largest(self'high, self'low, false));
+        return clamp((root + 1) >> 1, 0, largest(self::high, self::low, false));
     }
 }
 
@@ -127,24 +127,24 @@ impl Mul<sfixed, sfixed> for sfixed {
     fn mul(rhs: sfixed) -> sfixed {
         // Past the kernel word, the signed values multiply over
         // `signed<128>` (#420).
-        if self'length + rhs'length > 62 {
-            let product: signed<128> = signed<128>(sext_word(word(self), self'length))
-                * signed<128>(sext_word(word(rhs), rhs'length));
-            return low_word(unsigned<128>(product >> (0 - self'low)), self'length);
+        if self::length + rhs::length > 62 {
+            let product: signed<128> = signed<128>(sext_word(word(self), self::length))
+                * signed<128>(sext_word(word(rhs), rhs::length));
+            return low_word(unsigned<128>(product >> (0 - self::low)), self::length);
         }
         return ((self * rhs)
-            - (((self >> (self'length - 1)) * rhs) << self'length)
-            - (((rhs >> (rhs'length - 1)) * self) << rhs'length))
-            >> (0 - self'low);
+            - (((self >> (self::length - 1)) * rhs) << self::length)
+            - (((rhs >> (rhs::length - 1)) * self) << rhs::length))
+            >> (0 - self::low);
     }
 }
 
 impl Div<sfixed, sfixed> for sfixed {
     fn div(rhs: sfixed) -> sfixed {
-        if self'length - self'low > 62 {
-            let d: integer = sext_word(word(rhs), rhs'length);
+        if self::length - self::low > 62 {
+            let d: integer = sext_word(word(rhs), rhs::length);
             if d == 0 { return 0; }
-            let n: signed<128> = signed<128>(sext_word(word(self), self'length)) << (0 - self'low);
+            let n: signed<128> = signed<128>(sext_word(word(self), self::length)) << (0 - self::low);
             let q: signed<128> = n / signed<128>(d);
             // Toward minus infinity, as `floor_div`.
             let floor: signed<128> = if (n - q * signed<128>(d)) != 0 and (n < 0) != (0 > d) {
@@ -152,11 +152,11 @@ impl Div<sfixed, sfixed> for sfixed {
             } else {
                 q
             };
-            return low_word(unsigned<128>(floor), self'length);
+            return low_word(unsigned<128>(floor), self::length);
         }
         return floor_div(
-            sext_word(word(self), self'length) << (0 - self'low),
-            sext_word(word(rhs), rhs'length)
+            sext_word(word(self), self::length) << (0 - self::low),
+            sext_word(word(rhs), rhs::length)
         );
     }
 }
@@ -169,9 +169,9 @@ impl Eq<sfixed> for sfixed {
 // and same-sign two's-complement values order like their unsigned words.
 impl Ord<sfixed> for sfixed {
     fn lt(rhs: sfixed) -> Bool {
-        if ((integer(resize(self, self'length)) >> (self'length - 1)) != 0)
-            != ((integer(resize(rhs, rhs'length)) >> (rhs'length - 1)) != 0) {
-            return (integer(resize(self, self'length)) >> (self'length - 1)) != 0;
+        if ((integer(resize(self, self::length)) >> (self::length - 1)) != 0)
+            != ((integer(resize(rhs, rhs::length)) >> (rhs::length - 1)) != 0) {
+            return (integer(resize(self, self::length)) >> (self::length - 1)) != 0;
         }
         return self < rhs;
     }
@@ -179,53 +179,53 @@ impl Ord<sfixed> for sfixed {
 }
 
 impl sfixed {
-    // The format: `x'integers` bits above the binary point, the sign
-    // included, and `x'fractions` below it.
-    pub attr integers: integer = self'high + 1;
-    pub attr fractions: integer = 0 - self'low;
+    // The format: `x::integers` bits above the binary point, the sign
+    // included, and `x::fractions` below it.
+    pub attr integers: integer = self::high + 1;
+    pub attr fractions: integer = 0 - self::low;
 }
 
 impl From<sfixed> for real {
     static fn from(value: sfixed) -> real {
-        return real(sext_word(word(value), value'length)) / pow2(0 - value'low);
+        return real(sext_word(word(value), value::length)) / pow2(0 - value::low);
     }
 }
 
 // A negative number has no root; fixed point has no NaN, so it is zero.
 impl Sqrt for sfixed {
     fn sqrt() -> sfixed {
-        let n: integer = sext_word(word(self), self'length);
+        let n: integer = sext_word(word(self), self::length);
         if n <= 0 { return 0; }
-        let root: integer = if self'length - self'low + 2 > 62 {
-            wide_isqrt(unsigned<128>(n) << (2 - self'low), self)
+        let root: integer = if self::length - self::low + 2 > 62 {
+            wide_isqrt(unsigned<128>(n) << (2 - self::low), self)
         } else {
-            isqrt(n << (2 - self'low), self)
+            isqrt(n << (2 - self::low), self)
         };
-        return clamp((root + 1) >> 1, 0, largest(self'high, self'low, true));
+        return clamp((root + 1) >> 1, 0, largest(self::high, self::low, true));
     }
 }
 
 // --- from real ---------------------------------------------------------------
 
-// `ufixed<8, 4>(2.5)`: a number in the format being built (`Self'high`
-// down to `Self'low`), rounded to the nearest step (ties away from zero) and
+// `ufixed<8, 4>(2.5)`: a number in the format being built (`Self::high`
+// down to `Self::low`), rounded to the nearest step (ties away from zero) and
 // saturated to the format's range, VHDL's defaults.
 impl From<real> for ufixed {
-    static fn from(value: real) -> ufixed { return ufixed_word(value, Self'high, Self'low); }
+    static fn from(value: real) -> ufixed { return ufixed_word(value, Self::high, Self::low); }
 }
 
 // An integer is exact wherever it fits (`s + 1` adds 1.0) and saturates
 // beyond: integer arithmetic, so it lowers to hardware.
 impl From<integer> for ufixed {
-    static fn from(value: integer) -> ufixed { return rescale(value, 0, Self'high, Self'low, false); }
+    static fn from(value: integer) -> ufixed { return rescale(value, 0, Self::high, Self::low, false); }
 }
 
 impl From<real> for sfixed {
-    static fn from(value: real) -> sfixed { return sfixed_word(value, Self'high, Self'low); }
+    static fn from(value: real) -> sfixed { return sfixed_word(value, Self::high, Self::low); }
 }
 
 impl From<integer> for sfixed {
-    static fn from(value: integer) -> sfixed { return rescale(value, 0, Self'high, Self'low, true); }
+    static fn from(value: integer) -> sfixed { return rescale(value, 0, Self::high, Self::low, true); }
 }
 
 // --- between formats ---------------------------------------------------------
@@ -237,29 +237,29 @@ impl From<integer> for sfixed {
 // sign extends: the test is on formats, so hardware keeps just the wiring.
 impl From<ufixed> for ufixed {
     static fn from(value: ufixed) -> ufixed {
-        if Self'low <= value'low and Self'high >= value'high {
-            return word(value) << (value'low - Self'low);
+        if Self::low <= value::low and Self::high >= value::high {
+            return word(value) << (value::low - Self::low);
         }
-        return rescale(unsigned_word(value), 0 - value'low, Self'high, Self'low, false);
+        return rescale(unsigned_word(value), 0 - value::low, Self::high, Self::low, false);
     }
 }
 
 impl From<sfixed> for sfixed {
     static fn from(value: sfixed) -> sfixed {
-        let n: integer = sext_word(word(value), value'length);
-        if Self'low <= value'low and Self'high >= value'high {
-            return n << (value'low - Self'low);
+        let n: integer = sext_word(word(value), value::length);
+        if Self::low <= value::low and Self::high >= value::high {
+            return n << (value::low - Self::low);
         }
-        return rescale(n, 0 - value'low, Self'high, Self'low, true);
+        return rescale(n, 0 - value::low, Self::high, Self::low, true);
     }
 }
 
 impl From<ufixed> for sfixed {
     static fn from(value: ufixed) -> sfixed {
-        if Self'low <= value'low and Self'high > value'high {
-            return word(value) << (value'low - Self'low);
+        if Self::low <= value::low and Self::high > value::high {
+            return word(value) << (value::low - Self::low);
         }
-        return rescale(unsigned_word(value), 0 - value'low, Self'high, Self'low, true);
+        return rescale(unsigned_word(value), 0 - value::low, Self::high, Self::low, true);
     }
 }
 
@@ -308,39 +308,39 @@ impl Into<Logic[]> for sfixed {
 // `unsigned(value)` keeps the bits (there is no numeric `From` from a format
 // to `unsigned`), metavalues included.
 fn elements<T>(value: T) -> Logic[] {
-    let bits: unsigned<value'length> = unsigned(value);
-    let r: Logic[value'length];
-    for k in 0..value'length - 1 {
-        r[k] = bits[value'length - 1 - k];
+    let bits: unsigned<value::length> = unsigned(value);
+    let r: Logic[value::length];
+    for k in 0..value::length - 1 {
+        r[k] = bits[value::length - 1 - k];
     }
     return r;
 }
 
 impl From<unsigned> for ufixed {
     static fn from(value: unsigned) -> ufixed {
-        if Self'low <= 0 and Self'high >= value'length - 1 {
-            return word(value) << (0 - Self'low);
+        if Self::low <= 0 and Self::high >= value::length - 1 {
+            return word(value) << (0 - Self::low);
         }
-        return rescale(unsigned_word(value), 0, Self'high, Self'low, false);
+        return rescale(unsigned_word(value), 0, Self::high, Self::low, false);
     }
 }
 
 impl From<unsigned> for sfixed {
     static fn from(value: unsigned) -> sfixed {
-        if Self'low <= 0 and Self'high >= value'length {
-            return word(value) << (0 - Self'low);
+        if Self::low <= 0 and Self::high >= value::length {
+            return word(value) << (0 - Self::low);
         }
-        return rescale(unsigned_word(value), 0, Self'high, Self'low, true);
+        return rescale(unsigned_word(value), 0, Self::high, Self::low, true);
     }
 }
 
 impl From<signed> for sfixed {
     static fn from(value: signed) -> sfixed {
-        let n: integer = sext_word(word(value), value'length);
-        if Self'low <= 0 and Self'high >= value'length - 1 {
-            return n << (0 - Self'low);
+        let n: integer = sext_word(word(value), value::length);
+        if Self::low <= 0 and Self::high >= value::length - 1 {
+            return n << (0 - Self::low);
         }
-        return rescale(n, 0, Self'high, Self'low, true);
+        return rescale(n, 0, Self::high, Self::low, true);
     }
 }
 
@@ -351,7 +351,7 @@ impl From<signed> for sfixed {
 impl ufixed {
     pub static fn resize(value: ufixed, overflow: Overflow, rounding: Rounding) -> ufixed {
         return restyle(
-            word(value), 0 - value'low, Self'high, Self'low, false, overflow, rounding
+            word(value), 0 - value::low, Self::high, Self::low, false, overflow, rounding
         );
     }
 }
@@ -359,7 +359,7 @@ impl ufixed {
 impl sfixed {
     pub static fn resize(value: sfixed, overflow: Overflow, rounding: Rounding) -> sfixed {
         return restyle(
-            sext_word(word(value), value'length), 0 - value'low, Self'high, Self'low, true,
+            sext_word(word(value), value::length), 0 - value::low, Self::high, Self::low, true,
             overflow, rounding
         );
     }
@@ -445,8 +445,8 @@ fn clamp(v: integer, lo: integer, hi: integer) -> integer {
 fn isqrt<T>(r: integer, format: T) -> integer {
     let rest: integer = r;
     let root: integer = 0;
-    let one: integer = 1 << (2 * ((format'length - format'low + 1) / 2));
-    for k in 0..(format'length - format'low + 1) / 2 {
+    let one: integer = 1 << (2 * ((format::length - format::low + 1) / 2));
+    for k in 0..(format::length - format::low + 1) / 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;
@@ -462,8 +462,8 @@ fn isqrt<T>(r: integer, format: T) -> integer {
 fn wide_isqrt<T>(r: unsigned<128>, format: T) -> integer {
     let rest: unsigned<128> = r;
     let root: unsigned<128> = 0;
-    let one: unsigned<128> = unsigned<128>(1) << (2 * ((format'length - format'low + 1) / 2));
-    for k in 0..(format'length - format'low + 1) / 2 {
+    let one: unsigned<128> = unsigned<128>(1) << (2 * ((format::length - format::low + 1) / 2));
+    for k in 0..(format::length - format::low + 1) / 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;
@@ -525,8 +525,8 @@ fn floor_div(n: integer, d: integer) -> integer {
 // bits above it until it is stored.
 // A 64-bit value is its own word (a shift by 64 is no shift: it read 0).
 fn word<T>(value: T) -> integer {
-    if value'length >= 64 { return integer(value); }
-    return integer(value) - ((integer(value) >> value'length) << value'length);
+    if value::length >= 64 { return integer(value); }
+    return integer(value) - ((integer(value) >> value::length) << value::length);
 }
 
 // The number a two's-complement word of `width` bits holds. A 64-bit word

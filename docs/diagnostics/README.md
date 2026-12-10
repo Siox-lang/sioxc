@@ -57,6 +57,7 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [E-P038](E-P038.md) | Unsupported recursive call frame |
 | [E-P039](E-P039.md) | Match expression has no value for some cases |
 | [E-P040](E-P040.md) | Unsupported derived implementation |
+| [E-P041](E-P041.md) | Retired apostrophe attribute accessor |
 | [W-P002](W-P002.md) | Possible combinational latch |
 | [W-P003](W-P003.md) | Unused internal signal |
 | [W-P004](W-P004.md) | Unused generic parameter |

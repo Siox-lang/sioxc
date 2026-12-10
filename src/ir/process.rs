@@ -1306,8 +1306,8 @@ pub(crate) fn arena_constant_integer(id: ProcessValueId, values: &[ProcessValue]
             let mut left = arena_constant_integer(*left_id, values)?;
             let mut right = arena_constant_integer(*right_id, values)?;
             // A 64-bit operand of a signed operation is a kernel integer: its
-            // top bit is the sign. Read unsigned, `0 - x'low` with
-            // `x'low = -4` did not fold to 4, and `1 << (0 - x'low)` kept the
+            // top bit is the sign. Read unsigned, `0 - x::low` with
+            // `x::low = -4` did not fold to 4, and `1 << (0 - x::low)` kept the
             // one-bit width of its literal.
             if process_binary_is_signed(operation) {
                 let as_i64 = |id: ProcessValueId, value: i128| match values.get(id.0 as usize) {

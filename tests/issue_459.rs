@@ -84,8 +84,8 @@ entity TestArrayLenConstIndex {}
 impl TestArrayLenConstIndex {
     check: process {
         let arr: integer[SIZES[0]] = [10, 20, 30];
-        print!("arr length = {}\n", arr'length);
-        assert!(arr'length == 3, "arr'length == 3");
+        print!("arr length = {}\n", arr::length);
+        assert!(arr::length == 3, "arr::length == 3");
     }
 }
 "#;
@@ -104,7 +104,7 @@ impl Tb {
     check: process {
         let a: unsigned<CFG.width> = 40;
         let b: integer[RANGE[2]];
-        assert!(a'length == 6 and b'length == 7, "a={} b={}", a'length, b'length);
+        assert!(a::length == 6 and b::length == 7, "a={} b={}", a::length, b::length);
     }
 }
 "#;

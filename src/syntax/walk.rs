@@ -13,22 +13,98 @@ pub fn walk_item(item: &mut Item, f: &mut impl FnMut(&mut Expr) -> bool) {
             walk_expr(&mut constant.value, f);
         }
         Item::Fn(function) => walk_fn(function, f),
+        Item::ExternBlock { fns, .. } => {
+            for function in fns {
+                walk_fn(function, f);
+            }
+        }
+        Item::Struct(structure) => {
+            walk_params(&mut structure.params, f);
+            if let Some(base) = &mut structure.base {
+                walk_type(base, f);
+            }
+            for field in &mut structure.fields {
+                walk_type(&mut field.ty, f);
+            }
+        }
+        Item::Enum(enumeration) => {
+            walk_params(&mut enumeration.params, f);
+            if let Some(repr) = &mut enumeration.repr {
+                walk_type(repr, f);
+            }
+            for variant in &mut enumeration.variants {
+                if let Some(value) = &mut variant.value {
+                    walk_expr(value, f);
+                }
+                match &mut variant.payload {
+                    Some(VariantPayload::Tuple(types)) => {
+                        for ty in types {
+                            walk_type(ty, f);
+                        }
+                    }
+                    Some(VariantPayload::Struct(fields)) => {
+                        for (_, ty) in fields {
+                            walk_type(ty, f);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        Item::Using(Using {
+            kind: UsingKind::Alias { params, ty, .. },
+            ..
+        }) => {
+            walk_params(params, f);
+            walk_type(ty, f);
+        }
+        Item::View(view) => {
+            walk_params(&mut view.params, f);
+            walk_type(&mut view.target, f);
+        }
+        Item::AttrDecl(attribute) => walk_attribute(attribute, f),
+        Item::AttrBinding(binding) => walk_expr(&mut binding.value, f),
         Item::Entity(entity) => {
+            walk_params(&mut entity.params, f);
+            walk_attrs(&mut entity.attrs, f);
             for port in &mut entity.ports {
                 walk_type(&mut port.ty, f);
+                walk_attrs(&mut port.attrs, f);
             }
         }
         Item::Impl(implementation) => {
+            walk_params(&mut implementation.params, f);
+            walk_type(&mut implementation.target, f);
+            for argument in &mut implementation.trait_args {
+                walk_generic_arg(argument, f);
+            }
             for member in &mut implementation.items {
                 walk_impl_item(member, f);
             }
         }
         Item::Trait(declaration) => {
+            walk_params(&mut declaration.params, f);
             for function in &mut declaration.items {
                 walk_fn(function, f);
             }
         }
         _ => {}
+    }
+}
+
+fn walk_params(params: &mut Params, f: &mut impl FnMut(&mut Expr) -> bool) {
+    for parameter in &mut params.params {
+        if let Some(bound) = &mut parameter.bound {
+            walk_type(bound, f);
+        }
+    }
+}
+
+fn walk_attrs(attrs: &mut [Attr], f: &mut impl FnMut(&mut Expr) -> bool) {
+    for attribute in attrs {
+        if let Some(value) = &mut attribute.value {
+            walk_expr(value, f);
+        }
     }
 }
 
@@ -51,12 +127,21 @@ pub fn walk_impl_item(member: &mut ImplItem, f: &mut impl FnMut(&mut Expr) -> bo
                 walk_impl_item(item, f);
             }
         }
-        ImplItem::ModeField { .. } | ImplItem::Attr(_) => {}
+        ImplItem::Attr(attribute) => walk_attribute(attribute, f),
+        ImplItem::ModeField { .. } => {}
+    }
+}
+
+fn walk_attribute(attribute: &mut AttrDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
+    walk_type(&mut attribute.ty, f);
+    if let Some(value) = &mut attribute.default {
+        walk_expr(value, f);
     }
 }
 
 /// Visit a function's parameter and return types and its body.
 pub fn walk_fn(function: &mut FnDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
+    walk_params(&mut function.generics, f);
     for parameter in &mut function.params {
         if let Some(ty) = &mut parameter.ty {
             walk_type(ty, f);
@@ -72,6 +157,7 @@ pub fn walk_fn(function: &mut FnDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
 
 /// Visit a `let`'s type and initializer.
 pub fn walk_let(declaration: &mut LetDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
+    walk_attrs(&mut declaration.attrs, f);
     if let Some(ty) = &mut declaration.ty {
         walk_type(ty, f);
     }

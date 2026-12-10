@@ -298,8 +298,8 @@ fn conflicting_drivers_name_the_conflict_and_its_sites() {
             }\n";
     let mut sink = DiagnosticSink::new();
     let full = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n{CLK_PRELUDE}");
-    let module = crate::syntax::parse_module(FileId(0), &full, &mut sink);
-    let modules = std::slice::from_ref(&module);
+    let mut module = crate::syntax::parse_module(FileId(0), &full, &mut sink);
+    let modules = std::slice::from_mut(&mut module);
     let resolved = crate::resolve::resolve(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
@@ -626,8 +626,8 @@ fn range_attributes_read_declared_bounds() {
                f: unsigned<8> out, g: unsigned<8> out, h: unsigned<8> out,\n\
              }\n\
              impl E {\n\
-               a = dn'left; b = dn'right; c = dn'high; e = dn'low;\n\
-               f = dn'ascending; g = dn'length; h = up'ascending;\n\
+               a = dn::left; b = dn::right; c = dn::high; e = dn::low;\n\
+               f = dn::ascending; g = dn::length; h = up::ascending;\n\
              }\n",
     );
     let drv = |suffix: &str| -> u64 {
@@ -646,13 +646,13 @@ fn range_attributes_read_declared_bounds() {
             other => panic!("{suffix} not const: {other:?}"),
         }
     };
-    assert_eq!(drv(".a"), 7, "dn'left");
-    assert_eq!(drv(".b"), 0, "dn'right");
-    assert_eq!(drv(".c"), 7, "dn'high");
-    assert_eq!(drv(".e"), 0, "dn'low");
-    assert_eq!(drv(".f"), 0, "dn'ascending (descending → false)");
-    assert_eq!(drv(".g"), 8, "dn'length");
-    assert_eq!(drv(".h"), 1, "up'ascending (width-only → true)");
+    assert_eq!(drv(".a"), 7, "dn::left");
+    assert_eq!(drv(".b"), 0, "dn::right");
+    assert_eq!(drv(".c"), 7, "dn::high");
+    assert_eq!(drv(".e"), 0, "dn::low");
+    assert_eq!(drv(".f"), 0, "dn::ascending (descending → false)");
+    assert_eq!(drv(".g"), 8, "dn::length");
+    assert_eq!(drv(".h"), 1, "up::ascending (width-only → true)");
 }
 
 #[test]

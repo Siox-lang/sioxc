@@ -40,7 +40,7 @@ fn await_accepts_times_edges_and_conditions() {
         "await 5ns;",
         "await t;",
         "await clk.rising();",
-        "await clk'event;",
+        "await clk::event;",
         "await n == 2;",
         "await n == 2 for 5ns;",
         "await clk.rising() for t;",

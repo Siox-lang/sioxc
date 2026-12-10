@@ -104,8 +104,8 @@ use std::logic::*;
 const WIDTH: integer = 16;
 
 fn takes8(x: unsigned<8>) -> integer {
-    print!("takes8 received x = {}, x'length = {}\n", x, x'length);
-    assert!(x'length == 8); // FAILS! x'length is 16!
+    print!("takes8 received x = {}, x::length = {}\n", x, x::length);
+    assert!(x::length == 8); // FAILS! x::length is 16!
     return 1;
 }
 
@@ -132,8 +132,8 @@ use std::logic::*;
 const WIDTH: integer = 16;
 
 fn takes8(x: unsigned<8>) -> integer {
-    print!("takes8 received x = {}, x'length = {}\n", x, x'length);
-    assert!(x'length == 8); // FAILS! x'length is 16!
+    print!("takes8 received x = {}, x::length = {}\n", x, x::length);
+    assert!(x::length == 8); // FAILS! x::length is 16!
     return 1;
 }
 

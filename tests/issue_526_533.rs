@@ -133,7 +133,7 @@ impl TB {
         let x: unsigned<W * 2 / 4>;
         let v: MyVec<4>;
         let u: unsigned<8> = 3;
-        assert!(x'length == 4 and width_of(u) == 8, "widths");
+        assert!(x::length == 4 and width_of(u) == 8, "widths");
         print!("done\n");
     }
 }
@@ -157,7 +157,7 @@ impl TB {
         let x: unsigned<W * 2 / 4>;
 
         let u: unsigned<8> = 3;
-        assert!(x'length == 4 and width_of(u) == 8, "widths");
+        assert!(x::length == 4 and width_of(u) == 8, "widths");
         print!("done\n");
     }
 }

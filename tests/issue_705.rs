@@ -77,7 +77,7 @@ impl Tb {
     process {
         let rt: integer = 0;
         await 1ns;
-        print!("type_len={} const_call={} rt_call={} pos={} {}\n", o'length, get_w1(0), get_w1(rt), get_b(0), get_b(rt));
+        print!("type_len={} const_call={} rt_call={} pos={} {}\n", o::length, get_w1(0), get_w1(rt), get_b(0), get_b(rt));
         assert!(get_w1(0) == 4 and get_w1(rt) == 4 and get_b(0) == 5 and get_b(rt) == 5);
         print!("done\n");
     }

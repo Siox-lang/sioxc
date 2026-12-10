@@ -42,8 +42,8 @@ fn typed_records_expression_types() {
              impl E {{ y = a[0]; }}\n{VEC}"
     );
     let mut sink = DiagnosticSink::new();
-    let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-    let resolved = crate::resolve::resolve(std::slice::from_ref(&module), &mut sink);
+    let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
     let typed = check(std::slice::from_ref(&module), &resolved, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
     let logic = resolved
@@ -375,8 +375,8 @@ fn duplicate_literal_field_and_named_type_rendering() {
                      impl E { let q: Q; y = f(q).z; }\n";
     let mut sink = DiagnosticSink::new();
     let src = format!("{bound}{VEC}");
-    let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-    let modules = std::slice::from_ref(&module);
+    let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+    let modules = std::slice::from_mut(&mut module);
     let resolved = crate::resolve::resolve(modules, &mut sink);
     check(modules, &resolved, &mut sink);
     assert!(

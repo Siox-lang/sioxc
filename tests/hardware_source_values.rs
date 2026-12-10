@@ -79,9 +79,9 @@ impl Dut {
     let saved: Packet;
     let all: Packet[-1..0];
     process {
-        if tick'event {
-            saved = packets[index]'old;
-            all = packets'old;
+        if tick::event {
+            saved = packets[index]::old;
+            all = packets::old;
         }
     }
     previous = saved;

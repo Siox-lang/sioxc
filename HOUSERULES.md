@@ -27,7 +27,7 @@ gets the same capabilities as a std one.
 
 Only these stay in the compiler: static analysis, elaboration-time metadata,
 codegen, and primitives with no source-level expression yet (radix expansion,
-`'event`/`'old`, scheduler hooks). If you find yourself writing a `match` over
+`::event`/`::old`, scheduler hooks). If you find yourself writing a `match` over
 logic values or a `0/1/2` discriminant literal in Rust, stop — source it from
 std instead.
 
@@ -115,15 +115,16 @@ migrate:
 4. `siox-paper/docs/language.md` — the authority for syntax — and any other affected doc.
 
 Distinguish **surface syntax** from **internal encoding**: e.g. attributes are
-written `x'length`, but the IR's inlining environment keys are still
+written `x::length`, but the IR's inlining environment keys are still
 `"self::length"` strings built from the AST. Internal keys are an implementation
 detail — don't "migrate" them.
 
 ## 6. Language vocabulary
 
-- **Three accessors, one job each.** `.` values (fields, methods) · `::` types
-  and modules (paths, enum variants, associated items, views) · `'` attributes
-  (`sig'event`, `x'length`). Don't overload one to do another's job.
+- **Two accessors.** `.` accesses instance values and methods. `::` accesses
+  modules, types, static members and attributes (`sig::event`, `x::length`).
+  Attribute access is not necessarily compile-time: `sig::event` is dynamic.
+  Apostrophes delimit character literals (`'0'`), not attribute access.
 - **Named operator traits.** A standard operator is its `core::ops` trait
   (`impl Add<Rhs, Out> for T` with `fn add`) and carries built-in precedence;
   any other symbol is a user operator, `impl CustomOperator<"sym", Rhs, Out>`
@@ -132,7 +133,7 @@ detail — don't "migrate" them.
 - **The grammar's own symbols are reserved** (`=`, `::`, `.`, `..`, `->`, `=>`,
   brackets, the six comparisons) — they cannot be overloaded.
 - **Phase 2 is rejected, not implemented.** Analogue constructs (`domain`,
-  `across`/`through`, `'ddt`, layout attrs) must produce
+  `across`/`through`, `::ddt`, layout attrs) must produce
   `codes::PHASE2_SYNTAX`, never silent acceptance.
 
 ## 7. Working alongside other agents

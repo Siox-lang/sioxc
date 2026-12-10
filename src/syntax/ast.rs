@@ -7,6 +7,21 @@
 
 use crate::diag::Span;
 
+/// Built-in signal and shape attributes, shared by resolution and checking.
+pub const SYSTEM_ATTRIBUTES: &[&str] = &[
+    "event",
+    "old",
+    "length",
+    "high",
+    "low",
+    "left",
+    "right",
+    "ascending",
+];
+
+/// Reserved analogue attributes, rejected until Phase 2.
+pub const PHASE2_ATTRIBUTES: &[&str] = &["ddt"];
+
 /// A parsed source file: `module <path>;` followed by items.
 #[derive(Clone, Debug)]
 pub struct Module {
@@ -589,9 +604,9 @@ pub enum ImplItem {
     /// scoped block of members, flattened by `syntax::blocks` right after
     /// macro expansion, so no later stage sees one.
     Block(ImplBlock),
-    /// `pub attr integers: integer = self'high + 1;` — a type attribute: a
-    /// shape fact every value of the implemented type answers (`x'integers`,
-    /// `Self'integers`). It has no targets, and its `default` is the value,
+    /// `pub attr integers: integer = self::high + 1;` — a type attribute: a
+    /// shape fact every value of the implemented type answers (`x::integers`,
+    /// `Self::integers`). It has no targets, and its `default` is the value,
     /// written in terms of `self`'s shape only, so a read is a constant.
     Attr(AttrDecl),
 }
@@ -655,7 +670,7 @@ pub struct AttrDecl {
     /// is a diagnostic.
     pub targets: Vec<Ident>,
     /// `= <default>`: the value every target has until a binding says
-    /// otherwise, so a read (`x'name`) always answers.
+    /// otherwise, so a read (`x::name`) always answers.
     pub default: Option<Expr>,
     /// `attr` keyword through the terminating `;`.
     pub span: Span,
@@ -1042,13 +1057,12 @@ pub enum Expr {
         /// Base through field name.
         span: Span,
     },
-    /// A VHDL-style attribute tick: `sig'event`, `sig'old`, `data'length`,
-    /// `arr'high` (spec 3.9/3.10/3.23). `'` is exclusively for attributes; `::`
-    /// is namespace/type selection and `.` is field/method access.
+    /// An attribute read: `sig::event`, `sig::old`, `data::length`, `arr::high`.
+    /// Simple qualified paths become this form during name resolution.
     SysAttr {
         /// The signal or value the attribute is asked about.
         base: Box<Expr>,
-        /// The attribute name after the tick, such as `event` or `length`.
+        /// The attribute name after `::`, such as `event` or `length`.
         attr: Ident,
         /// Base through attribute name.
         span: Span,
@@ -1138,7 +1152,7 @@ pub enum Expr {
         /// The `Self` type of an associated call written with type
         /// arguments, `ufixed<6, 2>::resize(x)`: `ufixed<6, 2>`, while
         /// `callee` names the function (`ufixed::resize`). Inside the
-        /// function `Self'high`/`'low` describe this type.
+        /// function `Self::high`/`::low` describe this type.
         qualifier: Option<Box<Type>>,
         /// The value arguments, in order.
         args: Vec<Expr>,

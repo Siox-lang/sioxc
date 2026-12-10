@@ -165,7 +165,7 @@ impl TB {
         let w: Wrapper<12> = { .val = 4000, .n = -3 };
         let b: Box<integer> = { .v = 77 };
         w.val = w.val + 1;
-        print!("{} {} {} {}\n", w.val, w.n, b.v, w.val'length);
+        print!("{} {} {} {}\n", w.val, w.n, b.v, w.val::length);
     }
 }
 "#,
@@ -235,7 +235,7 @@ impl TB {
 entity TestAttr {}
 impl TestAttr {
     process {
-        let len: integer = [10, 20, 30]'length;
+        let len: integer = [10, 20, 30]::length;
         assert!(len == 3);
     }
 }
@@ -251,7 +251,7 @@ entity TestAttr {}
 impl TestAttr {
     process {
         let arr: integer[3] = [10, 20, 30];
-        let len: integer = arr[0..2]'length;
+        let len: integer = arr[0..2]::length;
         assert!(len == 3); // Fails! len evaluates to 64!
     }
 }

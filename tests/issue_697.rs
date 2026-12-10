@@ -1,6 +1,6 @@
 //! Regression for sioxc #697: a declared attribute read names another
-//! module's entity (`m1::Worker'speed`) and sizes a type
-//! (`let x: unsigned<w'speed>`). A qualified object was rejected (E-P029)
+//! module's entity (`m1::Worker::speed`) and sizes a type
+//! (`let x: unsigned<w::speed>`). A qualified object was rejected (E-P029)
 //! and a read inside a type was never folded, leaving an unresolved width.
 
 use std::process::Command;
@@ -54,7 +54,7 @@ entity TopQual {
     y: integer out,
 }
 impl TopQual {
-    y = m1::Worker'speed;
+    y = m1::Worker::speed;
 }
 
 entity TopAttrType {
@@ -62,7 +62,7 @@ entity TopAttrType {
 }
 impl TopAttrType {
     let w: Worker = {};
-    let x: unsigned<w'speed> = 7;
+    let x: unsigned<w::speed> = 7;
     y = x;
 }
 

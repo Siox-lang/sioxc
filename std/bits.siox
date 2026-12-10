@@ -138,8 +138,8 @@ impl BinaryOperator<"xnor", signed, signed> for signed {
 pub fn sext(x: signed) -> integer {
     // Test the sign bit on the RAW value: `x >> ..` would use signed's own
     // (arithmetic) shift, but here we want the plain top bit.
-    if (integer(x) >> (x'length - 1)) == 1 {
-        return integer(x) - (1 << x'length);
+    if (integer(x) >> (x::length - 1)) == 1 {
+        return integer(x) - (1 << x::length);
     }
     return integer(x);
 }
@@ -163,7 +163,7 @@ impl Mul<signed, signed> for signed {
 // wrap to the target's width when stored, which re-encodes a negative
 // quotient as two's complement.
 // The sign test is signed's own arithmetic shift of the operand narrowed to
-// its width: `resize(x, x'length) >> (x'length - 1)` is all ones for a
+// its width: `resize(x, x::length) >> (x::length - 1)` is all ones for a
 // negative `x` and zero otherwise, at any width (a constant operand such as
 // `0 - 2` is a full kernel word until narrowed). Read through
 // `integer`, it was the 64-bit kernel word: at 64 bits the shift left -1, so
@@ -171,14 +171,14 @@ impl Mul<signed, signed> for signed {
 // not in the word at all.
 impl Div<signed, signed> for signed {
     fn div(rhs: signed) -> signed {
-        if (resize(self, self'length) >> (self'length - 1)) != 0 {
-            if (resize(rhs, rhs'length) >> (rhs'length - 1)) != 0 {
-                return resize(0 - self, self'length) / resize(0 - rhs, rhs'length);
+        if (resize(self, self::length) >> (self::length - 1)) != 0 {
+            if (resize(rhs, rhs::length) >> (rhs::length - 1)) != 0 {
+                return resize(0 - self, self::length) / resize(0 - rhs, rhs::length);
             }
-            return 0 - (resize(0 - self, self'length) / rhs);
+            return 0 - (resize(0 - self, self::length) / rhs);
         }
-        if (resize(rhs, rhs'length) >> (rhs'length - 1)) != 0 {
-            return 0 - (self / resize(0 - rhs, rhs'length));
+        if (resize(rhs, rhs::length) >> (rhs::length - 1)) != 0 {
+            return 0 - (self / resize(0 - rhs, rhs::length));
         }
         return self / rhs;
     }
@@ -189,14 +189,14 @@ impl Div<signed, signed> for signed {
 // `/`.
 impl Rem<signed, signed> for signed {
     fn rem(rhs: signed) -> signed {
-        if (resize(rhs, rhs'length) >> (rhs'length - 1)) != 0 {
-            if (resize(self, self'length) >> (self'length - 1)) != 0 {
-                return 0 - (resize(0 - self, self'length) % resize(0 - rhs, rhs'length));
+        if (resize(rhs, rhs::length) >> (rhs::length - 1)) != 0 {
+            if (resize(self, self::length) >> (self::length - 1)) != 0 {
+                return 0 - (resize(0 - self, self::length) % resize(0 - rhs, rhs::length));
             }
-            return self % resize(0 - rhs, rhs'length);
+            return self % resize(0 - rhs, rhs::length);
         }
-        if (resize(self, self'length) >> (self'length - 1)) != 0 {
-            return 0 - (resize(0 - self, self'length) % rhs);
+        if (resize(self, self::length) >> (self::length - 1)) != 0 {
+            return 0 - (resize(0 - self, self::length) % rhs);
         }
         return self % rhs;
     }
@@ -216,28 +216,28 @@ impl Shr<signed, signed> for signed {
         // OR-ed together stay that element (`'X' or 'X'` is `'X'`). Each
         // doubling past the width folds away.
         // ponytail: doubles to 4096 places; a wider `signed` needs more steps.
-        let sign: signed = resize(self, self'length) >> (self'length - 1);
+        let sign: signed = resize(self, self::length) >> (self::length - 1);
         sign = sign or (sign << 1);
-        if self'length > 2 { sign = sign or (sign << 2); }
-        if self'length > 4 { sign = sign or (sign << 4); }
-        if self'length > 8 { sign = sign or (sign << 8); }
-        if self'length > 16 { sign = sign or (sign << 16); }
-        if self'length > 32 { sign = sign or (sign << 32); }
-        if self'length > 64 { sign = sign or (sign << 64); }
-        if self'length > 128 { sign = sign or (sign << 128); }
-        if self'length > 256 { sign = sign or (sign << 256); }
-        if self'length > 512 { sign = sign or (sign << 512); }
-        if self'length > 1024 { sign = sign or (sign << 1024); }
-        if self'length > 2048 { sign = sign or (sign << 2048); }
+        if self::length > 2 { sign = sign or (sign << 2); }
+        if self::length > 4 { sign = sign or (sign << 4); }
+        if self::length > 8 { sign = sign or (sign << 8); }
+        if self::length > 16 { sign = sign or (sign << 16); }
+        if self::length > 32 { sign = sign or (sign << 32); }
+        if self::length > 64 { sign = sign or (sign << 64); }
+        if self::length > 128 { sign = sign or (sign << 128); }
+        if self::length > 256 { sign = sign or (sign << 256); }
+        if self::length > 512 { sign = sign or (sign << 512); }
+        if self::length > 1024 { sign = sign or (sign << 1024); }
+        if self::length > 2048 { sign = sign or (sign << 2048); }
         // Shifted out entirely: all sign. The shift below needs
-        // `rhs < self'length`. Compared as kernel words: `signed`'s own
+        // `rhs < self::length`. Compared as kernel words: `signed`'s own
         // order shifts, so it would call back here.
-        if integer(rhs) >= self'length {
-            return resize(sign, self'length);
+        if integer(rhs) >= self::length {
+            return resize(sign, self::length);
         }
         // Shifted up past the vacated places, the copies fill only those.
-        return (resize(self, self'length) >> rhs)
-            or resize(sign << (self'length - integer(rhs)), self'length);
+        return (resize(self, self::length) >> rhs)
+            or resize(sign << (self::length - integer(rhs)), self::length);
     }
 }
 
@@ -250,28 +250,28 @@ impl Shr<unsigned, signed> for signed {
         // OR-ed together stay that element (`'X' or 'X'` is `'X'`). Each
         // doubling past the width folds away.
         // ponytail: doubles to 4096 places; a wider `signed` needs more steps.
-        let sign: signed = resize(self, self'length) >> (self'length - 1);
+        let sign: signed = resize(self, self::length) >> (self::length - 1);
         sign = sign or (sign << 1);
-        if self'length > 2 { sign = sign or (sign << 2); }
-        if self'length > 4 { sign = sign or (sign << 4); }
-        if self'length > 8 { sign = sign or (sign << 8); }
-        if self'length > 16 { sign = sign or (sign << 16); }
-        if self'length > 32 { sign = sign or (sign << 32); }
-        if self'length > 64 { sign = sign or (sign << 64); }
-        if self'length > 128 { sign = sign or (sign << 128); }
-        if self'length > 256 { sign = sign or (sign << 256); }
-        if self'length > 512 { sign = sign or (sign << 512); }
-        if self'length > 1024 { sign = sign or (sign << 1024); }
-        if self'length > 2048 { sign = sign or (sign << 2048); }
+        if self::length > 2 { sign = sign or (sign << 2); }
+        if self::length > 4 { sign = sign or (sign << 4); }
+        if self::length > 8 { sign = sign or (sign << 8); }
+        if self::length > 16 { sign = sign or (sign << 16); }
+        if self::length > 32 { sign = sign or (sign << 32); }
+        if self::length > 64 { sign = sign or (sign << 64); }
+        if self::length > 128 { sign = sign or (sign << 128); }
+        if self::length > 256 { sign = sign or (sign << 256); }
+        if self::length > 512 { sign = sign or (sign << 512); }
+        if self::length > 1024 { sign = sign or (sign << 1024); }
+        if self::length > 2048 { sign = sign or (sign << 2048); }
         // Shifted out entirely: all sign. The shift below needs
-        // `rhs < self'length`. Compared as kernel words: `signed`'s own
+        // `rhs < self::length`. Compared as kernel words: `signed`'s own
         // order shifts, so it would call back here.
-        if integer(rhs) >= self'length {
-            return resize(sign, self'length);
+        if integer(rhs) >= self::length {
+            return resize(sign, self::length);
         }
         // Shifted up past the vacated places, the copies fill only those.
-        return (resize(self, self'length) >> rhs)
-            or resize(sign << (self'length - integer(rhs)), self'length);
+        return (resize(self, self::length) >> rhs)
+            or resize(sign << (self::length - integer(rhs)), self::length);
     }
 }
 
@@ -285,9 +285,9 @@ impl Eq<signed> for signed {
 // (spec 3.25).
 impl Ord<signed> for signed {
     fn lt(rhs: signed) -> Bool {
-        if ((resize(self, self'length) >> (self'length - 1)) != 0)
-            != ((resize(rhs, rhs'length) >> (rhs'length - 1)) != 0) {
-            return (resize(self, self'length) >> (self'length - 1)) != 0;
+        if ((resize(self, self::length) >> (self::length - 1)) != 0)
+            != ((resize(rhs, rhs::length) >> (rhs::length - 1)) != 0) {
+            return (resize(self, self::length) >> (self::length - 1)) != 0;
         }
         return self < rhs;
     }
@@ -300,14 +300,14 @@ impl Ord<signed> for signed {
 // on the numeric ladder, so `r + u` with `r: real` promotes `u` to `real`.
 impl From<unsigned> for real {
     static fn from(value: unsigned) -> real {
-        return real(integer(value) - ((integer(value) >> value'length) << value'length));
+        return real(integer(value) - ((integer(value) >> value::length) << value::length));
     }
 }
 
 impl From<signed> for real {
     static fn from(value: signed) -> real {
-        let w: integer = integer(value) - ((integer(value) >> value'length) << value'length);
-        if (w >> (value'length - 1)) == 1 { return real(w - (1 << value'length)); }
+        let w: integer = integer(value) - ((integer(value) >> value::length) << value::length);
+        if (w >> (value::length - 1)) == 1 { return real(w - (1 << value::length)); }
         return real(w);
     }
 }
@@ -316,21 +316,21 @@ impl From<signed> for real {
 // bits. `signed<9>(u)` zero-extends: every `unsigned<8>` value fits.
 impl From<signed> for signed {
     static fn from(value: signed) -> signed {
-        let w: integer = integer(value) - ((integer(value) >> value'length) << value'length);
-        if (w >> (value'length - 1)) == 1 { return w - (1 << value'length); }
+        let w: integer = integer(value) - ((integer(value) >> value::length) << value::length);
+        if (w >> (value::length - 1)) == 1 { return w - (1 << value::length); }
         return w;
     }
 }
 
 impl From<unsigned> for signed {
     static fn from(value: unsigned) -> signed {
-        return integer(value) - ((integer(value) >> value'length) << value'length);
+        return integer(value) - ((integer(value) >> value::length) << value::length);
     }
 }
 
 // --- bit methods (Rust's integer methods) ------------------------------------
 
-// Bit `k` is `k` places above the LSB, `self'low + k`, whichever way the
+// Bit `k` is `k` places above the LSB, `self::low + k`, whichever way the
 // range runs: `'high` is the MSB. Metavalues count as neither `'0'` nor
 // `'1'`: `count_ones` skips an `'X'`, and `leading_zeros` stops at one.
 
@@ -338,21 +338,21 @@ impl unsigned {
     // The number of `'1'` bits (population count).
     pub fn count_ones() -> integer {
         let n: integer = 0;
-        for i in self'low..self'high { if self[i] == '1' { n = n + 1; } }
+        for i in self::low..self::high { if self[i] == '1' { n = n + 1; } }
         return n;
     }
 
     // The number of `'0'` bits.
     pub fn count_zeros() -> integer {
-        return self'length - self.count_ones();
+        return self::length - self.count_ones();
     }
 
     // `'0'` bits above the highest `'1'`: the length when there is none.
     pub fn leading_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self'length - 1..0 {
-            if self[self'low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for k in self::length - 1..0 {
+            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -361,8 +361,8 @@ impl unsigned {
     pub fn trailing_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self'length - 1 {
-            if self[self'low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for k in 0..self::length - 1 {
+            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -371,8 +371,8 @@ impl unsigned {
     pub fn leading_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self'length - 1..0 {
-            if self[self'low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for k in self::length - 1..0 {
+            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -381,8 +381,8 @@ impl unsigned {
     pub fn trailing_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self'length - 1 {
-            if self[self'low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for k in 0..self::length - 1 {
+            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -390,7 +390,7 @@ impl unsigned {
     // The bits in the opposite order: the MSB becomes the LSB. A slice's
     // left index is its MSB, so `low..high` reads the bits reversed.
     pub fn reverse_bits() -> unsigned {
-        return self[self'low..self'high];
+        return self[self::low..self::high];
     }
 
     // `self` multiplied by itself `exp` times, wrapping like `*`.
@@ -405,9 +405,9 @@ impl unsigned {
     // Shifted left by `n` places, the bits off the top coming back in at the
     // bottom.
     pub fn rotate_left(n: integer) -> unsigned {
-        let s: integer = n - (n / self'length) * self'length;
-        if s < 0 { s = s + self'length; }
-        return resize(self << s, self'length) + (self >> (self'length - s));
+        let s: integer = n - (n / self::length) * self::length;
+        if s < 0 { s = s + self::length; }
+        return resize(self << s, self::length) + (self >> (self::length - s));
     }
 
     // Shifted right by `n` places, the bits off the bottom coming in at the top.
@@ -428,7 +428,7 @@ impl unsigned {
         let result: unsigned = self;
         result = 0;
         let done: Bool = false;
-        for k in 0..self'length - 1 {
+        for k in 0..self::length - 1 {
             if not done and (one << k) >= self {
                 result = one << k;
                 done = true;
@@ -493,7 +493,7 @@ impl signed {
     // by sign if a wider `signed` needs it.
     pub fn checked_add(rhs: signed) -> Option<signed> {
         let sum: integer = sext(self) + sext(rhs);
-        let limit: integer = 1 << (self'length - 1);
+        let limit: integer = 1 << (self::length - 1);
         if sum >= limit or sum < -limit { return None; }
         return Some(self + rhs);
     }
@@ -501,7 +501,7 @@ impl signed {
     // `self - rhs`, or `None` when that overflows.
     pub fn checked_sub(rhs: signed) -> Option<signed> {
         let difference: integer = sext(self) - sext(rhs);
-        let limit: integer = 1 << (self'length - 1);
+        let limit: integer = 1 << (self::length - 1);
         if difference >= limit or difference < -limit { return None; }
         return Some(self - rhs);
     }
@@ -525,21 +525,21 @@ impl signed {
     // The number of `'1'` bits (population count).
     pub fn count_ones() -> integer {
         let n: integer = 0;
-        for i in self'low..self'high { if self[i] == '1' { n = n + 1; } }
+        for i in self::low..self::high { if self[i] == '1' { n = n + 1; } }
         return n;
     }
 
     // The number of `'0'` bits.
     pub fn count_zeros() -> integer {
-        return self'length - self.count_ones();
+        return self::length - self.count_ones();
     }
 
     // `'0'` bits above the highest `'1'`: the length when there is none.
     pub fn leading_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self'length - 1..0 {
-            if self[self'low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for k in self::length - 1..0 {
+            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -548,8 +548,8 @@ impl signed {
     pub fn trailing_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self'length - 1 {
-            if self[self'low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for k in 0..self::length - 1 {
+            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -558,8 +558,8 @@ impl signed {
     pub fn leading_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self'length - 1..0 {
-            if self[self'low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for k in self::length - 1..0 {
+            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -568,8 +568,8 @@ impl signed {
     pub fn trailing_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self'length - 1 {
-            if self[self'low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for k in 0..self::length - 1 {
+            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -577,7 +577,7 @@ impl signed {
     // The bits in the opposite order: the MSB becomes the LSB. A slice's
     // left index is its MSB, so `low..high` reads the bits reversed.
     pub fn reverse_bits() -> signed {
-        return self[self'low..self'high];
+        return self[self::low..self::high];
     }
 
     // `self` multiplied by itself `exp` times, wrapping like `*`.
@@ -594,7 +594,7 @@ impl signed {
     pub fn saturating_add(rhs: signed) -> signed {
         let min: signed = self;
         min = 1;
-        min = min << (self'length - 1);
+        min = min << (self::length - 1);
         let max: signed = self;
         max = min - 1;
         if rhs > 0 and self > max - rhs { return max; }
@@ -606,7 +606,7 @@ impl signed {
     pub fn saturating_sub(rhs: signed) -> signed {
         let min: signed = self;
         min = 1;
-        min = min << (self'length - 1);
+        min = min << (self::length - 1);
         let max: signed = self;
         max = min - 1;
         if rhs < 0 and self > max + rhs { return max; }
@@ -619,12 +619,12 @@ impl signed {
 // elements in order, the leftmost most significant, metavalues kept.
 impl From<Logic[]> for unsigned {
     static fn from(value: Logic[]) -> unsigned {
-        let r: unsigned<value'length> = 0;
+        let r: unsigned<value::length> = 0;
         // One write per element: a branch around each would select between
         // two versions of `r` at every step.
-        let step: integer = if value'ascending { 1 } else { 0 - 1 };
-        for k in 0..value'length - 1 {
-            r[value'length - 1 - k] = value[value'left + step * k];
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
         }
         return r;
     }
@@ -632,12 +632,12 @@ impl From<Logic[]> for unsigned {
 
 impl From<Logic[]> for signed {
     static fn from(value: Logic[]) -> signed {
-        let r: signed<value'length> = 0;
+        let r: signed<value::length> = 0;
         // One write per element: a branch around each would select between
         // two versions of `r` at every step.
-        let step: integer = if value'ascending { 1 } else { 0 - 1 };
-        for k in 0..value'length - 1 {
-            r[value'length - 1 - k] = value[value'left + step * k];
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
         }
         return r;
     }
@@ -673,9 +673,9 @@ impl Into<Logic[]> for signed {
 
 // A vector's elements as a `Logic[]`, the most significant first.
 fn elements<T>(value: T) -> Logic[] {
-    let r: Logic[value'length];
-    for k in 0..value'length - 1 {
-        r[k] = value[value'length - 1 - k];
+    let r: Logic[value::length];
+    for k in 0..value::length - 1 {
+        r[k] = value[value::length - 1 - k];
     }
     return r;
 }
