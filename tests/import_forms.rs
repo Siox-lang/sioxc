@@ -48,6 +48,42 @@ fn compile(name: &str, main: &str) -> (String, bool) {
 }
 
 #[test]
+fn cyclic_metadata_defaults_remain_invalid() {
+    let (rendered, ok) = compile(
+        "metadata_cycle",
+        "module main; attr tag: integer for entity = VALUE;\n\
+         const VALUE: integer = Device::tag; entity Device {}",
+    );
+    assert!(!ok, "metadata must not hide a constant cycle: {rendered}");
+    assert!(rendered.contains("expects an integer value"), "{rendered}");
+}
+
+#[test]
+fn receiver_attributes_do_not_become_module_paths() {
+    let (rendered, ok) = compile(
+        "receiver_attributes",
+        r#"module main;
+        const LIMIT: integer = 4;
+        const width: integer = 2;
+        fn helper() -> integer { return 1; }
+        fn relative() -> integer { return self::LIMIT + self::width; }
+        struct Samples(Bit[4]);
+        impl Samples {
+            pub attr width: integer = self::length;
+            pub fn size() -> integer { return self::length + self::width + main::LIMIT + self::helper(); }
+        }
+        fn length(geometry: integer[4]) -> integer {
+            return geometry::length;
+        }
+        "#,
+    );
+    assert!(
+        ok,
+        "receiver and module qualification remain distinct:\n{rendered}"
+    );
+}
+
+#[test]
 fn every_import_form_resolves() {
     let (rendered, ok) = compile(
         "all",
@@ -199,7 +235,7 @@ fn a_format_struct_is_its_family_over_the_range() {
             "module main;\n{format}type Q = F<8, 4>;\n\
              #[test] entity T {{}}\n\
              impl T {{\n  let a: F<8, 4>;\n  let b: Q;\n\
-             check: process {{ assert!(a'high == 3 and a'low == 0 - 4 and b'length == 8, \"F<8, 4>\"); }}\n}}\n"
+             check: process {{ assert!(a::high == 3 and a::low == 0 - 4 and b::length == 8, \"F<8, 4>\"); }}\n}}\n"
         ),
     );
     assert!(ok, "{rendered}");

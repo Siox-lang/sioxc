@@ -216,8 +216,8 @@ mod tests {
             #[test] entity Enabled {}\n\
             entity Custom {}\n\
             attr test for Custom = true;\n";
-        let (modules, mut sink) = modules(source);
-        let resolved = crate::resolve::resolve(&modules, &mut sink);
+        let (mut modules, mut sink) = modules(source);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
 
@@ -233,8 +233,8 @@ mod tests {
     /// discovery must not impose a process-count limit on the fixed scheduler.
     fn native_tests_accept_multiple_foreground_processes_and_clocks() {
         let diagnostics = |source: &str| {
-            let (modules, mut sink) = modules(source);
-            let resolved = crate::resolve::resolve(&modules, &mut sink);
+            let (mut modules, mut sink) = modules(source);
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
             // These discovery fixtures intentionally omit operator/macro
             // implementations; native semantic coverage lives in the corpus.
             let (_, plan) = elaborate(&modules, &resolved, &Typed::default(), &mut sink);

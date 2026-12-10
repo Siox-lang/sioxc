@@ -33,7 +33,7 @@ fn a_nested_literal_sizes_every_level() {
          #[test] entity Tb {}\n\
          impl Tb { process {\n\
              let rows: integer[][] = [[10, 20], [30, 40]];\n\
-             print!(\"{} {} {} {}\\n\", rows[0][1], rows'length, rows[1]'length, rows[1][0]);\n\
+             print!(\"{} {} {} {}\\n\", rows[0][1], rows::length, rows[1]::length, rows[1][0]);\n\
              rows[0][1] = 7;\n\
              print!(\"{}\\n\", rows[0][1]);\n\
          } }\n",

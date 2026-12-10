@@ -40,8 +40,8 @@ impl Tb { process {
     let arr: unsigned<8>[2] = [1, 2];
     let w: unsigned<16> = widen(a);
     let c: unsigned<4> = unsigned<4>(9);
-    print!("<{} {} {} {} {} {} {} {} {}>", a, a'length, r'left, r'right, s, arr[1], w,
-        c, unsigned<7..0>'left);
+    print!("<{} {} {} {} {} {} {} {} {}>", a, a::length, r::left, r::right, s, arr[1], w,
+        c, unsigned<7..0>::left);
 } }
 "#,
         Emit::TestExecutable,
@@ -58,7 +58,7 @@ fn the_bracket_form_warns_and_one_bit_signed_is_an_error() {
         "old",
         r#"module m;
 use std::bits::{unsigned, signed};
-fn f(x: unsigned[8]) -> integer { return unsigned[4](3)'length; }
+fn f(x: unsigned[8]) -> integer { return unsigned[4](3)::length; }
 fn g() -> signed<1> { let y: signed<1> = 0; return y; }
 "#,
         Emit::Metadata,

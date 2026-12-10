@@ -120,11 +120,11 @@ fn function_bodies_keep_widths_and_loop_in_hardware() {
         "function_bodies",
         r#"
 module function_bodies;
-fn set_low(v: unsigned) -> unsigned { let r: unsigned = v; r[v'low] = '1'; return r; }
+fn set_low(v: unsigned) -> unsigned { let r: unsigned = v; r[v::low] = '1'; return r; }
 fn dec(x: signed) -> signed { return x - 1; }
 fn ones(v: unsigned) -> integer {
     let n: integer = 0;
-    for k in 0..v'length - 1 { if v[v'low + k] == '1' { n = n + 1; } }
+    for k in 0..v::length - 1 { if v[v::low + k] == '1' { n = n + 1; } }
     return n;
 }
 entity Dut { a: unsigned<8> in, r: integer out }
@@ -163,10 +163,10 @@ fn hardware_function_locals_match_the_testbench() {
 module function_locals;
 fn below(x: signed) -> integer { let m: signed = x; m = x - 1; if m < 0 { return 1; } return 0; }
 fn wrap(x: integer) -> integer { let m: integer = x; m = m - 300; if m < 0 { return 1; } return 0; }
-fn set_low(v: unsigned) -> unsigned { let r: unsigned = v; r[v'low] = '1'; return r; }
+fn set_low(v: unsigned) -> unsigned { let r: unsigned = v; r[v::low] = '1'; return r; }
 fn reversed(v: unsigned) -> unsigned {
     let r: unsigned = v;
-    for k in 0..v'length - 1 { r[v'low + k] = v[v'high - k]; }
+    for k in 0..v::length - 1 { r[v::low + k] = v[v::high - k]; }
     return r;
 }
 fn as_unsigned(v: signed) -> unsigned { return unsigned(v); }
@@ -335,12 +335,12 @@ module element_values;
 enum State { Idle, Run, Done }
 fn marks(v: unsigned) -> unsigned {
     let r: unsigned = v;
-    r[v'low] = 'X'; r[v'low + 1] = 'Z'; r[v'low + 2] = 'H'; r[v'low + 3] = 'U';
+    r[v::low] = 'X'; r[v::low + 1] = 'Z'; r[v::low + 2] = 'H'; r[v::low + 3] = 'U';
     return r;
 }
 fn copies(v: unsigned) -> unsigned {
     let r: unsigned = v;
-    r[v'low] = v[v'high]; r[v'low + 1] = v[v'high - 1];
+    r[v::low] = v[v::high]; r[v::low + 1] = v[v::high - 1];
     return r;
 }
 fn states(v: State[]) -> State[] { let r: State[3..0] = v; r[0] = State::Done; r[3] = State::Run; return r; }
@@ -531,7 +531,7 @@ impl T {
     }
 }
 
-/// A type attribute (`pub attr integers: integer = self'high + 1;` in an
+/// A type attribute (`pub attr integers: integer = self::high + 1;` in an
 /// implementation) answers for every value of the type and for `Self`, in
 /// hardware and a testbench, nested ones included; a qualified call that
 /// returns `integer` keeps its width rather than the format's.
@@ -547,17 +547,17 @@ use std::float::float;
 
 struct Q<W: integer, F: integer>(Logic[W - F - 1 .. 0 - F]);
 impl Q {
-    pub attr ints: integer = self'high + 1;
-    attr double: integer = self'ints * 2;
-    pub static fn probe(v: Q) -> integer { return Self'ints * 100 + v'ints * 10 + v'double; }
+    pub attr ints: integer = self::high + 1;
+    attr double: integer = self::ints * 2;
+    pub static fn probe(v: Q) -> integer { return Self::ints * 100 + v::ints * 10 + v::double; }
 }
 
 entity Dut { x: ufixed<8, 4> in, z: float<32, 23> in, q: Q<10, 3> in,
     i: integer out, f: integer out, b: integer out, p: integer out }
 impl Dut {
-    i = x'integers;
-    f = x'fractions;
-    b = z'bias;
+    i = x::integers;
+    f = x::fractions;
+    b = z::bias;
     p = Q<6, 2>::probe(q);
 }
 
@@ -571,7 +571,7 @@ impl T {
         let s: sfixed<12, 5> = sfixed<12, 5>(1.0);
         let d: float<64, 52> = float<64, 52>(1.0);
         print!("hw {} {} {} {}", i, f, b, p);
-        print!("tb {} {} {} {} {}", s'integers, s'fractions, d'exponent, d'bias, Q<6, 2>::probe(q));
+        print!("tb {} {} {} {} {}", s::integers, s::fractions, d::exponent, d::bias, Q<6, 2>::probe(q));
     }
 }
 "#,
@@ -673,7 +673,7 @@ struct G<W: integer, M: integer>(Logic[W - M - 1 .. 0 - M]);
 fn loopdiv<T>(a: integer, b: integer, format: T) -> integer {
     let rest: integer = a;
     let q: integer = 0;
-    for k in 0..(0 - format'low) + 1 {
+    for k in 0..(0 - format::low) + 1 {
         if rest >= b {
             q = (q << 1) + 1;
             rest = (rest - b) << 1;
@@ -691,7 +691,7 @@ impl From<integer> for G {
 
 impl Div<G, G> for G {
     fn div(rhs: G) -> G {
-        let f: integer = 0 - self'low;
+        let f: integer = 0 - self::low;
         return loopdiv((1 << f) + integer(self), (1 << f) + integer(rhs), self);
     }
 }
@@ -746,8 +746,8 @@ impl T {
         x = Word(1000);
         a = w;
         await 1ns;
-        print!("nt {} {} {} {} {} {} {}", integer(w), w'high, w'low, w'length, w[7], w[1], top(w));
-        print!("nt2 {} {} {} {}", integer(h), h'length, integer(x), integer(y));
+        print!("nt {} {} {} {} {} {} {}", integer(w), w::high, w::low, w::length, w[7], w[1], top(w));
+        print!("nt2 {} {} {} {}", integer(h), h::length, integer(x), integer(y));
     }
 }
 "#,

@@ -1,4 +1,4 @@
-//! Regression for sioxc #563: `'event`, `'old` and the edge methods
+//! Regression for sioxc #563: `::event`, `::old` and the edge methods
 //! (`rising`, `falling`, `edge`) on a variable of a process body are
 //! reported: a variable has no change in a delta cycle to read. They
 //! passed and failed native lowering. A signal's edge still compiles and
@@ -37,7 +37,7 @@ fn an_edge_on_a_variable_is_reported() {
         "{text}"
     );
     assert!(
-        text.contains("`a` is a variable of this body, so `'event` has no change to read"),
+        text.contains("`a` is a variable of this body, so `::event` has no change to read"),
         "{text}"
     );
 }
@@ -61,7 +61,7 @@ impl TB {
     run: process {
         let a: Logic = '1';
         let r: Bool = a.rising();
-        let e: Bool = a'event;
+        let e: Bool = a::event;
         clk = '1';
         await 1ns;
     }
@@ -88,7 +88,7 @@ impl TB {
     watch: process {
         if clk.rising() {
             print!("edge\n");
-            assert!(clk'event, "event");
+            assert!(clk::event, "event");
         }
     }
 }

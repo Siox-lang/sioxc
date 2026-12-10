@@ -208,7 +208,7 @@ impl Top {
     p: process {
         let a: Logic = '1';
         let b: Logic = '0';
-        if (a and b)'event {
+        if (a and b)::event {
             print!("event\n");
         }
     }

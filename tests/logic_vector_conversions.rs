@@ -2,10 +2,10 @@
 //! and the hardware gaps it ran into:
 //!
 //! - The conversion gave 0 in the testbench and failed to lower in hardware.
-//! - In hardware, a kernel-integer constant index (`v[0 + 1]`, `v[v'low + 1]`)
+//! - In hardware, a kernel-integer constant index (`v[0 + 1]`, `v[v::low + 1]`)
 //!   was a one-bit signed sum, so `1` sign-extended to 3.
-//! - An inlined body's array argument bound `v'length` to one element's width,
-//!   and a local sized by it (`unsigned<v'length>`) had no width.
+//! - An inlined body's array argument bound `v::length` to one element's width,
+//!   and a local sized by it (`unsigned<v::length>`) had no width.
 //! - An element written from a `Logic` value lost its metavalue.
 //! - A loop of guarded element writes made LLVM lowering exponential.
 
@@ -86,10 +86,10 @@ fn array_arguments_in_hardware_bodies() {
 use std::logic::Logic;
 use std::bits::unsigned;
 fn at(v: Logic[]) -> Logic { return v[0 + 1]; }
-fn low(v: Logic[]) -> Logic { return v[v'low + 1]; }
-fn high(v: Logic[]) -> Logic { return v[v'high - 1]; }
+fn low(v: Logic[]) -> Logic { return v[v::low + 1]; }
+fn high(v: Logic[]) -> Logic { return v[v::high - 1]; }
 fn reverse(x: Logic[], up: Bool) -> unsigned<24> {
-    let r: unsigned<x'length> = 0;
+    let r: unsigned<x::length> = 0;
     for k in 0..23 {
         if up { r[k] = x[k]; } else { r[k] = x[23 - k]; }
     }

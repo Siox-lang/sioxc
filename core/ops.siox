@@ -211,7 +211,7 @@ pub trait Resolve {
 impl<T: Resolve> Resolve for T[] {
     fn resolve(rhs: T[]) -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = self[i].resolve(rhs[i]); }
+        for i in self::range { result[i] = self[i].resolve(rhs[i]); }
         return result;
     }
 }
@@ -219,7 +219,7 @@ impl<T: Resolve> Resolve for T[] {
 impl<T: And<T, T>> And<T, T> for T[] {
     fn and(rhs: T[]) -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = self[i] and rhs[i]; }
+        for i in self::range { result[i] = self[i] and rhs[i]; }
         return result;
     }
 }
@@ -227,7 +227,7 @@ impl<T: And<T, T>> And<T, T> for T[] {
 impl<T: Or<T, T>> Or<T, T> for T[] {
     fn or(rhs: T[]) -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = self[i] or rhs[i]; }
+        for i in self::range { result[i] = self[i] or rhs[i]; }
         return result;
     }
 }
@@ -236,7 +236,7 @@ impl<T: BinaryOperator<"xor", T, T>> BinaryOperator<"xor", T, T> for T[] {
     attr precedence = 35;
     fn apply(rhs: T[]) -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = self[i] xor rhs[i]; }
+        for i in self::range { result[i] = self[i] xor rhs[i]; }
         return result;
     }
 }
@@ -245,7 +245,7 @@ impl<T: BinaryOperator<"nand", T, T>> BinaryOperator<"nand", T, T> for T[] {
     attr precedence = 40;
     fn apply(rhs: T[]) -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = self[i] nand rhs[i]; }
+        for i in self::range { result[i] = self[i] nand rhs[i]; }
         return result;
     }
 }
@@ -254,7 +254,7 @@ impl<T: BinaryOperator<"nor", T, T>> BinaryOperator<"nor", T, T> for T[] {
     attr precedence = 30;
     fn apply(rhs: T[]) -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = self[i] nor rhs[i]; }
+        for i in self::range { result[i] = self[i] nor rhs[i]; }
         return result;
     }
 }
@@ -263,7 +263,7 @@ impl<T: BinaryOperator<"xnor", T, T>> BinaryOperator<"xnor", T, T> for T[] {
     attr precedence = 35;
     fn apply(rhs: T[]) -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = self[i] xnor rhs[i]; }
+        for i in self::range { result[i] = self[i] xnor rhs[i]; }
         return result;
     }
 }
@@ -271,7 +271,7 @@ impl<T: BinaryOperator<"xnor", T, T>> BinaryOperator<"xnor", T, T> for T[] {
 impl<T: Not<T>> Not<T> for T[] {
     fn not() -> T[] {
         let result: T[] = self;
-        for i in self'range { result[i] = not self[i]; }
+        for i in self::range { result[i] = not self[i]; }
         return result;
     }
 }

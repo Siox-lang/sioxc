@@ -28,14 +28,20 @@ fn sioxc(name: &str, source: &str, args: &[&str]) -> (bool, String, std::path::P
 #[cfg(feature = "llvm")]
 #[test]
 fn methods_strobe_the_child_and_answer() {
-    let (ok, text, dir) = sioxc("run", GOOD, &["--test", "-o", "methods.bin"]);
-    assert!(ok, "{text}");
-    assert!(!text.contains("warning"), "{text}");
-    let run = Command::new(dir.join("methods.bin")).output().unwrap();
-    let text =
-        String::from_utf8_lossy(&run.stdout).to_string() + &String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{text}");
-    assert!(text.contains("entity methods done"), "{text}");
+    for (name, edge) in [
+        ("run", "clk.rising()"),
+        ("qualified_event", "clk::event and clk == '1'"),
+    ] {
+        let source = GOOD.replace("if clk.rising()", &format!("if {edge}"));
+        let (ok, text, dir) = sioxc(name, &source, &["--test", "-o", "methods.bin"]);
+        assert!(ok, "{text}");
+        assert!(!text.contains("warning"), "{text}");
+        let run = Command::new(dir.join("methods.bin")).output().unwrap();
+        let text = String::from_utf8_lossy(&run.stdout).to_string()
+            + &String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{text}");
+        assert!(text.contains("entity methods done"), "{text}");
+    }
 }
 
 /// Two call sites and a call in a loop, each reported once (a testbench may

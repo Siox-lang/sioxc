@@ -68,7 +68,7 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             constants.remove(name);
-            // An array argument's bounds, for `v[v'low + 1]` in its body.
+            // An array argument's bounds, for `v[v::low + 1]` in its body.
             if let Some(range) = argument
                 .layout
                 .as_ref()

@@ -1,14 +1,14 @@
-//! Type attributes: `pub attr integers: integer = self'high + 1;` inside a
-//! type's implementation makes `x'integers` answer for every value `x` of
-//! that type, and `Self'integers` inside its implementation.
+//! Type attributes: `pub attr integers: integer = self::high + 1;` inside a
+//! type's implementation makes `x::integers` answer for every value `x` of
+//! that type, and `Self::integers` inside its implementation.
 //!
 //! A type attribute is a shape fact: its value reads only `self`'s
-//! attributes (system ones such as `'high`, or other type attributes),
-//! constants and arithmetic over them, so a read is a constant, as `x'high`
+//! attributes (system ones such as `::high`, or other type attributes),
+//! constants and arithmetic over them, so a read is a constant, as `x::high`
 //! is. The checker validates each declaration ([`codes::INVALID_TYPE_ATTR`])
 //! and records each read; after checking, [`expand_type_attrs`] replaces
 //! every read with the declared value, `self` standing for the read's base,
-//! so later stages only ever see system attributes (`x'high + 1`).
+//! so later stages only ever see system attributes (`x::high + 1`).
 
 use super::*;
 use crate::syntax::walk::{walk_expr, walk_item, walk_type};
@@ -26,7 +26,7 @@ impl Checker<'_> {
             Expr::Path(path) if matches!(path.segments.as_slice(), [s] if s.text == "Self") => {
                 self.current_impl_owner.borrow().clone()?
             }
-            // `Packet'total_bytes`: a type named by its path declares it,
+            // `Packet::total_bytes`: a type named by its path declares it,
             // where read as a value the name had no type (#606).
             Expr::Path(path)
                 if self
@@ -49,7 +49,7 @@ impl Checker<'_> {
                 codes::PRIVATE_MEMBER,
                 span,
                 format!(
-                    "type attribute `'{}` is private to `{}`",
+                    "type attribute `::{}` is private to `{}`",
                     declaration.name.text,
                     self.key_leaf(owner)
                 ),
@@ -76,7 +76,7 @@ impl Checker<'_> {
             self.error(
                 codes::INVALID_TYPE_ATTR,
                 declaration.name.span,
-                format!("`'{name}` is already {taken}, so a type attribute cannot use it"),
+                format!("`::{name}` is already {taken}, so a type attribute cannot use it"),
             );
         }
         if in_trait_impl {
@@ -91,7 +91,7 @@ impl Checker<'_> {
             self.error(
                 codes::INVALID_TYPE_ATTR,
                 declaration.span,
-                format!("type attribute `'{name}` needs a value: `= self'high + 1`"),
+                format!("type attribute `::{name}` needs a value: `= self::high + 1`"),
             );
             return;
         };
@@ -99,8 +99,8 @@ impl Checker<'_> {
             self.error_with_help(
                 codes::INVALID_TYPE_ATTR,
                 span,
-                format!("type attribute `'{name}` must be a shape fact"),
-                "it may read `self`'s attributes (`self'high`), constants and arithmetic over \
+                format!("type attribute `::{name}` must be a shape fact"),
+                "it may read `self`'s attributes (`self::high`), constants and arithmetic over \
                  them, never the value itself; a computation on the value is a method"
                     .to_string(),
             );
@@ -117,7 +117,7 @@ impl Checker<'_> {
                 codes::TYPE_MISMATCH,
                 crate::syntax::ast::expr_span(value),
                 format!(
-                    "type attribute `'{name}` is declared {} but its value is {}",
+                    "type attribute `::{name}` is declared {} but its value is {}",
                     ty_name(&expected),
                     ty_name(&self.type_of(value, &sym))
                 ),
@@ -154,7 +154,7 @@ impl Checker<'_> {
                 .not_a_shape_fact(cond)
                 .or_else(|| self.not_a_shape_fact(then))
                 .or_else(|| self.not_a_shape_fact(els)),
-            // A free function of shape facts (`clog2(self'length)`).
+            // A free function of shape facts (`clog2(self::length)`).
             Expr::Call {
                 callee,
                 qualifier: None,
@@ -170,8 +170,8 @@ impl Checker<'_> {
 }
 
 /// Replace every type attribute read the checker recorded with the declared
-/// value, `self` (and `Self`) standing for the read's base: `x'integers`
-/// becomes `x'high + 1`. A value that reads another type attribute expands
+/// value, `self` (and `Self`) standing for the read's base: `x::integers`
+/// becomes `x::high + 1`. A value that reads another type attribute expands
 /// in turn.
 pub fn expand_type_attrs(modules: &mut [Module], typed: &Typed) {
     if typed.type_attr_reads.is_empty() {
@@ -339,7 +339,7 @@ fn bound(e: &Expr, constants: &HashMap<String, i64>) -> Option<i64> {
     }
 }
 
-/// `[10, 20, 30]'length` and `arr[0..2]'length`: the length of a value that
+/// `[10, 20, 30]::length` and `arr[0..2]::length`: the length of a value that
 /// is not a name, from its checked type. Lowering read the attribute of a
 /// declaration only, and these did not lower or read the element's width
 /// (#203). A runtime array's length stays a run-time read.
@@ -370,7 +370,7 @@ pub fn fold_value_lengths(modules: &mut [Module], typed: &Typed) {
                 Expr::Range { lo, hi, .. } => literal(lo).zip(literal(hi)),
                 _ => None,
             },
-            // A constructor builds its written labels: `unsigned<6..4>(5)'left`
+            // A constructor builds its written labels: `unsigned<6..4>(5)::left`
             // is 6, where the testbench read the checked width as 0..2 (#144).
             Expr::Call { callee, .. } => match callee.as_ref() {
                 Expr::Index { index, .. } => match index.as_ref() {
@@ -844,7 +844,7 @@ pub fn type_instance_slots(modules: &mut [Module], resolved: &Resolved) {
     }
 }
 
-/// `y: unsigned<x'length> out`: an attribute of a port or signal in a
+/// `y: unsigned<x::length> out`: an attribute of a port or signal in a
 /// declared type is read from that declaration's own type, so `x:
 /// unsigned<W>` gives `W` per instance. Widths are evaluated before any
 /// signal exists, and the name was read as a value there, which had none
@@ -904,7 +904,7 @@ pub fn fold_type_attributes(
         let [name] = path.segments.as_slice() else {
             return true;
         };
-        // `unsigned<nonexistent'length>`: neither a port or signal here nor
+        // `unsigned<nonexistent::length>`: neither a port or signal here nor
         // a name resolution knows; it passed and the width stayed unknown
         // (#580).
         if !declared.contains_key(&name.text) && resolved.resolved(path.span).is_none() {
@@ -915,7 +915,7 @@ pub fn fold_type_attributes(
             text: value.to_string(),
             span: *span,
         };
-        // A single-bit scalar (`x: Bit`) is one element: `x'length` sized
+        // A single-bit scalar (`x: Bit`) is one element: `x::length` sized
         // nothing and lowering found a zero width (#580).
         if let Some(Type::Path(scalar)) = declared.get(&name.text) {
             if scalar

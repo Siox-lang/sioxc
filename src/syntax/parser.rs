@@ -8,9 +8,8 @@
 //!
 //! Notes on a few intentional simplifications:
 //! - `Comment` trivia is stripped on construction; the grammar never sees it.
-//! - `a::b` is greedily a path (namespaces/types/variants/views); an attribute
-//!   rides the VHDL-style tick `a'attr` and becomes [`Expr::SysAttr`]. The two
-//!   sigils never overlap, so no name list is consulted pre-resolve.
+//! - `a::b` is greedily a path; name resolution distinguishes namespaces,
+//!   static members and attributes. Complex receivers use [`Expr::SysAttr`].
 //! - Float / hex-string literal tokens map to [`Expr::Int`] (which stores raw
 //!   text); a dedicated literal node can be added when a later stage needs it.
 
@@ -19,6 +18,18 @@ use crate::diag::{Applicability, Diagnostic, DiagnosticSink, Span, SuggestionEdi
 use crate::syntax::ast::*;
 use crate::syntax::token::{Token, TokenKind};
 use std::collections::HashMap;
+
+/// Keep diagnostic construction off the recursive parsing/expansion stack.
+#[cold]
+#[inline(never)]
+pub(crate) fn report_retired_attribute(sink: &mut DiagnosticSink, span: Span) {
+    sink.emit(
+        Diagnostic::error("attribute access uses `::`, not `'`")
+            .with_code(crate::diag::codes::RETIRED_ATTRIBUTE_ACCESS)
+            .at(span)
+            .suggest(span, "::", Applicability::MachineApplicable),
+    );
+}
 
 /// One position of a tuple `let` before it is declared.
 enum LetPattern {
@@ -3589,7 +3600,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse postfix chains: field access, attribute ticks, indexing, calls and
+    /// Parse postfix chains: field access, attributes, indexing, calls and
     /// construction.
     fn parse_postfix(&mut self, no_struct: bool) -> Expr {
         let start = self.span();
@@ -3638,11 +3649,13 @@ impl<'a> Parser<'a> {
                         };
                     }
                 }
-                // `sig'event` — a VHDL-style attribute accessor (spec 3.9). The
-                // tick is exclusively for attributes; `::` is namespace/type
-                // selection, absorbed by `parse_primary`.
-                TokenKind::Tick => {
-                    self.bump();
+                // Complex receivers use postfix attributes; simple paths are
+                // classified during resolution. Diagnose the retired spelling.
+                TokenKind::Tick | TokenKind::ColonColon => {
+                    let accessor = self.bump();
+                    if accessor.kind == TokenKind::Tick {
+                        report_retired_attribute(self.sink, accessor.span);
+                    }
                     let attr = self.parse_ident();
                     e = Expr::SysAttr {
                         base: Box::new(e),
@@ -3704,6 +3717,7 @@ impl<'a> Parser<'a> {
                         && self.matched_angle_end(self.pos).is_some_and(|end| {
                             self.kind_at(end) == &TokenKind::ColonColon
                                 && self.kind_at(end + 1) == &TokenKind::Ident
+                                && self.kind_at(end + 2) == &TokenKind::LParen
                         }) =>
                 {
                     let Expr::Path(mut path) = e else {
@@ -3732,14 +3746,15 @@ impl<'a> Parser<'a> {
                         span: start.to(self.prev_span()),
                     };
                 }
-                // `unsigned<8>(x)`, `unsigned<7..0>'left`, `(unsigned<8>[2])(..)`:
+                // `unsigned<8>(x)`, `unsigned<7..0>::left`, `(unsigned<8>[2])(..)`:
                 // after a vector family `<` opens its bounds, never a
                 // comparison. It reads as the indexed form later stages know.
                 TokenKind::Lt
                     if matches!(&e, Expr::Path(path) if is_vector_family(path))
-                        && !self
-                            .matched_angle_end(self.pos)
-                            .is_some_and(|end| self.kind_at(end) == &TokenKind::ColonColon) =>
+                        && !self.matched_angle_end(self.pos).is_some_and(|end| {
+                            self.kind_at(end) == &TokenKind::ColonColon
+                                && self.kind_at(end + 2) == &TokenKind::LParen
+                        }) =>
                 {
                     e = self.vector_bound_expr(e, start);
                 }
@@ -4192,8 +4207,8 @@ impl<'a> Parser<'a> {
     }
 
     /// A path expression, possibly an instance/struct construction. `::` is
-    /// pure namespace/type selection; attributes ride the tick (`x'old`) and
-    /// are handled by the postfix loop as [`Expr::SysAttr`].
+    /// namespace/type selection or attributes, classified during resolution.
+    /// Attributes on complex receivers are handled by the postfix loop.
     fn parse_path_expr_or_construct(&mut self, no_struct: bool) -> Expr {
         let start = self.span();
         let mut segments = vec![self.parse_ident()];
@@ -5898,22 +5913,21 @@ mod tests {
     }
 
     #[test]
-    /// An attribute tick is distinguished from a path, so `state'old` is not
-    /// read as a name.
+    /// Simple attribute and namespace paths remain neutral until resolution.
     fn sysattr_vs_path_in_expressions() {
         let m = parse_ok(
-            "module m;\nimpl M {\n  if state'old == State::Idle {\n    started = '1';\n  }\n}\n",
+            "module m;\nimpl M {\n  if state::old == State::Idle {\n    started = '1';\n  }\n}\n",
         );
         let Item::Impl(i) = &m.items[0] else { panic!() };
         let ImplItem::Stmt(Stmt::If(iff)) = &i.items[0] else {
             panic!("expected if")
         };
-        // LHS of `==` is `state'old` (SysAttr); RHS is `State::Idle` (Path).
+        // Both qualified paths remain neutral until name resolution classifies them.
         let Expr::Binary { lhs, rhs, op, .. } = &iff.cond else {
             panic!("expected binary")
         };
         assert_eq!(op, &BinOp::Eq);
-        assert!(matches!(**lhs, Expr::SysAttr { .. }));
+        assert!(matches!(**lhs, Expr::Path(_)));
         let Expr::Path(p) = &**rhs else {
             panic!("expected path")
         };
@@ -5921,10 +5935,33 @@ mod tests {
     }
 
     #[test]
+    fn retired_attribute_accessor_offers_an_exact_fix_without_changing_characters() {
+        let source =
+            "module m; fn inspect(x: integer) -> integer { let c: Char = 'a'; return x'length; }";
+        let mut sink = DiagnosticSink::new();
+        crate::syntax::parse_module(FileId(0), source, &mut sink);
+        assert_eq!(sink.error_count(), 1, "{:?}", sink.diagnostics());
+        let diagnostic = &sink.diagnostics()[0];
+        assert_eq!(
+            diagnostic.code,
+            Some(crate::diag::codes::RETIRED_ATTRIBUTE_ACCESS)
+        );
+        let span = diagnostic.primary.unwrap();
+        assert_eq!(&source[span.start as usize..span.end as usize], "'");
+        let edit = &diagnostic.suggestions[0].edits[0];
+        assert_eq!(edit.span, span);
+        assert_eq!(edit.replacement, "::");
+        let mut fixed = source.to_string();
+        fixed.replace_range(span.start as usize..span.end as usize, &edit.replacement);
+        assert!(fixed.contains("'a'"));
+        assert_eq!(parse(&fixed).1, 0);
+    }
+
+    #[test]
     /// A trait and an impl of it parse together.
     fn trait_and_clocklike_impl() {
         let m = parse_ok(
-            "module m;\ntrait ClockLike {\n  fn rising();\n  fn edge();\n}\nimpl ClockLike for Logic {\n  fn rising() {\n    return self'event and self'old == '0' and self == '1';\n  }\n  fn edge() {\n    return self'event;\n  }\n}\n",
+            "module m;\ntrait ClockLike {\n  fn rising();\n  fn edge();\n}\nimpl ClockLike for Logic {\n  fn rising() {\n    return self::event and self::old == '0' and self == '1';\n  }\n  fn edge() {\n    return self::event;\n  }\n}\n",
         );
         let Item::Trait(t) = &m.items[0] else {
             panic!("expected trait")

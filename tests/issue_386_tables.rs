@@ -1,7 +1,7 @@
 //! Regression for sioxc #386: a type-generic function's body is checked
 //! only at its calls, and what that check recorded (an impl attribute read,
 //! a tuple match's types) was discarded, so the body did not lower. It is
-//! kept; a read two calls expand differently (`x'length` with `x: T`) is
+//! kept; a read two calls expand differently (`x::length` with `x: T`) is
 //! left to lowering, which gives each call its own.
 
 use std::process::Command;
@@ -61,7 +61,7 @@ impl Pair {
 }
 
 fn read_attr_in_generic<T>(dummy: T, p: Pair) -> integer {
-    return p'total_bits;
+    return p::total_bits;
 }
 
 fn decode_pair_in_generic<T>(dummy: T, sel: (Bit, Bit)) -> unsigned<8> {
@@ -92,7 +92,7 @@ impl Tb {
 const WIDTHS: &str = r#"module g386f;
 
 fn width<T>(x: T) -> integer {
-    return x'length;
+    return x::length;
 }
 
 #[test]

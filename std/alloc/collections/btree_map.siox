@@ -104,7 +104,7 @@ impl<K, V> Iterator for BTreeMapIter<K, V> {
     type Item = (K, V);
 
     fn done() -> Bool {
-        return self.at >= self.keys'length;
+        return self.at >= self.keys::length;
     }
 
     fn next() -> (K, V) {

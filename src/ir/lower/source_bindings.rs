@@ -314,7 +314,7 @@ impl Lowering<'_> {
         function: &ast::FnDecl,
         parameter: impl Fn(&str) -> Option<SourceLayout>,
     ) -> Option<SourceLayout> {
-        // A returned local sized from a parameter (`let r: Logic[v'length]`)
+        // A returned local sized from a parameter (`let r: Logic[v::length]`)
         // reads that parameter's attributes from its argument's shape.
         let mut env = self.cur_env.clone();
         for name in function.params.iter().map(|parameter| {
@@ -728,8 +728,8 @@ impl Lowering<'_> {
     }
 
     /// A constant slice bound, including one over a function receiver's
-    /// shape (`self[self'low..self'high]`), which the source-level folder
-    /// cannot see; `env` holds an inlined body's `self'low`.
+    /// shape (`self[self::low..self::high]`), which the source-level folder
+    /// cannot see; `env` holds an inlined body's `self::low`.
     fn slice_bound(&self, bound: &ast::Expr, env: &HashMap<String, Val>) -> Option<i64> {
         fn shape_arithmetic(expression: &ast::Expr) -> bool {
             match expression {
@@ -868,7 +868,7 @@ impl Lowering<'_> {
                 result
             }
         } else if let Some(bit) = self.constant_packed_index(layout, index, env) {
-            // A constant index (`v[v'low + k]` in an unrolled loop) is one
+            // A constant index (`v[v::low + k]` in an unrolled loop) is one
             // bit; only a runtime one needs the checked mux.
             self.source_slice(&value, bit, bit, span)
         } else {

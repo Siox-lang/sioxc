@@ -162,7 +162,7 @@ impl Tb {
 
 fn opt_str(o: Option<String>) -> Option<integer> {
     let s: String = o?;
-    return Some(s'length);
+    return Some(s::length);
 }
 
 #[test]

@@ -205,27 +205,27 @@ pub trait ClockLike {
 // `To_X01`, so a weak `'L'` -> `'H'` is an edge too, and `'X'` -> `'1'` is not.
 impl ClockLike for Logic {
     fn rising() -> Bool {
-        return self'event and (self'old == '0' or self'old == 'L')
+        return self::event and (self::old == '0' or self::old == 'L')
             and (self == '1' or self == 'H');
     }
     fn falling() -> Bool {
-        return self'event and (self'old == '1' or self'old == 'H')
+        return self::event and (self::old == '1' or self::old == 'H')
             and (self == '0' or self == 'L');
     }
     fn edge() -> Bool {
-        return self'event;
+        return self::event;
     }
 }
 
 impl ClockLike for Bit {
     fn rising() -> Bool {
-        return self'event and self'old == '0' and self == '1';
+        return self::event and self::old == '0' and self == '1';
     }
     fn falling() -> Bool {
-        return self'event and self'old == '1' and self == '0';
+        return self::event and self::old == '1' and self == '0';
     }
     fn edge() -> Bool {
-        return self'event;
+        return self::event;
     }
 }
 
@@ -346,15 +346,15 @@ impl Match<ULogic> for ULogic {
 
 impl ClockLike for ULogic {
     fn rising() -> Bool {
-        return self'event and (self'old == '0' or self'old == 'L')
+        return self::event and (self::old == '0' or self::old == 'L')
             and (self == '1' or self == 'H');
     }
     fn falling() -> Bool {
-        return self'event and (self'old == '1' or self'old == 'H')
+        return self::event and (self::old == '1' or self::old == 'H')
             and (self == '0' or self == 'L');
     }
     fn edge() -> Bool {
-        return self'event;
+        return self::event;
     }
 }
 

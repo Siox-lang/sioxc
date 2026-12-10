@@ -20,7 +20,7 @@ fn make_logic() -> Logic[] {
 #[test] entity Tb {}
 impl Tb { process {
     let l: Logic[] = make_logic();
-    print!("<{} {}>", l'length, l);
+    print!("<{} {}>", l::length, l);
 } }
 "#;
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
@@ -53,7 +53,7 @@ impl Tb { process {
     let l: Logic[] = u.into();
     let s: signed<8> = -1;
     let ls: Logic[] = s.into();
-    print!("<{} {}|{} {}>", l'length, l, ls'length, ls);
+    print!("<{} {}|{} {}>", l::length, l, ls::length, ls);
 } }
 "#;
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(

@@ -38,8 +38,8 @@ fn programs_that_did_not_lower_now_run() {
 impl T {
     process {
         let arr: integer[4] = [1, 2, 3, 4];
-        print!("{} {} {} {} {}\n", [10, 20, 30]'high, [10, 20, 30]'low, arr[2..1]'left, arr[2..1]'right, arr[2..1]'high);
-        print!("{} {}\n", arr[1..3]'low, arr[1..3]'length);
+        print!("{} {} {} {} {}\n", [10, 20, 30]::high, [10, 20, 30]::low, arr[2..1]::left, arr[2..1]::right, arr[2..1]::high);
+        print!("{} {}\n", arr[1..3]::low, arr[1..3]::length);
     }
 }
 "#,
@@ -143,7 +143,7 @@ impl T { let y: integer; let z: integer; let dut: Top = { .y = y, .z = z }; proc
             "224_ascending",
             r#"module m;
 entity E { a: Bool out, d: Bool out, }
-impl E { a = [1, 2]'ascending; d = [1, 2, 3, 4][3..1]'ascending; }
+impl E { a = [1, 2]::ascending; d = [1, 2, 3, 4][3..1]::ascending; }
 #[test] entity T {}
 impl T {
     let a: Bool; let d: Bool;
@@ -151,8 +151,8 @@ impl T {
     process {
         await 1ns;
         let arr: integer[4] = [1, 2, 3, 4];
-        assert!(arr[1..2]'ascending, "up");
-        assert!(not arr[2..1]'ascending, "down");
+        assert!(arr[1..2]::ascending, "up");
+        assert!(not arr[2..1]::ascending, "down");
         assert!(a and not d, "hardware");
         print!("ok\n");
     }

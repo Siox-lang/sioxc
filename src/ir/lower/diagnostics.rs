@@ -846,7 +846,7 @@ impl<'a> Lowering<'a> {
             .at(bound)
             .help(
                 "an RTL loop unrolls at elaboration: bound it by a constant, a generic \
-                 parameter or an argument's shape (`x'length`)",
+                 parameter or an argument's shape (`x::length`)",
             ),
         );
     }

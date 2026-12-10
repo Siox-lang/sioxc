@@ -3,7 +3,7 @@
 //! arithmetic):
 //!
 //! - `(if p { a } else { b }) * c` on `sfixed` failed to lower in hardware:
-//!   an `if` operand had no `self'low`.
+//!   an `if` operand had no `self::low`.
 //! - `a < 3` on `ufixed` compared the raw word 3 in hardware, not 3.0.
 //! - An integer stored into a fixed format was its word: `= 1` was 1/16.
 //! - `{}` of a real kept six digits (`166.215`), where Rust's is exact.

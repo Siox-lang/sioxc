@@ -72,7 +72,7 @@ impl BinaryOperator<"plus", integer, integer> for integer {
 impl BinaryOperator<"extent", unsigned, integer> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> integer {
-        return self'length * 100 + self'left * 10 + self'right;
+        return self::length * 100 + self::left * 10 + self::right;
     }
 }
 
@@ -153,8 +153,8 @@ entity Probe {
 }
 impl Probe {
     result = a clip_alias b;
-    left = (a clip_alias b)'left;
-    right = (a clip_alias b)'right;
+    left = (a clip_alias b)::left;
+    right = (a clip_alias b)::right;
 }
 
 #[test] entity OperatorAliasResultTest {}
@@ -165,10 +165,10 @@ impl OperatorAliasResultTest {
     exercise: process {
         let local: Small = a clip_alias b;
         assert!(local == 6, "procedural aliased output");
-        assert!(local'left == 6 and local'right == 4, "procedural alias keeps labels");
-        assert!((std::bits::unsigned<6..4>(5))'left == 6,
+        assert!(local::left == 6 and local::right == 4, "procedural alias keeps labels");
+        assert!((std::bits::unsigned<6..4>(5))::left == 6,
             "qualified constructor keeps its declared labels");
-        assert!((std::bits::unsigned<6..4>(5))'right == 4,
+        assert!((std::bits::unsigned<6..4>(5))::right == 4,
             "qualified constructor keeps its direction");
         await 1ns;
         assert!(dut.result == 6, "hardware aliased output");
@@ -181,7 +181,7 @@ impl OperatorAliasResultTest {
 "#;
 
 /// `(a clip b) xnor unsigned<3>(c)` is an `unsigned<3>`; a `Bool` or struct
-/// result dispatches the next operator; `self'right` of `(a clip b)` is the
+/// result dispatches the next operator; `self::right` of `(a clip b)` is the
 /// declared result's (#143).
 #[test]
 fn chained_custom_operator_results_keep_their_declared_type() {
@@ -192,7 +192,7 @@ fn chained_custom_operator_results_keep_their_declared_type() {
 }
 
 /// `-> Small` with `type Small = Shape; type Shape = unsigned<6..4>;` is an
-/// `unsigned<6..4>`, labels included, and `unsigned<6..4>(5)'left` is 6 in a
+/// `unsigned<6..4>`, labels included, and `unsigned<6..4>(5)::left` is 6 in a
 /// testbench as in hardware (#144).
 #[test]
 fn an_aliased_operator_result_is_its_underlying_type() {

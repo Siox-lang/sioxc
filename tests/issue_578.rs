@@ -1,5 +1,5 @@
 //! Regression for sioxc #578: a type attribute defined through itself
-//! (`attr a = self'a + 1`, or `a` and `b` naming each other) is reported
+//! (`attr a = self::a + 1`, or `a` and `b` naming each other) is reported
 //! at its declaration. Its expansion stopped at a depth limit and lowering
 //! failed on the bare attribute. An attribute built from another runs.
 
@@ -65,7 +65,7 @@ const SELF: &str = r#"module m;
 struct Q(integer);
 
 impl Q {
-    pub attr a: integer = self'a + 1;
+    pub attr a: integer = self::a + 1;
 }
 
 entity Dut {
@@ -74,7 +74,7 @@ entity Dut {
 }
 
 impl Dut {
-    y = q'a;
+    y = q::a;
 }
 "#;
 
@@ -83,8 +83,8 @@ const MUTUAL: &str = r#"module m;
 struct Q(integer);
 
 impl Q {
-    pub attr a: integer = self'b;
-    pub attr b: integer = self'a;
+    pub attr a: integer = self::b;
+    pub attr b: integer = self::a;
 }
 
 entity Dut {
@@ -93,7 +93,7 @@ entity Dut {
 }
 
 impl Dut {
-    y = q'a;
+    y = q::a;
 }
 "#;
 
@@ -103,7 +103,7 @@ struct Q(integer);
 
 impl Q {
     pub attr base: integer = 4;
-    pub attr twice: integer = self'base * 2;
+    pub attr twice: integer = self::base * 2;
 }
 
 #[test]
@@ -111,7 +111,7 @@ entity TB {}
 impl TB {
     process {
         let q: Q = Q(1);
-        assert!(q'twice == 8, "twice {}", q'twice);
+        assert!(q::twice == 8, "twice {}", q::twice);
         print!("done\n");
     }
 }
