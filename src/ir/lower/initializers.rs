@@ -616,6 +616,42 @@ impl<'a> Lowering<'a> {
         )
     }
 
+    /// The one argument of a newtype over an array (`struct Vector<T, N:
+    /// integer>(T[N])`, a struct of the position `.0`) given an array literal,
+    /// as it is written (`= [1, 2]`) or converted (`= Vector<..>([1, 2])`).
+    pub(super) fn newtype_array_args(
+        &self,
+        struct_name: &str,
+        value: &ast::Expr,
+    ) -> Option<Vec<ast::ConnectArg>> {
+        let declared = self.structs.get(struct_name)?;
+        let [field] = declared.fields.as_slice() else {
+            return None;
+        };
+        if field.name.text != "0" {
+            return None;
+        }
+        let array = match value {
+            ast::Expr::Array { .. } => value,
+            ast::Expr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), ast::Expr::Path(path)
+                    if path.segments.last().map(|s| s.text.as_str())
+                        == struct_name.rsplit("::").next()) =>
+            {
+                match args.as_slice() {
+                    [array @ ast::Expr::Array { .. }] => array,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(vec![ast::ConnectArg {
+            field: Some(field.name.clone()),
+            value: Some(array.clone()),
+            span: ast::expr_span(value),
+        }])
+    }
+
     /// `value` as a struct literal when the type it is being assigned to is a
     /// struct: a positional `{ 6, 7 }` becomes the named form, and anything
     /// else is returned unchanged.

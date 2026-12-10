@@ -270,6 +270,41 @@ impl Lowering<'_> {
         if let Some(full) = self.full_range_slice(value) {
             return self.aggregate_assign_leaves(target, &full);
         }
+        if let Some(projected) = self.newtype_index_projection(value) {
+            return self.aggregate_assign_leaves(target, &projected);
+        }
+        // `v = [a, b]`, `v = Vector<..>([a, b])` on a newtype over an array
+        // store the array in its position: `v.0 = [a, b]`. The literal lowers
+        // unconverted, as it does inside its own `into`.
+        if let Some(LayoutKind::Struct { name, .. }) = self
+            .folded_elem_path(target)
+            .or_else(|| expr_path(target))
+            .and_then(|path| self.persisted_layout(&path))
+            .map(|layout| &layout.kind)
+        {
+            if let Some(
+                [ast::ConnectArg {
+                    field: Some(field),
+                    value: Some(array),
+                    ..
+                }],
+            ) = self.newtype_array_args(name, value).as_deref()
+            {
+                let at = ast::expr_span(target);
+                let position = ast::Expr::Field {
+                    base: Box::new(target.clone()),
+                    field: field.clone(),
+                    span: at,
+                };
+                let span = ast::expr_span(array);
+                let fresh = self.widening.borrow_mut().insert(span);
+                let leaves = self.aggregate_assign_leaves(&position, array);
+                if fresh {
+                    self.widening.borrow_mut().remove(&span);
+                }
+                return leaves;
+            }
+        }
         // `dout[0..1] = din`: a constant slice of an unpacked array as the
         // target, filled position by position from the value (#319).
         if let ast::Expr::Index { base, index, .. } = target {
