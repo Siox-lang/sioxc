@@ -406,10 +406,12 @@ impl<'a> Lowering<'a> {
         };
         for it in &im.items {
             if let ast::ImplItem::Fn(f) = it {
+                // Every function knows its impl, whose parameters a method's
+                // body may name (`N` of `impl<T, N: integer> Vector<T, N>`).
+                self.free_fns.insert_owner(f, im);
                 if !f.params.iter().any(|p| p.is_self) {
                     self.free_fns
                         .insert_associated(format!("{ty}::{}", f.name.text), f);
-                    self.free_fns.insert_owner(f, im);
                 }
             }
         }
