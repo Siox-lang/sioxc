@@ -3,12 +3,17 @@ module std::alloc::vec;
 // `Vec<T>`: a growable array, as Rust's `alloc::vec::Vec`. Its elements live in
 // the simulator, so a vector is testbench storage: it has no hardware form.
 // `push`, indexing (`v[i]`), `v'length` and `for x in v` are built in;
-// the methods below are ordinary siox over them. See
-// `docs/proposals/vec.md`.
+// the methods below are ordinary siox over them. std.md (siox-paper) is
+// the reference.
 
 pub struct Vec<T> {}
 
 attr lang for Vec = "vec";
+
+// `vec![1, 2, 3]`: a vector of its elements, as Rust's `vec!`; `vec![]` is
+// the empty one. It is the array literal, which a `Vec` stored from takes as
+// its elements (owner, 2026-12-09).
+pub macro vec($items: expr...) { [$items] }
 
 impl<T> Vec<T> {
     // The number of elements.

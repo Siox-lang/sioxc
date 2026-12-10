@@ -10,7 +10,7 @@ methods with `Vec`'s `sort`, `dedup`, `reverse` and `join`, `Option`
 results where a lookup can find nothing (#834), and `String`'s `Ord`, so
 text keys `BTreeSet`/`BTreeMap`, fills a `BinaryHeap` and `sort`s (#838).
 Remaining: store primitives with `Vec` written in std (order of work, step
-1: compiler foundations). It widens [`vec.md`](vec.md): `Vec<T>` is
+1: compiler foundations). It widens the `Vec` proposal (implemented, removed): `Vec<T>` is
 one part of a small allocation layer for testbenches, and `String` is a
 dynamic string, with fixed text as `Char[N]`.
 
