@@ -750,7 +750,14 @@ impl<'a> Checker<'a> {
                 | Expr::Match { .. }
         );
         if contextual {
-            return self.assignable(lhs, value, sym);
+            if self.assignable(lhs, value, sym) {
+                return true;
+            }
+            // An array literal for a named type may convert into it
+            // (`let m: Matrix<integer, 2, 2> = [[1, 2], [3, 4]];`).
+            if !(matches!(value, Expr::Array { .. }) && matches!(lhs, Ty::Named(..))) {
+                return false;
+            }
         }
         let rhs = self.type_of(value, sym);
         let crosses = matches!(
@@ -810,6 +817,18 @@ impl<'a> Checker<'a> {
             self.into_sigs
                 .get(keys)
                 .is_some_and(|signatures| signatures.iter().any(fits))
+        })
+        // An array into an impl over any array (`Into<Vector<T, N>> for
+        // T[N]`), keyed `*[]`.
+        .or_else(|| {
+            if !matches!(rhs, Ty::Array { family: None, .. }) {
+                return None;
+            }
+            let keys = (self.conversion_key(lhs)?, "*[]".to_string());
+            self.into_sigs
+                .get(&keys)
+                .is_some_and(|signatures| signatures.iter().any(fits))
+                .then_some(keys)
         })
         // An `Into` to the impl's own parameter (`impl<T> Into<T> for
         // Box<T>`) converts to whatever its parameter binds (#777).

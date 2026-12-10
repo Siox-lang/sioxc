@@ -1,5 +1,5 @@
-//! `std::linalg` (std-buildout; owner, 2026-12-09): `Vector<T, N>` and
-//! `Matrix<T, R, C>` over a number type, with element-wise `+`/`-`, scaling,
+//! `std::linalg` (std-buildout; owner, 2026-12-09): the newtypes
+//! `Vector<T, N>`, `Matrix<T, R, C>` and `Tensor<T, P, R, C>` over a number type, with element-wise `+`/`-`, scaling,
 //! the dot product, transpose, matrix-vector and matrix-matrix products, in
 //! testbenches and hardware; and the generic and operator lowering they rest
 //! on.
@@ -34,18 +34,18 @@ fn vectors_and_matrices_in_a_testbench() {
 use std::linalg::{Vector, Matrix};
 #[test] entity Tb {}
 impl Tb { process {
-    let a: Vector<integer, 3> = Vector { .e = [1, 2, 3] };
-    let b: Vector<integer, 3> = Vector { .e = [4, 5, 6] };
+    let a: Vector<integer, 3> = [1, 2, 3];
+    let b: Vector<integer, 3> = [4, 5, 6];
     let s: Vector<integer, 3> = a + b;
     let d: Vector<integer, 3> = b - a;
     let k: Vector<integer, 3> = a.scale(2);
-    print!("<{} {} {} {} {} {}>", s.e, d.e, k.e, a.dot(b), a[2], s[0]);
-    let m: Matrix<integer, 2, 3> = Matrix { .m = [[1, 2, 3], [4, 5, 6]] };
+    print!("<{} {} {} {} {} {}>", s.0, d.0, k.0, a.dot(b), a[2], s[0]);
+    let m: Matrix<integer, 2, 3> = [[1, 2, 3], [4, 5, 6]];
     let t: Matrix<integer, 3, 2> = m.transpose();
     let p: Matrix<integer, 2, 2> = m * t;
     let v: Vector<integer, 2> = m.apply(a);
-    print!("<{} {} {} {}>", t.m, p.m, v.e, (m + m).m);
-    let x: Vector<real, 2> = Vector { .e = [0.5, 1.5] };
+    print!("<{} {} {} {}>", t.0, p.0, v.0, (m + m).0);
+    let x: Vector<real, 2> = [0.5, 1.5];
     print!("<{}>", x.dot(x));
 } }
 "#,
@@ -74,10 +74,10 @@ fn products_of_call_results() {
 use std::linalg::{Vector, Matrix};
 #[test] entity Tb {}
 impl Tb { process {
-    let m: Matrix<integer, 2, 3> = Matrix { .m = [[1, 2, 3], [4, 5, 6]] };
-    let a: Vector<integer, 3> = Vector { .e = [1, 2, 3] };
+    let m: Matrix<integer, 2, 3> = [[1, 2, 3], [4, 5, 6]];
+    let a: Vector<integer, 3> = [1, 2, 3];
     let p: Matrix<integer, 2, 2> = m * m.transpose();
-    print!("<{} {} {}>", p.m, m.transpose().m, (a + a).e);
+    print!("<{} {} {}>", p.0, m.transpose().0, (a + a).0);
 } }
 "#,
     );
@@ -107,6 +107,48 @@ impl Tb { process {
 "#,
     );
     assert!(out.contains("<5 3 [7, 8, 9]>"), "{out}");
+}
+
+#[test]
+fn a_generic_structs_array_field_takes_a_whole_array() {
+    // `v.e: T[N]` is typed as declared; a literal stored into it took one
+    // element of three.
+    let out = run(
+        "field",
+        r#"module m;
+pub struct V<T, N: integer> { pub e: T[N] }
+#[test] entity Tb {}
+impl Tb { process {
+    let a: V<integer, 3>;
+    a.e = [1, 2, 3];
+    print!("<{}>", a.e);
+} }
+"#,
+    );
+    assert!(out.contains("<[1, 2, 3]>"), "{out}");
+}
+
+#[test]
+fn tensors_and_newtype_positions() {
+    let out = run(
+        "tensor",
+        r#"module m;
+use std::linalg::{Vector, Tensor};
+#[test] entity Tb {}
+impl Tb { process {
+    let t: Tensor<integer, 2, 2, 2> = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]];
+    print!("<{} {} {}>", t[1][0][1], (t + t).0, t.scale(3)[1]);
+    let a: Vector<integer, 3> = [1, 2, 3];
+    a.0[0] = 9;
+    print!("<{} {}>", a[0], (t - t)[0][1][1]);
+} }
+"#,
+    );
+    assert!(
+        out.contains("<6 [[[2, 4], [6, 8]], [[10, 12], [14, 16]]] [[15, 18], [21, 24]]>"),
+        "{out}"
+    );
+    assert!(out.contains("<9 0>"), "{out}");
 }
 
 #[test]
@@ -187,17 +229,17 @@ pub entity Rotate {
     p: Matrix<unsigned<8>, 2, 2> out,
 }
 impl Rotate {
-    let swap: Matrix<unsigned<8>, 2, 2> = Matrix { .m = [[0, 1], [1, 0]] };
+    let swap: Matrix<unsigned<8>, 2, 2> = [[0, 1], [1, 0]];
     y = swap.apply(v);
     s = v + v;
     k = v.scale(3);
     d = v.dot(v);
-    let m: Matrix<unsigned<8>, 2, 2> = Matrix { .m = [[1, 2], [3, 4]] };
+    let m: Matrix<unsigned<8>, 2, 2> = [[1, 2], [3, 4]];
     p = m * m;
 }
 #[test] entity Tb {}
 impl Tb {
-    let v: Vector<unsigned<8>, 2> = Vector { .e = [3, 7] };
+    let v: Vector<unsigned<8>, 2> = [3, 7];
     let y: Vector<unsigned<8>, 2>;
     let s: Vector<unsigned<8>, 2>;
     let k: Vector<unsigned<8>, 2>;
@@ -206,12 +248,72 @@ impl Tb {
     let dut: Rotate = Rotate { .v = v, .y = y, .s = s, .k = k, .d = d, .p = p };
     process {
         await 1ns;
-        print!("<{} {} {} {} {} {}>", y.e[0], y.e[1], s.e[0], s.e[1], k.e[0], k.e[1]);
-        print!("<{} {} {} {} {}>", d, p.m[0][0], p.m[0][1], p.m[1][0], p.m[1][1]);
+        print!("<{} {} {} {} {} {}>", y.0[0], y.0[1], s.0[0], s.0[1], k.0[0], k.0[1]);
+        print!("<{} {} {} {} {}>", d, p.0[0][0], p.0[0][1], p.0[1][0], p.0[1][1]);
     }
 }
 "#,
     );
     assert!(out.contains("<7 3 6 14 9 21>"), "{out}");
     assert!(out.contains("<58 7 10 15 22>"), "{out}");
+}
+
+#[test]
+fn from_arrays_and_matrix_indexing() {
+    // `From` builds a vector or matrix from its array; `m[r]` is a row, so
+    // `m[r][c]` is an element.
+    let out = run(
+        "from_index",
+        r#"module m;
+use std::linalg::{Vector, Matrix};
+#[test] entity Tb {}
+impl Tb { process {
+    let a: Vector<integer, 3> = Vector<integer, 3>([1, 2, 3]);
+    let m: Matrix<integer, 2, 3> = Matrix<integer, 2, 3>([[1, 2, 3], [4, 5, 6]]);
+    print!("<{} {} {} {} {}>", a.0, a[1], m.0, m[1][2], m[0]);
+    // The conversion is implicit where the type is known.
+    let n: Matrix<integer, 3, 3> = [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+    let b: Vector<integer, 3> = [4, 5, 6];
+    print!("<{} {} {}>", n.0, n[2][1], (n.apply(b))[0]);
+} }
+"#,
+    );
+    assert!(
+        out.contains("<[1, 2, 3] 2 [[1, 2, 3], [4, 5, 6]] 6 [1, 2, 3]>"),
+        "{out}"
+    );
+    assert!(
+        out.contains("<[[1, 2, 3], [4, 5, 6], [7, 8, 9]] 8 32>"),
+        "{out}"
+    );
+}
+
+#[test]
+fn from_arrays_and_matrix_indexing_in_hardware() {
+    let out = run(
+        "from_index_hardware",
+        r#"module m;
+use std::bits::unsigned;
+use std::linalg::{Vector, Matrix};
+pub entity Dut {
+    i: unsigned<8> in,
+    v: Vector<unsigned<8>, 2> out,
+    x: unsigned<8> out,
+}
+impl Dut {
+    let m: Matrix<unsigned<8>, 2, 2> = Matrix<unsigned<8>, 2, 2>([[1, 2], [3, 4]]);
+    v = Vector<unsigned<8>, 2>([i, 9]);
+    x = m[1][0];
+}
+#[test] entity Tb {}
+impl Tb {
+    let i: unsigned<8> = 5;
+    let v: Vector<unsigned<8>, 2>;
+    let x: unsigned<8>;
+    let dut: Dut = Dut { .i = i, .v = v, .x = x };
+    process { await 1ns; print!("<{} {} {}>", v.0[0], v.0[1], x); }
+}
+"#,
+    );
+    assert!(out.contains("<5 9 3>"), "{out}");
 }

@@ -7074,9 +7074,25 @@ fn assign_process_value(
         matches!(ty, crate::types::Ty::Array { elem, len: 0, family: None, .. }
             if matches!(elem.as_ref(), crate::types::Ty::Char))
     };
+    // A generic struct's field (`v.e: T[N]` of a `V<integer, 3>`) is typed as
+    // declared, its parameters open; the place holds what they bound.
+    let open = |ty: &crate::types::Ty| match ty {
+        crate::types::Ty::Array { elem, len, .. } => {
+            *len == 0
+                || matches!(elem.as_ref(), crate::types::Ty::Named(id, _)
+                    if context.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Param))
+        }
+        _ => false,
+    };
     let target_type = match (target_type, process_value_type(target, context)) {
         (Some(declared), Some(place)) if runtime_string(&declared) && fixed_string(&place) => {
             Some(place)
+        }
+        (Some(declared), _) if !runtime_string(&declared) && open(&declared) => {
+            process_value_source_layout(target, context.process_ir)
+                .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                .filter(|place| matches!(place, crate::types::Ty::Array { len, .. } if *len > 0))
+                .or(Some(declared))
         }
         (declared, _) => declared,
     };
@@ -9595,6 +9611,12 @@ fn inline_bound_value(path: &ast::Path, context: &LoweringContext<'_>) -> Option
 /// array of `Logic`, as `From<Logic[]>` registers it.
 fn conversion_source_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<String> {
     match ty {
+        // A nested array (`integer[3][2]`) is `integer[][]`.
+        crate::types::Ty::Array {
+            family: None, elem, ..
+        } if matches!(elem.as_ref(), crate::types::Ty::Array { family: None, .. }) => {
+            Some(format!("{}[]", conversion_source_key(elem, context)?))
+        }
         crate::types::Ty::Array {
             family: None, elem, ..
         } => Some(format!("{}[]", process_type_key(elem, context)?)),
@@ -9915,9 +9937,6 @@ fn lower_process_named_conversion(
     else {
         return None;
     };
-    if !type_args.is_empty() {
-        return None;
-    }
     let [argument] = args.as_slice() else {
         return None;
     };
@@ -9931,9 +9950,36 @@ fn lower_process_named_conversion(
     ) {
         return None;
     }
-    let target_type = return_type
-        .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-        .cloned()
+    // `Vector<integer, 3>([1, 2, 3])`: the arguments are the target's.
+    let written = if type_args.is_empty() {
+        None
+    } else {
+        let arguments = type_args
+            .iter()
+            .map(|argument| match argument {
+                ast::GenericArg::PositionalType(ty) => process_declared_type(ty, context),
+                ast::GenericArg::Positional(expression) => crate::ir::eval_const_fns(
+                    expression,
+                    context.constant_integers,
+                    context.functions,
+                    0,
+                )
+                .map(|value| crate::types::Ty::Value(i128::from(value)))
+                .or_else(|| {
+                    crate::ir::lower_helpers::expr_to_type(expression)
+                        .and_then(|ty| process_declared_type(&ty, context))
+                }),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(crate::types::Ty::Named(definition, arguments))
+    };
+    let target_type = written
+        .or_else(|| {
+            return_type
+                .filter(|ty| !matches!(ty, crate::types::Ty::Error))
+                .cloned()
+        })
         .unwrap_or(crate::types::Ty::Named(definition, Vec::new()));
     // A string literal fills a newtype's field (`B("0110")`); the raw resize
     // shapes it there.

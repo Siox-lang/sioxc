@@ -667,7 +667,10 @@ impl<'a> Checker<'a> {
                             "implement `Into<T>` on the source type instead".to_string(),
                         );
                     }
-                    let target = self.type_key(&im.target);
+                    // `impl Into<..> for T[N]` has no head of its own.
+                    let target = self.type_key(&im.target).or_else(|| {
+                        generic_array_source(&im.target, im).then(|| "*[]".to_string())
+                    });
                     if let (Some(mut t), Some(ty)) = (trait_name, target) {
                         if t == "Into" {
                             // Kept as patterns, each of the impl's type
@@ -698,8 +701,16 @@ impl<'a> Checker<'a> {
                             } else {
                                 target.as_ref().and_then(|t| self.conversion_key(t))
                             };
+                            // An array of the impl's own type parameter (`impl<T,
+                            // N: integer> Into<Vector<T, N>> for T[N]`) takes
+                            // any array, keyed `*[]`.
+                            let source_key = if generic_array_source(&im.target, im) {
+                                Some("*[]".to_string())
+                            } else {
+                                self.conversion_key(&source)
+                            };
                             if let (Some(target_ty), Some(target), Some(source_key)) =
-                                (target.clone(), target_key, self.conversion_key(&source))
+                                (target.clone(), target_key, source_key)
                             {
                                 self.into_sigs
                                     .entry((target, source_key))
@@ -1628,4 +1639,20 @@ fn runtime_string(ty: &mut Ty, string: DefId) {
         }
         _ => {}
     }
+}
+
+/// Whether `ty` is an array, at any depth, of one of `im`'s type parameters:
+/// `T[N]`, `T[C][R]`.
+pub(super) fn generic_array_source(ty: &Type, im: &crate::syntax::ast::ImplDecl) -> bool {
+    let mut ty = ty;
+    let mut array = false;
+    while let Type::Indexed { base, .. } = ty {
+        array = true;
+        ty = base;
+    }
+    array
+        && matches!(ty, Type::Path(path) if matches!(
+            path.segments.as_slice(),
+            [only] if im.params.params.iter().any(|p| p.name.text == only.text && !p.is_value())
+        ))
 }

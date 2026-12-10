@@ -5,6 +5,9 @@ use super::*;
 impl<'a> Lowering<'a> {
     /// Lower an expression into IR.
     pub(super) fn lower_expr(&self, e: &ast::Expr) -> Expr {
+        if let Some(projected) = self.newtype_index_projection(e) {
+            return self.lower_expr(&projected);
+        }
         // `Config<100>::f()` binds the impl's value parameters, which the
         // general call path below inlines without (#492).
         if let Some(value) = self.generic_qualified_call(e, &HashMap::new()) {
@@ -1400,6 +1403,66 @@ impl<'a> Lowering<'a> {
             u32::try_from(offset).ok()
         };
         Some((to_storage(a)?, to_storage(b)?))
+    }
+
+    /// `m[r][c]` on a newtype over an array (`struct Matrix<T, R, C>(T[C][R])`)
+    /// whose `index` is its array's (`return self.0[index];`): `m.0[r][c]`,
+    /// which indexes as the array does, whatever the element.
+    pub(super) fn newtype_index_projection(&self, expression: &ast::Expr) -> Option<ast::Expr> {
+        let ast::Expr::Index { base, index, span } = expression else {
+            return None;
+        };
+        let base = match self.newtype_index_projection(base) {
+            Some(projected) => projected,
+            // A position already taken (`m.0`) carries `m`'s span, and so
+            // its type: it is the array.
+            None if matches!(base.as_ref(), ast::Expr::Field { field, .. } if field.text == "0") => {
+                return None;
+            }
+            None => {
+                let ty = self.operand_type_name(base)?;
+                let declared = self.structs.get(&ty)?;
+                let [field] = declared.fields.as_slice() else {
+                    return None;
+                };
+                let function = self.find_method(&ty, "index", None)?;
+                let parameter = function
+                    .params
+                    .iter()
+                    .find(|parameter| !parameter.is_self)?
+                    .name
+                    .as_ref()?;
+                let forwards = matches!(
+                    function.body.as_ref().map(|body| body.stmts.as_slice()),
+                    Some([ast::Stmt::Return {
+                        value: Some(ast::Expr::Index { base, index, .. }),
+                        ..
+                    }]) if matches!(base.as_ref(), ast::Expr::Field { base, field: f, .. }
+                        if f.text == field.name.text
+                            && matches!(base.as_ref(), ast::Expr::Path(p)
+                                if p.segments.len() == 1 && p.segments[0].text == "self"))
+                        && matches!(index.as_ref(), ast::Expr::Path(p)
+                            if p.segments.len() == 1 && p.segments[0].text == parameter.text)
+                );
+                if field.name.text != "0" || !forwards {
+                    return None;
+                }
+                let at = ast::expr_span(base);
+                ast::Expr::Field {
+                    base: base.clone(),
+                    field: ast::Ident {
+                        text: field.name.text.clone(),
+                        span: at,
+                    },
+                    span: at,
+                }
+            }
+        };
+        Some(ast::Expr::Index {
+            base: Box::new(base),
+            index: index.clone(),
+            span: *span,
+        })
     }
 
     /// Lower indexing through a type's own index contract rather than the
