@@ -61,7 +61,7 @@ jobs:
         with:
           repository: Siox-lang/siox-tests
           # Keep the corpus syntax in sync with this compiler revision.
-          ref: 72adff6618b7f6ba04053dfcaf7e3772d5219e95
+          ref: 7bfac931ad7c483b26759f386066de21942a6daf
           path: siox-tests
 
       - name: Check specified Phase 1 example artifacts
