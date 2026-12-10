@@ -126,6 +126,9 @@ impl<'a> Lowering<'a> {
     /// Lower an expression to a value in `env`, which may be an aggregate of
     /// leaves rather than a single expression.
     pub(super) fn lower_val_env(&self, e: &ast::Expr, env: &HashMap<String, Val>) -> Val {
+        if let Some(projected) = self.newtype_index_projection(e) {
+            return self.lower_val_env(&projected, env);
+        }
         if let Some(value) = self.converted_value(e, env) {
             return value;
         }

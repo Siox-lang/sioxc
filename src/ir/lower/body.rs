@@ -420,7 +420,16 @@ impl<'a> Lowering<'a> {
                         // nothing and every field powered on at zero, silently.
                         if let Some(value) = &l.value {
                             let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
-                            match self.struct_literal_from_call(value) {
+                            // A newtype over an array (`Matrix<T, R, C>(T[C][R])`)
+                            // of an array literal, written as one or by its
+                            // conversion: its position `.0` is that literal.
+                            let newtype = head
+                                .as_deref()
+                                .and_then(|h| self.newtype_array_args(h, value));
+                            match newtype
+                                .map(|args| (args, None))
+                                .or_else(|| self.struct_literal_from_call(value))
+                            {
                                 Some((fields, spread)) => self.seed_struct_literal(
                                     &l.name.text,
                                     head.as_deref(),

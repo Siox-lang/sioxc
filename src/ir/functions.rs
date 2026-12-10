@@ -87,11 +87,18 @@ impl<'a> FunctionIndex<'a> {
         let Some(target) = self.type_head_key(&implementation.target) else {
             return;
         };
-        // `impl<T> From<T> for Box<T>` converts any source (#608).
+        // `impl<T> From<T> for Box<T>` converts any source (#608), and
+        // `From<T[N]>` any array.
+        let array_source = implementation
+            .trait_args
+            .first()
+            .and_then(ast::GenericArg::as_type)
+            .is_some_and(|ty| generic_array_type(&ty, implementation));
         let Some(source) = implementation
             .trait_args
             .first()
             .and_then(|argument| match argument {
+                _ if array_source => Some("*[]".to_string()),
                 ast::GenericArg::Positional(ast::Expr::Path(path))
                     if impl_type_parameter(implementation, path) =>
                 {
@@ -127,7 +134,14 @@ impl<'a> FunctionIndex<'a> {
             } => Some(format!("{}[]", short(self.type_head_key(base)?))),
             other => self.type_head_key(other).map(short),
         };
-        let Some(source) = key(&implementation.target) else {
+        // An array of the impl's own type parameter (`for T[N]`, `for
+        // T[C][R]`): any array, as the checker keys it.
+        let source = if generic_array_type(&implementation.target, implementation) {
+            Some("*[]".to_string())
+        } else {
+            key(&implementation.target)
+        };
+        let Some(source) = source else {
             return;
         };
         let Some(target) = implementation
@@ -169,6 +183,15 @@ impl<'a> FunctionIndex<'a> {
     pub fn get_conversion(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
         self.conversions
             .get(&(target.to_string(), source.to_string()))
+            .or_else(|| {
+                source
+                    .ends_with("[]")
+                    .then(|| {
+                        self.conversions
+                            .get(&(target.to_string(), "*[]".to_string()))
+                    })
+                    .flatten()
+            })
             .or_else(|| self.conversions.get(&(target.to_string(), "*".to_string())))
             .copied()
     }
@@ -1022,6 +1045,18 @@ fn split_associated_key(key: &str) -> (&str, &str) {
 /// Whether `path` names one of `implementation`'s own type parameters
 /// (`T` of `impl<T> Add<T, Box<T>> for Box<T>`): an operator input keyed
 /// as `*`, matched after the exact ones, in both lowering paths (#608).
+/// Whether `ty` is an array, at any depth, of one of `implementation`'s type
+/// parameters (`T[N]`, `T[C][R]`): such an impl converts any array.
+pub(crate) fn generic_array_type(ty: &ast::Type, implementation: &ast::ImplDecl) -> bool {
+    let mut ty = ty;
+    let mut array = false;
+    while let ast::Type::Indexed { base, .. } = ty {
+        array = true;
+        ty = base;
+    }
+    array && matches!(ty, ast::Type::Path(path) if impl_type_parameter(implementation, path))
+}
+
 pub(crate) fn impl_type_parameter(implementation: &ast::ImplDecl, path: &ast::Path) -> bool {
     matches!(path.segments.as_slice(), [only] if implementation
         .params

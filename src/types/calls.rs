@@ -1111,7 +1111,11 @@ impl<'a> Checker<'a> {
                     "`read<T>` needs a type, not a value".to_string(),
                 );
             }
-        } else if !type_args.is_empty() {
+        } else if !type_args.is_empty()
+            && !self.is_conversion_name(&self.path_key(path).unwrap_or_else(|| name.text.clone()))
+        {
+            // A conversion names its target's arguments: `Vector<integer,
+            // 3>([1, 2, 3])` as `unsigned<8>(x)` does.
             self.error(
                 codes::TYPE_MISMATCH,
                 expr_span(callee),

@@ -1268,12 +1268,39 @@ impl<'a> Parser<'a> {
             let base = self.parse_type();
             self.expect(TokenKind::RParen, "to close a newtype base");
             self.expect(TokenKind::Semi, "after a newtype declaration");
+            // An array of the struct's own type parameter (`struct
+            // Vector<T, N: integer>(T[N])`) is no packed vector: it holds the
+            // array as its position `.0`, as a tuple struct does.
+            let mut element = &base;
+            while let Type::Indexed { base, .. } = element {
+                element = base;
+            }
+            let over_parameter = !std::ptr::eq(element, &base)
+                && matches!(element, Type::Path(path) if matches!(
+                    path.segments.as_slice(),
+                    [only] if params.params.iter().any(|p| p.name.text == only.text && !p.is_value())
+                ));
+            let (base, fields) = if over_parameter {
+                let span = crate::syntax::ast::type_span(&base);
+                let field = Field {
+                    is_pub,
+                    name: Ident {
+                        text: "0".to_string(),
+                        span,
+                    },
+                    ty: base,
+                    span,
+                };
+                (None, vec![field])
+            } else {
+                (Some(base), Vec::new())
+            };
             return StructDecl {
                 is_pub,
                 name,
                 params,
-                base: Some(base),
-                fields: Vec::new(),
+                base,
+                fields,
                 derives: Vec::new(),
                 span: start.to(self.prev_span()),
             };
