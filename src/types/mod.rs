@@ -282,6 +282,10 @@ const PHASE2_ATTRS: &[&str] = PHASE2_ATTRIBUTES;
 /// "no engine can run this design" with nothing naming the attribute.
 const SYS_ATTRS: &[&str] = SYSTEM_ATTRIBUTES;
 
+/// A specialized impl's constant arguments by position (`None` for a bound
+/// name) and the owner key its methods are kept under (`Vector<_, 3>`).
+type Specialization = (Vec<Option<i128>>, String);
+
 /// A port as seen by the checker: its name, resolved type, and direction.
 struct PortInfo {
     /// Port name as declared.
@@ -663,7 +667,7 @@ struct Checker<'a> {
     /// constant arguments by position (`None` for a bound name) and the owner
     /// key its methods are kept under (`Vector<_, 3>`), which also holds the
     /// general impl's methods.
-    specializations: HashMap<String, Vec<(Vec<Option<i128>>, String)>>,
+    specializations: HashMap<String, Vec<Specialization>>,
     /// (specialized owner key, method) for the methods a specialized impl
     /// declares itself.
     specialized_methods: HashMap<(String, String), String>,

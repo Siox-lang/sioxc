@@ -693,6 +693,10 @@ fn assignment_labels_in_if<'b>(iff: &'b IfStmt, out: &mut Vec<&'b Ident>) {
     }
 }
 
+/// An inherent member's declaring-impl constant arguments (`impl<T>
+/// Vector<T, 3>` is `[None, Some(3)]`), span, and kind.
+type InherentMember = (Vec<Option<u64>>, Span, &'static str);
+
 /// Semantic owner of an inherent impl. Applied views are overloaded by their
 /// backing type, so both declarations participate in the identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -781,8 +785,7 @@ struct Resolver<'a> {
     /// type checking/lowering can silently overwrite a registry entry.
     /// Inherent members per owner and name, with the constant arguments of the
     /// impl declaring them (`impl<T> Vector<T, 3>` is `[None, Some(3)]`).
-    #[allow(clippy::type_complexity)]
-    inherent_members: HashMap<(ImplOwner, String), Vec<(Vec<Option<u64>>, Span, &'static str)>>,
+    inherent_members: HashMap<(ImplOwner, String), Vec<InherentMember>>,
     /// The `module` path of every source that was actually loaded. A `use`
     /// naming a path absent from this set imports from a file the compiler
     /// never read, which is a different mistake from importing a name the
