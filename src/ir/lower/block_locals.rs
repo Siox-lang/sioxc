@@ -685,7 +685,7 @@ impl<'a> Lowering<'a> {
 
     /// The written type of a call argument: a block local's, or a port's of
     /// the entity being lowered.
-    fn argument_written_type(&self, argument: &ast::Expr) -> Option<ast::Type> {
+    pub(super) fn argument_written_type(&self, argument: &ast::Expr) -> Option<ast::Type> {
         self.block_local_type(argument).or_else(|| {
             let ast::Expr::Path(path) = argument else {
                 return None;
@@ -693,12 +693,22 @@ impl<'a> Lowering<'a> {
             let [name] = path.segments.as_slice() else {
                 return None;
             };
-            let entity = self.entities.get(self.lower_stack.last()?)?;
+            let id = self.lower_stack.last()?;
+            let entity = self.entities.get(id)?;
             entity
                 .ports
                 .iter()
                 .find(|port| port.name.text == name.text)
                 .map(|port| port.ty.clone())
+                // An entity body's own `let swap: Matrix<..> = ..`.
+                .or_else(|| {
+                    self.impls.get(id)?.iter().find_map(|im| {
+                        im.items.iter().find_map(|item| match item {
+                            ast::ImplItem::Let(l) if l.name.text == name.text => l.ty.clone(),
+                            _ => None,
+                        })
+                    })
+                })
         })
     }
 

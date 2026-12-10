@@ -1,6 +1,6 @@
 module std::sync;
 
-// Clock-domain crossing and reset helpers (proposals/std-buildout.md, item 1).
+// Clock-domain crossing and reset helpers (std.md, `std::sync`).
 // Every port is `Bit`: internal signals and clocks are. Synchronizer flops are
 // bound `keep`, so a synthesis flow leaves them alone.
 //

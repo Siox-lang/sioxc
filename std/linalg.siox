@@ -1,0 +1,128 @@
+module std::linalg;
+
+// Linear algebra over any number type (std-buildout; owner, 2026-12-09):
+// `Vector<T, N>` and `Matrix<T, R, C>` are ordinary array-backed structs
+// over a `T` with `+`, `-` and `*` (`integer`, `real`, `unsigned`, `sfixed`,
+// `float`, ...), in hardware and testbenches alike.
+//
+//   let a: Vector<integer, 3> = Vector { .e = [1, 2, 3] };
+//   let b: Vector<integer, 3> = Vector { .e = [4, 5, 6] };
+//   a + b          // [5, 7, 9]
+//   a.dot(b)       // 32
+//   a.scale(2)     // [2, 4, 6]
+//   m.transpose(), m.apply(a), m * n      // for matrices
+//
+// Elements read `v[k]` and `m[r][c]` through the arrays: `v.e[k]`,
+// `m.m[r][c]`, or `v[k]` through `Index`.
+
+// A column of `N` numbers.
+pub struct Vector<T, N: integer> { pub e: T[N] }
+
+// `R` rows of `C` numbers: `m.m[r][c]` (a row is a `T[C]`).
+pub struct Matrix<T, R: integer, C: integer> { pub m: T[C][R] }
+
+impl<T, N: integer> Vector<T, N> {
+    // Every element times `s`.
+    pub fn scale(s: T) -> Vector<T, N> {
+        let r: Vector<T, N> = self;
+        for k in 0..N - 1 { r.e[k] = self.e[k] * s; }
+        return r;
+    }
+
+    // The sum of the elements' products.
+    pub fn dot(rhs: Vector<T, N>) -> T {
+        let acc: T = self.e[0] * rhs.e[0];
+        for k in 0..N - 1 {
+            if k > 0 { acc = acc + self.e[k] * rhs.e[k]; }
+        }
+        return acc;
+    }
+}
+
+impl<T, N: integer> Index<integer, T> for Vector<T, N> {
+    fn index(index: integer) -> T { return self.e[index]; }
+}
+
+impl<T, N: integer> Add<Vector<T, N>, Vector<T, N>> for Vector<T, N> {
+    fn add(rhs: Vector<T, N>) -> Vector<T, N> {
+        let r: Vector<T, N> = self;
+        for k in 0..N - 1 { r.e[k] = self.e[k] + rhs.e[k]; }
+        return r;
+    }
+}
+
+impl<T, N: integer> Sub<Vector<T, N>, Vector<T, N>> for Vector<T, N> {
+    fn sub(rhs: Vector<T, N>) -> Vector<T, N> {
+        let r: Vector<T, N> = self;
+        for k in 0..N - 1 { r.e[k] = self.e[k] - rhs.e[k]; }
+        return r;
+    }
+}
+
+impl<T, R: integer, C: integer> Matrix<T, R, C> {
+    // Rows and columns swapped.
+    pub fn transpose() -> Matrix<T, C, R> {
+        let r: Matrix<T, C, R>;
+        for i in 0..R - 1 {
+            for j in 0..C - 1 { r.m[j][i] = self.m[i][j]; }
+        }
+        return r;
+    }
+
+    // The matrix times the column `v`.
+    pub fn apply(v: Vector<T, C>) -> Vector<T, R> {
+        let r: Vector<T, R>;
+        for i in 0..R - 1 {
+            r.e[i] = self.m[i][0] * v.e[0];
+            for k in 0..C - 1 {
+                if k > 0 { r.e[i] = r.e[i] + self.m[i][k] * v.e[k]; }
+            }
+        }
+        return r;
+    }
+
+    // Every element times `s`.
+    pub fn scale(s: T) -> Matrix<T, R, C> {
+        let r: Matrix<T, R, C> = self;
+        for i in 0..R - 1 {
+            for j in 0..C - 1 { r.m[i][j] = self.m[i][j] * s; }
+        }
+        return r;
+    }
+}
+
+impl<T, R: integer, C: integer> Add<Matrix<T, R, C>, Matrix<T, R, C>> for Matrix<T, R, C> {
+    fn add(rhs: Matrix<T, R, C>) -> Matrix<T, R, C> {
+        let r: Matrix<T, R, C> = self;
+        for i in 0..R - 1 {
+            for j in 0..C - 1 { r.m[i][j] = self.m[i][j] + rhs.m[i][j]; }
+        }
+        return r;
+    }
+}
+
+impl<T, R: integer, C: integer> Sub<Matrix<T, R, C>, Matrix<T, R, C>> for Matrix<T, R, C> {
+    fn sub(rhs: Matrix<T, R, C>) -> Matrix<T, R, C> {
+        let r: Matrix<T, R, C> = self;
+        for i in 0..R - 1 {
+            for j in 0..C - 1 { r.m[i][j] = self.m[i][j] - rhs.m[i][j]; }
+        }
+        return r;
+    }
+}
+
+// The matrix product: `R x K` times `K x C` is `R x C`.
+impl<T, R: integer, K: integer, C: integer> Mul<Matrix<T, K, C>, Matrix<T, R, C>> for Matrix<T, R, K> {
+    fn mul(rhs: Matrix<T, K, C>) -> Matrix<T, R, C> {
+        let r: Matrix<T, R, C>;
+        for i in 0..R - 1 {
+            for j in 0..C - 1 {
+                r.m[i][j] = self.m[i][0] * rhs.m[0][j];
+                for k in 0..K - 1 {
+                    if k > 0 { r.m[i][j] = r.m[i][j] + self.m[i][k] * rhs.m[k][j]; }
+                }
+            }
+        }
+        return r;
+    }
+}

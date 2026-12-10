@@ -1245,6 +1245,9 @@ impl<'a> Lowering<'a> {
             .filter(|(_, owner, _)| *owner == ty)
             .flat_map(|(_, _, fns)| fns.iter())
             .any(|(op_fn, _)| std::ptr::eq(*op_fn, f));
+        // A generic impl's method with its parameters written in.
+        let instance = self.impl_instance(f, base, args);
+        let f = instance.as_ref().unwrap_or(f);
         let max_depth = if is_op_method { 20 } else { 16 };
         if self.inline_depth.get() > max_depth {
             if self.depth_exceeded.borrow().is_empty() {
@@ -1330,7 +1333,17 @@ impl<'a> Lowering<'a> {
                             && self.eval_const(a, &self.cur_env).is_some()
                             && self.literal_aware_width(a, receiver_width) > 0 =>
                     {
-                        let w = self.literal_aware_width(a, receiver_width);
+                        // A sized parameter (`s: unsigned<8>`) takes its own
+                        // width; the receiver's is only an unsized one's: a
+                        // struct receiver's cut `v.scale(2)`'s 2 to 0.
+                        let w = p
+                            .ty
+                            .as_ref()
+                            .filter(|_| !width_generic)
+                            .and_then(|ty| self.source_layout(ty, &self.cur_env).bit_width())
+                            .and_then(|w| u32::try_from(w).ok())
+                            .filter(|w| *w > 0)
+                            .unwrap_or_else(|| self.literal_aware_width(a, receiver_width));
                         let v = self.eval_const(a, &self.cur_env).unwrap();
                         Val::Scalar(if w < 64 {
                             Expr::Const(v as u64 & ((1u64 << w) - 1))
@@ -2590,7 +2603,26 @@ impl<'a> Lowering<'a> {
                     let mut index = first;
                     loop {
                         env.insert(var.text.clone(), Val::Scalar(Expr::Const(index as u64)));
-                        self.inline_scoped(&body.stmts, env)?;
+                        // The index written into the body, so a store at it
+                        // (`r.e[i] = ..`) has a constant path, as reads of it
+                        // already fold through `env`.
+                        let unrolled;
+                        let stmts = if index >= 0 {
+                            let literal = ast::Expr::Int {
+                                text: index.to_string(),
+                                span: var.span,
+                            };
+                            let map = HashMap::from([(var.text.clone(), literal)]);
+                            unrolled = body
+                                .stmts
+                                .iter()
+                                .map(|s| subst_stmt_paths(s, &map))
+                                .collect::<Vec<_>>();
+                            &unrolled[..]
+                        } else {
+                            &body.stmts[..]
+                        };
+                        self.inline_scoped(stmts, env)?;
                         if index == last {
                             break;
                         }
@@ -2834,6 +2866,135 @@ impl<'a> Lowering<'a> {
             .filter(|(span, _)| span.file == at.file && span.start == at.start && span.end > at.end)
             .min_by_key(|(span, _)| span.end)
             .map(|(_, ty)| ty)
+    }
+
+    /// Method `f` of a generic impl with the impl's parameters written in,
+    /// read off the written types of the receiver and arguments, as rustc
+    /// monomorphizes: `apply` of `impl<T, R: integer, C: integer> Matrix<T,
+    /// R, C>` on a `Matrix<unsigned<8>, 2, 2>` has `T` as `unsigned<8>` and
+    /// `R`, `C` as 2. Read as names, its locals and loops had no size.
+    /// `None` when the impl has no parameters or none could be bound.
+    pub(super) fn impl_instance(
+        &self,
+        f: &ast::FnDecl,
+        base: &ast::Expr,
+        args: &[ast::Expr],
+    ) -> Option<ast::FnDecl> {
+        let owner = self.free_fns.owner(f)?;
+        let params = &owner.params.params;
+        if params.is_empty() {
+            return None;
+        }
+        let mut values: HashMap<String, i64> = HashMap::new();
+        let mut types: HashMap<String, ast::Type> = HashMap::new();
+        let mut bind = |pattern: &ast::Type, actual: Option<ast::Type>| {
+            if let Some(actual) = actual {
+                self.match_written_type(pattern, &actual, params, &mut values, &mut types);
+            }
+        };
+        bind(&owner.target, self.argument_written_type(base));
+        for (parameter, argument) in f.params.iter().filter(|p| !p.is_self).zip(args) {
+            if let Some(written) = parameter.ty.as_ref() {
+                bind(written, self.argument_written_type(argument));
+            }
+        }
+        if values.is_empty() && types.is_empty() {
+            return None;
+        }
+        let mut instance = f.clone();
+        let retype = |ty: &ast::Type| {
+            let ty = subst_type_params(ty, &types);
+            values
+                .iter()
+                .fold(ty, |ty, (name, value)| subst_type(&ty, name, *value))
+        };
+        for parameter in &mut instance.params {
+            parameter.ty = parameter.ty.as_ref().map(retype);
+        }
+        instance.ret = instance.ret.as_ref().map(retype);
+        if let Some(body) = instance.body.as_mut() {
+            body.stmts = body
+                .stmts
+                .iter()
+                .map(|statement| {
+                    let statement = subst_stmt_type_params(statement, &types);
+                    values.iter().fold(statement, |statement, (name, value)| {
+                        subst_stmt(&statement, name, *value)
+                    })
+                })
+                .collect();
+        }
+        Some(instance)
+    }
+
+    /// Bind the parameters among `params` that `pattern` names where `actual`
+    /// writes them: `Matrix<T, R, C>` against `Matrix<unsigned<8>, 2, 2>`.
+    /// An alias (`type S = G<unsigned<8>, 2>`) is read through.
+    fn match_written_type(
+        &self,
+        pattern: &ast::Type,
+        actual: &ast::Type,
+        params: &[ast::Param],
+        values: &mut HashMap<String, i64>,
+        types: &mut HashMap<String, ast::Type>,
+    ) {
+        let actual = match actual {
+            ast::Type::Path(path) => self
+                .free_fns
+                .type_alias_path_key(path)
+                .and_then(|key| self.aliases.get(&key))
+                .unwrap_or(actual),
+            other => other,
+        };
+        let parameter = |name: &str| params.iter().find(|p| p.name.text == name);
+        match (pattern, actual) {
+            (ast::Type::Path(path), _) if path.segments.len() == 1 => {
+                if parameter(&path.segments[0].text).is_some_and(|p| !p.is_value()) {
+                    types.insert(path.segments[0].text.clone(), actual.clone());
+                }
+            }
+            (ast::Type::Generic { args: written, .. }, ast::Type::Generic { args: given, .. }) => {
+                for (written, given) in written.iter().zip(given) {
+                    let name = match written {
+                        ast::GenericArg::Positional(ast::Expr::Path(p))
+                        | ast::GenericArg::PositionalType(ast::Type::Path(p))
+                            if p.segments.len() == 1 =>
+                        {
+                            &p.segments[0].text
+                        }
+                        ast::GenericArg::PositionalType(inner) => {
+                            if let ast::GenericArg::PositionalType(given) = given {
+                                self.match_written_type(inner, given, params, values, types);
+                            }
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let Some(param) = parameter(name) else {
+                        continue;
+                    };
+                    match (param.is_value(), given) {
+                        (true, ast::GenericArg::Positional(expression)) => {
+                            if let Some(value) =
+                                eval_const_fns(expression, &self.cur_env, &self.free_fns, 0)
+                            {
+                                values.insert(name.clone(), value);
+                            }
+                        }
+                        (false, ast::GenericArg::PositionalType(ty)) => {
+                            types.insert(name.clone(), ty.clone());
+                        }
+                        (false, ast::GenericArg::Positional(expression)) => {
+                            if let Some(ty) = expr_to_type(expression) {
+                                types.insert(name.clone(), ty);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn integer_instance(
