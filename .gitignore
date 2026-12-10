@@ -9,7 +9,7 @@ __pycache__/
 *.fst
 
 # Generated knowledge graph (snapshots are tracked only on the graphed branch)
-/graphify-out/
+graphify-out/
 
 # Editor / OS noise
 .DS_Store
