@@ -327,6 +327,12 @@ fn specialized_impls_choose_by_type_arguments() {
         r#"module m;
 pub struct U<T, N: integer>(T[N]);
 impl<T, N: integer> U<T, N> { pub fn n() -> integer { return N; } }
+impl<T, N: integer> From<T[N]> for U<T, N> {
+    static fn from(e: T[N]) -> U<T, N> { return U { e }; }
+}
+impl<T, N: integer> Into<U<T, N>> for T[N] {
+    fn into() -> U<T, N> { return U { self }; }
+}
 impl<T> U<T, 3> { pub fn which() -> integer { return 30 + self.n(); } }
 impl<T> U<T, 7> { pub fn which() -> integer { return 70 + self.n(); } }
 #[test] entity Tb {}
@@ -408,5 +414,27 @@ impl Tb { process {
         compilation.render_diagnostics().contains("cross"),
         "{}",
         compilation.render_diagnostics()
+    );
+}
+
+#[test]
+fn a_specialized_member_may_not_repeat_a_general_one() {
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+            SourceInput::memory(
+                std::env::temp_dir().join("siox_linalg_overlap.siox"),
+                r#"module m;
+pub struct U<T, N: integer>(T[N]);
+impl<T, N: integer> U<T, N> { pub fn n() -> integer { return N; } }
+impl<T> U<T, 3> { pub fn n() -> integer { return 3; } }
+"#
+                .to_string(),
+            ),
+            Emit::Metadata,
+        ));
+    let rendered = compilation.render_diagnostics();
+    assert!(
+        rendered.contains("duplicate inherent member `n`"),
+        "{rendered}"
     );
 }

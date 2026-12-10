@@ -225,3 +225,16 @@ mod tests {
         );
     }
 }
+
+/// An unsigned integer literal's value, honouring `0x`/`0b` prefixes and `_`
+/// separators; `None` when it does not fit in 64 bits.
+pub fn unsigned_literal_value(text: &str) -> Option<u64> {
+    let text = text.replace('_', "");
+    if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u64::from_str_radix(digits, 16).ok()
+    } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+        u64::from_str_radix(digits, 2).ok()
+    } else {
+        text.parse().ok()
+    }
+}

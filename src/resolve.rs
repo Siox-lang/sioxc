@@ -779,7 +779,10 @@ struct Resolver<'a> {
     /// Named members contributed by every inherent impl of one semantic owner.
     /// Split impl blocks share a scope, so duplicates must be rejected before
     /// type checking/lowering can silently overwrite a registry entry.
-    inherent_members: HashMap<(ImplOwner, String), (Span, &'static str)>,
+    /// Inherent members per owner and name, with the constant arguments of the
+    /// impl declaring them (`impl<T> Vector<T, 3>` is `[None, Some(3)]`).
+    #[allow(clippy::type_complexity)]
+    inherent_members: HashMap<(ImplOwner, String), Vec<(Vec<Option<u64>>, Span, &'static str)>>,
     /// The `module` path of every source that was actually loaded. A `use`
     /// naming a path absent from this set imports from a file the compiler
     /// never read, which is a different mistake from importing a name the
@@ -2203,9 +2206,36 @@ impl<'a> Resolver<'a> {
             return;
         }
 
+        // A specialized impl (`impl<T> Vector<T, 3>`) only covers instances
+        // with its constants, so `cross` in `Vector<T, 3>` and `Vector<T, 7>`
+        // coexist; a general impl overlaps every specialization (rustc E0592).
+        let pattern: Vec<Option<u64>> = match &im.target {
+            Type::Generic { args, .. } => args
+                .iter()
+                .map(|argument| match argument {
+                    GenericArg::Positional(Expr::Int { text, .. }) => {
+                        crate::syntax::unsigned_literal_value(text)
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let overlaps = |other: &[Option<u64>]| {
+            pattern.len() != other.len()
+                || pattern
+                    .iter()
+                    .zip(other)
+                    .all(|(a, b)| a.is_none() || b.is_none() || a == b)
+        };
         for (name, span, kind) in im.items.iter().flat_map(impl_members) {
-            let key = (owner, name.clone());
-            if let Some(&(previous, previous_kind)) = self.inherent_members.get(&key) {
+            let declared = self
+                .inherent_members
+                .entry((owner, name.clone()))
+                .or_default();
+            if let Some(&(_, previous, previous_kind)) =
+                declared.iter().find(|(other, ..)| overlaps(other))
+            {
                 self.sink.emit(
                     Diagnostic::error(format!(
                         "duplicate inherent member `{name}` for `{display}`"
@@ -2216,7 +2246,7 @@ impl<'a> Resolver<'a> {
                     .help("rename or remove one of the members"),
                 );
             } else {
-                self.inherent_members.insert(key, (span, kind));
+                declared.push((pattern.clone(), span, kind));
             }
         }
     }
@@ -3081,8 +3111,7 @@ impl<'a> Resolver<'a> {
         let mut applied: HashSet<&str> = HashSet::new();
         for arg in args {
             match arg {
-                GenericArg::Positional(Expr::Path(path))
-                    if matches!(path.segments.as_slice(), [seg] if bound.contains(seg.text.as_str())) =>
+                GenericArg::Positional(Expr::Path(path)) if matches!(path.segments.as_slice(), [seg] if bound.contains(seg.text.as_str())) =>
                 {
                     applied.insert(path.segments[0].text.as_str());
                 }
