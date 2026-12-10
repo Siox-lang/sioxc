@@ -974,6 +974,10 @@ impl<'a> Lowering<'a> {
             rhs_family.as_deref(),
             ast::expr_span(lhs).to(ast::expr_span(rhs)),
         )?;
+        // A generic impl's body with its parameters written in (`v + v` of
+        // `Vector<unsigned<8>, 2>`s).
+        let instance = self.impl_instance(function, lhs, std::slice::from_ref(rhs));
+        let function = instance.as_ref().unwrap_or(function);
         let width = if matches!(lhs, ast::Expr::Int { .. }) {
             self.ast_width(rhs)
         } else {

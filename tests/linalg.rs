@@ -1,7 +1,8 @@
 //! `std::linalg` (std-buildout; owner, 2026-12-09): `Vector<T, N>` and
 //! `Matrix<T, R, C>` over a number type, with element-wise `+`/`-`, scaling,
 //! the dot product, transpose, matrix-vector and matrix-matrix products, in
-//! testbenches; and the generic and operator lowering they rest on.
+//! testbenches and hardware; and the generic and operator lowering they rest
+//! on.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -166,4 +167,51 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<7 3>"), "{out}");
+}
+
+#[test]
+fn vectors_and_matrices_in_hardware() {
+    // A generic impl's methods and operators inline with the impl's
+    // parameters written in, read off the receiver's written type.
+    let out = run(
+        "generic_hardware",
+        r#"module m;
+use std::bits::unsigned;
+use std::linalg::{Vector, Matrix};
+pub entity Rotate {
+    v: Vector<unsigned<8>, 2> in,
+    y: Vector<unsigned<8>, 2> out,
+    s: Vector<unsigned<8>, 2> out,
+    k: Vector<unsigned<8>, 2> out,
+    d: unsigned<8> out,
+    p: Matrix<unsigned<8>, 2, 2> out,
+}
+impl Rotate {
+    let swap: Matrix<unsigned<8>, 2, 2> = Matrix { .m = [[0, 1], [1, 0]] };
+    y = swap.apply(v);
+    s = v + v;
+    k = v.scale(3);
+    d = v.dot(v);
+    let m: Matrix<unsigned<8>, 2, 2> = Matrix { .m = [[1, 2], [3, 4]] };
+    p = m * m;
+}
+#[test] entity Tb {}
+impl Tb {
+    let v: Vector<unsigned<8>, 2> = Vector { .e = [3, 7] };
+    let y: Vector<unsigned<8>, 2>;
+    let s: Vector<unsigned<8>, 2>;
+    let k: Vector<unsigned<8>, 2>;
+    let d: unsigned<8>;
+    let p: Matrix<unsigned<8>, 2, 2>;
+    let dut: Rotate = Rotate { .v = v, .y = y, .s = s, .k = k, .d = d, .p = p };
+    process {
+        await 1ns;
+        print!("<{} {} {} {} {} {}>", y.e[0], y.e[1], s.e[0], s.e[1], k.e[0], k.e[1]);
+        print!("<{} {} {} {} {}>", d, p.m[0][0], p.m[0][1], p.m[1][0], p.m[1][1]);
+    }
+}
+"#,
+    );
+    assert!(out.contains("<7 3 6 14 9 21>"), "{out}");
+    assert!(out.contains("<58 7 10 15 22>"), "{out}");
 }

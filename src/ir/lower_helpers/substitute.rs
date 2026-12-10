@@ -429,6 +429,85 @@ pub(in crate::ir) fn subst_stmt(s: &ast::Stmt, var: &str, val: i64) -> ast::Stmt
     }
 }
 
+/// Substitute type parameters (`T -> unsigned<8>`) in the types a statement
+/// declares (`let acc: T`, `let r: Vector<T, N>`), through nested blocks.
+// ponytail: types inside expressions (`T(x)`, `Vector<T, N> { .. }`) stay as
+// written; substitute them when a generic body needs one.
+pub(in crate::ir) fn subst_stmt_type_params(
+    s: &ast::Stmt,
+    subst: &HashMap<String, ast::Type>,
+) -> ast::Stmt {
+    let block = |b: &ast::Block| {
+        let mut b = b.clone();
+        b.stmts = b
+            .stmts
+            .iter()
+            .map(|st| subst_stmt_type_params(st, subst))
+            .collect();
+        b
+    };
+    match s {
+        ast::Stmt::Let(l) => {
+            let mut l = l.clone();
+            l.ty = l.ty.as_ref().map(|ty| subst_type_params(ty, subst));
+            ast::Stmt::Let(l)
+        }
+        ast::Stmt::For {
+            label,
+            var,
+            range,
+            body,
+            span,
+        } => ast::Stmt::For {
+            label: label.clone(),
+            var: var.clone(),
+            range: range.clone(),
+            body: block(body),
+            span: *span,
+        },
+        ast::Stmt::While { cond, body, span } => ast::Stmt::While {
+            cond: cond.clone(),
+            body: block(body),
+            span: *span,
+        },
+        ast::Stmt::If(iff) => {
+            fn walk(iff: &ast::IfStmt, subst: &HashMap<String, ast::Type>) -> ast::IfStmt {
+                let mut n = iff.clone();
+                n.then.stmts = iff
+                    .then
+                    .stmts
+                    .iter()
+                    .map(|st| subst_stmt_type_params(st, subst))
+                    .collect();
+                n.else_ = iff.else_.as_ref().map(|eb| {
+                    Box::new(match eb.as_ref() {
+                        ast::ElseBranch::Block(b) => {
+                            let mut b = b.clone();
+                            b.stmts = b
+                                .stmts
+                                .iter()
+                                .map(|st| subst_stmt_type_params(st, subst))
+                                .collect();
+                            ast::ElseBranch::Block(b)
+                        }
+                        ast::ElseBranch::If(inner) => ast::ElseBranch::If(walk(inner, subst)),
+                    })
+                });
+                n
+            }
+            ast::Stmt::If(walk(iff, subst))
+        }
+        ast::Stmt::Match(m) => {
+            let mut m = m.clone();
+            for arm in &mut m.arms {
+                arm.body = block(&arm.body);
+            }
+            ast::Stmt::Match(m)
+        }
+        other => other.clone(),
+    }
+}
+
 /// Substitute a loop variable's value throughout an `if` chain.
 pub(in crate::ir) fn subst_if(iff: &ast::IfStmt, var: &str, val: i64) -> ast::IfStmt {
     let mut n = iff.clone();

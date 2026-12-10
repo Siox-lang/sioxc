@@ -3,8 +3,7 @@ module std::linalg;
 // Linear algebra over any number type (std-buildout; owner, 2026-12-09):
 // `Vector<T, N>` and `Matrix<T, R, C>` are ordinary array-backed structs
 // over a `T` with `+`, `-` and `*` (`integer`, `real`, `unsigned`, `sfixed`,
-// `float`, ...). They simulate in testbenches; hardware lowering of generic
-// struct methods is the next step.
+// `float`, ...), in hardware and testbenches alike.
 //
 //   let a: Vector<integer, 3> = Vector { .e = [1, 2, 3] };
 //   let b: Vector<integer, 3> = Vector { .e = [4, 5, 6] };
