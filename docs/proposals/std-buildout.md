@@ -25,11 +25,12 @@ reference, not in a completed migration plan.
    from fixed point, IEEE subnormals (owner, 2026-12-03: always, no flush
    to zero) and `Rounding`'s `Ceil`, `Floor` and `NearestAway` beside
    `Nearest` and `Truncate`, with IEEE overflow per mode (std.md).
-3. **Linear algebra (optional).** Generic `Vector<T, N>` and
-   `Matrix<T, R, C>` over types with the required operator traits. Start with
-   demonstrated uses for element-wise operations, dot/matrix products and
-   transpose. These are ordinary array-backed library types, not a revived
-   compiler vector trait or a second array representation.
+3. **Linear algebra.** Testbenches done (owner, 2026-12-09: build it):
+   `std::linalg`'s `Vector<T, N>` and `Matrix<T, R, C>` with `+`, `-`,
+   `scale`, `dot`, `transpose`, `apply` and `*` (std.md). Remaining: the
+   hardware lowerer binds no impl generics, so a generic struct's methods
+   have no hardware form yet. These stay ordinary array-backed library
+   types, not a compiler vector trait or a second array representation.
 
 The target query remains separate work: simulation accepts reachable host
 services, while future elaboration must reject runtime-only operations.

@@ -2590,7 +2590,26 @@ impl<'a> Lowering<'a> {
                     let mut index = first;
                     loop {
                         env.insert(var.text.clone(), Val::Scalar(Expr::Const(index as u64)));
-                        self.inline_scoped(&body.stmts, env)?;
+                        // The index written into the body, so a store at it
+                        // (`r.e[i] = ..`) has a constant path, as reads of it
+                        // already fold through `env`.
+                        let unrolled;
+                        let stmts = if index >= 0 {
+                            let literal = ast::Expr::Int {
+                                text: index.to_string(),
+                                span: var.span,
+                            };
+                            let map = HashMap::from([(var.text.clone(), literal)]);
+                            unrolled = body
+                                .stmts
+                                .iter()
+                                .map(|s| subst_stmt_paths(s, &map))
+                                .collect::<Vec<_>>();
+                            &unrolled[..]
+                        } else {
+                            &body.stmts[..]
+                        };
+                        self.inline_scoped(stmts, env)?;
                         if index == last {
                             break;
                         }
