@@ -911,6 +911,14 @@ fn inline_call_once(
     // A struct result (`-> Option<T>`) is its own type, whatever the caller
     // expects of a method it calls next (`return self.buf.pop().unwrap();`).
     let declared_struct = declared_generic_struct(function, context);
+    // `-> Matrix<T, C, R>` with the receiver's and arguments' generics put in.
+    let generics = generic_bindings(function, receiver, arguments, process, context);
+    context.type_bindings.push(generics);
+    let bound_return: Option<crate::types::Ty> = function
+        .ret
+        .as_ref()
+        .and_then(|ty| bound_declared_type(ty, context));
+    let generics = context.type_bindings.pop().unwrap_or_default();
     node.ty = node
         .ty
         .filter(|ty| is_concrete_type(ty, context))
@@ -918,6 +926,7 @@ fn inline_call_once(
             Some(definition) => matches!(ty, crate::types::Ty::Named(own, _) if *own == definition),
             None => true,
         })
+        .or(bound_return.clone())
         .or_else(|| applied_return_type(function, receiver, arguments, process, context))
         .or_else(|| generic_argument.and_then(|value| process_value_type(value, context)))
         .or_else(|| {
@@ -937,7 +946,9 @@ fn inline_call_once(
         .ty
         .as_ref()
         .and_then(|ty| {
-            let mut layout = process_layout_for_type(ty, node.span, context)?;
+            let mut layout = process_layout_for_type(ty, node.span, context)
+                .filter(|layout| layout.packed_width().is_some())
+                .or_else(|| bound_type_layout(ty, node.span, context))?;
             apply_process_declared_ranges(
                 &mut layout,
                 function.ret.as_ref()?,
@@ -986,6 +997,7 @@ fn inline_call_once(
     process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(entry);
     context.inline_functions.insert(function.span);
     context.value_bindings.push(bindings);
+    context.type_bindings.push(generics);
     context.inline_self_values.push(receiver);
     context.inline_return_types.push(node.ty);
     context
@@ -1117,6 +1129,7 @@ fn inline_call_once(
     context.inline_return_blocks.pop();
     context.inline_return_types.pop();
     context.inline_self_values.pop();
+    context.type_bindings.pop();
     context.value_bindings.pop();
     context.inline_functions.remove(&function.span);
     context.inline_scope = previous_scope;
