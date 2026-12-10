@@ -63,6 +63,8 @@ pub struct SourceFile {
     pub name: String,
     /// The file's complete contents; spans index into this.
     pub text: String,
+    /// Actual disk path when read from a file; absent for memory/embedded sources.
+    pub path: Option<std::path::PathBuf>,
 }
 
 impl SourceMap {
@@ -77,6 +79,7 @@ impl SourceMap {
         self.files.push(SourceFile {
             name: name.into(),
             text: text.into(),
+            path: None,
         });
         id
     }
@@ -92,6 +95,18 @@ impl SourceMap {
     /// The file `id` refers to, or `None` if it was never registered.
     pub fn get(&self, id: FileId) -> Option<&SourceFile> {
         self.files.get(id.0 as usize)
+    }
+
+    /// Register a source actually read from disk, retaining its path separately from diagnostics.
+    pub fn add_file(&mut self, path: &std::path::Path, text: impl Into<String>) -> FileId {
+        let id = self.add(path.display().to_string(), text);
+        self.files[id.0 as usize].path = Some(path.to_path_buf());
+        id
+    }
+
+    /// Every loaded source file, in registration order, without copying its text.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &SourceFile> {
+        self.files.iter()
     }
 
     /// The rendered source snippet for a span: the line it starts on, with a

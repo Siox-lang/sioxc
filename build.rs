@@ -72,6 +72,22 @@ fn precompile_runtime(out_dir: &Path) {
 }
 
 fn main() {
+    for name in [
+        "ARCH",
+        "OS",
+        "ENV",
+        "VENDOR",
+        "FAMILY",
+        "ENDIAN",
+        "POINTER_WIDTH",
+    ] {
+        let value = std::env::var(format!("CARGO_CFG_TARGET_{name}")).unwrap_or_default();
+        println!("cargo:rustc-env=SIOX_HOST_{name}={value}");
+    }
+    println!(
+        "cargo:rustc-env=SIOX_HOST={}",
+        std::env::var("TARGET").expect("Cargo sets TARGET")
+    );
     println!("cargo:rerun-if-env-changed=PATH");
     for name in [
         "fstapi.c", "fstapi.h", "fastlz.c", "fastlz.h", "lz4.c", "lz4.h",
