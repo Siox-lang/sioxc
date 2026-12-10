@@ -5,7 +5,7 @@ module std::attrs;
 // settings — RAM styles, FSM encodings, pin assignments, I/O standards —
 // belong in vendor packages (`attr vivado::ram_style for …`), not here.
 //
-// Every declaration carries a default, so a read (`probe'keep`) always has a
+// Every declaration carries a default, so a read (`probe::keep`) always has a
 // value. Bind one from outside the declaration it describes:
 // `attr keep for probe = true;`.
 //

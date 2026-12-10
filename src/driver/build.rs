@@ -39,22 +39,24 @@ pub(super) struct BuildRequest<'a> {
     pub output: &'a Path,
     /// Objects and libraries linked in, as given (the C side of `extern "C"`).
     pub link: &'a [std::path::PathBuf],
+    pub track_link_inputs: bool,
 }
 
-pub(super) fn build(request: BuildRequest<'_>) -> Result<(), String> {
+pub(super) fn build(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, String> {
     let BuildRequest {
         design,
         sources,
         debug,
         output,
         link,
+        track_link_inputs,
         ..
     } = request;
     let issues = design.validate();
     if !issues.is_empty() {
         return Err(issues.join("; "));
     }
-    link_process_runtime(design, sources, output, debug, link)
+    link_process_runtime(design, sources, output, debug, link, track_link_inputs)
 }
 
 fn native_build_dir() -> PathBuf {
@@ -77,8 +79,9 @@ fn link_process_runtime(
     output_path: &Path,
     debug: bool,
     link: &[PathBuf],
-) -> Result<(), String> {
-    let temporary = native_build_dir();
+    track_link_inputs: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let temporary = std::path::absolute(native_build_dir()).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
     let object = temporary.join("design.o");
     let result = (|| {
@@ -101,7 +104,18 @@ fn link_process_runtime(
         .iter()
         .all(|contents| !contents.is_empty());
 
-        let mut clang = Command::new("clang");
+        if track_link_inputs && !precompiled {
+            return Err("native linker input tracking requires precompiled runtime objects; runtime source/header tracking is not implemented".into());
+        }
+
+        let mut clang = Command::new(siox::compiler::ToolchainInfo::native_linker()?);
+        let report = temporary.join("link.inputs");
+        if track_link_inputs {
+            clang
+                .arg("-v")
+                .args(["-Xlinker", "--dependency-file", "-Xlinker"])
+                .arg(&report);
+        }
         clang.arg(&object);
         clang.args(link);
         if precompiled {
@@ -159,8 +173,192 @@ fn link_process_runtime(
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        Ok(())
+        if track_link_inputs {
+            let contents = std::fs::read_to_string(&report)
+                .map_err(|error| format!("cannot read native linker dependency report: {error}"))?;
+            let mut inputs = link_inputs(&contents, output_path, &temporary)?;
+            let tools = std::str::from_utf8(&output.stderr)
+                .map_err(|_| "Clang link-tool report is not UTF-8")?;
+            inputs.extend(clang_link_inputs(tools)?);
+            inputs.sort();
+            inputs.dedup();
+            Ok(inputs)
+        } else {
+            Ok(Vec::new())
+        }
     })();
     let _ = std::fs::remove_dir_all(temporary);
     result
+}
+
+/// LLVM's verbose command report quotes executables and escapes quote/backslash/dollar.
+fn clang_link_inputs(contents: &str) -> Result<Vec<PathBuf>, String> {
+    let invalid = || "unsupported or incomplete Clang link-tool report".to_owned();
+    let mut inputs = Vec::new();
+    let mut commands = 0;
+    for line in contents.lines() {
+        let input = if let Some(path) = line.strip_prefix("Configuration file: ") {
+            path.to_owned()
+        } else if let Some(command) = line.strip_prefix(" \"") {
+            let mut characters = command.chars();
+            let mut path = String::new();
+            loop {
+                match characters.next() {
+                    Some('"') => {
+                        if characters.next() != Some(' ') {
+                            return Err(invalid());
+                        }
+                        break;
+                    }
+                    Some('\\') => match characters.next() {
+                        Some(ch @ ('"' | '\\' | '$')) => path.push(ch),
+                        _ => return Err(invalid()),
+                    },
+                    Some(ch) if !ch.is_control() => path.push(ch),
+                    _ => return Err(invalid()),
+                }
+            }
+            commands += 1;
+            path
+        } else {
+            continue;
+        };
+        if input.is_empty() || input.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        let path = std::path::absolute(input).map_err(|error| error.to_string())?;
+        if !path.is_file() {
+            return Err(invalid());
+        }
+        inputs.push(path);
+    }
+    if commands == 0 {
+        return Err(invalid());
+    }
+    Ok(inputs)
+}
+
+/// Decode GNU ld's per-line report, not arbitrary Make syntax or compiler stdout.
+fn link_inputs(contents: &str, output: &Path, temporary: &Path) -> Result<Vec<PathBuf>, String> {
+    use std::collections::BTreeSet;
+    let invalid = || "unsupported or incomplete native linker dependency report".to_owned();
+    if contents.contains(['\r', '\t', '\0']) || !contents.ends_with('\n') {
+        return Err(invalid());
+    }
+    let (rule, stubs) = contents.split_once("\n\n").ok_or_else(invalid)?;
+    let mut lines = rule.lines();
+    let target = format!("{}: \\", output.to_str().ok_or_else(invalid)?);
+    if lines.next() != Some(target.as_str()) {
+        return Err(invalid());
+    }
+    let mut lines = lines.peekable();
+    let mut inputs = BTreeSet::new();
+    while let Some(line) = lines.next() {
+        let line = line.strip_prefix("  ").ok_or_else(invalid)?;
+        let path = if lines.peek().is_some() {
+            line.strip_suffix(" \\").ok_or_else(invalid)?
+        } else {
+            line
+        };
+        if path.is_empty() {
+            return Err(invalid());
+        }
+        inputs.insert(path);
+    }
+    let stubs = stubs
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| line.strip_suffix(':').ok_or_else(invalid))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if inputs.is_empty() || inputs != stubs {
+        return Err(invalid());
+    }
+    let mut external = BTreeSet::new();
+    let owned = temporary
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    for path in inputs {
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let resolved = path.canonicalize().map_err(|error| error.to_string())?;
+        if !resolved.starts_with(&owned) {
+            if !path.is_file() {
+                return Err(format!(
+                    "native linker input is not a regular file: {}",
+                    path.display()
+                ));
+            }
+            external.insert(path);
+        }
+    }
+    if external.is_empty() {
+        return Err(invalid());
+    }
+    Ok(external.into_iter().collect())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod link_input_tests {
+    use super::*;
+
+    #[test]
+    fn report_decoder_preserves_literal_external_paths_and_rejects_partial_records() {
+        let root = std::env::temp_dir().join(format!("siox-link-report-{}", std::process::id()));
+        let temporary = root.join("owned");
+        std::fs::create_dir_all(&temporary).unwrap();
+        let object = temporary.join("design.o");
+        let library = root.join("library #cash$colon:space ?\\.so");
+        std::fs::write(&object, "embedded object").unwrap();
+        std::fs::write(&library, "library bytes").unwrap();
+        let output = root.join("native executable");
+        let report = format!(
+            "{}: \\\n  {} \\\n  {}\n\n{}:\n\n{}:\n",
+            output.display(),
+            object.display(),
+            library.display(),
+            object.display(),
+            library.display()
+        );
+        assert_eq!(
+            link_inputs(&report, &output, &temporary)
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&library)
+        );
+        let quoted = library
+            .to_str()
+            .unwrap()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$");
+        let trace = format!(
+            "Configuration file: {}\n \"{quoted}\" \"argument\"\n",
+            library.display()
+        );
+        assert_eq!(
+            clang_link_inputs(&trace).unwrap(),
+            [library.clone(), library.clone()]
+        );
+        for malformed in [
+            String::new(),
+            " \"/unterminated".into(),
+            " \"/bad\\q\" argument\n".into(),
+            format!("Configuration file: /missing\n \"{quoted}\" argument\n"),
+        ] {
+            assert!(clang_link_inputs(&malformed).is_err());
+        }
+        for malformed in [
+            report.trim_end().to_owned(),
+            report.replace("native executable:", "wrong output:"),
+            report.replace(&format!("{}:\n", library.display()), ""),
+            report.replace("  ", " "),
+            format!("{report}unrecognized line\n"),
+            report.replace(library.to_str().unwrap(), temporary.to_str().unwrap()),
+        ] {
+            assert!(
+                link_inputs(&malformed, &output, &temporary).is_err(),
+                "{malformed:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

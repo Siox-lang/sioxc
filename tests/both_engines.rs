@@ -51,7 +51,7 @@
 //!   `print!` argument, a call argument) did not lower; inside a
 //!   concatenation it already worked.
 //! - An operand or receiver read through `'old` had no type: a method on it
-//!   (`a'old.to_x01()`) did not lower, and `v xor v'old` on an `unsigned`
+//!   (`a::old.to_x01()`) did not lower, and `v xor v::old` on an `unsigned`
 //!   dropped `v`'s metavalues.
 
 #[cfg(feature = "llvm")]
@@ -301,7 +301,7 @@ fn step(s: unsigned<16>) -> unsigned<16> {
     let bit: unsigned<16> = (s xor (s >> 2) xor (s >> 3) xor (s >> 5)) and 1;
     return (s >> 1) or (bit << 15);
 }
-fn len(b: unsigned<8>) -> integer { return b'length; }
+fn len(b: unsigned<8>) -> integer { return b::length; }
 fn sn(b: signed<8>) -> signed<8> { return b xor 1; }
 entity E { d: unsigned<8>[9] in, s: unsigned<16> in, c9: unsigned<8> out, c1: unsigned<8> out, l5: unsigned<16> out, n: integer out, m: signed<8> out }
 impl E {
@@ -462,7 +462,7 @@ use std::bits::unsigned;
 struct Q { pub tag: unsigned<2>, pub v: unsigned<3>[3] }
 fn split3(x: unsigned<8>) -> unsigned<3>[3] { return [x[2..0], x[5..3], 5]; }
 fn mk(x: unsigned<8>) -> Q { return { .tag = x[1..0], .v = split3(x) }; }
-fn top(x: unsigned) -> Logic { return x[x'high]; }
+fn top(x: unsigned) -> Logic { return x[x::high]; }
 entity E { x: unsigned<8> in, a: unsigned<3> out, b: unsigned<3> out, t: Logic out }
 impl E { a = split3(x)[1]; b = mk(x).v[0]; t = top(x); }
 #[test] entity T {}
@@ -494,7 +494,7 @@ use std::logic::Bit;
 entity E { clk: Bit in, a: Logic in, v: unsigned<4> in, y: Logic out, z: integer out, d: unsigned<4> out }
 impl E {
     let ry: Logic = '0'; let rz: integer = 0; let rd: unsigned<4> = 0;
-    p: process { if v'event { ry = a'old.to_x01(); rz = v'old.count_ones(); rd = v xor v'old; } }
+    p: process { if v::event { ry = a::old.to_x01(); rz = v::old.count_ones(); rd = v xor v::old; } }
     y = ry; z = rz; d = rd;
 }
 #[test] entity T {}
@@ -512,7 +512,7 @@ impl T {
 "#,
     );
     // When `v` changes, `a` had already settled at 'L' ('old = 'L' -> '0'),
-    // `v'old` = 0111 has three ones, and 1X01 xor 0111 = 1X10.
+    // `v::old` = 0111 has three ones, and 1X01 xor 0111 = 1X10.
     assert!(report.contains("|HW '0' 3 '1''X''1''0'"), "{report}");
 }
 

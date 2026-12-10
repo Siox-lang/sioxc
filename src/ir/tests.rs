@@ -18,7 +18,7 @@ const CLK_PRELUDE: &str = "\n\
         impl Or<Bool, Bool> for Bool { fn or(rhs: Bool) -> Bool { return self; } }\n\
         impl Not<Bool> for Bool { fn not() -> Bool { return self; } }\n\
         trait ClockLike { fn rising() -> Bool; fn falling() -> Bool; fn edge() -> Bool; }\n\
-        impl ClockLike for Bit { fn rising() -> Bool { return self'event and self'old == '0' and self == '1'; } fn falling() -> Bool { return self'event and self'old == '1' and self == '0'; } fn edge() -> Bool { return self'event; } }\n";
+        impl ClockLike for Bit { fn rising() -> Bool { return self::event and self::old == '0' and self == '1'; } fn falling() -> Bool { return self::event and self::old == '1' and self == '0'; } fn edge() -> Bool { return self::event; } }\n";
 
 /// A match naming every variant of its scrutinee is as complete as one
 /// ending in `_`, so a signal every arm assigns is not a latch. Only the
@@ -162,9 +162,9 @@ fn lower_src(src: &str) -> Design {
     let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n{CLK_PRELUDE}");
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
-    let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
+    let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
     assert_eq!(sink.error_count(), 0, "parse errors:\n{src}");
-    let modules = std::slice::from_ref(&module);
+    let modules = std::slice::from_mut(&mut module);
     let resolved = crate::resolve::resolve(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
@@ -209,8 +209,8 @@ fn expand_fixture_expressions(design: &mut Design) {
 fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
     let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n{CLK_PRELUDE}");
     let mut sink = DiagnosticSink::new();
-    let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-    let modules = std::slice::from_ref(&module);
+    let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+    let modules = std::slice::from_mut(&mut module);
     let resolved = crate::resolve::resolve(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);

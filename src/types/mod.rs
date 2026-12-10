@@ -142,7 +142,7 @@ impl Ty {
 pub struct Typed {
     /// Checked type of each expression, keyed by its span.
     expr_types: HashMap<Span, Ty>,
-    /// Each read of a type attribute (`x'integers`), keyed by the read's
+    /// Each read of a type attribute (`x::integers`), keyed by the read's
     /// span, to the attribute's declared value in terms of `self`. See
     /// [`expand_type_attrs`].
     type_attr_reads: HashMap<Span, Expr>,
@@ -274,22 +274,13 @@ pub fn check<'a>(
 /// Analogue (Phase-2) system attributes that must error rather than be silently
 /// accepted in Phase 1 (spec Stage 4). The full analogue set is a Phase-2
 /// concern; `::ddt` is kept here only as the guard the spec calls out.
-const PHASE2_ATTRS: &[&str] = &["ddt"];
+const PHASE2_ATTRS: &[&str] = PHASE2_ATTRIBUTES;
 
 /// Every system attribute the compiler implements (spec 3.9 / 3.23). Anything
 /// else after a `'` is reported rather than lowered: an unrecognized one used
 /// to pass every stage and become an `Unknown` in the IR, surfacing only as
 /// "no engine can run this design" with nothing naming the attribute.
-const SYS_ATTRS: &[&str] = &[
-    "event",
-    "old",
-    "length",
-    "high",
-    "low",
-    "left",
-    "right",
-    "ascending",
-];
+const SYS_ATTRS: &[&str] = SYSTEM_ATTRIBUTES;
 
 /// A port as seen by the checker: its name, resolved type, and direction.
 struct PortInfo {
@@ -651,12 +642,12 @@ struct Checker<'a> {
     /// for an instantiation.
     entity_names: HashSet<String>,
     /// (type key, name) -> a type attribute its implementation declares
-    /// (`pub attr integers: integer = self'high + 1;`).
+    /// (`pub attr integers: integer = self::high + 1;`).
     type_attrs: HashMap<(String, String), AttrDecl>,
     /// Each type attribute read, by span, to the declared value it expands
     /// to; handed on in [`Typed`].
     /// Attribute reads two instantiations of one generic body expanded
-    /// differently (`x'length` with `x: T`): left to lowering, not expanded
+    /// differently (`x::length` with `x: T`): left to lowering, not expanded
     /// to either value.
     conflicting_attr_reads: HashSet<Span>,
     /// Unsized family constructors to give their target's format; handed

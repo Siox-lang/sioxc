@@ -972,8 +972,8 @@ impl<'a> Checker<'a> {
         self.record_type_attr_reads(index, &HashMap::new());
     }
 
-    /// A type attribute sizing a type (`unsigned<Packet'total_bytes>`, or
-    /// `unsigned<p'total_bytes>` with `p` in `sym`) is a read like any
+    /// A type attribute sizing a type (`unsigned<Packet::total_bytes>`, or
+    /// `unsigned<p::total_bytes>` with `p` in `sym`) is a read like any
     /// other, expanded before lowering: unrecorded, the width stayed
     /// unresolved and a testbench read it as 64 (#606).
     pub(super) fn record_type_attr_reads(&mut self, index: &Expr, sym: &HashMap<String, Ty>) {
@@ -1511,7 +1511,7 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
-    /// `pub attr a: integer = self'a + 1;`, or `a` and `b` naming each
+    /// `pub attr a: integer = self::a + 1;`, or `a` and `b` naming each
     /// other: a type attribute defined through itself has no value. Its
     /// expansion stopped at a depth limit and lowering met the bare
     /// attribute (#578).

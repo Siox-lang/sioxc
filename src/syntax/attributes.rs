@@ -3,8 +3,8 @@
 //! Metadata is declared once (`attr keep: Bool for let, port = false;`),
 //! bound from outside the declaration it describes (`attr keep for probe =
 //! true;`, or objectless `attr precedence = 40;` for the enclosing item), and
-//! read back with the tick (`probe'keep`). This pass runs once over every
-//! loaded module, after parsing and before name resolution:
+//! read back with `::` (`probe::keep`). This pass runs once over every
+//! loaded module after name resolution classifies qualified reads:
 //!
 //! - **Bindings** are copied onto their target as an applied [`Attr`], the
 //!   form every later stage already reads (target and value checks, the
@@ -592,7 +592,7 @@ impl Reads<'_> {
         }
     }
 
-    /// Fold the reads inside a type: `unsigned<w'speed>` sizes by the
+    /// Fold the reads inside a type: `unsigned<w::speed>` sizes by the
     /// attribute (#697), as a value read does.
     fn fold_type(&self, ty: &mut Type, scope: &Scope, sink: &mut DiagnosticSink) {
         match ty {
@@ -744,16 +744,16 @@ impl Reads<'_> {
         sink: &mut DiagnosticSink,
     ) -> Option<Expr> {
         let name = attr.text.as_str();
-        // `m1::Worker'speed` names another module's entity (#697), which
+        // `m1::Worker::speed` names another module's entity (#697), which
         // `Within` resolves; a local is always one segment.
         let object = match base {
             Expr::Path(path) => path_text(path),
             _ => {
                 sink.emit(
-                    Diagnostic::error(format!("`'{name}` reads a declaration's attribute"))
+                    Diagnostic::error(format!("`::{name}` reads a declaration's attribute"))
                         .with_code(codes::UNKNOWN_ATTR_OBJECT)
                         .at(span)
-                        .help("name a `let`, port, instance or entity: `probe'keep`"),
+                        .help("name a `let`, port, instance or entity: `probe::keep`"),
                 );
                 return None;
             }
@@ -770,7 +770,7 @@ impl Reads<'_> {
             find(attrs, name)
         } else {
             sink.emit(
-                Diagnostic::error(format!("`{object}'{name}` names no declaration"))
+                Diagnostic::error(format!("`{object}::{name}` names no declaration"))
                     .with_code(codes::UNKNOWN_ATTR_OBJECT)
                     .at(base_span(base, span))
                     .help("a read names a `let`, port or instance of this entity, or an entity"),
@@ -797,7 +797,7 @@ impl Reads<'_> {
         };
         if value.is_none() {
             sink.emit(
-                Diagnostic::error(format!("`{object}'{name}` has no value"))
+                Diagnostic::error(format!("`{object}::{name}` has no value"))
                     .with_code(codes::ATTR_WITHOUT_VALUE)
                     .at(span)
                     .help(format!(
@@ -919,7 +919,24 @@ mod tests {
             "parse errors: {:#?}",
             sink.diagnostics()
         );
+        let count = modules.len();
+        modules.push(crate::syntax::parse_module(
+            FileId(count as u32),
+            "module core::attribute_fixture;
+             pub enum Bool { false, true } attr lang for Bool = \"bool\";
+             pub enum Bit { '0', '1' }
+             pub enum Logic { '0', '1' }
+             pub struct unsigned(Logic[]);",
+            &mut sink,
+        ));
+        modules.push(crate::syntax::parse_module(
+            FileId(count as u32 + 1),
+            "module core::prelude; pub use core::attribute_fixture::{Bool, Bit, unsigned};",
+            &mut sink,
+        ));
+        crate::resolve::resolve(&mut modules, &mut sink);
         attach(&mut modules, &mut sink);
+        modules.truncate(count);
         (modules, sink.diagnostics().to_vec())
     }
 
@@ -1013,7 +1030,7 @@ mod tests {
                let fast: unsigned<8>;\n\
                let p: Pll = {};\n\
                let o: Other = {};\n\
-               y = fast'speed + p'speed + o'speed + Pll'speed;\n\
+               y = fast::speed + p::speed + o::speed + Pll::speed;\n\
              }\n"]);
         assert!(diags.is_empty(), "{diags:#?}");
         let top = impl_of(&modules[0], "Top");
@@ -1030,7 +1047,7 @@ mod tests {
         let (modules, diags) = attached(&[
             "module vendor; pub attr speed: integer for let = 5; pub attr hidden: integer for let = 6;",
             "module std::prelude; pub use vendor::speed;",
-            "module m; entity T { y: unsigned<8> out } impl T { let s: unsigned<8>; y = s'speed + s'hidden; }",
+            "module m; entity T { y: unsigned<8> out } impl T { let s: unsigned<8>; y = s::speed + s::hidden; }",
         ]);
         assert!(diags.is_empty(), "{diags:#?}");
         let ImplItem::Stmt(Stmt::Assign { value, .. }) =
@@ -1038,7 +1055,7 @@ mod tests {
         else {
             panic!("expected the assignment")
         };
-        assert_eq!(crate::syntax::pretty::expr(value), "5 + s'hidden");
+        assert_eq!(crate::syntax::pretty::expr(value), "5 + s::hidden");
     }
 
     /// The binding errors: no such object, nothing to bind at module level,
@@ -1054,7 +1071,7 @@ mod tests {
                attr flag for v = true;\n\
                attr flag for v = false;\n\
                let v: unsigned<8>;\n\
-               y = v'speed;\n\
+               y = v::speed;\n\
              }\n\
              attr speed = 3;\n\
              attr speed for Nowhere = 3;\n"]);

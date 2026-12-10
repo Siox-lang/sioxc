@@ -119,7 +119,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// `float<32, 23>(1.5)`: a family's `From<Source>` impl, inlined with
-    /// `Self'left`/`'right`/`'high`/`'low`/`'length` describing the format being
+    /// `Self::left`/`'right`/`'high`/`'low`/`'length` describing the format being
     /// built. `None` when the family has no impl for the argument's type, and
     /// the conversion is the kernel's raw resize.
     pub(super) fn lower_family_from(
@@ -293,9 +293,9 @@ impl<'a> Lowering<'a> {
         Some(source_values.reference(final_id))
     }
 
-    /// Inline `f` with `Self'left`/`'right`/`'high`/`'low`/`'length`
+    /// Inline `f` with `Self::left`/`'right`/`'high`/`'low`/`'length`
     /// describing the format `index` gives, each parameter bound to its
-    /// argument with that argument's own format (`value'low`): a `From`
+    /// argument with that argument's own format (`value::low`): a `From`
     /// conversion to the format, or an associated call on it
     /// (`ufixed<6, 2>::resize(x, ..)`).
     pub(super) fn inline_in_format(
@@ -318,7 +318,7 @@ impl<'a> Lowering<'a> {
         // Each bound as the source `0 - 4` would lower: a negative one is a
         // signed subtraction, which every width rule downstream reads as a
         // small kernel integer. Its 64-bit pattern instead read as a huge
-        // unsigned number, and `1 << (0 - Self'low)` lost its bits.
+        // unsigned number, and `1 << (0 - Self::low)` lost its bits.
         let bound = |value: i64| {
             if value < 0 {
                 self.source_binary(
@@ -400,7 +400,7 @@ impl<'a> Lowering<'a> {
                 param.text.clone(),
                 self.bind_source_value(self.lower_val_env(arg, env), ast::expr_span(arg), None),
             );
-            // A resize reads the source format too: `value'low`, and its
+            // A resize reads the source format too: `value::low`, and its
             // width travels to the calls in the body (`word(value)`).
             self.bind_range_attrs(&mut fenv, &param.text, arg, env);
             let width = self.ast_width(arg);
@@ -969,7 +969,7 @@ impl<'a> Lowering<'a> {
                     .flatten()
                     .filter(|width| *width > 0);
                 // An array's length is its element count; `ast_width` is
-                // one element's width (`v'length` sized a local `1`).
+                // one element's width (`v::length` sized a local `1`).
                 let length = match self.source_operand_layout(a, env).map(|layout| layout.kind) {
                     Some(LayoutKind::Array {
                         range: Some(range), ..
@@ -1023,7 +1023,7 @@ impl<'a> Lowering<'a> {
                     added_integers.push(n.text.clone());
                 }
                 // The width travels with the family: a nested inline (e.g.
-                // `signed`'s Ord inside this body) reads `self'length` off the
+                // `signed`'s Ord inside this body) reads `self::length` off the
                 // parameter, and without this it saw none.
                 let w = literal_width.unwrap_or_else(|| self.ast_width(a));
                 if w > 0 {
@@ -1258,7 +1258,7 @@ impl<'a> Lowering<'a> {
             return None;
         }
         self.inline_depth.set(self.inline_depth.get() + 1);
-        // Bind `self` to the receiver's signal so a `self'event`/`self'old`
+        // Bind `self` to the receiver's signal so a `self::event`/`self::old`
         // sysattr in the body (the std `ClockLike` edge methods) resolves to it.
         let saved_self = self.self_signal.replace(self.base_signal(base));
         let mut fenv: HashMap<String, Val> = HashMap::new();
@@ -1405,7 +1405,7 @@ impl<'a> Lowering<'a> {
                     added_integers.push(n.text.clone());
                 }
                 // The width travels with the family: a nested inline (e.g.
-                // `signed`'s Ord inside this body) reads `self'length` off the
+                // `signed`'s Ord inside this body) reads `self::length` off the
                 // parameter, and without this it saw none. A literal's is the
                 // receiver's, as its `'length` above: `c > 100` reaches
                 // `rhs.lt(self)` with `rhs` = 100, and at its own seven bits
@@ -1504,7 +1504,7 @@ impl<'a> Lowering<'a> {
         // A widening `resize(x, n)` is `F[n](x)` for `x`'s family `F`:
         // `From<signed> for signed` sign-extends, where the raw resize
         // zero-extended (-3 into 16 bits read 253). Narrowing keeps the low
-        // bits either way, and std's bodies use `resize(self, self'length)`.
+        // bits either way, and std's bodies use `resize(self, self::length)`.
         if let (ast::Expr::Path(p), [operand, width]) = (callee, args) {
             let widening = self
                 .eval_const(width, &self.cur_env)
@@ -1776,7 +1776,7 @@ impl<'a> Lowering<'a> {
             // same value, merely bound first — printed correctly.
             // `not x` is whatever `x` is, in hardware as in the testbench.
             ast::Expr::Unary { rhs, .. } => self.operand_type_name(rhs),
-            // `x'old` is an `x`: a method on it (`a'old.to_x01()`) found no
+            // `x::old` is an `x`: a method on it (`a::old.to_x01()`) found no
             // impl, and the call lowered to nothing.
             ast::Expr::SysAttr { base, attr, .. } if attr.text == "old" => {
                 self.operand_type_name(base)
@@ -3058,7 +3058,7 @@ impl<'a> Lowering<'a> {
 
     /// `cur_env` with the constant attributes an inlined body has bound
     /// (`value::length`), so a type can size itself by an argument:
-    /// `let r: unsigned<value'length>`.
+    /// `let r: unsigned<value::length>`.
     pub(super) fn attribute_env(&self, env: &HashMap<String, Val>) -> HashMap<String, i64> {
         let mut out = self.cur_env.clone();
         for (name, value) in env {
@@ -3075,7 +3075,7 @@ impl<'a> Lowering<'a> {
         match expression {
             Expr::Const(value) => Some(*value as i64),
             Expr::Canonical { value, .. } => self.constant_expr(&self.source_node(*value)),
-            // A negative bound (`format'low` of `float<32, 23>`) is bound as
+            // A negative bound (`format::low` of `float<32, 23>`) is bound as
             // its negation.
             Expr::Unary { op: UnOp::Neg, rhs } => self.constant_expr(rhs)?.checked_neg(),
             Expr::Binary { op, lhs, rhs } => {
@@ -3352,7 +3352,7 @@ impl<'a> Lowering<'a> {
                     },
                     None => self.inline_block(rest, env),
                 };
-                // A condition on formats (`Self'low <= value'low`) is
+                // A condition on formats (`Self::low <= value::low`) is
                 // constant: only the branch it takes is built.
                 let constant = match &cond {
                     Expr::Const(c) => Some(*c != 0),

@@ -40,11 +40,11 @@ fn equal_entity_leaves_lower_the_resolved_bodies() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -78,11 +78,11 @@ fn equal_root_entity_leaves_get_distinct_qualified_paths() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -129,11 +129,11 @@ fn equal_free_function_leaves_lower_the_resolved_bodies() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -182,11 +182,11 @@ fn entity_associated_functions_keep_resolved_owner_identity() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let index = FunctionIndex::new(&resolved);
     let owner_keys: Vec<String> = modules
         .iter()
@@ -249,11 +249,11 @@ fn equal_type_alias_leaves_keep_the_resolved_representation() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -297,11 +297,11 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -367,11 +367,11 @@ fn equal_struct_leaves_keep_fields_layouts_and_drivers_distinct() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -438,8 +438,8 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
             impl Top { stream.drive(); queue.drive(); }";
     let mut sink = DiagnosticSink::new();
     let module = crate::syntax::parse_module(FileId(0), source, &mut sink);
-    let modules = [module];
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let mut modules = [module];
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -503,11 +503,11 @@ fn equal_view_and_trait_leaves_keep_module_specific_semantics() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -589,11 +589,11 @@ fn custom_traits_named_like_hooks_keep_their_module_identity() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -648,11 +648,11 @@ fn custom_logic_encoding_trait_cannot_create_backend_metadata() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -677,11 +677,11 @@ fn nominal_array_shape_selects_array_family_not_a_trait_name() {
         ("module arrays; pub struct Word(integer[]);", FileId(1)),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let fns = FunctionIndex::new(&resolved);
     let families = array_families(&modules, &fns);
     assert_eq!(
@@ -721,11 +721,11 @@ fn equal_operator_operand_leaves_select_the_resolved_overload() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -767,11 +767,11 @@ fn equal_module_constant_leaves_lower_the_resolved_values() {
         ),
     ];
     let mut sink = DiagnosticSink::new();
-    let modules: Vec<Module> = sources
+    let mut modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    let resolved = crate::resolve::resolve(&modules, &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     let design = lower(&modules, &resolved, &hierarchy, &mut sink);
@@ -804,7 +804,7 @@ fn module_range_constant_keeps_its_qualified_width_identity() {
     let design = lower_src(
         "module widths; const SPAN: range = 7..0; \
              entity Top { len: integer out } \
-             impl Top { let bits: unsigned<SPAN>; len = bits'length; }",
+             impl Top { let bits: unsigned<SPAN>; len = bits::length; }",
     );
     let bits = design
         .signals

@@ -286,13 +286,13 @@ fn direct_process_runtime_links_without_generated_design_c() {
                            "direct normalized widening sign-extends kernel values");
                    assert!(signed_shifted == 0 - 8,
                            "direct std signed shifts retain computed mask widths");
-                   assert!(descending'length == 3 and descending'left == 3
-                           and descending'right == 1 and descending'high == 3
-                           and descending'low == 1 and descending'ascending == false,
+                   assert!(descending::length == 3 and descending::left == 3
+                           and descending::right == 1 and descending::high == 3
+                           and descending::low == 1 and descending::ascending == false,
                            "direct lowering folds descending source-layout attributes");
-                   assert!(ascending'length == 3 and ascending'left == 0
-                           and ascending'right == 2 and ascending'high == 2
-                           and ascending'low == 0 and ascending'ascending == true,
+                   assert!(ascending::length == 3 and ascending::left == 0
+                           and ascending::right == 2 and ascending::high == 2
+                           and ascending::low == 0 and ascending::ascending == true,
                            "direct lowering folds ascending source-layout attributes");
                    for byte in bytes {
                        byte_sum = byte_sum + byte;
@@ -2721,14 +2721,14 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  assert!(copied_nested_box.values[0] == 7, \"array field copy\");
                  assert!(copied_nested_box.word == \"box\", \"string field copy\");
                  assert!(ranged_wide == {wide}, \"ranged wide local\");
-                 assert!(ranged_wide'length == 128, \"ranged wide length\");
-                 assert!(ranged_wide'left == 127, \"ranged wide left\");
-                 assert!(ranged_wide'right == 0, \"ranged wide right\");
-                 assert!(ranged_wide'ascending == false, \"descending wide range\");
+                 assert!(ranged_wide::length == 128, \"ranged wide length\");
+                 assert!(ranged_wide::left == 127, \"ranged wide left\");
+                 assert!(ranged_wide::right == 0, \"ranged wide right\");
+                 assert!(ranged_wide::ascending == false, \"descending wide range\");
                  assert!(descending_bits[3] == '1', \"descending array left element\");
                  assert!(descending_bits[0] == '0', \"descending array right element\");
-                 assert!(descending_bits'left == 3, \"descending array left\");
-                 assert!(descending_bits'right == 0, \"descending array right\");
+                 assert!(descending_bits::left == 3, \"descending array left\");
+                 assert!(descending_bits::right == 0, \"descending array right\");
                  assert!(named_bits[7] == '1', \"named range left element\");
                  assert!(named_bits[0] == '0', \"named range right element\");
                  for bit in descending_bits {{

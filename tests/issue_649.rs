@@ -54,8 +54,8 @@ pub entity Dut {
 }
 impl Dut {
     let w: Worker;
-    out_speed = w'speed;
-    prio_out = Dut'priority;
+    out_speed = w::speed;
+    prio_out = Dut::priority;
 }
 "#;
 
@@ -81,8 +81,8 @@ impl Top {
     out_val = dut.out_speed;
     dut_prio = dut.prio_out;
     let w: Worker;
-    top_speed = w'speed;
-    top_prio = Top'priority;
+    top_speed = w::speed;
+    top_prio = Top::priority;
 }
 
 #[test] entity T {}

@@ -1071,7 +1071,7 @@ impl Checker<'_> {
         declared.file == body.file && body.start <= declared.start && declared.end <= body.end
     }
 
-    /// `a'event`, `a'old` or `a.rising()` on a body variable: a variable has
+    /// `a::event`, `a::old` or `a.rising()` on a body variable: a variable has
     /// no change in a delta cycle to read. It passed and failed native
     /// lowering (#563).
     pub(super) fn report_variable_edge(&mut self, base: &Expr, what: &str, span: Span) {

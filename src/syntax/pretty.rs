@@ -1289,7 +1289,7 @@ fn expr_inner(e: &Expr) -> (String, u8) {
             POSTFIX_PREC,
         ),
         Expr::SysAttr { base, attr, .. } => (
-            format!("{}'{}", expr_prec(base, POSTFIX_PREC), attr.text),
+            format!("{}::{}", expr_prec(base, POSTFIX_PREC), attr.text),
             POSTFIX_PREC,
         ),
         Expr::Index { base, index, .. } => (
@@ -1740,7 +1740,7 @@ mod tests {
              trait ClockLike { fn rising(); }\n\
              impl ClockLike for Logic {\n\
                fn rising() {\n\
-                 return self'event and self'old == '0' and self == '1';\n\
+                 return self::event and self::old == '0' and self == '1';\n\
                }\n\
              }\n\
              impl M {\n\

@@ -828,7 +828,9 @@ impl Rewriter<'_> {
                             ImplItem::Attr(a) => {
                                 self.ty(&mut a.ty, &env, sink);
                                 if let Some(value) = &mut a.default {
-                                    self.expr(value, &env, sink);
+                                    let mut scope = env.clone();
+                                    scope.shadow.insert("self".to_string());
+                                    self.expr(value, &scope, sink);
                                 }
                             }
                             ImplItem::ModeField { .. } | ImplItem::Block(_) => {}
@@ -857,6 +859,9 @@ impl Rewriter<'_> {
         let mut env = env.clone();
         self.params(&mut f.generics, &env, sink);
         for p in &mut f.params {
+            if p.is_self {
+                env.shadow.insert("self".to_string());
+            }
             if let Some(ty) = &mut p.ty {
                 self.ty(ty, &env, sink);
             }
@@ -1140,7 +1145,15 @@ impl Rewriter<'_> {
             | Expr::BitStrLit { .. }
             | Expr::CharLit { .. }
             | Expr::StrLit { .. } => {}
-            Expr::Path(p) => self.path(p, env, sink),
+            Expr::Path(p) => {
+                if let Some(first) = p.segments.first() {
+                    if p.segments.len() > 1 && env.shadow.contains(&first.text) {
+                        // Values, including the receiver, shadow module qualifiers.
+                        return;
+                    }
+                }
+                self.path(p, env, sink);
+            }
             Expr::Field { base, .. } | Expr::SysAttr { base, .. } => self.expr(base, env, sink),
             Expr::Index { base, index, .. } => {
                 self.expr(base, env, sink);
@@ -1220,6 +1233,8 @@ impl Rewriter<'_> {
                     }
                 } else if let Some(constructor) = plain.and_then(type_constructor) {
                     **callee = constructor;
+                } else if let Expr::Path(path) = callee.as_mut() {
+                    self.path(path, env, sink);
                 } else {
                     self.expr(callee, env, sink);
                 }

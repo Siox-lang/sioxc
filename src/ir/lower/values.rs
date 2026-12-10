@@ -936,7 +936,7 @@ impl<'a> Lowering<'a> {
             if let Some(sig) = self.base_signal(base) {
                 return Expr::Const(self.out.signals[sig.0 as usize].width as u64);
             }
-            // A computed vector (`(a clip b)'length`, `(a + b)'length`) is as
+            // A computed vector (`(a clip b)::length`, `(a + b)::length`) is as
             // long as the checker typed it.
             if let Some(crate::types::Ty::Array { len, .. }) =
                 self.expr_types.get(&ast::expr_span(base))
@@ -954,7 +954,7 @@ impl<'a> Lowering<'a> {
             let local_declared = self
                 .block_local_type(base)
                 .and_then(|ty| self.declared_range(&ty, &self.cur_env));
-            // An operand inlined into an operator body (`self'low`) is known
+            // An operand inlined into an operator body (`self::low`) is known
             // only as the signal it reads, as for `'length` above; its range
             // is recorded under that signal's name.
             let signal_range = || {
@@ -969,8 +969,8 @@ impl<'a> Lowering<'a> {
             if let Some((l, r)) = local_declared
                 .or_else(|| expr_path(base).and_then(|path| self.persisted_range(&path)))
                 .or_else(signal_range)
-                // A computed one has its operator's range: `(a clip b)'left`
-                // reads the impl's declared result, `(a + b)'left` `a`'s.
+                // A computed one has its operator's range: `(a clip b)::left`
+                // reads the impl's declared result, `(a + b)::left` `a`'s.
                 .or_else(|| self.operand_range(base, &HashMap::new()))
             {
                 let v = match attr {
@@ -996,9 +996,9 @@ impl<'a> Lowering<'a> {
         let Some(sig) = self.base_signal(base) else {
             // An aggregate has no signal of its own — elaboration flattens it
             // into one leaf per field or element. `'old` still lands on a leaf
-            // (`p'old.data` sinks to `p.data'old`, `a'old[0]` indexes first),
+            // (`p::old.data` sinks to `p.data::old`, `a::old[0]` indexes first),
             // but `'event` has nothing to sink to and returned `Unknown`, so
-            // `p'event` and `a'event` failed to lower at all. The spec defines
+            // `p::event` and `a::event` failed to lower at all. The spec defines
             // both: "any field changed" / "any element changed" — which is the
             // OR over the leaves.
             if attr == "event" {

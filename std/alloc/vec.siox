@@ -2,7 +2,7 @@ module std::alloc::vec;
 
 // `Vec<T>`: a growable array, as Rust's `alloc::vec::Vec`. Its elements live in
 // the simulator, so a vector is testbench storage: it has no hardware form.
-// `push`, indexing (`v[i]`), `v'length` and `for x in v` are built in;
+// `push`, indexing (`v[i]`), `v::length` and `for x in v` are built in;
 // the methods below are ordinary siox over them. std.md (siox-paper) is
 // the reference.
 
@@ -18,28 +18,28 @@ pub macro vec($items: expr...) { [$items] }
 impl<T> Vec<T> {
     // The number of elements.
     pub fn len() -> integer {
-        return self'length;
+        return self::length;
     }
 
     // Whether it holds no elements.
     pub fn is_empty() -> Bool {
-        return self'length == 0;
+        return self::length == 0;
     }
 
     // The last element, or `None` when empty.
     pub fn last() -> Option<T> {
-        if self'length == 0 { return None; }
-        return Some(self[self'length - 1]);
+        if self::length == 0 { return None; }
+        return Some(self[self::length - 1]);
     }
 
     // Removes the last element and returns it, or `None` when empty.
     pub fn pop() -> Option<T> {
-        if self'length == 0 { return None; }
-        let last: T = self[self'length - 1];
-        if self'length == 1 {
+        if self::length == 0 { return None; }
+        let last: T = self[self::length - 1];
+        if self::length == 1 {
             self = [];
         } else {
-            self = self[0 .. self'length - 2];
+            self = self[0 .. self::length - 2];
         }
         return Some(last);
     }
@@ -52,7 +52,7 @@ impl<T> Vec<T> {
     // Inserts an element at `index`, shifting the ones after it up; an
     // index past the end stops the test.
     pub fn insert(index: integer, value: T) {
-        let count: integer = self'length;
+        let count: integer = self::length;
         if index == count {
             self.push(value);
         } else {
@@ -72,7 +72,7 @@ impl<T> Vec<T> {
     // after it down; out of range stops the test.
     pub fn remove(index: integer) -> T {
         let removed: T = self[index];
-        let count: integer = self'length;
+        let count: integer = self::length;
         if index < count - 1 {
             for position in index .. count - 2 {
                 self[position] = self[position + 1];
@@ -84,7 +84,7 @@ impl<T> Vec<T> {
 
     // The first element, or `None` when empty.
     pub fn first() -> Option<T> {
-        if self'length == 0 { return None; }
+        if self::length == 0 { return None; }
         return Some(self[0]);
     }
 
@@ -93,7 +93,7 @@ impl<T> Vec<T> {
     pub fn swap_remove(index: integer) -> T {
         let removed: T = self[index];
         let last: T = self.pop().unwrap();
-        if index < self'length {
+        if index < self::length {
             self[index] = last;
         }
         return removed;
@@ -111,7 +111,7 @@ impl<T> Vec<T> {
     // it, so numbers join too.
     pub fn join(separator: String) -> String {
         let joined: String = "";
-        let count: integer = self'length;
+        let count: integer = self::length;
         if count > 0 {
             for k in 0 .. count - 1 {
                 if k > 0 {
@@ -125,7 +125,7 @@ impl<T> Vec<T> {
 
     // Reverses the order of the elements, in place.
     pub fn reverse() {
-        let count: integer = self'length;
+        let count: integer = self::length;
         if count > 1 {
             for k in 0 .. count / 2 - 1 {
                 let swapped: T = self[k];
@@ -139,7 +139,7 @@ impl<T> Vec<T> {
     pub fn truncate(length: integer) {
         if length <= 0 {
             self = [];
-        } else if length < self'length {
+        } else if length < self::length {
             self = self[0 .. length - 1];
         }
     }
@@ -149,7 +149,7 @@ impl<T> Vec<T> {
 impl<T: Eq<T>> Vec<T> {
     // Removes consecutive repeated elements, keeping the first of each run.
     pub fn dedup() {
-        let count: integer = self'length;
+        let count: integer = self::length;
         if count > 1 {
             let kept: integer = 1;
             for k in 1 .. count - 1 {
@@ -180,7 +180,7 @@ impl<T: Ord<T>> Vec<T> {
     // ponytail: insertion sort, O(n^2); a merge sort if a testbench sorts
     // long vectors.
     pub fn sort() {
-        let count: integer = self'length;
+        let count: integer = self::length;
         if count > 1 {
             for k in 1 .. count - 1 {
                 let value: T = self[k];
@@ -198,13 +198,13 @@ impl<T: Ord<T>> Vec<T> {
 // Equal when both hold the same elements in the same order.
 impl<T: Eq<T>> Eq<Vec<T>> for Vec<T> {
     fn eq(rhs: Vec<T>) -> Bool {
-        if self'length != rhs'length {
+        if self::length != rhs::length {
             return false;
         }
-        // `while`, not `for k in 0 .. self'length - 1`: when empty that range
+        // `while`, not `for k in 0 .. self::length - 1`: when empty that range
         // would count down from 0 to -1 and index out of bounds (#842).
         let k: integer = 0;
-        while k < self'length {
+        while k < self::length {
             if self[k] != rhs[k] {
                 return false;
             }
@@ -225,7 +225,7 @@ impl<T> Iterator for VecIter<T> {
     type Item = T;
 
     fn done() -> Bool {
-        return self.at >= self.items'length;
+        return self.at >= self.items::length;
     }
 
     fn next() -> T {

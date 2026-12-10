@@ -335,7 +335,7 @@ impl<'a> Checker<'a> {
                         codes::INVALID_METHOD_CALL,
                         *span,
                         format!("a runtime array has no method `{}`", field.text),
-                        "a runtime array has `push(value)`; its length is `xs'length`".to_string(),
+                        "a runtime array has `push(value)`; its length is `xs::length`".to_string(),
                     ),
                 }
                 return;
@@ -362,10 +362,10 @@ impl<'a> Checker<'a> {
                     field.text
                 ),
                 if string {
-                    "fixed text is a `Char` array: it has the array methods, and its length is `s'length`"
+                    "fixed text is a `Char` array: it has the array methods, and its length is `s::length`"
                         .to_string()
                 } else if fixed_array {
-                    "a fixed-size array cannot grow; its length is `xs'length`".to_string()
+                    "a fixed-size array cannot grow; its length is `xs::length`".to_string()
                 } else {
                     "a tuple has fields `.0`, `.1`, ..., not methods".to_string()
                 },

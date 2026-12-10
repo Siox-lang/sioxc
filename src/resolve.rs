@@ -229,6 +229,8 @@ pub struct Resolved {
     /// Bare field names inside a member with a receiver (`value` for
     /// `self.value`), keyed by the name's span, to the field they name.
     implicit_fields: HashMap<Span, String>,
+    /// Qualified accesses selected as attributes rather than namespace members.
+    attribute_accesses: HashSet<Span>,
 }
 
 impl Resolved {
@@ -292,9 +294,77 @@ impl Resolved {
 }
 
 /// Resolve a crate's worth of parsed modules.
-pub fn resolve(modules: &[Module], sink: &mut DiagnosticSink) -> Resolved {
+pub fn resolve(modules: &mut [Module], sink: &mut DiagnosticSink) -> Resolved {
+    let resolved = resolve_names(modules, sink);
+    rewrite_attribute_accesses(modules, &resolved);
+    resolved
+}
+
+fn rewrite_attribute_accesses(modules: &mut [Module], resolved: &Resolved) {
+    for module in modules {
+        for item in &mut module.items {
+            crate::syntax::walk::walk_item(item, &mut |expression| {
+                if let Expr::Path(path) = expression {
+                    if resolved.attribute_accesses.contains(&path.span) {
+                        let span = path.span;
+                        let mut prefix = path.clone();
+                        let attribute = prefix.segments.pop().expect("qualified attribute");
+                        prefix.span =
+                            prefix.segments[0]
+                                .span
+                                .to(prefix.segments.last().unwrap().span);
+                        *expression = Expr::SysAttr {
+                            base: Box::new(Expr::Path(prefix)),
+                            attr: attribute,
+                            span,
+                        };
+                    } else if path.segments.len() >= 2 && path.segments[0].text == "Self" {
+                        let at = path.segments[0].span;
+                        if let Some(owner) = resolved.resolved(at).filter(|id| {
+                            !matches!(resolved.kind_of(*id), Some(DefKind::Local | DefKind::Param))
+                        }) {
+                            if let Some(name) = resolved.qualified_name_str(owner) {
+                                let mut segments: Vec<_> = name
+                                    .split("::")
+                                    .map(|text| Ident {
+                                        text: text.to_string(),
+                                        span: at,
+                                    })
+                                    .collect();
+                                segments.extend(path.segments.drain(1..));
+                                path.segments = segments;
+                            }
+                        }
+                    }
+                }
+                true
+            });
+        }
+    }
+}
+
+fn resolve_names(modules: &[Module], sink: &mut DiagnosticSink) -> Resolved {
     let mut r = Resolver::new(sink);
     r.seed_builtins();
+    r.type_attribute_names = modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .filter_map(|item| {
+            if let Item::Impl(implementation) = item {
+                Some(implementation)
+            } else {
+                None
+            }
+        })
+        .flat_map(|implementation| &implementation.items)
+        .filter_map(|item| {
+            if let ImplItem::Attr(attribute) = item {
+                Some(attribute.name.text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
     r.associated_fns = modules
         .iter()
         .flat_map(|m| &m.items)
@@ -389,6 +459,46 @@ pub fn resolve(modules: &[Module], sink: &mut DiagnosticSink) -> Resolved {
         }
     }
     r.inherit_enum_variants(modules);
+    for module in modules {
+        r.set_current_module(module);
+        for item in &module.items {
+            if let Item::Impl(implementation) = item {
+                if let Some(head) = type_head_path(&implementation.target) {
+                    if head.segments.len() == 1
+                        && implementation
+                            .params
+                            .params
+                            .iter()
+                            .any(|parameter| parameter.name.text == head.segments[0].text)
+                    {
+                        continue;
+                    }
+                    let owner = match head.segments.as_slice() {
+                        [name] => r.lookup_beyond_fields(&name.text),
+                        [prefix @ .., name] => {
+                            let module = prefix
+                                .iter()
+                                .map(|name| name.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join("::");
+                            r.lookup_module_export(&module, &name.text, false)
+                        }
+                        [] => None,
+                    };
+                    if let Some(owner) = owner {
+                        for member in &implementation.items {
+                            let name = match member {
+                                ImplItem::Const(constant) => &constant.name,
+                                ImplItem::Fn(function) => &function.name,
+                                _ => continue,
+                            };
+                            r.associated_values.insert((owner, name.text.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
     for m in modules {
         for item in &m.items {
             if let Item::Struct(structure) = item {
@@ -521,7 +631,8 @@ fn impl_member(item: &ImplItem) -> Option<(&String, Span, &'static str)> {
         ImplItem::Type { name, .. } => (&name.text, name.span, "associated type"),
         ImplItem::Const(constant) => (&constant.name.text, constant.name.span, "constant"),
         ImplItem::Fn(function) => (&function.name.text, function.name.span, "method"),
-        ImplItem::AttrBinding(_) | ImplItem::Attr(_) | ImplItem::Block(_) => return None,
+        ImplItem::Attr(attribute) => (&attribute.name.text, attribute.name.span, "attribute"),
+        ImplItem::AttrBinding(_) | ImplItem::Block(_) => return None,
         ImplItem::ModeField { name, .. } => (&name.text, name.span, "mode field"),
         ImplItem::Process(process) => {
             let label = process.label.as_ref()?;
@@ -596,6 +707,10 @@ struct ImplOwner {
 /// Walks the modules binding every name to a [`DefId`], reporting into
 /// `sink` and accumulating the result in `out`.
 struct Resolver<'a> {
+    /// Original owners of associated constants/functions, which remain namespace accesses.
+    associated_values: HashSet<(DefId, String)>,
+    /// Candidate type-attribute spellings; ownership is still checked on the receiver.
+    type_attribute_names: HashSet<String>,
     /// Where resolution diagnostics are emitted.
     sink: &'a mut DiagnosticSink,
     /// Each struct's field names and derivation base, for bare field names.
@@ -684,6 +799,8 @@ impl<'a> Resolver<'a> {
     /// A resolver with empty scopes, reporting into `sink`.
     fn new(sink: &'a mut DiagnosticSink) -> Self {
         Resolver {
+            associated_values: HashSet::new(),
+            type_attribute_names: HashSet::new(),
             sink,
             struct_fields: HashMap::new(),
             impl_fields: Vec::new(),
@@ -1870,9 +1987,8 @@ impl<'a> Resolver<'a> {
                     self.resolve_expr(default);
                 }
             }
-            // `syntax::attributes::attach` copied every binding onto its
-            // target as an applied attribute, which is resolved there.
-            Item::AttrBinding(_) | Item::Macro(_) | Item::MacroCall { .. } => {}
+            Item::AttrBinding(binding) => self.resolve_attr_binding(binding),
+            Item::Macro(_) | Item::MacroCall { .. } => {}
         }
     }
 
@@ -2179,7 +2295,7 @@ impl<'a> Resolver<'a> {
                 self.resolve_block(&process.body)
             }
             ImplItem::Stmt(s) => self.resolve_stmt(s),
-            ImplItem::AttrBinding(_) => {}
+            ImplItem::AttrBinding(binding) => self.resolve_attr_binding(binding),
             // A type attribute's value reads `self`'s shape, as a method
             // body reads its receiver.
             ImplItem::Attr(declaration) => {
@@ -2348,6 +2464,27 @@ impl<'a> Resolver<'a> {
                 format!("unknown directive `{word}`"),
             ),
         }
+    }
+
+    fn resolve_attr_binding(&mut self, binding: &AttrBinding) {
+        let names = &binding.name.segments;
+        let found = match names.as_slice() {
+            [name] => self.lookup_attr(&name.text),
+            [prefix @ .., name] => {
+                let module = prefix
+                    .iter()
+                    .map(|name| name.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                self.lookup_module_export(&module, &name.text, true)
+            }
+            [] => None,
+        };
+        // Attachment owns missing-target diagnostics; mark valid names as used.
+        if let Some(id) = found {
+            self.record_qualified_use(binding.name.span, id);
+        }
+        self.resolve_expr(&binding.value);
     }
 
     /// Resolve an applied attribute against the `attr` namespace, which is
@@ -2548,7 +2685,11 @@ impl<'a> Resolver<'a> {
             | Expr::BitStrLit { .. }
             | Expr::CharLit { .. }
             | Expr::StrLit { .. } => {}
-            Expr::Path(p) => self.resolve_value_path(p),
+            Expr::Path(p) => {
+                if !self.resolve_attribute_path(p) {
+                    self.resolve_value_path(p);
+                }
+            }
             Expr::IfExpr {
                 cond, then, els, ..
             } => {
@@ -2595,7 +2736,12 @@ impl<'a> Resolver<'a> {
                 args,
                 ..
             } => {
-                self.resolve_expr(callee);
+                if let Expr::Path(path) = callee.as_ref() {
+                    // Parentheses select a function, not an attribute read.
+                    self.resolve_value_path(path);
+                } else {
+                    self.resolve_expr(callee);
+                }
                 if let Some(qualifier) = qualifier {
                     self.resolve_type(qualifier);
                 }
@@ -2663,13 +2809,75 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Select attributes only after checking namespace ownership, not by spelling alone.
+    fn resolve_attribute_path(&mut self, path: &Path) -> bool {
+        let Some((attribute, prefix)) = path.segments.split_last() else {
+            return false;
+        };
+        if prefix.is_empty() {
+            return false;
+        }
+        let module = prefix
+            .iter()
+            .map(|name| name.text.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        let owner = if prefix.len() == 1 && prefix[0].text == "Self" {
+            self.current_impl_owner.or_else(|| self.lookup("Self"))
+        } else if prefix.len() == 1 {
+            self.lookup_beyond_fields(&prefix[0].text)
+        } else {
+            let module = prefix[..prefix.len() - 1]
+                .iter()
+                .map(|name| name.text.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            self.lookup_module_export(&module, &prefix[prefix.len() - 1].text, false)
+        };
+        if owner.is_some_and(|id| {
+            self.out.kind_of(id) == Some(DefKind::Enum)
+                && self.variant(id, &attribute.text).is_some()
+                || self
+                    .associated_values
+                    .contains(&(id, attribute.text.clone()))
+        }) {
+            return false;
+        }
+        let value = owner.is_some_and(|id| {
+            matches!(
+                self.out.kind_of(id),
+                Some(DefKind::Local | DefKind::Param | DefKind::Const)
+            )
+        });
+        if !value && self.loaded_modules.contains(&module) {
+            return false;
+        }
+        let known = SYSTEM_ATTRIBUTES.contains(&attribute.text.as_str())
+            || PHASE2_ATTRIBUTES.contains(&attribute.text.as_str())
+            || self.type_attribute_names.contains(&attribute.text)
+            || self.lookup_attr(&attribute.text).is_some();
+        if !value && !known {
+            return false;
+        }
+        let prefix = Path {
+            segments: prefix.to_vec(),
+            span: prefix[0].span.to(prefix[prefix.len() - 1].span),
+        };
+        self.out.attribute_accesses.insert(path.span);
+        self.resolve_expr(&Expr::Path(prefix));
+        true
+    }
+
     /// Resolve a value path: a local, a constant, or an enum variant. A
     /// qualified path checks the exact module rather than any in scope.
     fn resolve_value_path(&mut self, p: &Path) {
         if p.segments.len() >= 2 {
             let enum_position = p.segments.len() - 2;
             let head = p.segments[enum_position].text.clone();
-            let enum_id = if enum_position == 0 {
+            let enum_id = if enum_position == 0 && head == "Self" {
+                self.current_impl_owner
+                    .or_else(|| self.lookup_beyond_fields(&head))
+            } else if enum_position == 0 {
                 self.lookup_beyond_fields(&head)
             } else {
                 let module = p.segments[..enum_position]
@@ -3515,6 +3723,156 @@ mod tests {
     use super::*;
     use crate::diag::FileId;
 
+    #[test]
+    fn qualified_attributes_preserve_namespaces_static_members_self_and_shadowing() {
+        let sources = [
+            "module lookup;
+             enum State { Idle, length }
+             impl State { static fn choose() -> State { return Self::Idle; } }
+             struct Owner { value: integer, State: State }
+             impl Owner {
+                 pub attr width: integer = 8;
+                 const limit: integer = 3;
+                 static fn make() -> integer { return Self::limit; }
+                 fn inspect() -> integer { let selected: State = State::length; return Self::width + self.value; }
+             }
+             struct Other { value: integer }
+             impl Other { const width: integer = 2; }
+             const exported: integer = namespace::length;
+             fn probe(signal: integer, namespace: integer) -> integer {
+                 let a: integer = signal::old;
+                 let b: integer = Owner::width;
+                 let c: integer = Other::width;
+                 let d: integer = namespace::length;
+                 let e: State = State::length;
+                 let f: integer = (signal + 1)::length;
+                 return Owner::make();
+             }",
+            "module namespace; pub const length: integer = 12;",
+        ];
+        for reverse in [false, true] {
+            let mut sink = DiagnosticSink::new();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+                })
+                .collect();
+            if reverse {
+                modules.reverse();
+            }
+            crate::syntax::methods::self_paths(&mut modules);
+            let resolved = resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let mut attributes = Vec::new();
+            let mut paths = Vec::new();
+            for item in modules.iter_mut().flat_map(|module| &mut module.items) {
+                crate::syntax::walk::walk_item(item, &mut |expression| {
+                    match expression {
+                        Expr::SysAttr { span, .. } => attributes.push(
+                            sources[span.file.0 as usize][span.start as usize..span.end as usize]
+                                .to_string(),
+                        ),
+                        Expr::Path(path) => {
+                            let span = path.span;
+                            let written = &sources[span.file.0 as usize]
+                                [span.start as usize..span.end as usize];
+                            paths.push((written.to_string(), path_text(path)));
+                            if written == "State::length" || written == "Self::Idle" {
+                                assert_eq!(
+                                    resolved.resolved(span).and_then(|id| resolved.kind_of(id)),
+                                    Some(DefKind::EnumVariant)
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                    true
+                });
+            }
+            for expected in [
+                "signal::old",
+                "Owner::width",
+                "Self::width",
+                "namespace::length",
+                "(signal + 1)::length",
+            ] {
+                assert!(
+                    attributes.iter().any(|written| written == expected),
+                    "missing {expected}: {attributes:?}"
+                );
+            }
+            for expected in [
+                "Other::width",
+                "Self::limit",
+                "State::length",
+                "Self::Idle",
+                "namespace::length",
+            ] {
+                assert!(
+                    paths.iter().any(|(written, _)| written == expected),
+                    "missing {expected}: {paths:?}"
+                );
+            }
+            assert!(paths
+                .iter()
+                .any(|(written, normalized)| written == "Self::limit"
+                    && normalized == "lookup::Owner::limit"));
+            assert!(!attributes.iter().any(|written| written == "Other::width"));
+            assert!(!attributes.iter().any(|written| written == "State::length"));
+        }
+    }
+
+    #[test]
+    fn attribute_rewrite_reaches_generic_bounds_and_impl_targets() {
+        let mut sink = DiagnosticSink::new();
+        let mut modules = vec![crate::syntax::parse_module(
+            FileId(0),
+            "module shapes; const seed: integer = 4;
+             trait Shape<T> {}
+             struct Buffer<T: Shape<integer[seed::high]>> { data: T }
+             impl Shape<integer[seed::high]> for integer[seed::high] {}
+             fn check<T: Shape<integer[seed::high]>>() {}",
+            &mut sink,
+        )];
+        let resolved = resolve(&mut modules, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        assert_eq!(resolved.attribute_accesses.len(), 4);
+        let mut rewritten = 0;
+        for item in &mut modules[0].items {
+            crate::syntax::walk::walk_item(item, &mut |expression| {
+                if matches!(expression, Expr::SysAttr { .. }) {
+                    rewritten += 1;
+                }
+                true
+            });
+        }
+        assert_eq!(rewritten, 4);
+    }
+
+    #[test]
+    fn type_attributes_cannot_collide_with_static_members_in_another_impl() {
+        let mut sink = DiagnosticSink::new();
+        let mut modules = vec![crate::syntax::parse_module(
+            FileId(0),
+            "module m; struct Packet { value: integer }
+             impl Packet { pub attr width: integer = 8; }
+             impl Packet { const width: integer = 4; }",
+            &mut sink,
+        )];
+        resolve(&mut modules, &mut sink);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == Some(codes::DUPLICATE_ITEM))
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert!(errors[0]
+            .message
+            .contains("duplicate inherent member `width`"));
+    }
+
     const DIGITAL_PRELUDE: &str = "\n\
         enum Bit { '0', '1' }\n\
         enum Logic { '0', '1', 'Z', 'X', 'U', 'W', 'L', 'H', '-' }\n\
@@ -3528,7 +3886,7 @@ mod tests {
         let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
         crate::syntax::attributes::attach(std::slice::from_mut(&mut module), &mut sink);
-        let resolved = resolve(std::slice::from_ref(&module), &mut sink);
+        let resolved = resolve(std::slice::from_mut(&mut module), &mut sink);
         (resolved, sink.error_count())
     }
 
@@ -3576,8 +3934,8 @@ mod tests {
     fn diagnostics(src: &str) -> DiagnosticSink {
         let src = format!("{src}{DIGITAL_PRELUDE}");
         let mut sink = DiagnosticSink::new();
-        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        resolve(std::slice::from_ref(&module), &mut sink);
+        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        resolve(std::slice::from_mut(&mut module), &mut sink);
         sink
     }
 
@@ -3585,11 +3943,11 @@ mod tests {
     /// that need more than one module.
     fn module_diagnostics(sources: &[(&str, FileId)]) -> DiagnosticSink {
         let mut sink = DiagnosticSink::new();
-        let modules: Vec<Module> = sources
+        let mut modules: Vec<Module> = sources
             .iter()
             .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
             .collect();
-        resolve(&modules, &mut sink);
+        resolve(&mut modules, &mut sink);
         sink
     }
 
@@ -3750,12 +4108,12 @@ mod tests {
     fn equal_names_of_different_kinds_in_different_modules_are_separate() {
         let resolve_sources = |sources: &[&str]| {
             let mut sink = DiagnosticSink::new();
-            let modules: Vec<Module> = sources
+            let mut modules: Vec<Module> = sources
                 .iter()
                 .enumerate()
                 .map(|(i, src)| crate::syntax::parse_module(FileId(i as u32), src, &mut sink))
                 .collect();
-            resolve(&modules, &mut sink);
+            resolve(&mut modules, &mut sink);
             sink
         };
         let separate = resolve_sources(&[
@@ -3776,12 +4134,12 @@ mod tests {
     fn a_renamed_import_binds_its_local_name() {
         let resolve_sources = |sources: &[&str]| {
             let mut sink = DiagnosticSink::new();
-            let modules: Vec<Module> = sources
+            let mut modules: Vec<Module> = sources
                 .iter()
                 .enumerate()
                 .map(|(i, src)| crate::syntax::parse_module(FileId(i as u32), src, &mut sink))
                 .collect();
-            resolve(&modules, &mut sink);
+            resolve(&mut modules, &mut sink);
             sink
         };
         let lib = "module lib; pub struct Thing { pub x: integer }";
@@ -3867,7 +4225,7 @@ mod tests {
             "module m;\nuse std::lib::{Used, Dead};\nentity E { a: Used in, }\n",
             &mut sink,
         );
-        resolve(&[provider, user], &mut sink);
+        resolve(&mut [provider, user], &mut sink);
         let unused: Vec<&str> = sink
             .diagnostics()
             .iter()
@@ -3898,7 +4256,7 @@ mod tests {
             "module m;\nuse a::{Secret, Public};\nentity E { s: Secret in, p: Public in, }\n",
             &mut sink,
         );
-        resolve(&[provider, user], &mut sink);
+        resolve(&mut [provider, user], &mut sink);
         let private_errors: Vec<&str> = sink
             .diagnostics()
             .iter()
@@ -3930,7 +4288,7 @@ mod tests {
             "module a;\nuse a::{Secret};\nfn keep(value: Secret) -> Secret { return value; }\n",
             &mut sink,
         );
-        resolve(&[declaration, use_site], &mut sink);
+        resolve(&mut [declaration, use_site], &mut sink);
         assert!(
             sink.diagnostics()
                 .iter()
@@ -3952,7 +4310,7 @@ mod tests {
             "module a;\nstruct Secret { value: integer }\npub fn leak(value: Secret) -> Secret { return value; }\n",
             &mut sink,
         );
-        resolve(&[module], &mut sink);
+        resolve(&mut [module], &mut sink);
         let leaks = sink
             .diagnostics()
             .iter()
@@ -3974,7 +4332,7 @@ mod tests {
              pub view Source for Lines { secret out }\n",
             &mut sink,
         );
-        resolve(&[module], &mut sink);
+        resolve(&mut [module], &mut sink);
         let leaks: Vec<&Diagnostic> = sink
             .diagnostics()
             .iter()
@@ -4005,7 +4363,7 @@ mod tests {
              pub view Source for Lines { payload out }\n",
             &mut sink,
         );
-        resolve(&[module], &mut sink);
+        resolve(&mut [module], &mut sink);
         assert!(
             sink.diagnostics()
                 .iter()
@@ -4028,7 +4386,7 @@ mod tests {
             "module a;\nstruct Secret(integer);\nstruct Owner(integer);\nimpl Owner { pub fn keep(value: Secret) -> Secret { return value; } }\n",
             &mut sink,
         );
-        resolve(&[module], &mut sink);
+        resolve(&mut [module], &mut sink);
         assert!(
             sink.diagnostics()
                 .iter()
@@ -4061,7 +4419,7 @@ mod tests {
             "module user;\nuse a::{Thing};\nfn take(value: Thing) -> Thing { return value; }\n",
             &mut sink,
         );
-        resolve(&[a, b, user], &mut sink);
+        resolve(&mut [a, b, user], &mut sink);
         assert!(sink.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == Some(codes::UNRESOLVED_IMPORT)
                 && diagnostic.message.contains("no `Thing` in `a`")
@@ -4083,7 +4441,7 @@ mod tests {
             "module user;\nfn take(value: HiddenUnlessImported) -> integer { return 0; }\n",
             &mut sink,
         );
-        resolve(&[library, user], &mut sink);
+        resolve(&mut [library, user], &mut sink);
         assert!(sink.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == Some(codes::UNKNOWN_NAME)
                 && diagnostic.message.contains("HiddenUnlessImported")
@@ -4109,7 +4467,7 @@ mod tests {
             "module user;\nfn wrong(value: a::Thing) -> integer { return 0; }\nfn right(value: b::Thing) -> integer { return 1; }\n",
             &mut sink,
         );
-        resolve(&[a, b, user], &mut sink);
+        resolve(&mut [a, b, user], &mut sink);
         let wrong = sink
             .diagnostics()
             .iter()
@@ -4126,7 +4484,7 @@ mod tests {
     /// identities.
     fn equal_constant_leaves_keep_their_module_identity() {
         let mut sink = DiagnosticSink::new();
-        let modules = [
+        let mut modules = [
             crate::syntax::parse_module(
                 FileId(0),
                 "module a; pub const VALUE: integer = 11;",
@@ -4143,7 +4501,7 @@ mod tests {
                 &mut sink,
             ),
         ];
-        let resolved = resolve(&modules, &mut sink);
+        let resolved = resolve(&mut modules, &mut sink);
         assert!(sink
             .diagnostics()
             .iter()
@@ -4185,7 +4543,7 @@ mod tests {
             "module user;\nuse facade::{Thing};\nfn take(value: Thing) -> Thing { return value; }\n",
             &mut sink,
         );
-        resolve(&[user, facade, base], &mut sink);
+        resolve(&mut [user, facade, base], &mut sink);
         assert!(
             sink.diagnostics().iter().all(|diagnostic| {
                 diagnostic.code != Some(codes::UNRESOLVED_IMPORT)
@@ -4214,7 +4572,7 @@ mod tests {
             "module user;\nstruct Thing { value: integer }\nuse library::{Thing};\n",
             &mut sink,
         );
-        resolve(&[library, user], &mut sink);
+        resolve(&mut [library, user], &mut sink);
         assert!(sink.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == Some(codes::DUPLICATE_ITEM)
                 && diagnostic.message.contains("imported name `Thing`")
@@ -4241,7 +4599,7 @@ mod tests {
             "module user;\nuse library::{Thing};\nfn second(value: Thing) -> Thing { return value; }\n",
             &mut sink,
         );
-        resolve(&[library, first, second], &mut sink);
+        resolve(&mut [library, first, second], &mut sink);
         assert!(sink.diagnostics().iter().all(|diagnostic| {
             diagnostic.code != Some(codes::DUPLICATE_ITEM)
                 && diagnostic.code != Some(codes::UNRESOLVED_IMPORT)
@@ -4262,7 +4620,7 @@ mod tests {
             "module m;\nentity E { s: a::Secret in, p: a::Public in, }\n",
             &mut sink,
         );
-        resolve(&[provider, user], &mut sink);
+        resolve(&mut [provider, user], &mut sink);
         assert_eq!(
             sink.diagnostics()
                 .iter()
@@ -4283,7 +4641,7 @@ mod tests {
             "module m;\nuse a::Word;\nentity E { w: Word in, }\n",
             &mut sink,
         );
-        resolve(&[provider, user], &mut sink);
+        resolve(&mut [provider, user], &mut sink);
         assert!(
             sink.diagnostics()
                 .iter()
@@ -4655,7 +5013,7 @@ mod tests {
         );
         let mut modules = [attrs, user];
         crate::syntax::attributes::attach(&mut modules, &mut sink);
-        resolve(&modules, &mut sink);
+        resolve(&mut modules, &mut sink);
         assert!(sink.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == Some(codes::UNKNOWN_NAME)
                 && diagnostic.message.contains("attrs::missing")
@@ -4671,7 +5029,7 @@ mod tests {
             "module attrs;\nattr marker: integer for entity;\nattr marker: integer for struct;\n",
             &mut sink,
         );
-        resolve(&[module], &mut sink);
+        resolve(&mut [module], &mut sink);
         assert!(sink.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == Some(codes::DUPLICATE_ITEM)
                 && diagnostic.message.contains("duplicate attribute `marker`")
@@ -4700,7 +5058,7 @@ mod tests {
     /// replaces the builtin fallback, and one role bound twice is an error.
     fn lang_items_name_compiler_roles() {
         let mut sink = DiagnosticSink::new();
-        let modules = [
+        let mut modules = [
             "module core::a; pub trait Hook {} attr lang for Hook = \"add\";",
             "module core::b; pub trait Other {} attr lang for Other = \"add\";",
         ]
@@ -4708,7 +5066,7 @@ mod tests {
         .enumerate()
         .map(|(index, source)| crate::syntax::parse_module(FileId(index as u32), source, &mut sink))
         .collect::<Vec<_>>();
-        let resolved = resolve(&modules, &mut sink);
+        let resolved = resolve(&mut modules, &mut sink);
         let hook = resolved.lang("add").and_then(|id| resolved.def(id));
         assert_eq!(hook.map(|d| d.name.as_str()), Some("Hook"));
         assert!(
@@ -4724,12 +5082,12 @@ mod tests {
     /// The retired single `Operator` trait points at what replaced it.
     fn the_old_operator_trait_names_its_replacements() {
         let mut sink = DiagnosticSink::new();
-        let module = crate::syntax::parse_module(
+        let mut module = crate::syntax::parse_module(
             FileId(0),
             "module m; struct V { a: Bit } impl Operator<\"+\", V, V> for V {}",
             &mut sink,
         );
-        resolve(std::slice::from_ref(&module), &mut sink);
+        resolve(std::slice::from_mut(&mut module), &mut sink);
         assert!(
             sink.diagnostics().iter().any(|d| d
                 .help

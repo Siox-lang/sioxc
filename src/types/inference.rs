@@ -140,13 +140,13 @@ impl<'a> Checker<'a> {
                 "event" => self.ty_from_head("Bool"),
                 "old" => self.type_of(base, sym),
                 "length" | "high" | "low" | "left" | "right" => {
-                    // `integer'low`, `Logic[8]'length`: VHDL's type
+                    // `integer::low`, `Logic[8]::length`: VHDL's type
                     // attributes, folded to their constant (#539).
                     if let Some(shape) = self.type_shape_value(base, attr, *span) {
                         return shape.map_or(Ty::Error, |(_, ty)| ty);
                     }
                     // A computed base's type is what `fold_value_lengths`
-                    // reads its length from: `(a + b)'length` recorded none.
+                    // reads its length from: `(a + b)::length` recorded none.
                     if !matches!(base.as_ref(), Expr::Path(_)) {
                         self.type_of(base, sym);
                     }
@@ -805,11 +805,11 @@ impl Checker<'_> {
         GenericArg::Positional(base.clone()).as_type()
     }
 
-    /// `integer'low`, `integer<0..255>'high` (through an alias),
-    /// `natural'high`, `Logic[8]'length`, `unsigned<7..0>'left`: a type's
-    /// shape attributes, as VHDL's `T'low`, recorded as the constant they
+    /// `integer::low`, `integer<0..255>::high` (through an alias),
+    /// `natural::high`, `Logic[8]::length`, `unsigned<7..0>::left`: a type's
+    /// shape attributes, as VHDL's `T::low`, recorded as the constant they
     /// read. They lowered to an invalid value (#539). `None` when `base` is
-    /// not a type; a type with no such attribute (`real'low`) is reported.
+    /// not a type; a type with no such attribute (`real::low`) is reported.
     /// Record the constant a type's shape attribute reads, or report one
     /// the type does not have. Called from `check_expr`; `None` when `base`
     /// is not a type.
@@ -829,7 +829,7 @@ impl Checker<'_> {
                     codes::TYPE_MISMATCH,
                     span,
                     format!(
-                        "`{}'{}` has no value: a type's `'{}` is defined for {}",
+                        "`{}::{}` has no value: a type's `::{}` is defined for {}",
                         crate::syntax::pretty::expr_string(base),
                         attr.text,
                         attr.text,

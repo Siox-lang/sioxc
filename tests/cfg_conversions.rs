@@ -17,7 +17,7 @@ struct Count { pub n: integer }
 impl From<unsigned> for Count {
     static fn from(value: unsigned) -> Count {
         let n: integer = 0;
-        for i in 0..value'length - 1 {
+        for i in 0..value::length - 1 {
             if value[i] == '1' { n = n + 1; }
         }
         return Count { .n = n };

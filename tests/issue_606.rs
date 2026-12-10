@@ -1,6 +1,6 @@
 //! Regression for sioxc #606: a type attribute is read on a type name
-//! (`Packet'total_bytes`) and sizes a vector, by type name or by instance
-//! (`unsigned<p'total_bytes>`). A type name had no value type, so the read
+//! (`Packet::total_bytes`) and sizes a vector, by type name or by instance
+//! (`unsigned<p::total_bytes>`). A type name had no value type, so the read
 //! was an "unknown system attribute"; in a width it was never recorded, so
 //! hardware had an unresolved width and a testbench read it as 64.
 
@@ -65,9 +65,9 @@ entity Tb {}
 
 impl Tb {
     run: process {
-        // Expected: compiles and asserts that Packet'total_bytes == 3.
+        // Expected: compiles and asserts that Packet::total_bytes == 3.
         // Actual: error[E-P001]: unknown system attribute 'total_bytes'
-        assert!(Packet'total_bytes == 3);
+        assert!(Packet::total_bytes == 3);
     }
 }
 "#;
@@ -89,10 +89,10 @@ entity Tb {}
 impl Tb {
     run: process {
         let p: Packet;
-        let data: unsigned<p'total_bytes> = 5;
-        // Expected: data'length == 3.
-        // Actual: data'length == 64 (assertion fails).
-        assert!(data'length == 3);
+        let data: unsigned<p::total_bytes> = 5;
+        // Expected: data::length == 3.
+        // Actual: data::length == 64 (assertion fails).
+        assert!(data::length == 3);
     }
 }
 "#;
@@ -114,10 +114,10 @@ entity Tb {}
 impl Tb {
     run: process {
         let p: Packet;
-        let data: unsigned<Packet'total_bytes> = 5;
-        // Expected: data'length == 3.
-        // Actual: data'length == 64 (assertion fails).
-        assert!(data'length == 3);
+        let data: unsigned<Packet::total_bytes> = 5;
+        // Expected: data::length == 3.
+        // Actual: data::length == 64 (assertion fails).
+        assert!(data::length == 3);
     }
 }
 "#;
@@ -137,6 +137,6 @@ entity Top {}
 
 impl Top {
     let p: Packet;
-    let data: unsigned<p'total_bytes>;
+    let data: unsigned<p::total_bytes>;
 }
 "#;

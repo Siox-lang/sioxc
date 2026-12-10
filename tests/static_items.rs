@@ -71,14 +71,20 @@ fn a_function_static_is_shared_by_every_call_and_fresh_per_test() {
 #[cfg(feature = "llvm")]
 #[test]
 fn a_hardware_process_static_is_a_register() {
-    let (ok, text, dir) = sioxc("hardware", HARDWARE, &["--test", "-o", "hw.bin"]);
-    assert!(ok, "{text}");
-    assert!(!text.contains("warning"), "{text}");
-    let run = Command::new(dir.join("hw.bin")).output().unwrap();
-    let text =
-        String::from_utf8_lossy(&run.stdout).to_string() + &String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{text}");
-    assert!(text.contains("hardware static done"), "{text}");
+    for (name, edge) in [
+        ("hardware", "clk.rising()"),
+        ("qualified_event", "clk::event and clk == '1'"),
+    ] {
+        let source = HARDWARE.replace("else if clk.rising()", &format!("else if {edge}"));
+        let (ok, text, dir) = sioxc(name, &source, &["--test", "-o", "hw.bin"]);
+        assert!(ok, "{text}");
+        assert!(!text.contains("warning"), "{text}");
+        let run = Command::new(dir.join("hw.bin")).output().unwrap();
+        let text = String::from_utf8_lossy(&run.stdout).to_string()
+            + &String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{text}");
+        assert!(text.contains("hardware static done"), "{text}");
+    }
 }
 
 #[test]

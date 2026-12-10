@@ -152,7 +152,7 @@ impl Tb {
         let o: Outer = "10100101";
         let b: Logic = o[7];
         let ow: OuterWord;
-        print!("b={} low={} high={} len={} olen={}\n", b, ow'low, ow'high, ow'length, o'length);
+        print!("b={} low={} high={} len={} olen={}\n", b, ow::low, ow::high, ow::length, o::length);
         await 1ns;
     }
 }

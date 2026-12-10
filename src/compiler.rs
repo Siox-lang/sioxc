@@ -23,6 +23,10 @@ use crate::syntax::{lexer::Lexer, parser, pretty};
 use crate::testbench::TestPlan;
 use crate::types::Typed;
 
+mod toolchain;
+pub use toolchain::ToolchainInfo;
+mod dep_info;
+
 #[cfg(feature = "llvm")]
 #[path = "driver/build.rs"]
 mod build;
@@ -140,6 +144,9 @@ pub struct CompileRequest {
     /// Required destination override for file artifacts. Textual artifacts are
     /// returned in memory and ignore this field.
     pub output: Option<PathBuf>,
+    /// Optional Make-format source-dependency sidecar, written only on success.
+    /// Requires disk input and a metadata, object or native test compilation.
+    pub dependency_info: Option<PathBuf>,
     /// Emit source DWARF directly from Process IR and disable LLVM optimization.
     pub debug: bool,
     /// Lint levels from the command line (`-A`/`-W`/`-D`/`-F`), in the order
@@ -160,6 +167,7 @@ impl CompileRequest {
             input,
             emit,
             output: None,
+            dependency_info: None,
             debug: false,
             lints: Vec::new(),
             link: Vec::new(),
@@ -181,6 +189,12 @@ impl CompileRequest {
     /// Set the destination path for a file artifact.
     pub fn with_output(mut self, path: impl Into<PathBuf>) -> Self {
         self.output = Some(path.into());
+        self
+    }
+
+    /// Track the exact source inputs of this compilation in a Make-format sidecar.
+    pub fn with_dependency_info(mut self, path: impl Into<PathBuf>) -> Self {
+        self.dependency_info = Some(path.into());
         self
     }
 
@@ -215,12 +229,24 @@ pub enum FileArtifact {
     TestExecutable,
 }
 
+impl FileArtifact {
+    /// Default output for this artifact, shared by compilation and CLI queries.
+    pub fn default_path(self, input: &Path) -> PathBuf {
+        input.with_extension(match self {
+            Self::Object => "o",
+            Self::TestExecutable => "test",
+        })
+    }
+}
+
 /// Non-language failure category. Source-language failures are ordinary
 /// structured diagnostics in [`Compilation::diagnostics`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
     /// The source could not be read at all.
     Input,
+    /// A requested output is invalid, conflicts with an input, or cannot be written.
+    Output,
     /// The request did not name a workable root — none exist, or several do
     /// and none was chosen.
     Selection,
@@ -309,9 +335,13 @@ pub struct Compilation {
     pub diagnostics: DiagnosticSink,
     /// The requested product, when it was produced.
     pub artifact: Option<Artifact>,
+    /// Successfully written dependency sidecar, if one was requested.
+    pub dependency_info: Option<PathBuf>,
     /// Why the pipeline stopped, for failures that are not source-language
     /// diagnostics.
     pub failure: Option<CompileFailure>,
+    /// Tracked native link files, child tools and configurations, excluding embedded objects.
+    pub native_link_inputs: Vec<PathBuf>,
     /// Counts from the phases that completed.
     pub stats: CompilationStats,
     /// Every macro call expanded, in expansion order, for editor views that
@@ -335,7 +365,9 @@ impl Compilation {
             design: None,
             diagnostics: DiagnosticSink::new(),
             artifact: None,
+            dependency_info: None,
             failure: None,
+            native_link_inputs: Vec::new(),
             stats: CompilationStats::default(),
             macro_expansions: Vec::new(),
         }
@@ -436,6 +468,28 @@ impl Compiler {
     /// Run the requested pipeline. No output is printed and generated
     /// executables are never run.
     pub fn compile(&self, request: CompileRequest) -> Compilation {
+        let Some(path) = request.dependency_info.clone() else {
+            return self.compile_inner(request);
+        };
+        let output = match dep_info::prepare(&request, &path) {
+            Ok(output) => output,
+            Err(failure) => {
+                let mut result = Compilation::empty();
+                result.failure = Some(failure);
+                return result;
+            }
+        };
+        let mut result = self.compile_inner(request);
+        if result.succeeded() {
+            match dep_info::write(&result, &output) {
+                Ok(()) => result.dependency_info = Some(path),
+                Err(failure) => result.failure = Some(failure),
+            }
+        }
+        result
+    }
+
+    fn compile_inner(&self, request: CompileRequest) -> Compilation {
         let mut result = Compilation::empty();
         let path = request.input.name().to_path_buf();
         let source = match request.input.read() {
@@ -446,9 +500,12 @@ impl Compiler {
             }
         };
 
-        let file = result
-            .sources
-            .add(path.display().to_string(), source.clone());
+        let file = match &request.input {
+            SourceInput::Path(_) => result.sources.add_file(&path, source.clone()),
+            SourceInput::Memory { .. } => result
+                .sources
+                .add(path.display().to_string(), source.clone()),
+        };
         result.entry_file = Some(file);
         result.entry_tokens = Lexer::new(file, &source).tokenize(&mut result.diagnostics);
 
@@ -483,10 +540,16 @@ impl Compiler {
         // resolution still runs and reports everything else, best-effort.
         let mut mismatches = Vec::new();
         for dependency in dependencies {
-            let file = result.sources.add(
-                dependency.path.display().to_string(),
-                dependency.source.clone(),
-            );
+            let file = if dependency.on_disk {
+                result
+                    .sources
+                    .add_file(&dependency.path, dependency.source.clone())
+            } else {
+                result.sources.add(
+                    dependency.path.display().to_string(),
+                    dependency.source.clone(),
+                )
+            };
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
             let module = parser::Parser::new(&dependency.source, tokens, &mut result.diagnostics)
                 .with_custom_operators(&operators)
@@ -601,13 +664,13 @@ impl Compiler {
         }
         crate::syntax::imports::desugar(&mut result.modules, &mut result.diagnostics);
         crate::syntax::methods::format_constructors(&mut result.modules);
+        let resolved = crate::resolve::resolve(&mut result.modules, &mut result.diagnostics);
         crate::syntax::attributes::attach(&mut result.modules, &mut result.diagnostics);
-        let resolved = crate::resolve::resolve(&result.modules, &mut result.diagnostics);
         crate::resolve::rewrite_implicit_fields(&mut result.modules, &resolved);
         result.stats.definitions = Some(resolved.defs().len());
         crate::types::inline_loop_ranges(&mut result.modules, &resolved);
         let typed = crate::types::check(&result.modules, &resolved, &mut result.diagnostics);
-        // `x'integers` -> `x'high + 1`: later stages see system attributes only.
+        // `x::integers` -> `x::high + 1`: later stages see system attributes only.
         crate::types::expand_type_attrs(&mut result.modules, &typed);
         crate::types::expand_constructor_formats(&mut result.modules, &typed);
         crate::types::expand_partial_ranges(&mut result.modules, &typed);
@@ -753,14 +816,22 @@ impl Compiler {
         match request.emit {
             Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug),
             Emit::Object { .. } => {
-                let output = request.output.unwrap_or_else(|| path.with_extension("o"));
+                let output = request
+                    .output
+                    .unwrap_or_else(|| FileArtifact::Object.default_path(&path));
                 self.emit_object(&mut result, output, request.debug);
             }
             Emit::TestExecutable => {
                 let output = request
                     .output
-                    .unwrap_or_else(|| path.with_extension("test"));
-                self.emit_test_executable(&mut result, output, request.debug, &request.link);
+                    .unwrap_or_else(|| FileArtifact::TestExecutable.default_path(&path));
+                self.emit_test_executable(
+                    &mut result,
+                    output,
+                    request.debug,
+                    &request.link,
+                    request.dependency_info.is_some(),
+                );
             }
             Emit::Metadata
             | Emit::Source
@@ -888,6 +959,7 @@ impl Compiler {
         output: PathBuf,
         debug: bool,
         link: &[PathBuf],
+        track_link_inputs: bool,
     ) {
         if !Self::validate_design(result) {
             return;
@@ -899,8 +971,10 @@ impl Compiler {
             debug,
             output: &output,
             link,
+            track_link_inputs,
         }) {
-            Ok(()) => {
+            Ok(inputs) => {
+                result.native_link_inputs = inputs;
                 result.artifact = Some(Artifact::File {
                     kind: FileArtifact::TestExecutable,
                     path: output,
@@ -920,6 +994,7 @@ impl Compiler {
         _output: PathBuf,
         _debug: bool,
         _link: &[PathBuf],
+        _track_link_inputs: bool,
     ) {
         result.failure = Some(backend_unavailable());
     }
@@ -1057,6 +1132,8 @@ struct DependencySource {
     module: Vec<String>,
     /// Full source text of the dependency.
     source: String,
+    /// Whether the loader read a file rather than using compiler-embedded source.
+    on_disk: bool,
 }
 
 /// Read the exact transitive import graph before the full parse and collect
@@ -1102,10 +1179,10 @@ fn discover_dependencies(
         if !loaded.insert(load_key(&path)) {
             continue;
         }
-        let source = match core_source(&module) {
-            Some(source) => source.to_string(),
+        let (source, on_disk) = match core_source(&module) {
+            Some(source) => (source.to_string(), false),
             None => match std::fs::read_to_string(&path) {
-                Ok(source) => source,
+                Ok(source) => (source, true),
                 Err(_) => continue,
             },
         };
@@ -1117,6 +1194,7 @@ fn discover_dependencies(
             path,
             module,
             source,
+            on_disk,
         });
     }
     dependencies
@@ -1430,7 +1508,7 @@ mod tests {
     /// must be qualified; the bare leaf is ambiguous and has to say so.
     fn explicit_top_requires_qualification_when_entity_leaves_collide() {
         let mut sink = DiagnosticSink::new();
-        let modules = [
+        let mut modules = [
             syntax::parse_module(
                 FileId(0),
                 "module a; pub entity Root {} impl Root {}",
@@ -1442,7 +1520,7 @@ mod tests {
                 &mut sink,
             ),
         ];
-        let resolved = resolve::resolve(&modules, &mut sink);
+        let resolved = resolve::resolve(&mut modules, &mut sink);
         let ambiguous = select_top(&modules, &resolved, Some("Root")).unwrap_err();
         assert_eq!(ambiguous.kind, FailureKind::Selection);
         assert!(ambiguous.message.contains("a::Root"));
@@ -1473,7 +1551,7 @@ mod tests {
         ];
         let mut modules = modules;
         syntax::attributes::attach(&mut modules, &mut sink);
-        let resolved = resolve::resolve(&modules, &mut sink);
+        let resolved = resolve::resolve(&mut modules, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
         let crate::syntax::ast::Item::Entity(preferred) = &modules[0].items[0] else {
             panic!("expected preferred entity");
@@ -1496,7 +1574,7 @@ mod tests {
     /// never compete with the entry file's root.
     fn imported_entities_are_never_default_roots() {
         let mut sink = DiagnosticSink::new();
-        let modules = [
+        let mut modules = [
             syntax::parse_module(
                 FileId(0),
                 "module design; use bus::Fanout; entity Root {} impl Root { let f: Fanout<2> = {}; }",
@@ -1510,7 +1588,7 @@ mod tests {
                 &mut sink,
             ),
         ];
-        let resolved = resolve::resolve(&modules, &mut sink);
+        let resolved = resolve::resolve(&mut modules, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
         assert_eq!(
             select_top(&modules, &resolved, None).unwrap(),
@@ -1522,13 +1600,13 @@ mod tests {
     /// With exactly one uninstantiated entity, no `--top` is needed.
     fn sole_uninstantiated_entity_is_the_default_object_root() {
         let mut sink = DiagnosticSink::new();
-        let modules = [syntax::parse_module(
+        let mut modules = [syntax::parse_module(
             FileId(0),
             "module design; entity Child {} impl Child {} \
              entity Root {} impl Root { let child: Child = {}; }",
             &mut sink,
         )];
-        let resolved = resolve::resolve(&modules, &mut sink);
+        let resolved = resolve::resolve(&mut modules, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
         assert_eq!(
             select_top(&modules, &resolved, None).unwrap(),

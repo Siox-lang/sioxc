@@ -200,7 +200,7 @@ impl TB {
         let b: Char = '\\';
         let s: String = "say \"hi\"";
         assert!(q == '\'' and b == '\\', "escapes");
-        assert!(s'length == 8, "string {}", s'length);
+        assert!(s::length == 8, "string {}", s::length);
         let u: Arrow[2] = "←→";
         print!("u: {} q: {}\n", u, q);
         print!("done\n");
@@ -215,7 +215,7 @@ entity TB {}
 impl TB {
     process {
         let s1: String = "\"";
-        print!("s1 length: {}\n", s1'length);
+        print!("s1 length: {}\n", s1::length);
         print!("s1 character: {:?}\n", s1[0]); // Prints '\\' instead of '"'
         assert!(s1[0] == '"'); // FAILS
 

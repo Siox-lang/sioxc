@@ -563,7 +563,7 @@ impl Expander<'_> {
         Some(self.qualify(out, home))
     }
 
-    /// Substitute `body` into `out`: `$x`, `$xs'length`, and
+    /// Substitute `body` into `out`: `$x`, `$xs::length`, and
     /// `for macro $x in $xs [join T] { … }`. `false` after an error.
     fn unroll(
         &mut self,
@@ -613,10 +613,15 @@ impl Expander<'_> {
                 ok = false;
                 continue;
             };
-            // `$xs'length`: how many arguments.
-            if body.get(i).is_some_and(|t| t.kind == K::Tick)
+            // `$xs::length`: how many arguments.
+            if body
+                .get(i)
+                .is_some_and(|t| matches!(t.kind, K::ColonColon | K::Tick))
                 && body.get(i + 1).is_some_and(|t| t.text == "length")
             {
+                if body[i].kind == K::Tick {
+                    crate::syntax::parser::report_retired_attribute(self.sink, body[i].span);
+                }
                 out.push((
                     punct(K::Int, &binding.values.len().to_string(), name.span),
                     false,
@@ -2179,10 +2184,10 @@ fn to_registers(block: &mut Block, names: &[String], write_backs: &[Stmt]) {
 }
 
 /// Whether a condition is a clock edge: `.rising()`, `.falling()`, `.edge()`
-/// or `'event`, possibly combined with other terms.
+/// or `::event`, possibly combined with other terms.
 fn is_edge(cond: &Expr) -> bool {
     let text = crate::syntax::pretty::expr_string(cond);
-    [".rising()", ".falling()", ".edge()", "'event"]
+    [".rising()", ".falling()", ".edge()", "::event"]
         .iter()
         .any(|edge| text.contains(edge))
 }

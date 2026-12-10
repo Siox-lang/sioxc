@@ -8,17 +8,27 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
-use siox::compiler::{Artifact, CompileRequest, Compiler, Emit, FileArtifact, SourceInput};
+use siox::compiler::{
+    Artifact, CompileRequest, Compiler, Emit, FileArtifact, SourceInput, ToolchainInfo,
+};
 use siox::diag::lints::Level;
 use siox::syntax::ast::{Item, UsingKind};
 use siox::syntax::pretty;
 
 #[derive(Parser)]
-#[command(name = "sioxc", version, about = "The siox compiler (Phase 1)")]
+#[command(
+    name = "sioxc",
+    version,
+    disable_version_flag = true,
+    about = "The siox compiler (Phase 1)"
+)]
 struct Cli {
     /// The `.siox` file to compile. A sole structural root is selected by
     /// default; bare `sioxc foo.siox` compiles it like `rustc foo.rs`.
-    #[arg(required_unless_present = "explain", conflicts_with = "explain")]
+    #[arg(
+        required_unless_present_any = ["explain", "version", "print"],
+        conflicts_with = "explain"
+    )]
     file: Option<PathBuf>,
     /// Explain a diagnostic code without compiling a source file.
     #[arg(long, value_name = "CODE")]
@@ -26,12 +36,21 @@ struct Cli {
     /// Diagnostic encoding on stderr; artifacts are unchanged.
     #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
     error_format: ErrorFormat,
+    /// Print compiler version; combine with --verbose for host/backend details.
+    #[arg(short = 'V', long)]
+    version: bool,
+    /// Print compiler-owned information without reading source or writing artifacts.
+    #[arg(long, value_enum, value_delimiter = ',')]
+    print: Vec<PrintRequest>,
     /// The root entity to build (default: the sole uninstantiated entity).
     #[arg(long)]
     top: Option<String>,
     /// Output path for a native object or test executable.
     #[arg(short, long)]
     out: Option<PathBuf>,
+    /// Write Make-format source dependencies alongside a successful compilation.
+    #[arg(long, value_name = "PATH")]
+    dep_info: Option<PathBuf>,
     /// Compile `#[test]` entities into a native test executable.
     #[arg(long)]
     test: bool,
@@ -120,12 +139,87 @@ impl ErrorFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum PrintRequest {
+    /// Names of declared inherited native link-tool inputs; never their values.
+    LinkerEnv,
+    /// Absolute path of the driver used to link native test executables.
+    Linker,
+    /// Conditional platform facts for native execution on this compiler's host.
+    Cfg,
+    /// LLVM's actual native design target triple.
+    TargetTriple,
+    /// Default artifact filename for FILE and --emit/--test (FILE need not exist).
+    FileNames,
+}
+
+fn print_queries(cli: &Cli) -> Result<String, String> {
+    let mut lines = Vec::new();
+    for query in &cli.print {
+        lines.push(match query {
+            PrintRequest::LinkerEnv => ToolchainInfo::native_linker_environment().join("\n"),
+            PrintRequest::Linker => {
+                let path = ToolchainInfo::native_linker()?;
+                let path = path
+                    .to_str()
+                    .filter(|path| !path.chars().any(char::is_control))
+                    .ok_or("native linker path cannot be represented by a line-based query")?;
+                path.to_owned()
+            }
+            PrintRequest::Cfg => ToolchainInfo::current().host_cfg.join("\n"),
+            PrintRequest::TargetTriple => ToolchainInfo::current()
+                .native_target
+                .ok_or("this compiler was built without a native backend")?,
+            PrintRequest::FileNames => {
+                let input = cli
+                    .file
+                    .as_deref()
+                    .ok_or("--print file-names requires FILE (it need not exist)")?;
+                let kind = if cli.test {
+                    FileArtifact::TestExecutable
+                } else if cli.emit == CliEmit::Object {
+                    FileArtifact::Object
+                } else {
+                    return Err("--print file-names requires --emit object or --test".into());
+                };
+                let path = cli.out.clone().unwrap_or_else(|| kind.default_path(input));
+                let filename = path
+                    .file_name()
+                    .ok_or("the output path has no filename")?
+                    .to_str()
+                    .ok_or("the output filename is not valid UTF-8")?;
+                if filename.chars().any(char::is_control) {
+                    return Err(
+                        "the output filename cannot be represented by a line-based query".into(),
+                    );
+                }
+                filename.to_owned()
+            }
+        });
+    }
+    Ok(format!("{}\n", lines.join("\n")))
+}
+
 pub fn run() -> ExitCode {
     let matches = Cli::command().get_matches();
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    if cli.version {
+        let info = ToolchainInfo::current();
+        println!("sioxc {}", info.version);
+        if cli.verbose {
+            println!(
+                "binary: sioxc\nrelease: {}\nhost: {}",
+                info.version, info.host
+            );
+            if let Some((major, minor, patch)) = info.llvm_version {
+                println!("LLVM version: {major}.{minor}.{patch}");
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     if let Some(code) = &cli.explain {
         return match siox::diag::codes::explanation(code) {
             Some(page) => {
@@ -137,10 +231,6 @@ pub fn run() -> ExitCode {
             )),
         };
     }
-    let file = cli
-        .file
-        .as_ref()
-        .expect("clap requires a file without --explain");
     let lints = lint_levels(&matches, &cli);
     if cli.test && cli.emit != CliEmit::Object {
         return cli
@@ -152,6 +242,21 @@ pub fn run() -> ExitCode {
             .error_format
             .error("--link links a test executable; pass --test");
     }
+    if !cli.print.is_empty() {
+        return match print_queries(&cli) {
+            Ok(output) => {
+                print!("{output}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let file = cli
+        .file
+        .expect("clap requires FILE without --explain, --version or --print");
     let emit = if cli.test {
         Emit::TestExecutable
     } else {
@@ -173,6 +278,9 @@ pub fn run() -> ExitCode {
         .with_link(cli.link);
     if let Some(output) = cli.out {
         request = request.with_output(output);
+    }
+    if let Some(path) = cli.dep_info {
+        request = request.with_dependency_info(path);
     }
 
     let compilation = Compiler::new(cli.std).compile(request);

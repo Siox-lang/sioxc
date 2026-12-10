@@ -113,8 +113,8 @@ fn fetch(clk: Bit, pc: unsigned<32>, mem_ready: Bit) -> unsigned<32> {
 - `#[latch(enable = cond)]` enables that stage's registers only while `cond` holds;
   while it is false they keep their value. A stalled stage stalls every stage
   before it, as in Spade.
-- `stage'ready` reads whether the current stage will accept new input this
-  cycle; `stage'valid` reads whether its contents are real (not a bubble left
+- `stage::ready` reads whether the current stage will accept new input this
+  cycle; `stage::valid` reads whether its contents are real (not a bubble left
   by a stall). Following siox's sigils, these are system attributes of the
   stage.
 - Valid bits power on false, because every siox signal starts at its type's

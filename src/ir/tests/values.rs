@@ -44,7 +44,7 @@ fn exhaustive_match_expression_needs_no_wildcard() {
 /// "signal has unknown width (0)" with nothing pointing at the instance.
 /// A parameter carried its argument's *family* into the body but not its
 /// width, so a nested inline — `signed`'s Ord inside `abs` — read
-/// `self'length` as 1 and tested the sign bit with `>> 0`. `abs(-5)`
+/// `self::length` as 1 and tested the sign bit with `>> 0`. `abs(-5)`
 /// returned 251.
 /// A call result is a value of its declared return type, so it wraps to
 /// that width. Left unmasked, `neg(x)` on a `signed<8>`-returning function
@@ -78,7 +78,7 @@ fn a_call_result_carries_its_return_type() {
 fn an_inlined_parameter_keeps_its_argument_width() {
     let d = lower_src(
         "module m;\n\
-             fn width_of(v: integer) -> integer { return v'length; }\n\
+             fn width_of(v: integer) -> integer { return v::length; }\n\
              entity E { s: signed<8> in, y: unsigned<8> out }\n\
              impl E { y = width_of(s); }\n\
              entity H {}\n\
@@ -430,7 +430,7 @@ fn old_vector_read_uses_old_metavalue_companion() {
              entity E { y: unsigned<4> out, }\n\
              impl E {\n\
                  let v: unsigned<4> = \"X000\";\n\
-                 y = v'old;\n\
+                 y = v::old;\n\
              }\n",
     );
     let y = design

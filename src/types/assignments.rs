@@ -192,7 +192,7 @@ impl<'a> Checker<'a> {
     }
 
     /// An attribute declaration's own checks: its name may not shadow a
-    /// system attribute, since `x'length` must keep meaning the system query,
+    /// system attribute, since `x::length` must keep meaning the system query,
     /// and its default must be a value of its type.
     pub(super) fn check_attr_default(&mut self, a: &AttrDecl) {
         let name = a.name.text.as_str();
@@ -201,7 +201,7 @@ impl<'a> Checker<'a> {
                 codes::DUPLICATE_ITEM,
                 a.name.span,
                 format!(
-                    "`{name}` is a system attribute (`x'{name}`); a declared attribute \
+                    "`{name}` is a system attribute (`x::{name}`); a declared attribute \
                      cannot share its name"
                 ),
             );
@@ -868,7 +868,7 @@ impl<'a> Checker<'a> {
 
     /// After a generic body is checked for one instantiation, restore the
     /// tables it recorded into, keeping what it found: its attribute reads
-    /// (`p'total_bits`) and exhaustive tuple matches. A type-generic body is
+    /// (`p::total_bits`) and exhaustive tuple matches. A type-generic body is
     /// checked only through its instantiations, and discarding these left
     /// such a read unexpanded and such a match unlowered (#386). A read two
     /// instantiations expand differently is dropped instead.

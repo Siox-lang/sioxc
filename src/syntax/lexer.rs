@@ -8,9 +8,8 @@
 //! - Character literals: `'g' '0' '1' 'Z'` — a single character between single
 //!   quotes. The lexer accepts any one-character form and leaves the type (and
 //!   so the value) to context: the enum it is used with.
-//! - `'` is overloaded, VHDL-style: a `'c'`-shaped run is a character literal;
-//!   any other `'` is the attribute tick ([`TokenKind::Tick`], `sig'event`).
-//!   Pure forward lookahead decides — no attribute name is a single character.
+//! - A `'c'`-shaped run is a character literal. Other apostrophes become
+//!   [`TokenKind::Tick`] so the parser can diagnose retired attribute syntax.
 //! - Numbers: decimal, `0x` hex, `0b` binary integers, and decimal floats
 //!   (`1000.0`). Numeric suffixes (`100n`, `1000.0f`) are intentionally *not*
 //!   consumed here — they lex as a following identifier and are the parser's
@@ -119,7 +118,7 @@ impl<'a> Lexer<'a> {
                 c if c.is_ascii_digit() => self.number(sink, start),
                 // A `'c'`-shaped run (one char/symbol between quotes) is a
                 // character literal; any other `'` is the attribute accessor
-                // (`sig'event`). No attribute name is a single character, so
+                // (`sig::event`). No attribute name is a single character, so
                 // the two never overlap — pure forward lookahead, no context.
                 b'\'' if self.char_literal_ahead() => self.character_literal(sink, start),
                 b'\'' => {
@@ -244,7 +243,7 @@ impl<'a> Lexer<'a> {
 
     /// At an opening `'`, whether what follows is a `'c'`-shaped character
     /// literal: exactly one character (any UTF-8 symbol) then a closing quote.
-    /// Otherwise the `'` is an attribute tick (`sig'event`).
+    /// Otherwise retain the apostrophe for a migration diagnostic.
     fn char_literal_ahead(&self) -> bool {
         let b1 = match self.peek_at(1) {
             Some(b) if b != b'\'' && b != b'\n' => b,
@@ -265,7 +264,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Consume a `'c'` character literal. A run that is not exactly one
-    /// character followed by a closing quote is the attribute tick instead, so
+    /// character followed by a closing quote is a retired accessor instead, so
     /// this rewinds rather than reporting.
     fn character_literal(&mut self, sink: &mut DiagnosticSink, start: usize) -> TokenKind {
         self.bump(); // opening `'`
@@ -574,18 +573,15 @@ mod tests {
     }
 
     #[test]
-    /// A `'c'`-shaped run is a character literal; every other `'` is the
-    /// attribute tick, even glued to an identifier as in `sig'event`.
-    fn tick_attribute_vs_character_literal() {
-        // A `'c'`-shaped run is a character literal; any other `'` is the
-        // attribute tick (`sig'event`), even glued to an identifier.
+    /// Qualified attributes and character literals tokenize independently.
+    fn attribute_access_vs_character_literal() {
         assert_eq!(kinds("'0' 'X'"), vec![CharacterLit, CharacterLit, Eof]);
-        assert_eq!(kinds("sig'event"), vec![Ident, Tick, Ident, Eof]);
-        assert_eq!(kinds("self'length"), vec![SelfKw, Tick, Ident, Eof]);
-        // The tricky mix: an attribute tick immediately before a char literal.
+        assert_eq!(kinds("sig::event"), vec![Ident, ColonColon, Ident, Eof]);
+        assert_eq!(kinds("self::length"), vec![SelfKw, ColonColon, Ident, Eof]);
+        // Attribute access immediately before a character literal.
         assert_eq!(
-            kinds("q'old == '1'"),
-            vec![Ident, Tick, Ident, EqEq, CharacterLit, Eof]
+            kinds("q::old == '1'"),
+            vec![Ident, ColonColon, Ident, EqEq, CharacterLit, Eof]
         );
     }
 

@@ -81,16 +81,16 @@ struct Box<T> { pub val: T, }
 impl<T> Box<T> { pub static fn make(v: T) -> Box<T> { return Box { .val = v }; } }
 entity Top {
     x: unsigned<8> in, i: integer in,
-    y: unsigned<x'length> out, h: integer out,
+    y: unsigned<x::length> out, h: integer out,
     d: integer out, s1: integer out, s2: integer out, b1: integer out,
     tail: unsigned<8>[2] out, head: unsigned<8>[2] out, rows: integer[2][2] out,
 }
 impl Top {
     pub static fn double(v: integer) -> integer { return v * 2; }
-    let tmp: unsigned<x'length>;
+    let tmp: unsigned<x::length>;
     tmp = x;
     y = tmp;
-    h = x'high;
+    h = x::high;
     d = double(i);
     let s: S; s = S::make(i); s1 = s.val;
     let c: S; c = S::create(i); s2 = c.val;
@@ -203,7 +203,7 @@ use std::bits::unsigned;
 
 entity Top {
     x: unsigned<8> in,
-    y: unsigned<x'length> out,
+    y: unsigned<x::length> out,
 }
 
 impl Top {
