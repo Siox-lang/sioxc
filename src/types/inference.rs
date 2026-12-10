@@ -678,6 +678,16 @@ impl<'a> Checker<'a> {
                 // (no return) is opaque (`Error` suppresses further checks).
                 Expr::Field { base, field, .. } => {
                     let recv = self.type_of(base, sym);
+                    // A specialized impl's own method: the call takes its
+                    // name after checking (`cross` of `Vector<_, 3>`).
+                    if let Some(renamed) = self
+                        .method_head(&recv)
+                        .and_then(|head| self.specialized_methods.get(&(head, field.text.clone())))
+                    {
+                        self.specialized_calls
+                            .borrow_mut()
+                            .insert(field.span, renamed.clone());
+                    }
                     match self
                         .method_head(&recv)
                         .and_then(|h| self.methods.get(&(h, field.text.clone())))

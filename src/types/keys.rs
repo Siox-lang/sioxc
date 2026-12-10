@@ -267,6 +267,19 @@ impl<'a> Checker<'a> {
             }
         }
         let head = self.ty_head(t)?;
+        // An instance a specialized impl covers (`Vector<integer, 3>` of
+        // `impl<T> Vector<T, 3>`) takes that impl's methods and the general
+        // ones, kept together under its key.
+        if let (Some(specs), Ty::Named(_, arguments)) = (self.specializations.get(&head), t) {
+            if let Some((_, key)) = specs.iter().find(|(pattern, _)| {
+                pattern.len() == arguments.len()
+                    && pattern.iter().zip(arguments).all(|(value, argument)| {
+                        value.is_none_or(|value| matches!(argument, Ty::Value(v) if *v == value))
+                    })
+            }) {
+                return Some(key.clone());
+            }
+        }
         // Views are keyed `View@Target` already; one view of this name.
         let prefix = format!("{head}@");
         let mut qualified = self.views.keys().filter(|key| key.starts_with(&prefix));

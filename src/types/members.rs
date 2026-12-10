@@ -241,6 +241,16 @@ impl<'a> Checker<'a> {
         // A `Vec<T>` takes `Vec`'s methods and a runtime array's `push`.
         let declared = self.type_of(base, sym);
         let recv = runtime_view(&declared);
+        // A specialized impl's own method (`cross` of `Vector<_, 3>`): the
+        // call takes the name the method does after checking.
+        if let Some(renamed) = self
+            .method_head(&recv)
+            .and_then(|head| self.specialized_methods.get(&(head, field.text.clone())))
+        {
+            self.specialized_calls
+                .borrow_mut()
+                .insert(field.span, renamed.clone());
+        }
         // Growth belongs to `Vec<T>`; a `T[]` takes its length from its
         // value (vec phase 5).
         if field.text == "push" {

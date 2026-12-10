@@ -317,3 +317,96 @@ impl Tb {
     );
     assert!(out.contains("<5 9 3>"), "{out}");
 }
+
+#[test]
+fn specialized_impls_choose_by_type_arguments() {
+    // `impl<T> U<T, 3>` and `impl<T> U<T, 7>` both declare `which`; an
+    // instance takes its own, and the general impl's methods as well.
+    let out = run(
+        "specialized",
+        r#"module m;
+pub struct U<T, N: integer>(T[N]);
+impl<T, N: integer> U<T, N> { pub fn n() -> integer { return N; } }
+impl<T> U<T, 3> { pub fn which() -> integer { return 30 + self.n(); } }
+impl<T> U<T, 7> { pub fn which() -> integer { return 70 + self.n(); } }
+#[test] entity Tb {}
+impl Tb { process {
+    let a: U<integer, 3> = [1, 2, 3];
+    let b: U<integer, 7> = [1, 2, 3, 4, 5, 6, 7];
+    print!("<{} {} {}>", a.which(), b.which(), a.n());
+} }
+"#,
+    );
+    assert!(out.contains("<33 77 3>"), "{out}");
+}
+
+#[test]
+fn cross_products_in_three_and_seven_dimensions() {
+    let out = run(
+        "cross",
+        r#"module m;
+use std::linalg::Vector;
+#[test] entity Tb {}
+impl Tb { process {
+    let a: Vector<integer, 3> = [1, 2, 3];
+    let b: Vector<integer, 3> = [4, 5, 6];
+    let p: Vector<integer, 7> = [1, 2, 3, 4, 5, 6, 7];
+    let q: Vector<integer, 7> = [7, 6, 5, 4, 3, 2, 1];
+    print!("<{} {} {}>", a.cross(b).0, p.cross(q).0, a.cross(b).dot(a));
+} }
+"#,
+    );
+    assert!(
+        out.contains("<[-3, 6, -3] [-56, 0, 56, 0, 56, 0, -56] 0>"),
+        "{out}"
+    );
+}
+
+#[test]
+fn cross_in_hardware() {
+    let out = run(
+        "cross_hardware",
+        r#"module m;
+use std::linalg::Vector;
+pub entity Dut { a: Vector<integer, 3> in, b: Vector<integer, 3> in, c: Vector<integer, 3> out, }
+impl Dut { c = a.cross(b); }
+#[test] entity Tb {}
+impl Tb {
+    let a: Vector<integer, 3> = [1, 2, 3];
+    let b: Vector<integer, 3> = [4, 5, 6];
+    let c: Vector<integer, 3>;
+    let dut: Dut = Dut { .a = a, .b = b, .c = c };
+    process { await 1ns; print!("<{} {} {}>", c[0], c[1], c[2]); }
+}
+"#,
+    );
+    assert!(out.contains("<-3 6 -3>"), "{out}");
+}
+
+#[test]
+fn no_cross_product_in_five_dimensions() {
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(
+                std::env::temp_dir().join("siox_linalg_cross5.siox"),
+                r#"module m;
+use std::linalg::Vector;
+#[test] entity Tb {}
+impl Tb { process {
+    let a: Vector<integer, 5> = [1, 2, 3, 4, 5];
+    let c: Vector<integer, 5> = a.cross(a);
+} }
+"#
+                .to_string(),
+            ),
+            Emit::TestExecutable,
+        )
+        .with_output(std::env::temp_dir().join("siox_linalg_cross5")),
+    );
+    assert!(!compilation.succeeded());
+    assert!(
+        compilation.render_diagnostics().contains("cross"),
+        "{}",
+        compilation.render_diagnostics()
+    );
+}

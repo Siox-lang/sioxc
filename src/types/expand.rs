@@ -1000,3 +1000,46 @@ pub fn fold_type_attributes(
         );
     }
 }
+
+/// A specialized impl's methods under names of their own (`cross` of `impl<T>
+/// Vector<T, 3>` is `cross$_3`), and each call the checker resolved to one
+/// renamed with it, so later stages see ordinary methods: an instance's
+/// method is chosen once, here, by its type arguments.
+pub fn rename_specialized_methods(modules: &mut [Module], typed: &Typed) {
+    let mut any = false;
+    for module in modules.iter_mut() {
+        for item in &mut module.items {
+            let Item::Impl(implementation) = item else {
+                continue;
+            };
+            if implementation.trait_.is_some() {
+                continue;
+            }
+            let Some(pattern) = specialization_pattern(&implementation.target) else {
+                continue;
+            };
+            for member in &mut implementation.items {
+                if let ImplItem::Fn(function) = member {
+                    function.name.text = specialized_method_name(&function.name.text, &pattern);
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    let mut rename = |e: &mut Expr| {
+        if let Expr::Field { field, .. } = e {
+            if let Some(name) = typed.specialized_calls.get(&field.span) {
+                field.text = name.clone();
+            }
+        }
+        true
+    };
+    for module in modules {
+        for item in &mut module.items {
+            walk_item(item, &mut rename);
+        }
+    }
+}
