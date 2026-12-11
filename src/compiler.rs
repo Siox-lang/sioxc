@@ -173,6 +173,9 @@ pub struct CompileRequest {
     /// Conditional-compilation options, as rustc's `--cfg` takes them
     /// (`feature="fast"`), added to the host's `--print cfg` facts.
     pub cfg: Vec<String>,
+    /// Compile a library, as rustc's `--crate-type lib`: an object needs no
+    /// single top, and holds every structural root (possibly none).
+    pub library: bool,
 }
 
 impl CompileRequest {
@@ -191,7 +194,14 @@ impl CompileRequest {
             test_sources: None,
             crate_identity: None,
             cfg: Vec::new(),
+            library: false,
         }
+    }
+
+    /// Compile a library (`--crate-type lib`): no single top is required.
+    pub fn with_library(mut self, library: bool) -> Self {
+        self.library = library;
+        self
     }
 
     /// Set conditional-compilation options (`feature="fast"`, `name`), as
@@ -556,17 +566,50 @@ impl Compiler {
             ));
             return result;
         }
-        let mut cfg = crate::syntax::cfg::CfgSet::default();
-        for option in toolchain::ToolchainInfo::current()
-            .host_cfg
-            .iter()
-            .chain(&request.cfg)
-        {
-            if let Err(message) = cfg.insert(option) {
+        // Each crate is compiled under its own options, as rustc does: the
+        // entry's tree under the host facts plus `--cfg` (and `test` when
+        // building tests), each explicit dependency tree under the host facts
+        // plus its own, `core`/`std` under the host facts alone.
+        let host_cfg = toolchain::ToolchainInfo::current().host_cfg;
+        let cfg_set = |options: &[String]| -> Result<crate::syntax::cfg::CfgSet, String> {
+            let mut set = crate::syntax::cfg::CfgSet::default();
+            for option in host_cfg.iter().chain(options) {
+                set.insert(option)?;
+            }
+            Ok(set)
+        };
+        let mut entry_options = request.cfg.clone();
+        if matches!(request.emit, Emit::TestExecutable | Emit::TestPlan) {
+            entry_options.push("test".to_string());
+        }
+        let cfg_sets = cfg_set(&[]).and_then(|host| {
+            let entry = cfg_set(&entry_options)?;
+            let dependencies = request
+                .module_sources
+                .iter()
+                .map(|source| Ok((source.module.clone(), cfg_set(&source.cfg)?)))
+                .collect::<Result<HashMap<_, _>, String>>()?;
+            Ok((host, entry, dependencies))
+        });
+        let (host_cfg_set, cfg, dependency_cfg) = match cfg_sets {
+            Ok(sets) => sets,
+            Err(message) => {
                 result.failure = Some(CompileFailure::new(FailureKind::Input, message));
                 return result;
             }
-        }
+        };
+        let cfg_of = |module: &str| {
+            if module == "core"
+                || module == "std"
+                || module.starts_with("core::")
+                || module.starts_with("std::")
+            {
+                return &host_cfg_set;
+            }
+            module_inputs::source_of(module, &request.module_sources)
+                .and_then(|source| dependency_cfg.get(&source.module))
+                .unwrap_or(&cfg)
+        };
         let module_sources = match module_inputs::index(&request.module_sources) {
             Ok(modules) => modules,
             Err(failure) => {
@@ -648,7 +691,7 @@ impl Compiler {
                     ));
                     return result;
                 }
-                module_crates.insert(module_name, identity.clone());
+                module_crates.insert(module_name.clone(), identity.clone());
             }
             let file = if dependency.on_disk {
                 result
@@ -663,7 +706,7 @@ impl Compiler {
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
             let module = parser::Parser::new(&dependency.source, tokens, &mut result.diagnostics)
                 .with_custom_operators(&operators)
-                .with_cfg(&cfg)
+                .with_cfg(cfg_of(&module_name))
                 .parse_module();
             // The import chose this file by its path, so the file must declare
             // that module. Otherwise its declarations land under another name
@@ -726,7 +769,15 @@ impl Compiler {
         let (macro_warnings, expansions) = crate::syntax::macros::expand_logged(
             &mut result.modules,
             &operators,
-            &cfg,
+            &|module: &Module| {
+                let name: Vec<&str> = module
+                    .path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.text.as_str())
+                    .collect();
+                cfg_of(&name.join("::")).clone()
+            },
             &mut result.diagnostics,
         );
         result.macro_expansions = expansions;
@@ -838,6 +889,16 @@ impl Compiler {
                 ),
                 None,
             ),
+            Emit::Object { top: None } if request.library => (
+                crate::elab::elaborate_entities(
+                    &result.modules,
+                    resolved,
+                    typed,
+                    &mut result.diagnostics,
+                    &entry_roots(&result.modules, resolved),
+                ),
+                None,
+            ),
             Emit::Object { top } => {
                 let top = match select_top(&result.modules, resolved, top.as_deref()) {
                     Ok(top) => top,
@@ -915,16 +976,8 @@ impl Compiler {
                 None,
             ),
         };
-        if request.emit == Emit::TestExecutable && test_plan.as_ref().is_none_or(TestPlan::is_empty)
-        {
-            result.failure = Some(CompileFailure::new(
-                FailureKind::Selection,
-                "no enabled canonical std `#[test]` entity to build a test binary from",
-            ));
-            result.hierarchy = Some(hierarchy);
-            result.test_plan = test_plan;
-            return result;
-        }
+        // A crate without tests still builds a harness that runs none, as
+        // rustc's `--test` does: a package tool tests every target.
         result.stats.instances = Some(hierarchy.instances.len());
         result.stats.roots = Some(hierarchy.roots.len());
         result.test_plan = test_plan;

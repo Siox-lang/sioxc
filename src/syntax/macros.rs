@@ -69,14 +69,14 @@ pub fn expand(
     operators: &HashMap<String, u8>,
     sink: &mut DiagnosticSink,
 ) -> Vec<Diagnostic> {
-    expand_logged(modules, operators, &CfgSet::default(), sink).0
+    expand_logged(modules, operators, &|_| CfgSet::default(), sink).0
 }
 
 /// [`expand`], also returning every expansion in the order it was made.
 pub fn expand_logged(
     modules: &mut [Module],
     operators: &HashMap<String, u8>,
-    cfg: &CfgSet,
+    cfg_of: &dyn Fn(&Module) -> CfgSet,
     sink: &mut DiagnosticSink,
 ) -> (Vec<Diagnostic>, Vec<MacroExpansion>) {
     let mut expansions = Vec::new();
@@ -93,7 +93,6 @@ pub fn expand_logged(
             }
         }
     }
-    let cfg = std::rc::Rc::new(cfg.clone());
     let mut used = HashSet::new();
     let mut counter = 0;
     for module in modules.iter_mut() {
@@ -101,7 +100,7 @@ pub fn expand_logged(
         let mut expander = Expander {
             index: &index,
             operators,
-            cfg: std::rc::Rc::clone(&cfg),
+            cfg: std::rc::Rc::new(cfg_of(module)),
             sink: &mut *sink,
             module: name,
             args: std::mem::take(&mut module.macro_args),

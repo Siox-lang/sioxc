@@ -103,3 +103,42 @@ fn invalid_cfg_options_are_input_failures() {
         Some(FailureKind::Input)
     );
 }
+
+#[test]
+fn each_crate_is_compiled_under_its_own_options() {
+    use siox::compiler::ModuleSource;
+    // `width` type-checks only with `wide` set *for the dependency*: the
+    // entry's `--cfg` does not reach it, its own `--module-cfg` does.
+    let dependency = r#"module vendor;
+#[cfg(feature = "wide")]
+pub fn width() -> integer { return 16; }
+#[cfg(not(feature = "wide"))]
+pub fn width() -> integer { return nowhere(); }
+"#;
+    let compile_with = |entry_cfg: &[&str], dependency_cfg: &[&str]| {
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory(
+                    "/project/app.siox",
+                    "module app; use vendor::width; fn w() -> integer { return width(); }",
+                ),
+                Emit::Metadata,
+            )
+            .with_cfg(entry_cfg.iter().map(|option| option.to_string()))
+            .with_module_sources([ModuleSource::new(
+                "vendor",
+                SourceInput::memory("/vendor/lib.siox", dependency),
+            )
+            .with_cfg(dependency_cfg.iter().map(|option| option.to_string()))]),
+        )
+    };
+    assert!(compile_with(&[], &["feature=\"wide\""]).succeeded());
+    assert!(!compile_with(&["feature=\"wide\""], &[]).succeeded());
+}
+
+#[test]
+fn test_is_set_only_when_building_tests() {
+    let source = "module app; #[cfg(test)] fn helper() -> integer { return nowhere(); }";
+    assert!(compile(source, Emit::Metadata, &[]).succeeded());
+    assert!(!compile(source, Emit::TestPlan, &[]).succeeded());
+}
