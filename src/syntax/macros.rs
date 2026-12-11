@@ -93,6 +93,7 @@ pub fn expand_logged(
             }
         }
     }
+    let cfg = std::rc::Rc::new(cfg.clone());
     let mut used = HashSet::new();
     let mut counter = 0;
     for module in modules.iter_mut() {
@@ -100,7 +101,7 @@ pub fn expand_logged(
         let mut expander = Expander {
             index: &index,
             operators,
-            cfg,
+            cfg: std::rc::Rc::clone(&cfg),
             sink: &mut *sink,
             module: name,
             args: std::mem::take(&mut module.macro_args),
@@ -326,7 +327,7 @@ struct Expander<'a> {
     index: &'a Index,
     operators: &'a HashMap<String, u8>,
     /// The `#[cfg]`/`cfg!` options expansions are parsed under.
-    cfg: &'a CfgSet,
+    cfg: std::rc::Rc<CfgSet>,
     sink: &'a mut DiagnosticSink,
     /// The module being expanded.
     module: String,
@@ -458,9 +459,10 @@ impl Expander<'_> {
                 && args.iter().enumerate().all(|(i, arg)| {
                     let param = &form.params[i.min(form.params.len() - 1)];
                     let mut scratch = DiagnosticSink::new();
-                    Parser::from_macro_tokens(arg, &mut scratch, self.operators, false, span)
-                        .with_cfg(self.cfg)
-                        .is_fragment(param.kind)
+                    let mut parser =
+                        Parser::from_macro_tokens(arg, &mut scratch, self.operators, false, span);
+                    parser.share_cfg(&self.cfg);
+                    parser.is_fragment(param.kind)
                 })
         });
         let Some(form) = form.cloned() else {
@@ -497,8 +499,8 @@ impl Expander<'_> {
             self.operators,
             matches!(position, Position::Stmts(true)),
             span,
-        )
-        .with_cfg(self.cfg);
+        );
+        parser.share_cfg(&self.cfg);
         let expansion = match position {
             Position::Expr => Expansion::Expr(parser.expansion_expr()),
             Position::Stmts(_) => Expansion::Stmts(parser.expansion_stmts()),
@@ -830,6 +832,47 @@ impl Expander<'_> {
     // --- walking -------------------------------------------------------------
 
     /// The user macro a bang call names.
+    /// `cfg!(predicate)` becomes the predicate's `Bool`, as rustc expands it.
+    /// Out of line and in place, so the recursive [`Self::expr`] frame,
+    /// which nested expansions stack, does not grow.
+    #[inline(never)]
+    fn expand_cfg(&mut self, expression: &mut Expr) -> bool {
+        let Expr::Call {
+            callee,
+            bang: true,
+            span,
+            ..
+        } = expression
+        else {
+            return false;
+        };
+        let span = *span;
+        let is_cfg = matches!(callee.as_ref(), Expr::Path(path)
+            if path.segments.len() == 1 && path.segments[0].text == "cfg");
+        if !is_cfg {
+            return false;
+        }
+        let Some(args) = self.take_args(span) else {
+            return false;
+        };
+        let mut parser =
+            Parser::from_macro_tokens(&args.tokens, &mut *self.sink, self.operators, false, span);
+        parser.share_cfg(&self.cfg);
+        let value = parser.cfg_predicate_value();
+        let segment = |text: &str| Ident {
+            text: text.to_string(),
+            span,
+        };
+        *expression = Expr::Path(Path {
+            segments: vec![
+                segment("Bool"),
+                segment(if value { "true" } else { "false" }),
+            ],
+            span,
+        });
+        true
+    }
+
     fn user_call(&mut self, expr: &Expr) -> Option<((String, String), Span)> {
         let Expr::Call {
             callee,
@@ -1032,6 +1075,9 @@ impl Expander<'_> {
     }
 
     fn expr(&mut self, expression: &mut Expr, depth: usize) {
+        if self.expand_cfg(expression) {
+            return;
+        }
         if let Some((key, span)) = self.user_call(expression) {
             if let Some(Expansion::Expr(mut expanded)) =
                 self.expand(&key, span, Position::Expr, depth)

@@ -18,7 +18,8 @@ use crate::diag::{Applicability, Diagnostic, DiagnosticSink, Span, SuggestionEdi
 use crate::syntax::ast::*;
 use crate::syntax::cfg::CfgSet;
 use crate::syntax::token::{Token, TokenKind};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Keep diagnostic construction off the recursive parsing/expansion stack.
 #[cold]
@@ -286,10 +287,12 @@ pub struct Parser<'a> {
     /// or statements to take them.
     grouped_lets: Vec<Stmt>,
     /// The set conditional-compilation options (`--cfg`, host facts).
-    cfg: CfgSet,
+    /// Shared, and kept small: nested macro expansions each hold a parser
+    /// on the stack.
+    cfg: Rc<CfgSet>,
     /// Token indices where an attribute list with a false `#[cfg(..)]`
     /// began: the item, member or statement parsed from there is dropped.
-    cfg_off: HashSet<usize>,
+    cfg_off: Vec<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -330,8 +333,8 @@ impl<'a> Parser<'a> {
             last: 0,
             macro_args: HashMap::new(),
             grouped_lets: Vec::new(),
-            cfg: CfgSet::default(),
-            cfg_off: HashSet::new(),
+            cfg: Rc::default(),
+            cfg_off: Vec::new(),
         }
     }
 
@@ -403,7 +406,7 @@ impl<'a> Parser<'a> {
             }
             let stmt = self.parse_stmt();
             let mut grouped = std::mem::take(&mut self.grouped_lets);
-            if !self.cfg_off.remove(&begin) {
+            if !self.cfg_removed(begin) {
                 stmts.push(stmt);
                 stmts.append(&mut grouped);
             }
@@ -441,7 +444,7 @@ impl<'a> Parser<'a> {
             let item_start = self.span();
             let begin = self.pos;
             match self.parse_item() {
-                Some(_) if self.cfg_off.remove(&begin) => {}
+                Some(_) if self.cfg_removed(begin) => {}
                 Some(item) => items.push(item),
                 None => self.recover_to_item_boundary(),
             }
@@ -525,8 +528,31 @@ impl<'a> Parser<'a> {
 
     /// Supply the conditional-compilation options `#[cfg]` and `cfg!` test.
     pub fn with_cfg(mut self, cfg: &CfgSet) -> Self {
-        self.cfg.clone_from(cfg);
+        self.cfg = Rc::new(cfg.clone());
         self
+    }
+
+    /// Share already-allocated options, in place: a by-value builder would
+    /// add a parser-sized temporary to every nested macro expansion's frame.
+    pub fn share_cfg(&mut self, cfg: &Rc<CfgSet>) {
+        self.cfg = Rc::clone(cfg);
+    }
+
+    /// Whether the attribute list read at `begin` held a false `#[cfg]`,
+    /// forgetting it.
+    fn cfg_removed(&mut self, begin: usize) -> bool {
+        let found = self.cfg_off.iter().position(|&at| at == begin);
+        found.map(|index| self.cfg_off.swap_remove(index)).is_some()
+    }
+
+    /// The value of a whole token stream read as one cfg predicate: a
+    /// `cfg!(..)` call's arguments, which macro expansion evaluates.
+    pub fn cfg_predicate_value(&mut self) -> bool {
+        let value = self.parse_cfg_predicate();
+        if !self.at(TokenKind::Eof) {
+            self.error_here("`cfg!` takes one predicate");
+        }
+        value
     }
 
     // --- top level ----------------------------------------------------------
@@ -571,7 +597,7 @@ impl<'a> Parser<'a> {
             let item_start = self.span();
             let begin = self.pos;
             match self.parse_item() {
-                Some(_) if self.cfg_off.remove(&begin) => {}
+                Some(_) if self.cfg_removed(begin) => {}
                 Some(item) => items.push(item),
                 None => self.recover_to_item_boundary(),
             }
@@ -920,7 +946,7 @@ impl<'a> Parser<'a> {
             if path_text(&name) == "cfg" {
                 self.expect(TokenKind::LParen, "to open `#[cfg(...)]`");
                 if !self.parse_cfg_predicate() {
-                    self.cfg_off.insert(begin);
+                    self.cfg_off.push(begin);
                 }
                 self.expect(TokenKind::RParen, "to close `#[cfg(...)]`");
                 self.expect(TokenKind::RBracket, "to close an attribute");
@@ -1863,7 +1889,7 @@ impl<'a> Parser<'a> {
     fn parse_impl_item(&mut self) -> Option<ImplItem> {
         let begin = self.pos;
         let item = self.parse_impl_item_unfiltered();
-        if self.cfg_off.remove(&begin) {
+        if self.cfg_removed(begin) {
             return None;
         }
         item
@@ -2704,7 +2730,7 @@ impl<'a> Parser<'a> {
             }
             let stmt = self.parse_stmt();
             let mut grouped = std::mem::take(&mut self.grouped_lets);
-            if !self.cfg_off.remove(&begin) {
+            if !self.cfg_removed(begin) {
                 stmts.push(stmt);
                 stmts.append(&mut grouped);
             }
@@ -3913,28 +3939,6 @@ impl<'a> Parser<'a> {
                         span: self.cover_span(start, self.prev_span()),
                     };
                 }
-                // `cfg!(predicate)`: the predicate's value, as `Bool`.
-                TokenKind::Bang
-                    if matches!(&e, Expr::Path(p) if p.segments.len() == 1 && p.segments[0].text == "cfg")
-                        && self.kind_at(self.pos + 1) == &TokenKind::LParen =>
-                {
-                    self.bump(); // `!`
-                    self.bump(); // `(`
-                    let value = self.parse_cfg_predicate();
-                    self.expect(TokenKind::RParen, "to close `cfg!(...)`");
-                    let span = self.cover_span(start, self.prev_span());
-                    let segment = |text: &str| Ident {
-                        text: text.to_string(),
-                        span,
-                    };
-                    e = Expr::Path(Path {
-                        segments: vec![
-                            segment("Bool"),
-                            segment(if value { "true" } else { "false" }),
-                        ],
-                        span,
-                    });
-                }
                 // `assert!(...)`, `name![...]`, `name!{...}` — a macro call.
                 // Its tokens are kept for a user macro; a built-in one reads
                 // them as expressions.
@@ -4040,9 +4044,10 @@ impl<'a> Parser<'a> {
     /// Re-read tokens known to be comma-separated expressions.
     fn expression_args(&mut self, tokens: &[MacroToken]) -> Vec<Expr> {
         let at = self.prev_span();
+        let cfg = Rc::clone(&self.cfg);
         let mut sub =
-            Parser::from_macro_tokens(tokens, &mut *self.sink, &self.custom_operators, false, at)
-                .with_cfg(&self.cfg);
+            Parser::from_macro_tokens(tokens, &mut *self.sink, &self.custom_operators, false, at);
+        sub.share_cfg(&cfg);
         let args = sub.parse_comma_exprs();
         let nested = sub.take_macro_args();
         merge_macro_args(&mut self.macro_args, nested);
