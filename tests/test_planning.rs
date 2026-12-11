@@ -99,3 +99,63 @@ fn selected_native_compilation_excludes_dependency_tests() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("DependencyTest"));
     std::fs::remove_file(binary).unwrap();
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_crate_without_tests_builds_a_harness_that_runs_none() {
+    // As rustc's `--test`: a package tool tests every target, and a target
+    // without tests reports zero rather than failing to build.
+    let binary = std::env::temp_dir().join(format!("siox_no_tests_{}", std::process::id()));
+    let compilation = compiler().compile(
+        CompileRequest::new(
+            SourceInput::memory(
+                "/project/lib.siox",
+                "module library; pub fn value() -> integer { return 42; }",
+            ),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    let output = std::process::Command::new(&binary).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("running 0 tests"), "{stdout}");
+    let _ = std::fs::remove_file(&binary);
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_library_object_needs_no_single_top() {
+    // `--crate-type lib`: functions only (no entity), or several roots.
+    for source in [
+        "module library; pub fn value() -> integer { return 42; }",
+        "module library; entity A { y: integer out } impl A { y = 1; } \
+         entity B { y: integer out } impl B { y = 2; }",
+    ] {
+        let object = std::env::temp_dir().join(format!("siox_library_{}.o", std::process::id()));
+        let request = |library| {
+            CompileRequest::new(
+                SourceInput::memory("/project/lib.siox", source),
+                Emit::Object { top: None },
+            )
+            .with_output(&object)
+            .with_library(library)
+        };
+        assert!(!compiler().compile(request(false)).succeeded(), "{source}");
+        let compilation = compiler().compile(request(true));
+        assert!(
+            compilation.succeeded(),
+            "{source}: {} {:?}",
+            compilation.render_diagnostics(),
+            compilation.failure
+        );
+        assert!(std::fs::metadata(&object).unwrap().len() > 0);
+        let _ = std::fs::remove_file(&object);
+    }
+}

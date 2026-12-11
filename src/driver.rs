@@ -77,6 +77,13 @@ struct Cli {
     /// (repeatable: `--cfg 'feature="fast"'`, `--cfg name`).
     #[arg(long = "cfg", value_name = "SPEC")]
     cfg: Vec<String>,
+    /// Set a cfg option for one `--module` tree, which `--cfg` does not reach:
+    /// each crate has its own (repeatable: `--module-cfg 'fifo=feature="wide"'`).
+    #[arg(long = "module-cfg", value_name = "NAME=SPEC")]
+    module_cfg: Vec<String>,
+    /// What the input is, as rustc: a `lib` object needs no single top entity.
+    #[arg(long = "crate-type", value_enum, default_value_t = CrateType::Bin)]
+    crate_type: CrateType,
     /// Do not report a lint (`-A unused_signal`; `warnings` names them all).
     #[arg(short = 'A', long = "allow", value_name = "LINT")]
     allow: Vec<String>,
@@ -126,6 +133,12 @@ fn lint_levels(matches: &clap::ArgMatches, cli: &Cli) -> Vec<(Level, String)> {
         .into_iter()
         .map(|(_, level, name)| (level, name))
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum CrateType {
+    Bin,
+    Lib,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
@@ -299,12 +312,24 @@ pub fn run() -> ExitCode {
             CliEmit::LlvmIr => Emit::LlvmIr,
         }
     };
+    let mut modules = cli.modules;
+    for option in &cli.module_cfg {
+        let target = option
+            .split_once('=')
+            .and_then(|(name, spec)| Some((modules.iter_mut().find(|m| m.module == name)?, spec)));
+        let Some((module, spec)) = target else {
+            eprintln!("error: `--module-cfg {option}` names no `--module` (write NAME=SPEC)");
+            return ExitCode::FAILURE;
+        };
+        module.cfg.push(spec.to_string());
+    }
     let mut request = CompileRequest::new(SourceInput::path(file), emit.clone())
         .with_debug(cli.debug)
         .with_lint_levels(lints)
         .with_link(cli.link)
-        .with_module_sources(cli.modules)
-        .with_cfg(cli.cfg);
+        .with_module_sources(modules)
+        .with_cfg(cli.cfg)
+        .with_library(cli.crate_type == CrateType::Lib);
     if !cli.test_sources.is_empty() {
         request = request.with_test_sources(cli.test_sources);
     }

@@ -21,6 +21,10 @@ pub struct ModuleSource {
     /// Optional source-library owner, inherited by loaded descendant modules.
     /// This is semantic identity, not an extern alias or artifact compatibility hash.
     pub crate_identity: Option<crate::resolve::CrateIdentity>,
+    /// Conditional-compilation options for this module and its descendants,
+    /// as `--cfg` gives the entry's (`feature="wide"`): each dependency is
+    /// compiled under its own options, as rustc compiles each crate.
+    pub cfg: Vec<String>,
 }
 
 impl ModuleSource {
@@ -30,7 +34,14 @@ impl ModuleSource {
             module: module.into(),
             input,
             crate_identity: None,
+            cfg: Vec::new(),
         }
+    }
+
+    /// Set this module tree's own conditional-compilation options.
+    pub fn with_cfg(mut self, options: impl IntoIterator<Item = String>) -> Self {
+        self.cfg.extend(options);
+        self
     }
 
     /// Set the defining library identity for this module and loaded descendants.
@@ -38,6 +49,20 @@ impl ModuleSource {
         self.crate_identity = Some(identity);
         self
     }
+}
+
+/// The explicit source whose tree holds `module` (the longest matching
+/// root), if any.
+pub(super) fn source_of<'a>(module: &str, sources: &'a [ModuleSource]) -> Option<&'a ModuleSource> {
+    sources
+        .iter()
+        .filter(|source| {
+            module == source.module
+                || module
+                    .strip_prefix(&source.module)
+                    .is_some_and(|suffix| suffix.starts_with("::"))
+        })
+        .max_by_key(|source| source.module.len())
 }
 
 pub(super) fn owner<'a>(
