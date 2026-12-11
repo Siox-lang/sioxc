@@ -26,9 +26,20 @@ fn canonical_test_plan_is_available_without_codegen_and_obeys_source_ownership()
         unfiltered.render_diagnostics(),
         unfiltered.failure
     );
-    let plan = unfiltered.test_plan.unwrap();
-    assert_eq!(plan.len(), 2);
+    // A dependency's tests are not the dependent's, as with Cargo: without a
+    // selection only the entry's own test is a root.
+    assert_eq!(
+        unfiltered.artifact,
+        Some(Artifact::Text("app::Smoke\n".into()))
+    );
     assert!(unfiltered.design.is_none());
+    let dependency = compiler().compile(
+        request(Emit::TestPlan).with_test_sources([PathBuf::from("/dependencies/lib.siox")]),
+    );
+    assert_eq!(
+        dependency.artifact,
+        Some(Artifact::Text("dependency::DependencyTest\n".into()))
+    );
     let filtered = compiler()
         .compile(request(Emit::TestPlan).with_test_sources([PathBuf::from("/project/app.siox")]));
     assert!(

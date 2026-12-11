@@ -287,3 +287,50 @@ fn explicit_disk_sources_work_in_native_cli_and_keep_paths_with_spaces() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_explicit_module_is_a_library_root_for_its_submodules() {
+    // `--module fifo=<dep>/src/lib.siox` finds `fifo::sync` at
+    // `<dep>/src/sync.siox`, as rustc reads a crate root's submodules beside
+    // `lib.rs`; the entry's own directory holds no copy.
+    let dir = std::env::temp_dir().join(format!("siox_library_root_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("dep/src")).unwrap();
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    let library = dir.join("dep/src/lib.siox");
+    std::fs::write(
+        &library,
+        "module fifo; use fifo::sync::depth; pub fn size() -> integer { return depth() * 2; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("dep/src/sync.siox"),
+        "module fifo::sync; pub fn depth() -> integer { return 4; } \
+         #[test] entity SyncTest {} impl SyncTest { process { assert!(false, \"dependency\"); } }",
+    )
+    .unwrap();
+    let entry = dir.join("app/main.siox");
+    std::fs::write(
+        &entry,
+        "module app; use fifo::size; #[test] entity Own {} impl Own { process { assert!(size() == 8, \"size\"); } }",
+    )
+    .unwrap();
+    let compilation = compiler().compile(
+        CompileRequest::new(SourceInput::path(&entry), Emit::TestPlan)
+            .with_module_sources([ModuleSource::new("fifo", SourceInput::path(&library))]),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    assert!(compilation.modules.iter().any(|module| {
+        compilation.sources.get(module.span.file).unwrap().name
+            == dir.join("dep/src/sync.siox").display().to_string()
+    }));
+    assert_eq!(
+        compilation.artifact,
+        Some(siox::compiler::Artifact::Text("app::Own\n".into()))
+    );
+}

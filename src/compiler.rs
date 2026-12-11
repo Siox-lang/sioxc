@@ -843,6 +843,33 @@ impl Compiler {
                         })
                         .collect::<HashSet<_>>()
                 });
+                // Without a selection, tests inside explicit (dependency)
+                // modules are not roots, as Cargo never runs a dependency's
+                // tests in a dependent's harness; `--test-source` selects them.
+                let selected = selected.or_else(|| {
+                    (!request.module_sources.is_empty()).then(|| {
+                        result
+                            .modules
+                            .iter()
+                            .filter(|module| {
+                                if Some(module.span.file) == result.entry_file {
+                                    return true;
+                                }
+                                let name: Vec<&str> = module
+                                    .path
+                                    .segments
+                                    .iter()
+                                    .map(|segment| segment.text.as_str())
+                                    .collect();
+                                !request.module_sources.iter().any(|source| {
+                                    let root: Vec<&str> = source.module.split("::").collect();
+                                    name.starts_with(&root)
+                                })
+                            })
+                            .map(|module| module.span.file)
+                            .collect::<HashSet<_>>()
+                    })
+                });
                 let (hierarchy, plan) = crate::testbench::elaborate_selected(
                     &result.modules,
                     resolved,
@@ -1313,7 +1340,11 @@ fn discover_dependencies(
         }
         let explicit = module_sources.get(&module);
         let path = explicit.map_or_else(
-            || module_file(source_root, std_root, &module),
+            || {
+                library_module_file(module_sources, &module)
+                    .filter(|path| path.is_file())
+                    .unwrap_or_else(|| module_file(source_root, std_root, &module))
+            },
             |input| input.name().to_path_buf(),
         );
         if !loaded.insert(load_key(&path)) {
@@ -1577,6 +1608,24 @@ fn core_source(segments: &[String]) -> Option<&'static str> {
 /// The file backing a module path: `<core>/…` for an embedded `core::` path,
 /// under the standard-library root for a `std::` path, otherwise beside the
 /// entry file.
+/// A module under an explicit one (`fifo::sync` under `--module
+/// fifo=/dep/src/lib.siox`) lives beside it, `/dep/src/sync.siox`: the explicit
+/// module is a library root, as `std` is and as rustc reads a crate root's
+/// submodules beside `lib.rs`. The longest explicit prefix wins.
+fn library_module_file(
+    module_sources: &HashMap<Vec<String>, &SourceInput>,
+    segments: &[String],
+) -> Option<PathBuf> {
+    let (root, input) = module_sources
+        .iter()
+        .filter(|(root, _)| root.len() < segments.len() && segments.starts_with(root))
+        .max_by_key(|(root, _)| root.len())?;
+    let mut path = input.name().parent()?.to_path_buf();
+    path.extend(&segments[root.len()..]);
+    path.set_extension("siox");
+    Some(path)
+}
+
 fn module_file(source_root: &Path, std_root: &Path, segments: &[String]) -> PathBuf {
     if segments.first().is_some_and(|segment| segment == "core") {
         let mut path = PathBuf::from("<core>");
