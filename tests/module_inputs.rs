@@ -1,0 +1,289 @@
+//! Exact project-tool inputs must use the ordinary compiler pipeline.
+
+use siox::compiler::{CompileRequest, Compiler, Emit, FailureKind, ModuleSource, SourceInput};
+
+fn compiler() -> Compiler {
+    Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std"))
+}
+
+fn module(name: &str, source: &str) -> ModuleSource {
+    ModuleSource::new(
+        name,
+        SourceInput::memory(format!("/external/{name}.siox"), source),
+    )
+}
+
+fn request(source: &str) -> CompileRequest {
+    CompileRequest::new(
+        SourceInput::memory("/project/app.siox", source),
+        Emit::Metadata,
+    )
+}
+
+#[test]
+fn exact_transitive_sources_load_without_a_project_directory_scan() {
+    let compilation = compiler().compile(request(
+        "module app; use vendor::calc::answer; entity E { value: integer out } impl E { value = answer(); }",
+    ).with_module_sources([
+        module("vendor::calc", "module vendor::calc; use vendor::helper::base; pub fn answer() -> integer { return base() + 2; }"),
+        module("vendor::helper", "module vendor::helper; pub fn base() -> integer { return 40; }"),
+        module("unused", "not valid source and never imported"),
+    ]));
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    assert_eq!(compilation.stats.signals, Some(1));
+    assert!(compilation.modules.iter().any(|module| {
+        compilation.sources.get(module.span.file).unwrap().name == "/external/vendor::helper.siox"
+    }));
+    assert!(!compilation
+        .modules
+        .iter()
+        .any(|module| module.path.segments[0].text == "unused"));
+}
+
+#[test]
+fn a_namespace_declaration_does_not_load_its_parent_as_a_dependency() {
+    let compilation = compiler().compile(
+        request("module vendor::app; const VALUE: integer = 42;")
+            .with_module_sources([module("vendor", "malformed and unreferenced parent source")]),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+}
+
+#[test]
+fn supplied_modules_support_fully_qualified_references_without_an_import() {
+    let compilation = compiler().compile(request(
+        "module app; entity E { value: integer out } impl E { value = vendor::calc::answer(); }",
+    ).with_module_sources([module("vendor::calc", "module vendor::calc; pub fn answer() -> integer { return 42; }")]));
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+}
+
+#[test]
+fn explicit_overlay_is_authoritative_over_a_disk_module() {
+    let dir = std::env::temp_dir().join(format!("siox_module_overlay_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("vendor")).unwrap();
+    let path = dir.join("vendor/calc.siox");
+    std::fs::write(
+        &path,
+        "module vendor::calc; this disk text must not be parsed",
+    )
+    .unwrap();
+    let compilation = compiler().compile(CompileRequest::new(
+        SourceInput::memory(dir.join("app.siox"), "module app; use vendor::calc::answer; entity E { value: integer out } impl E { value = answer(); }"),
+        Emit::Metadata,
+    ).with_module_sources([ModuleSource::new("vendor::calc", SourceInput::memory(&path, "module vendor::calc; pub fn answer() -> integer { return 42; }"))]));
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("must not be parsed"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn supplied_memory_keeps_dependency_diagnostic_origins() {
+    let compilation = compiler().compile(
+        request("module app; use vendor::bad::Broken;").with_module_sources([module(
+            "vendor::bad",
+            "module vendor::bad; pub struct Broken { value: Missing }",
+        )]),
+    );
+    assert!(!compilation.succeeded());
+    let diagnostic = compilation
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == Some(siox::diag::codes::UNKNOWN_NAME))
+        .unwrap();
+    let source = compilation
+        .sources
+        .get(diagnostic.primary.unwrap().file)
+        .unwrap();
+    assert_eq!(source.name, "/external/vendor::bad.siox");
+    assert!(source.text.contains("value: Missing"));
+}
+
+#[test]
+fn declaration_must_match_the_explicit_module_name() {
+    let compilation = compiler().compile(
+        request("module app; use vendor::calc::answer;").with_module_sources([module(
+            "vendor::calc",
+            "module other; pub fn answer() -> integer { return 42; }",
+        )]),
+    );
+    let diagnostics = compilation.render_diagnostics();
+    assert!(!compilation.succeeded());
+    assert!(
+        diagnostics.contains("declares `module other`"),
+        "{diagnostics}"
+    );
+    assert!(diagnostics.contains("vendor::calc"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("/external/vendor::calc.siox"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn missing_explicit_input_is_a_host_input_failure_not_a_silent_fallback() {
+    let path =
+        std::env::temp_dir().join(format!("siox_missing_explicit_{}.siox", std::process::id()));
+    let compilation = compiler().compile(
+        request("module app; use vendor::calc::answer;")
+            .with_module_sources([ModuleSource::new("vendor::calc", SourceInput::path(&path))]),
+    );
+    let failure = compilation.failure.unwrap();
+    assert_eq!(failure.kind, FailureKind::Input);
+    assert!(failure.message.contains("explicit module `vendor::calc`"));
+    assert!(failure.message.contains(&path.display().to_string()));
+}
+
+#[test]
+fn invalid_ambiguous_and_reserved_inputs_are_rejected() {
+    for name in [
+        "",
+        "a::::b",
+        "a::",
+        "::a",
+        " a",
+        "a ",
+        "a.b",
+        "entity",
+        "std",
+        "std::logic",
+        "core::ops",
+    ] {
+        let compilation =
+            compiler().compile(request("module app;").with_module_sources([module(name, "")]));
+        assert_eq!(
+            compilation.failure.unwrap().kind,
+            FailureKind::Input,
+            "{name}"
+        );
+    }
+    let duplicate = compiler().compile(
+        request("module app;").with_module_sources([module("vendor", ""), module("vendor", "")]),
+    );
+    assert!(duplicate
+        .failure
+        .unwrap()
+        .message
+        .contains("duplicate explicit module"));
+    let aliases = compiler().compile(request("module app;").with_module_sources([
+        ModuleSource::new("one", SourceInput::memory("/external/shared.siox", "")),
+        ModuleSource::new("two", SourceInput::memory("/external/shared.siox", "")),
+    ]));
+    assert!(aliases
+        .failure
+        .unwrap()
+        .message
+        .contains("both `one` and `two`"));
+}
+
+#[test]
+fn explicit_imports_discover_transitive_custom_operator_precedence() {
+    let compilation = compiler().compile(
+        request(
+            r#"
+        module app; use vendor::api::Flag;
+        entity E { value: Bool out }
+        impl E { value = Flag::On unless Flag::Off and Flag::On ^^ Flag::Off; }
+    "#,
+        )
+        .with_module_sources([
+            module(
+                "vendor::api",
+                "module vendor::api; pub use vendor::operators::Flag;",
+            ),
+            module(
+                "vendor::operators",
+                r#"
+            module vendor::operators; use std::ops::BinaryOperator;
+            pub enum Flag { Off, On }
+            impl BinaryOperator<"unless", Flag, Bool> for Flag {
+                attr precedence = 45; fn apply(rhs: Flag) -> Bool { return true; }
+            }
+            impl BinaryOperator<"^^", Flag, Bool> for Flag {
+                attr precedence = 44; fn apply(rhs: Flag) -> Bool { return true; }
+            }
+        "#,
+            ),
+        ]),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn explicit_disk_sources_work_in_native_cli_and_keep_paths_with_spaces() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("siox_explicit_modules_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("dependency files")).unwrap();
+    let dependency = dir.join("dependency files/arbitrary name.siox");
+    std::fs::write(
+        &dependency,
+        "module vendor::calc; pub fn answer() -> integer { return 42; }",
+    )
+    .unwrap();
+    let entry = dir.join("app.siox");
+    std::fs::write(&entry, "module app; use vendor::calc::answer; #[test] entity T {} impl T { process { assert!(answer() == 42, \"explicit dependency\"); } }").unwrap();
+    let binary = dir.join("test-binary");
+    let build = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .arg(&entry)
+        .args([
+            "--test",
+            "--std",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/std"),
+            "--module",
+        ])
+        .arg(format!("vendor::calc={}", dependency.display()))
+        .arg("--out")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&binary).current_dir(&dir).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    for mapping in ["vendor", "=file.siox", "vendor="] {
+        let invalid = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+            .arg(&entry)
+            .args(["--module", mapping])
+            .output()
+            .unwrap();
+        assert!(!invalid.status.success(), "{mapping}");
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("NAME=PATH"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

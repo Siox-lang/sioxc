@@ -8,7 +8,8 @@ const DEBUG: &str = "module debug;\n\
     pub fn helper(x: integer) -> integer { return x + 100; }\n\
     pub macro bump($x: expr) { helper($x) }\n\
     macro private_one() { 1 }\n\
-    pub macro via_private() { private_one!() }\n";
+    pub macro via_private() { private_one!() }\n\
+    pub macro plus_one($x: expr) { $x + 1 }\n";
 
 /// Compile `main` beside `debug`; the rendered diagnostics, whether it
 /// succeeded, and with `Emit::Expanded` the expanded entry module.
@@ -84,6 +85,44 @@ fn every_position_type_checks() {
     );
     assert!(ok, "{rendered}");
     assert!(!rendered.contains("unused"), "{rendered}");
+}
+
+#[test]
+fn an_imported_arithmetic_macro_combines_call_and_definition_spans() {
+    let (rendered, ok) = check(
+        "mixed_origin_expression",
+        "module main; use debug::plus_one; fn f(x: integer) -> integer { return plus_one!(x); }",
+    );
+    assert!(ok, "{rendered}");
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn imported_arithmetic_macro_runs_in_a_native_process() {
+    use siox::compiler::ModuleSource;
+    let binary = std::env::temp_dir().join(format!("siox_imported_macro_{}", std::process::id()));
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory("/project/app.siox", "module app; use debug::plus_one; #[test] entity Smoke {} impl Smoke { process { assert!(plus_one!(41) == 42, \"imported arithmetic macro\"); } }"),
+            Emit::TestExecutable,
+        ).with_module_sources([
+            ModuleSource::new("debug", SourceInput::memory("/dependency/debug.siox", DEBUG)),
+        ]).with_output(&binary),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    let output = std::process::Command::new(&binary).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::remove_file(binary).unwrap();
 }
 
 /// The form is chosen by argument count, then by fragment kind.

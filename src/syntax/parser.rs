@@ -274,6 +274,8 @@ pub struct Parser<'a> {
     /// Each token's text, for a parser over macro tokens: they come from
     /// several files, and hygiene may have renamed an identifier.
     texts: Option<Vec<String>>,
+    /// A composite expansion may contain leaves from several source files.
+    expansion_site: Option<Span>,
     /// Index of the token consumed last, where text lookups start.
     last: usize,
     /// The argument tokens of every `name!(…)` read so far.
@@ -318,6 +320,7 @@ impl<'a> Parser<'a> {
             body_depth: 0,
             static_let: false,
             texts: None,
+            expansion_site: None,
             last: 0,
             macro_args: HashMap::new(),
             grouped_lets: Vec::new(),
@@ -353,8 +356,21 @@ impl<'a> Parser<'a> {
         let mut texts: Vec<String> = tokens.iter().map(|t| t.text.clone()).collect();
         texts.push(String::new());
         parser.texts = Some(texts);
+        parser.expansion_site = Some(at);
         parser.sequential = u32::from(sequential);
         parser
+    }
+
+    /// `first.to(last)`, except across files inside a macro expansion: a
+    /// cross-file range has no byte extent, so it covers the call site, while
+    /// leaf spans keep their own provenance.
+    fn cover_span(&self, first: Span, last: Span) -> Span {
+        if first.file != last.file {
+            if let Some(site) = self.expansion_site {
+                return site;
+            }
+        }
+        first.to(last)
     }
 
     /// The whole token stream as one expression.
@@ -542,7 +558,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        let span = start.to(self.prev_span());
+        let span = self.cover_span(start, self.prev_span());
         for mut directive in inner {
             directive.scope = span;
             self.lints.push(directive);
@@ -564,7 +580,7 @@ impl<'a> Parser<'a> {
         if self.pending_lints.is_empty() {
             return;
         }
-        let scope = start.to(self.prev_span());
+        let scope = self.cover_span(start, self.prev_span());
         let (inside, outer): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_lints)
             .into_iter()
             .partition(|directive| directive.span.start >= start.start);
@@ -611,7 +627,7 @@ impl<'a> Parser<'a> {
             level,
             word: word.span,
             names,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
             scope: start,
         })
     }
@@ -663,7 +679,7 @@ impl<'a> Parser<'a> {
             return Some(Item::ExternBlock {
                 abi,
                 fns,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             });
         }
 
@@ -762,7 +778,7 @@ impl<'a> Parser<'a> {
                 let path = self.parse_path();
                 self.bump(); // `!`
                 let args = self.capture_macro_args(false);
-                let span = path.span.to(self.prev_span());
+                let span = self.cover_span(path.span, self.prev_span());
                 if args.delim != MacroDelim::Brace {
                     self.expect(TokenKind::Semi, "after a macro invocation");
                 }
@@ -860,9 +876,9 @@ impl<'a> Parser<'a> {
                     name,
                     value: Some(Expr::Tuple {
                         elems,
-                        span: list.to(self.prev_span()),
+                        span: self.cover_span(list, self.prev_span()),
                     }),
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                     directive: true,
                 });
                 continue;
@@ -875,7 +891,7 @@ impl<'a> Parser<'a> {
                 attrs.push(Attr {
                     name,
                     value: Some(Expr::Path(mode)),
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                     directive: true,
                 });
                 continue;
@@ -897,7 +913,7 @@ impl<'a> Parser<'a> {
             attrs.push(Attr {
                 name,
                 value,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
                 directive: true,
             });
         }
@@ -1049,7 +1065,7 @@ impl<'a> Parser<'a> {
         Using {
             is_pub,
             kind: UsingKind::Import { base, names },
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1148,7 +1164,7 @@ impl<'a> Parser<'a> {
         Using {
             is_pub,
             kind: UsingKind::Alias { name, params, ty },
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1217,7 +1233,7 @@ impl<'a> Parser<'a> {
         let using = Using {
             is_pub,
             kind,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         };
         let replacement = crate::syntax::pretty::using_text(&using);
         let (what, keyword_now) = match using.kind {
@@ -1249,7 +1265,7 @@ impl<'a> Parser<'a> {
             name,
             ty,
             value,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1302,7 +1318,7 @@ impl<'a> Parser<'a> {
                 base,
                 fields,
                 derives: Vec::new(),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         } else {
             // `struct B : A` was the newtype form until parens replaced it.
@@ -1322,7 +1338,7 @@ impl<'a> Parser<'a> {
                 is_pub: field_is_pub,
                 name: fname,
                 ty,
-                span: fstart.to(self.prev_span()),
+                span: self.cover_span(fstart, self.prev_span()),
             });
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -1336,7 +1352,7 @@ impl<'a> Parser<'a> {
             base,
             fields,
             derives: Vec::new(),
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1360,7 +1376,7 @@ impl<'a> Parser<'a> {
                 let name = self.parse_ident();
                 self.sink.emit(
                     Diagnostic::error("a view field's direction goes after its name")
-                        .at(dir_span.to(self.prev_span()))
+                        .at(self.cover_span(dir_span, self.prev_span()))
                         .help(format!(
                             "write `{} {}` — the name leads, as it does in a port",
                             name.text,
@@ -1373,7 +1389,7 @@ impl<'a> Parser<'a> {
                 fields.push(ViewField {
                     dir,
                     name,
-                    span: fstart.to(self.prev_span()),
+                    span: self.cover_span(fstart, self.prev_span()),
                 });
                 continue;
             }
@@ -1393,7 +1409,7 @@ impl<'a> Parser<'a> {
             fields.push(ViewField {
                 dir,
                 name,
-                span: fstart.to(self.prev_span()),
+                span: self.cover_span(fstart, self.prev_span()),
             });
         }
         self.expect(TokenKind::RBrace, "to close a view body");
@@ -1403,7 +1419,7 @@ impl<'a> Parser<'a> {
             params,
             target,
             fields,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1429,7 +1445,7 @@ impl<'a> Parser<'a> {
                 params,
                 repr: Some(base),
                 variants: Vec::new(),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         } else {
             self.deprecated_colon_base("enum", &name.text)
@@ -1485,7 +1501,7 @@ impl<'a> Parser<'a> {
                 name: vname,
                 value,
                 payload,
-                span: vstart.to(self.prev_span()),
+                span: self.cover_span(vstart, self.prev_span()),
             });
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -1498,7 +1514,7 @@ impl<'a> Parser<'a> {
             params,
             repr,
             variants,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1535,7 +1551,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             ports,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1571,7 +1587,7 @@ impl<'a> Parser<'a> {
             name,
             ty,
             attrs: Vec::new(),
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         };
         (port, terminated)
     }
@@ -1609,7 +1625,7 @@ impl<'a> Parser<'a> {
         let ty = self.parse_type();
         self.sink.emit(
             Diagnostic::error("a port's direction goes after its type")
-                .at(dir_span.to(self.prev_span()))
+                .at(self.cover_span(dir_span, self.prev_span()))
                 .help(format!(
                     "write `{}: {} {}` — a port reads like a struct field, with \
                      the slot after the type holding the direction",
@@ -1626,7 +1642,7 @@ impl<'a> Parser<'a> {
             name,
             ty,
             attrs: Vec::new(),
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         };
         (port, terminated)
     }
@@ -1702,7 +1718,7 @@ impl<'a> Parser<'a> {
                 trait_args: head_args.unwrap_or_default(),
                 target,
                 items,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
 
@@ -1733,7 +1749,7 @@ impl<'a> Parser<'a> {
             target = Type::View {
                 view,
                 target: Box::new(backing),
-                span: head_span.to(self.prev_span()),
+                span: self.cover_span(head_span, self.prev_span()),
             };
         }
         let inside = self.at(TokenKind::LBrace).then(|| {
@@ -1749,7 +1765,7 @@ impl<'a> Parser<'a> {
             trait_args: Vec::new(),
             target,
             items,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1786,7 +1802,7 @@ impl<'a> Parser<'a> {
             return Some(ImplItem::Type {
                 name,
                 ty,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             });
         }
         // `#[external_clock] let p: Pll = { .. };` — per-instance attributes.
@@ -1920,7 +1936,7 @@ impl<'a> Parser<'a> {
                 Some(ImplItem::ModeField {
                     dir,
                     name,
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 })
             }
             _ => Some(ImplItem::Stmt(self.parse_stmt())),
@@ -1946,7 +1962,7 @@ impl<'a> Parser<'a> {
         ImplBlock {
             label,
             items,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -1987,7 +2003,7 @@ impl<'a> Parser<'a> {
             if label.is_none() && self.texts.is_none() {
                 if let Some(between) = self.src.get(keyword.end as usize..old.span.start as usize) {
                     diagnostic = diagnostic.suggest(
-                        keyword.to(old.span),
+                        self.cover_span(keyword, old.span),
                         format!("{}:{between}process", old.text),
                         Applicability::MachineApplicable,
                     );
@@ -2003,7 +2019,7 @@ impl<'a> Parser<'a> {
         self.sequential -= 1;
         ProcessDecl {
             label,
-            span: start.to(body.span),
+            span: self.cover_span(start, body.span),
             body,
         }
     }
@@ -2089,7 +2105,7 @@ impl<'a> Parser<'a> {
                 return statement;
             }
         };
-        *span = label.span.to(*span);
+        *span = self.cover_span(label.span, *span);
         *slot = Some(label);
         statement
     }
@@ -2130,17 +2146,21 @@ impl<'a> Parser<'a> {
             name,
             ty,
             value,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
             is_static: std::mem::take(&mut self.static_let),
         };
         // Each further name's diagnostics point at it, not at the `let`.
-        self.grouped_lets.extend(others.into_iter().map(|name| {
-            Stmt::Let(LetDecl {
-                span: name.span.to(declaration.span),
-                name,
-                ..declaration.clone()
+        let grouped: Vec<_> = others
+            .into_iter()
+            .map(|name| {
+                Stmt::Let(LetDecl {
+                    span: self.cover_span(name.span, declaration.span),
+                    name,
+                    ..declaration.clone()
+                })
             })
-        }));
+            .collect();
+        self.grouped_lets.extend(grouped);
         declaration
     }
 
@@ -2155,7 +2175,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::Eq, "to give a tuple `let` its value");
         let value = self.parse_expr(false);
         self.expect(TokenKind::Semi, "after a `let`");
-        let span = start.to(self.prev_span());
+        let span = self.cover_span(start, self.prev_span());
         // A written tuple type must match the pattern position for position:
         // `let (a, b): (real, integer, string)` dropped `string` in silence,
         // or reported against the truncated type (#169).
@@ -2208,7 +2228,7 @@ impl<'a> Parser<'a> {
                 elems.push(self.parse_let_pattern());
             }
             self.expect(TokenKind::RParen, "to close a tuple `let`");
-            return LetPattern::Tuple(elems, open.span.to(self.prev_span()));
+            return LetPattern::Tuple(elems, self.cover_span(open.span, self.prev_span()));
         }
         let name = self.parse_ident();
         let ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
@@ -2243,7 +2263,7 @@ impl<'a> Parser<'a> {
             params,
             ret,
             body,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
             inline: Inline::Auto,
             is_static: false,
         }
@@ -2383,7 +2403,7 @@ impl<'a> Parser<'a> {
                     is_self: true,
                     name: None,
                     ty: None,
-                    span: pstart.to(self.prev_span()),
+                    span: self.cover_span(pstart, self.prev_span()),
                 });
             } else {
                 let name = self.parse_ident();
@@ -2397,7 +2417,7 @@ impl<'a> Parser<'a> {
                     is_self: false,
                     name: Some(name),
                     ty,
-                    span: pstart.to(self.prev_span()),
+                    span: self.cover_span(pstart, self.prev_span()),
                 });
             }
             if !self.eat(TokenKind::Comma) {
@@ -2482,7 +2502,7 @@ impl<'a> Parser<'a> {
             params,
             items,
             types,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -2533,7 +2553,7 @@ impl<'a> Parser<'a> {
             name,
             object,
             value,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         })
     }
 
@@ -2567,7 +2587,7 @@ impl<'a> Parser<'a> {
             ty,
             targets,
             default,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -2612,7 +2632,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::RBrace, "to close a block");
         Block {
             stmts,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -2636,7 +2656,7 @@ impl<'a> Parser<'a> {
             }),
             then,
             else_: None,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         })
     }
 
@@ -2691,7 +2711,7 @@ impl<'a> Parser<'a> {
                 Stmt::While {
                     cond,
                     body,
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 }
             }
             TokenKind::Return => {
@@ -2705,7 +2725,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::Semi, "after a `return`");
                 Stmt::Return {
                     value,
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 }
             }
             // `wait <expr>;` / `await <expr>;` timing primitives (no parens):
@@ -2731,7 +2751,7 @@ impl<'a> Parser<'a> {
                     args.push(self.parse_expr(false));
                 }
                 self.expect(TokenKind::Semi, "after a timing primitive");
-                let span = start.to(self.prev_span());
+                let span = self.cover_span(start, self.prev_span());
                 Stmt::Expr(Expr::Call {
                     callee: Box::new(callee),
                     type_args: Vec::new(),
@@ -2765,14 +2785,14 @@ impl<'a> Parser<'a> {
                 target: lhs,
                 value,
                 after,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             }
         } else if let Some(op) = Self::compound_binop_impl(self.kind()) {
             // `x += e` desugars to `x = x + e` (spec 3.12).
             self.bump();
             let rhs = self.parse_expr(false);
             self.expect(TokenKind::Semi, "after a compound assignment");
-            let span = start.to(self.prev_span());
+            let span = self.cover_span(start, self.prev_span());
             let value = Expr::Binary {
                 op,
                 lhs: Box::new(lhs.clone()),
@@ -2838,7 +2858,7 @@ impl<'a> Parser<'a> {
             cond,
             then,
             else_,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -2894,14 +2914,14 @@ impl<'a> Parser<'a> {
                 let stmt = self.parse_arm_single_stmt();
                 Block {
                     stmts: vec![stmt],
-                    span: sstart.to(self.prev_span()),
+                    span: self.cover_span(sstart, self.prev_span()),
                 }
             };
             self.eat(TokenKind::Comma);
             arms.push(MatchArm {
                 pattern,
                 body,
-                span: astart.to(self.prev_span()),
+                span: self.cover_span(astart, self.prev_span()),
             });
             if self.pos == before {
                 self.bump();
@@ -2911,7 +2931,7 @@ impl<'a> Parser<'a> {
         MatchStmt {
             scrutinee,
             arms,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -2929,7 +2949,7 @@ impl<'a> Parser<'a> {
             };
             return Stmt::Return {
                 value,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         let lhs = self.parse_expr(false);
@@ -2940,7 +2960,7 @@ impl<'a> Parser<'a> {
                 target: lhs,
                 value,
                 after: None,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             }
         } else {
             Stmt::Expr(lhs)
@@ -2960,7 +2980,7 @@ impl<'a> Parser<'a> {
             var,
             range,
             body,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -2978,7 +2998,7 @@ impl<'a> Parser<'a> {
         }
         Pattern::Or {
             alts,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -2996,7 +3016,7 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::RParen, "to close a tuple pattern");
             return Pattern::Tuple {
                 elems,
-                span: open.span.to(self.prev_span()),
+                span: self.cover_span(open.span, self.prev_span()),
             };
         }
         match self.kind() {
@@ -3040,7 +3060,7 @@ impl<'a> Parser<'a> {
                 let digits = self.text_of(t.span).trim_matches('"');
                 Pattern::BitPattern {
                     text: format!("{base}\"{digits}\""),
-                    span: p.span.to(t.span),
+                    span: self.cover_span(p.span, t.span),
                 }
             }
             // A character literal (`'0'`, `'Z'`) selects a variant of a
@@ -3094,7 +3114,7 @@ impl<'a> Parser<'a> {
                     return Pattern::Variant {
                         path,
                         fields: VariantPatterns::Tuple(elems),
-                        span: start.to(self.prev_span()),
+                        span: self.cover_span(start, self.prev_span()),
                     };
                 }
                 if self.at(TokenKind::LBrace) && path.segments.len() >= 2 {
@@ -3124,7 +3144,7 @@ impl<'a> Parser<'a> {
                     return Pattern::Variant {
                         path,
                         fields: VariantPatterns::Struct { fields, rest },
-                        span: start.to(self.prev_span()),
+                        span: self.cover_span(start, self.prev_span()),
                     };
                 }
                 if matches!(
@@ -3179,7 +3199,7 @@ impl<'a> Parser<'a> {
         } else {
             Some(self.parse_pattern_bound())
         };
-        let span = start.to(self.prev_span());
+        let span = self.cover_span(start, self.prev_span());
         match (
             lo.as_ref().and_then(|bound| self.pattern_int(bound)),
             hi.as_ref().and_then(|bound| self.pattern_int(bound)),
@@ -3252,7 +3272,7 @@ impl<'a> Parser<'a> {
             return Expr::PartialRange {
                 lo: None,
                 hi,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         let lhs = self.parse_bin(0, no_struct);
@@ -3266,13 +3286,13 @@ impl<'a> Parser<'a> {
                 Expr::Range {
                     lo: Box::new(lhs),
                     hi: Box::new(hi),
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 }
             } else {
                 Expr::PartialRange {
                     lo: Some(Box::new(lhs)),
                     hi: None,
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 }
             }
         } else {
@@ -3366,7 +3386,7 @@ impl<'a> Parser<'a> {
                 op,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         lhs
@@ -3562,7 +3582,7 @@ impl<'a> Parser<'a> {
             return Expr::Unary {
                 op: UnOp::Not,
                 rhs: Box::new(rhs),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         // `flip x`: a prefix custom operator. Its operand takes every
@@ -3576,7 +3596,7 @@ impl<'a> Parser<'a> {
             return Expr::Unary {
                 op: UnOp::Custom { symbol, precedence },
                 rhs: Box::new(rhs),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         let op = match self.kind() {
@@ -3591,7 +3611,7 @@ impl<'a> Parser<'a> {
             return Expr::Unary {
                 op,
                 rhs: Box::new(rhs),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         self.parse_postfix(no_struct)
@@ -3623,7 +3643,7 @@ impl<'a> Parser<'a> {
             cond: Box::new(cond),
             then: Box::new(then),
             els: Box::new(els),
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -3668,7 +3688,7 @@ impl<'a> Parser<'a> {
                         _ => vec![self.parse_ident()],
                     };
                     for field in fields {
-                        let span = start.to(field.span);
+                        let span = self.cover_span(start, field.span);
                         e = Expr::Field {
                             base: Box::new(e),
                             field,
@@ -3687,7 +3707,7 @@ impl<'a> Parser<'a> {
                     e = Expr::SysAttr {
                         base: Box::new(e),
                         attr,
-                        span: start.to(self.prev_span()),
+                        span: self.cover_span(start, self.prev_span()),
                     };
                 }
                 TokenKind::LBracket => {
@@ -3700,12 +3720,12 @@ impl<'a> Parser<'a> {
                     e = Expr::Index {
                         base: Box::new(e),
                         index: Box::new(index),
-                        span: start.to(self.prev_span()),
+                        span: self.cover_span(start, self.prev_span()),
                     };
                 }
                 TokenKind::LParen => {
                     let args = self.parse_call_args();
-                    let span = start.to(self.prev_span());
+                    let span = self.cover_span(start, self.prev_span());
                     if let Expr::StrLit { text, .. } = &e {
                         let text = text.clone();
                         let count = args.len();
@@ -3754,12 +3774,12 @@ impl<'a> Parser<'a> {
                     let qualifier = vector_bounds(Type::Generic {
                         base: Box::new(Type::Path(path.clone())),
                         args,
-                        span: start.to(self.prev_span()),
+                        span: self.cover_span(start, self.prev_span()),
                     });
                     while self.eat(TokenKind::ColonColon) {
                         path.segments.push(self.parse_ident());
                     }
-                    path.span = start.to(self.prev_span());
+                    path.span = self.cover_span(start, self.prev_span());
                     if !self.at(TokenKind::LParen) {
                         self.error_here("expected `(`: a type with arguments heads a call");
                     }
@@ -3770,7 +3790,7 @@ impl<'a> Parser<'a> {
                         qualifier: Some(Box::new(qualifier)),
                         args,
                         bang: false,
-                        span: start.to(self.prev_span()),
+                        span: self.cover_span(start, self.prev_span()),
                     };
                 }
                 // `unsigned<8>(x)`, `unsigned<7..0>::left`, `(unsigned<8>[2])(..)`:
@@ -3806,7 +3826,7 @@ impl<'a> Parser<'a> {
                         qualifier: None,
                         args,
                         bang: false,
-                        span: start.to(self.prev_span()),
+                        span: self.cover_span(start, self.prev_span()),
                     };
                 }
                 // `assert!(...)`, `name![...]`, `name!{...}` — a macro call.
@@ -3837,7 +3857,7 @@ impl<'a> Parser<'a> {
                     } else {
                         Vec::new()
                     };
-                    let span = start.to(self.prev_span());
+                    let span = self.cover_span(start, self.prev_span());
                     self.macro_args.entry(span).or_default().push(margs);
                     e = Expr::Call {
                         callee: Box::new(e),
@@ -4024,7 +4044,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             body,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -4054,7 +4074,7 @@ impl<'a> Parser<'a> {
                 // `1ns`, `10MHz`, `5i` (the lexer splits them into two tokens).
                 if self.at(TokenKind::Ident) && self.span().start == t.span.end {
                     let suffix = self.parse_ident();
-                    let span = t.span.to(self.prev_span());
+                    let span = self.cover_span(t.span, self.prev_span());
                     return Expr::SuffixLit { text, suffix, span };
                 }
                 Expr::Int { text, span: t.span }
@@ -4091,7 +4111,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RParen, "to close a tuple");
                 Expr::Tuple {
                     elems,
-                    span: open.span.to(self.prev_span()),
+                    span: self.cover_span(open.span, self.prev_span()),
                 }
             }
             // `builtin # assert(…)`: a compiler primitive, for `core`'s macro
@@ -4121,7 +4141,7 @@ impl<'a> Parser<'a> {
                     qualifier: None,
                     args,
                     bang: true,
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 }
             }
             TokenKind::Ident if self.cur_text() == "true" || self.cur_text() == "false" => {
@@ -4157,7 +4177,7 @@ impl<'a> Parser<'a> {
                 Expr::BitStrLit {
                     base,
                     digits,
-                    span: p.span.to(t.span),
+                    span: self.cover_span(p.span, t.span),
                 }
             }
             TokenKind::Ident | TokenKind::SelfKw | TokenKind::Super => {
@@ -4188,7 +4208,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RBracket, "to close an array literal");
                 Expr::Array {
                     elems,
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 }
             }
             _ => {
@@ -4229,7 +4249,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::RBrace, "to close a concatenation");
         Expr::Concat {
             parts,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -4250,7 +4270,7 @@ impl<'a> Parser<'a> {
         }
         let path = Path {
             segments,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         };
 
         // Construction: `Counter<W = 8> { ... }` or `Packet { ... }`.
@@ -4259,7 +4279,7 @@ impl<'a> Parser<'a> {
             let ty = Type::Generic {
                 base: Box::new(Type::Path(path)),
                 args,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
             return self.parse_construct(start, Some(ty));
         }
@@ -4319,7 +4339,7 @@ impl<'a> Parser<'a> {
             args.push(ConnectArg {
                 field,
                 value,
-                span: cstart.to(self.prev_span()),
+                span: self.cover_span(cstart, self.prev_span()),
             });
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -4330,7 +4350,7 @@ impl<'a> Parser<'a> {
             ty,
             args,
             spread,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -4353,7 +4373,7 @@ impl<'a> Parser<'a> {
                     return first;
                 }
             };
-            return apply_view(first, view, start.to(self.prev_span()));
+            return apply_view(first, view, self.cover_span(start, self.prev_span()));
         }
         first
     }
@@ -4374,7 +4394,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RParen, "to close a tuple type");
                 Type::Tuple {
                     elems,
-                    span: start.to(self.prev_span()),
+                    span: self.cover_span(start, self.prev_span()),
                 }
             } else {
                 self.expect(TokenKind::RParen, "to close a parenthesized type");
@@ -4388,7 +4408,7 @@ impl<'a> Parser<'a> {
             ty = Type::Indexed {
                 base: Box::new(ty),
                 index: Some(Box::new(index)),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         if matches!(ty, Type::Path(_)) && self.at(TokenKind::Lt) {
@@ -4396,7 +4416,7 @@ impl<'a> Parser<'a> {
             ty = vector_bounds(Type::Generic {
                 base: Box::new(ty),
                 args,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             });
         }
         while self.at(TokenKind::LBracket) {
@@ -4433,7 +4453,7 @@ impl<'a> Parser<'a> {
             ty = Type::Indexed {
                 base: Box::new(ty),
                 index,
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             };
         }
         ty
@@ -4519,7 +4539,7 @@ impl<'a> Parser<'a> {
         if self.at(TokenKind::DotDot) {
             self.bump();
             let hi = self.parse_generic_atom();
-            let span = start.to(self.prev_span());
+            let span = self.cover_span(start, self.prev_span());
             return Expr::Range {
                 lo: Box::new(lo),
                 hi: Box::new(hi),
@@ -4565,7 +4585,7 @@ impl<'a> Parser<'a> {
             let start = self.span();
             self.bump();
             let rhs = self.parse_postfix(false);
-            let span = start.to(self.prev_span());
+            let span = self.cover_span(start, self.prev_span());
             return Expr::Unary {
                 op: UnOp::Neg,
                 rhs: Box::new(rhs),
@@ -4601,7 +4621,7 @@ impl<'a> Parser<'a> {
             params.push(Param {
                 name,
                 bound,
-                span: pstart.to(self.prev_span()),
+                span: self.cover_span(pstart, self.prev_span()),
             });
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -4626,7 +4646,7 @@ impl<'a> Parser<'a> {
         }
         Path {
             segments,
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -4939,7 +4959,7 @@ impl<'a> Parser<'a> {
             qualifier: None,
             args: vec![e],
             bang: false,
-            span: start.to(question),
+            span: self.cover_span(start, question),
         }
     }
 
@@ -4979,7 +4999,7 @@ impl<'a> Parser<'a> {
         Expr::Index {
             base: Box::new(e),
             index: Box::new(index),
-            span: start.to(self.prev_span()),
+            span: self.cover_span(start, self.prev_span()),
         }
     }
 
@@ -4996,7 +5016,7 @@ impl<'a> Parser<'a> {
             Expr::Range {
                 lo: Box::new(lo),
                 hi: Box::new(hi),
-                span: start.to(self.prev_span()),
+                span: self.cover_span(start, self.prev_span()),
             }
         } else {
             lo

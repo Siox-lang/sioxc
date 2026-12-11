@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::diag::{DiagnosticSink, Span};
+use crate::diag::{DiagnosticSink, FileId, Span};
 use crate::elab::{Hierarchy, InstanceId};
 use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::Item;
@@ -57,6 +57,7 @@ struct DiscoveredTest {
     qualified_name: String,
     /// Declaration span, for diagnostics.
     span: Span,
+    module_file: FileId,
 }
 
 /// Discover the canonical std tests, elaborate exactly their hierarchies, and
@@ -67,7 +68,23 @@ pub fn elaborate(
     typed: &Typed,
     sink: &mut DiagnosticSink,
 ) -> (Hierarchy, TestPlan) {
-    let discovered = discover(modules, resolved);
+    elaborate_selected(modules, resolved, typed, sink, None)
+}
+
+/// The same discovery/elaboration path with an explicit owning-source filter.
+/// This keeps package policy out of the compiler and dependency tests out of
+/// a package tool's selected native harness.
+pub fn elaborate_selected(
+    modules: &[Module],
+    resolved: &Resolved,
+    typed: &Typed,
+    sink: &mut DiagnosticSink,
+    sources: Option<&HashSet<FileId>>,
+) -> (Hierarchy, TestPlan) {
+    let discovered: Vec<_> = discover(modules, resolved)
+        .into_iter()
+        .filter(|test| sources.is_none_or(|files| files.contains(&test.module_file)))
+        .collect();
     let selected: HashSet<DefId> = discovered.iter().map(|test| test.entity).collect();
     let hierarchy = crate::elab::elaborate_entities(modules, resolved, typed, sink, &selected);
 
@@ -118,13 +135,17 @@ pub(crate) fn is_clock_statement(statement: &Stmt) -> bool {
     crate::syntax::pretty::expr_string(target) == crate::syntax::pretty::expr_string(rhs)
 }
 
-/// Collect every entity carrying the built-in `#[test]` directive,
-/// with the attribute's value so `#[test = false]` can disable one.
+/// Collect entities carrying the canonical std `#[test]` directive.
 fn discover(modules: &[Module], resolved: &Resolved) -> Vec<DiscoveredTest> {
     modules
         .iter()
-        .flat_map(|module| &module.items)
-        .filter_map(|item| {
+        .flat_map(|module| {
+            module
+                .items
+                .iter()
+                .map(move |item| (module.span.file, item))
+        })
+        .filter_map(|(module_file, item)| {
             let Item::Entity(entity) = item else {
                 return None;
             };
@@ -142,6 +163,7 @@ fn discover(modules: &[Module], resolved: &Resolved) -> Vec<DiscoveredTest> {
                     .qualified_name(id)
                     .unwrap_or_else(|| entity.name.text.clone()),
                 span: entity.span,
+                module_file,
             })
         })
         .collect()

@@ -26,6 +26,8 @@ use crate::types::Typed;
 mod toolchain;
 pub use toolchain::ToolchainInfo;
 mod dep_info;
+mod module_inputs;
+pub use module_inputs::ModuleSource;
 
 #[cfg(feature = "llvm")]
 #[path = "driver/build.rs"]
@@ -103,6 +105,9 @@ pub enum Emit {
     /// Parse, resolve, type-check, elaborate all analyzable entities, and run
     /// structural IR diagnostics without retaining a textual artifact.
     Metadata,
+    /// Names of canonical enabled std tests, one qualified name per line.
+    /// Type checking and hierarchy planning run, but no native code is emitted.
+    TestPlan,
     /// Canonical source reconstructed from the entry AST.
     Source,
     /// Entry-file lexer tokens.
@@ -157,6 +162,12 @@ pub struct CompileRequest {
     /// the C side of its `extern "C"` declarations. Other artifacts are not
     /// linked and ignore it.
     pub link: Vec<PathBuf>,
+    /// Explicit source modules supplied by the caller, loaded only when used.
+    /// Package discovery and version selection belong to the project tool.
+    pub module_sources: Vec<ModuleSource>,
+    /// Source modules whose tests may become roots. None retains all tests.
+    /// Selection follows the owning module, including expanded declarations.
+    pub test_sources: Option<Vec<PathBuf>>,
 }
 
 impl CompileRequest {
@@ -171,6 +182,8 @@ impl CompileRequest {
             debug: false,
             lints: Vec::new(),
             link: Vec::new(),
+            module_sources: Vec::new(),
+            test_sources: None,
         }
     }
 
@@ -202,6 +215,19 @@ impl CompileRequest {
     /// `-F` do, in order (`[(Deny, "warnings")]` is `-D warnings`).
     pub fn with_lint_levels(mut self, lints: Vec<(crate::diag::lints::Level, String)>) -> Self {
         self.lints = lints;
+        self
+    }
+
+    /// Supply exact source inputs for dependency modules. Their names must
+    /// match their source declarations; core/std cannot be overridden.
+    pub fn with_module_sources(mut self, modules: impl IntoIterator<Item = ModuleSource>) -> Self {
+        self.module_sources.extend(modules);
+        self
+    }
+
+    /// Restrict test planning/compilation to tests owned by these source modules.
+    pub fn with_test_sources(mut self, sources: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.test_sources = Some(sources.into_iter().collect());
         self
     }
 }
@@ -491,6 +517,22 @@ impl Compiler {
 
     fn compile_inner(&self, request: CompileRequest) -> Compilation {
         let mut result = Compilation::empty();
+        if request.test_sources.is_some()
+            && !matches!(request.emit, Emit::TestPlan | Emit::TestExecutable)
+        {
+            result.failure = Some(CompileFailure::new(
+                FailureKind::Input,
+                "test source selection requires a test-plan or test-executable artifact",
+            ));
+            return result;
+        }
+        let module_sources = match module_inputs::index(&request.module_sources) {
+            Ok(modules) => modules,
+            Err(failure) => {
+                result.failure = Some(failure);
+                return result;
+            }
+        };
         let path = request.input.name().to_path_buf();
         let source = match request.input.read() {
             Ok(source) => source,
@@ -515,15 +557,22 @@ impl Compiler {
         }
 
         let mut operators = parser::discover_custom_operators(&source, &result.entry_tokens);
-        let dependencies = discover_dependencies(
+        let dependencies = match discover_dependencies(
             &source,
             &result.entry_tokens,
             &path,
             path.parent().unwrap_or_else(|| Path::new(".")),
             &self.std_root,
+            &module_sources,
             &mut operators,
             &mut result.diagnostics,
-        );
+        ) {
+            Ok(dependencies) => dependencies,
+            Err(failure) => {
+                result.failure = Some(failure);
+                return result;
+            }
+        };
         let entry = parser::Parser::new(
             &source,
             std::mem::take(&mut result.entry_tokens),
@@ -723,12 +772,29 @@ impl Compiler {
                 }
                 (hierarchy, None)
             }
-            Emit::TestExecutable => {
-                let (hierarchy, plan) = crate::testbench::elaborate(
+            Emit::TestExecutable | Emit::TestPlan => {
+                let selected = request.test_sources.as_ref().map(|paths| {
+                    let key = |path: &Path| {
+                        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+                    };
+                    let paths: HashSet<_> = paths.iter().map(|path| key(path)).collect();
+                    result
+                        .modules
+                        .iter()
+                        .filter_map(|module| {
+                            let source = result.sources.get(module.span.file)?;
+                            paths
+                                .contains(&key(Path::new(&source.name)))
+                                .then_some(module.span.file)
+                        })
+                        .collect::<HashSet<_>>()
+                });
+                let (hierarchy, plan) = crate::testbench::elaborate_selected(
                     &result.modules,
                     resolved,
                     typed,
                     &mut result.diagnostics,
+                    selected.as_ref(),
                 );
                 (hierarchy, Some(plan))
             }
@@ -756,6 +822,20 @@ impl Compiler {
         result.stats.instances = Some(hierarchy.instances.len());
         result.stats.roots = Some(hierarchy.roots.len());
         result.test_plan = test_plan;
+
+        if request.emit == Emit::TestPlan {
+            let names = result
+                .test_plan
+                .as_ref()
+                .expect("test planning completed")
+                .tests
+                .iter()
+                .map(|test| format!("{}\n", test.qualified_name))
+                .collect::<String>();
+            result.artifact = Some(Artifact::Text(names));
+            result.hierarchy = Some(hierarchy);
+            return result;
+        }
 
         if request.emit == Emit::Tree {
             result.artifact = Some(Artifact::Text(hierarchy.to_tree_string()));
@@ -833,6 +913,7 @@ impl Compiler {
                 );
             }
             Emit::Metadata
+            | Emit::TestPlan
             | Emit::Source
             | Emit::Expanded
             | Emit::Tokens
@@ -1141,19 +1222,21 @@ struct DependencySource {
 /// importer would make that dependency's operators appear undeclared in the
 /// importer. Discovery is lexical, so malformed expressions do not hide later
 /// `use` declarations and unrelated project files never affect the grammar.
+#[allow(clippy::too_many_arguments)]
 fn discover_dependencies(
     entry_source: &str,
     entry_tokens: &[Token],
     entry_path: &Path,
     source_root: &Path,
     std_root: &Path,
+    module_sources: &HashMap<Vec<String>, &SourceInput>,
     operators: &mut HashMap<String, u8>,
     sink: &mut DiagnosticSink,
-) -> Vec<DependencySource> {
+) -> Result<Vec<DependencySource>, CompileFailure> {
     let load_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut loaded = HashSet::from([load_key(entry_path)]);
     let mut queue: VecDeque<Vec<String>> =
-        discover_import_modules(entry_source, entry_tokens).into();
+        discover_import_modules(entry_source, entry_tokens, module_sources).into();
     queue.push_front(vec!["core".to_string(), "prelude".to_string()]);
     if std_root.join("prelude.siox").exists() {
         queue.push_back(vec!["std".to_string(), "prelude".to_string()]);
@@ -1174,21 +1257,36 @@ fn discover_dependencies(
             }
             continue;
         }
-        let path = module_file(source_root, std_root, &module);
+        let explicit = module_sources.get(&module);
+        let path = explicit.map_or_else(
+            || module_file(source_root, std_root, &module),
+            |input| input.name().to_path_buf(),
+        );
         if !loaded.insert(load_key(&path)) {
             continue;
         }
-        let (source, on_disk) = match core_source(&module) {
-            Some(source) => (source.to_string(), false),
-            None => match std::fs::read_to_string(&path) {
-                Ok(source) => (source, true),
-                Err(_) => continue,
+        let (source, on_disk) = match explicit {
+            Some(input) => (
+                input.read().map_err(|failure| {
+                    CompileFailure::new(
+                        FailureKind::Input,
+                        format!("explicit module `{}`: {failure}", module.join("::")),
+                    )
+                })?,
+                matches!(input, SourceInput::Path(_)),
+            ),
+            None => match core_source(&module) {
+                Some(source) => (source.to_string(), false),
+                None => match std::fs::read_to_string(&path) {
+                    Ok(source) => (source, true),
+                    Err(_) => continue,
+                },
             },
         };
         let mut discovery_sink = DiagnosticSink::new();
         let tokens = Lexer::new(FileId(0), &source).tokenize(&mut discovery_sink);
         operators.extend(parser::discover_custom_operators(&source, &tokens));
-        queue.extend(discover_import_modules(&source, &tokens));
+        queue.extend(discover_import_modules(&source, &tokens, module_sources));
         dependencies.push(DependencySource {
             path,
             module,
@@ -1196,7 +1294,7 @@ fn discover_dependencies(
             on_disk,
         });
     }
-    dependencies
+    Ok(dependencies)
 }
 
 /// Module paths a file's `use` declarations may need loaded, at module level
@@ -1205,7 +1303,11 @@ fn discover_dependencies(
 /// behind it is skipped by the caller. Nested groups, `self`, globs, and
 /// `self::`/`super::` paths are followed. Aliases (`type X = …`) are not
 /// imports.
-fn discover_import_modules(source: &str, tokens: &[Token]) -> Vec<Vec<String>> {
+fn discover_import_modules(
+    source: &str,
+    tokens: &[Token],
+    module_sources: &HashMap<Vec<String>, &SourceInput>,
+) -> Vec<Vec<String>> {
     let tokens: Vec<&Token> = tokens
         .iter()
         .filter(|t| t.kind != TokenKind::Comment)
@@ -1272,14 +1374,13 @@ fn discover_import_modules(source: &str, tokens: &[Token]) -> Vec<Vec<String>> {
         }
     }
     // A fully qualified library path needs no import, as in Rust:
-    // `std::ops::Boolean` loads `std::ops`. Only `std::` and `core::`, so an
-    // ordinary `State::Idle` never sends discovery looking for files.
+    // `std::ops::Boolean` loads `std::ops`. Other qualified paths load only
+    // exact modules the caller supplied, not guessed enum/type namespaces.
     for (index, token) in tokens.iter().enumerate() {
         let starts_path = token.kind == TokenKind::Ident
-            && matches!(text(token).as_str(), "std" | "core")
-            && index
-                .checked_sub(1)
-                .is_none_or(|prev| tokens[prev].kind != TokenKind::ColonColon);
+            && index.checked_sub(1).is_none_or(|prev| {
+                !matches!(tokens[prev].kind, TokenKind::ColonColon | TokenKind::Module)
+            });
         if !starts_path {
             continue;
         }
@@ -1295,8 +1396,11 @@ fn discover_import_modules(source: &str, tokens: &[Token]) -> Vec<Vec<String>> {
             path.push(text(tokens[cursor + 1]));
             cursor += 2;
         }
-        for keep in 2..path.len() {
-            push(path[..keep].to_vec(), &mut modules);
+        let is_library = matches!(path[0].as_str(), "std" | "core");
+        for keep in 1..path.len() {
+            if (is_library && keep >= 2) || module_sources.contains_key(&path[..keep]) {
+                push(path[..keep].to_vec(), &mut modules);
+            }
         }
     }
     modules
@@ -1478,7 +1582,7 @@ mod tests {
             fn f() { use epsilon::helper; }\n";
         let mut sink = DiagnosticSink::new();
         let tokens = Lexer::new(FileId(0), source).tokenize(&mut sink);
-        let found = discover_import_modules(source, &tokens);
+        let found = discover_import_modules(source, &tokens, &std::collections::HashMap::new());
         let names: Vec<String> = found.iter().map(|m| m.join("::")).collect();
         for expected in [
             "alpha::math",
