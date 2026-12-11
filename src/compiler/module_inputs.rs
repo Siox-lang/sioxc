@@ -18,6 +18,9 @@ pub struct ModuleSource {
     pub module: String,
     /// Disk source or in-memory overlay at its original path.
     pub input: SourceInput,
+    /// Optional source-library owner, inherited by loaded descendant modules.
+    /// This is semantic identity, not an extern alias or artifact compatibility hash.
+    pub crate_identity: Option<crate::resolve::CrateIdentity>,
 }
 
 impl ModuleSource {
@@ -26,8 +29,37 @@ impl ModuleSource {
         Self {
             module: module.into(),
             input,
+            crate_identity: None,
         }
     }
+
+    /// Set the defining library identity for this module and loaded descendants.
+    pub fn with_crate_identity(mut self, identity: crate::resolve::CrateIdentity) -> Self {
+        self.crate_identity = Some(identity);
+        self
+    }
+}
+
+pub(super) fn owner<'a>(
+    module: &str,
+    sources: &'a [ModuleSource],
+) -> Option<&'a crate::resolve::CrateIdentity> {
+    sources
+        .iter()
+        .filter(|source| {
+            module == source.module
+                || module
+                    .strip_prefix(&source.module)
+                    .is_some_and(|suffix| suffix.starts_with("::"))
+        })
+        .filter_map(|source| {
+            source
+                .crate_identity
+                .as_ref()
+                .map(|identity| (source.module.len(), identity))
+        })
+        .max_by_key(|(length, _)| *length)
+        .map(|(_, identity)| identity)
 }
 
 pub(super) fn index(
@@ -36,6 +68,13 @@ pub(super) fn index(
     let mut modules = HashMap::new();
     let mut paths = HashMap::new();
     for source in sources {
+        if let Some(identity) = &source.crate_identity {
+            if segments(&identity.name)?.len() != 1 {
+                return Err(invalid(
+                    "source crate identity requires one valid identifier".into(),
+                ));
+            }
+        }
         let segments = segments(&source.module)?;
         if matches!(segments[0].as_str(), "core" | "std") {
             return Err(invalid(format!(

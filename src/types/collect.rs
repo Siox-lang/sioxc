@@ -186,6 +186,7 @@ impl<'a> Checker<'a> {
             array_bounds: std::cell::RefCell::new(HashMap::new()),
             views: HashMap::new(),
             array_families: HashSet::new(),
+            trait_contracts: HashMap::new(),
             array_elements: HashMap::new(),
             blanket_array_impls: HashMap::new(),
             generic_fns: HashMap::new(),
@@ -247,6 +248,20 @@ impl<'a> Checker<'a> {
 
     /// Finish checking and hand back the recorded expression types.
     pub(super) fn finish(self) -> Typed {
+        let array_families = self
+            .resolved
+            .defs()
+            .iter()
+            .enumerate()
+            .filter(|(_, definition)| definition.kind == crate::resolve::DefKind::Struct)
+            .filter_map(|(index, _)| {
+                let id = DefId(index as u32);
+                let key = self.definition_key_str(id)?;
+                self.array_families
+                    .contains(key)
+                    .then(|| (key.to_string(), id))
+            })
+            .collect();
         // Lowering stores a `String` as the runtime string it already knows:
         // the nominal type is the checker's (alloc proposal).
         let string = self.resolved.lang("String");
@@ -263,6 +278,8 @@ impl<'a> Checker<'a> {
             }
         }
         Typed {
+            array_families,
+            trait_contracts: self.trait_contracts,
             expr_types,
             type_attr_reads: self.type_attr_reads,
             promotions: self.promotions,
@@ -1082,6 +1099,19 @@ impl<'a> Checker<'a> {
                     .map(|f| f.name.text.clone())
                     .collect();
                 self.trait_required.insert(trait_key.clone(), required);
+                if let Some(id) = self.resolved.declared(t.name.span) {
+                    let mut contract = TraitContract::default();
+                    for method in &t.items {
+                        if let Some(method_id) = self.resolved.declared(method.name.span) {
+                            if method.body.is_some() {
+                                contract.default_methods.push(method_id);
+                            } else {
+                                contract.required_methods.push(method_id);
+                            }
+                        }
+                    }
+                    self.trait_contracts.insert(id, contract);
+                }
                 // core's traits are the compiler's hooks, read by the compiler
                 // and not by their written signatures (`From`'s `from(v:
                 // Self)`, `Suffix`'s `suffix`): only the rest are contracts.

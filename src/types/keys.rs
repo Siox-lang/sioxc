@@ -426,7 +426,7 @@ impl<'a> Checker<'a> {
 }
 
 /// Whether a definition of this kind names a type.
-fn is_type_kind(kind: DefKind) -> bool {
+pub(super) fn is_type_kind(kind: DefKind) -> bool {
     matches!(
         kind,
         DefKind::Builtin
