@@ -771,6 +771,17 @@ impl Compiler {
         result
             .diagnostics
             .set_lint_levels(request.lints.clone(), directives);
+        // A dependency's lints are its own compilation's to report.
+        let dependency_files: Vec<_> = result
+            .modules
+            .iter()
+            .filter(|module| {
+                Some(module.span.file) != result.entry_file
+                    && in_dependency(module, &request.module_sources)
+            })
+            .map(|module| module.span.file)
+            .collect();
+        result.diagnostics.cap_lints_in(dependency_files);
         for warning in macro_warnings {
             result.diagnostics.emit(warning);
         }
@@ -877,19 +888,8 @@ impl Compiler {
                             .modules
                             .iter()
                             .filter(|module| {
-                                if Some(module.span.file) == result.entry_file {
-                                    return true;
-                                }
-                                let name: Vec<&str> = module
-                                    .path
-                                    .segments
-                                    .iter()
-                                    .map(|segment| segment.text.as_str())
-                                    .collect();
-                                !request.module_sources.iter().any(|source| {
-                                    let root: Vec<&str> = source.module.split("::").collect();
-                                    name.starts_with(&root)
-                                })
+                                Some(module.span.file) == result.entry_file
+                                    || !in_dependency(module, &request.module_sources)
                             })
                             .map(|module| module.span.file)
                             .collect::<HashSet<_>>()
@@ -1661,6 +1661,21 @@ fn core_source(segments: &[String]) -> Option<&'static str> {
 /// The file backing a module path: `<core>/…` for an embedded `core::` path,
 /// under the standard-library root for a `std::` path, otherwise beside the
 /// entry file.
+/// Whether `module` belongs to an explicit (`--module`) source tree: a
+/// dependency of the entry, compiled and tested on its own.
+fn in_dependency(module: &crate::syntax::ast::Module, sources: &[ModuleSource]) -> bool {
+    let name: Vec<&str> = module
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.text.as_str())
+        .collect();
+    sources.iter().any(|source| {
+        let root: Vec<&str> = source.module.split("::").collect();
+        name.starts_with(&root)
+    })
+}
+
 /// A module under an explicit one (`fifo::sync` under `--module
 /// fifo=/dep/src/lib.siox`) or under the entry's own module lives beside that
 /// file, `/dep/src/sync.siox`: each is a library root, as `std` is and as rustc reads a crate root's

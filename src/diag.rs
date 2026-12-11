@@ -452,6 +452,15 @@ impl DiagnosticSink {
         }
     }
 
+    /// Drop lints from now on whose primary span lies in `files`: dependency
+    /// sources, whose lints their own compilation reports. Call after
+    /// [`Self::set_lint_levels`].
+    pub fn cap_lints_in(&mut self, files: impl IntoIterator<Item = FileId>) {
+        if let Some(levels) = &mut self.lints {
+            levels.cap_files(files);
+        }
+    }
+
     /// Everything emitted so far, in emission order.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics

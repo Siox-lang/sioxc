@@ -23,7 +23,7 @@
 
 use std::collections::HashSet;
 
-use super::{codes, Diagnostic, Label, Severity, Span};
+use super::{codes, Diagnostic, FileId, Label, Severity, Span};
 
 /// What happens to a lint's warnings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -149,6 +149,10 @@ pub struct LintLevels {
     directives: Vec<LintDirective>,
     /// Lints whose "on by default" note has been shown once already.
     noted: HashSet<&'static str>,
+    /// Files of dependency sources: their lints were reported when the
+    /// dependency itself was compiled, so a dependent never repeats them
+    /// (as rustc never reports an upstream crate's lints).
+    capped: HashSet<FileId>,
 }
 
 impl LintLevels {
@@ -197,6 +201,7 @@ impl LintLevels {
             command_line,
             directives,
             noted: HashSet::new(),
+            capped: HashSet::new(),
         };
         // A directive that would lower a forbidden lint: rustc's E0453.
         for (index, directive) in levels.directives.iter().enumerate() {
@@ -279,6 +284,11 @@ impl LintLevels {
         (level, source)
     }
 
+    /// Drop every lint whose primary span lies in one of `files`.
+    pub fn cap_files(&mut self, files: impl IntoIterator<Item = FileId>) {
+        self.capped.extend(files);
+    }
+
     /// Apply the levels to a warning about to be emitted: `None` drops it
     /// (allowed), otherwise it comes back as a warning or an error with a
     /// note saying where its level was set.
@@ -289,6 +299,12 @@ impl LintLevels {
         let Some(lint) = diagnostic.code.and_then(lint_of) else {
             return Some(diagnostic);
         };
+        if diagnostic
+            .primary
+            .is_some_and(|span| self.capped.contains(&span.file))
+        {
+            return None;
+        }
         let (level, source) = self.level_at(lint, diagnostic.primary, self.directives.len());
         match level {
             Level::Allow => return None,
