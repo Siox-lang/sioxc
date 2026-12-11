@@ -170,6 +170,10 @@ pub struct Typed {
     /// Each sliced range in a chain whose array is a packed vector (`v[5..2]`
     /// of `unsigned<8>`), by the range's span: its index 0 is its right end.
     packed_slices: HashSet<Span>,
+    /// A call of a specialized impl's method (`a.cross(b)` on a `Vector<T,
+    /// 3>`), by the method name's span, to the name the method takes after
+    /// checking. See [`rename_specialized_methods`].
+    specialized_calls: HashMap<Span, String>,
 }
 
 /// A value converted where it is stored, through `impl Into<T> for S`.
@@ -228,7 +232,8 @@ impl Typed {
 
 pub use expand::{
     expand_constructor_formats, expand_partial_ranges, expand_type_attrs, flatten_slice_chains,
-    fold_type_attributes, fold_value_lengths, inline_loop_ranges, type_instance_slots,
+    fold_type_attributes, fold_value_lengths, inline_loop_ranges, rename_specialized_methods,
+    type_instance_slots,
 };
 pub use tuples::{lower_tuples, tuple_struct_arity, tuple_struct_name};
 
@@ -276,6 +281,10 @@ const PHASE2_ATTRS: &[&str] = PHASE2_ATTRIBUTES;
 /// to pass every stage and become an `Unknown` in the IR, surfacing only as
 /// "no engine can run this design" with nothing naming the attribute.
 const SYS_ATTRS: &[&str] = SYSTEM_ATTRIBUTES;
+
+/// A specialized impl's constant arguments by position (`None` for a bound
+/// name) and the owner key its methods are kept under (`Vector<_, 3>`).
+type Specialization = (Vec<Option<i128>>, String);
 
 /// A port as seen by the checker: its name, resolved type, and direction.
 struct PortInfo {
@@ -654,6 +663,16 @@ struct Checker<'a> {
     /// Slice-chain constants and packed slices; handed on in [`Typed`].
     slice_constants: HashMap<Span, i64>,
     packed_slices: HashSet<Span>,
+    /// A type head's specialized impls (`impl<T> Vector<T, 3>`): each one's
+    /// constant arguments by position (`None` for a bound name) and the owner
+    /// key its methods are kept under (`Vector<_, 3>`), which also holds the
+    /// general impl's methods.
+    specializations: HashMap<String, Vec<Specialization>>,
+    /// (specialized owner key, method) for the methods a specialized impl
+    /// declares itself.
+    specialized_methods: HashMap<(String, String), String>,
+    /// Calls of those methods; handed on in [`Typed`].
+    specialized_calls: std::cell::RefCell<HashMap<Span, String>>,
     type_attr_reads: HashMap<Span, Expr>,
     /// Operand promotions of mixed numeric operations; handed on in [`Typed`].
     promotions: HashMap<Span, Ty>,
