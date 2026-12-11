@@ -364,3 +364,36 @@ fn the_entry_module_is_a_library_root_too() {
         compilation.failure
     );
 }
+
+#[test]
+fn a_dependency_s_lints_are_reported_by_its_own_compilation_only() {
+    // As rustc never reports an upstream crate's lints: `-D warnings` on a
+    // dependent does not fail on a warning inside a dependency, while the
+    // dependency compiled on its own still reports it.
+    use siox::diag::lints::Level;
+    let dependency =
+        "module vendor; use std::math::abs; pub fn value(x: integer) -> integer { return x + 3; }";
+    let deny = || vec![(Level::Deny, "warnings".to_string())];
+    let alone = compiler().compile(
+        CompileRequest::new(
+            SourceInput::memory("/vendor/lib.siox", dependency),
+            Emit::Metadata,
+        )
+        .with_lint_levels(deny()),
+    );
+    assert!(alone.diagnostics.has_errors(), "the lint must exist");
+    let dependent = compiler().compile(
+        request(
+            "module app; use vendor::value; entity E { v: integer out } impl E { v = value(1); }",
+        )
+        .with_module_sources([module("vendor", dependency)])
+        .with_lint_levels(deny()),
+    );
+    assert!(
+        dependent.succeeded(),
+        "{} {:?}",
+        dependent.render_diagnostics(),
+        dependent.failure
+    );
+    assert!(dependent.diagnostics.diagnostics().is_empty());
+}
