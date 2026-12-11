@@ -9,7 +9,8 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use siox::compiler::{
-    Artifact, CompileRequest, Compiler, Emit, FileArtifact, SourceInput, ToolchainInfo,
+    Artifact, CompileRequest, Compiler, Emit, FileArtifact, ModuleSource, SourceInput,
+    ToolchainInfo,
 };
 use siox::diag::lints::Level;
 use siox::syntax::ast::{Item, UsingKind};
@@ -66,6 +67,12 @@ struct Cli {
     /// Directory holding the standard library (`std::logic` -> `<dir>/logic.siox`).
     #[arg(long, global = true, default_value = "std")]
     std: PathBuf,
+    /// Exact dependency source module (repeatable NAME=PATH, not a package manifest).
+    #[arg(long = "module", value_name = "NAME=PATH", value_parser = module_source)]
+    modules: Vec<ModuleSource>,
+    /// Limit canonical test roots to declarations owned by this source (repeatable).
+    #[arg(long = "test-source", value_name = "PATH")]
+    test_sources: Vec<PathBuf>,
     /// Do not report a lint (`-A unused_signal`; `warnings` names them all).
     #[arg(short = 'A', long = "allow", value_name = "LINT")]
     allow: Vec<String>,
@@ -82,6 +89,14 @@ struct Cli {
     /// side of its `extern "C"` declarations (repeatable).
     #[arg(long, value_name = "FILE")]
     link: Vec<PathBuf>,
+}
+
+fn module_source(value: &str) -> Result<ModuleSource, String> {
+    let (module, path) = value.split_once('=').ok_or("expected NAME=PATH")?;
+    if module.is_empty() || path.is_empty() {
+        return Err("expected nonempty NAME=PATH".into());
+    }
+    Ok(ModuleSource::new(module, SourceInput::path(path)))
 }
 
 /// The `-A`/`-W`/`-D`/`-F` levels in the order they were written, which is
@@ -113,6 +128,7 @@ fn lint_levels(matches: &clap::ArgMatches, cli: &Cli) -> Vec<(Level, String)> {
 enum CliEmit {
     Object,
     Metadata,
+    TestPlan,
     Source,
     Expanded,
     Tokens,
@@ -263,6 +279,7 @@ pub fn run() -> ExitCode {
         match cli.emit {
             CliEmit::Object => Emit::Object { top: cli.top },
             CliEmit::Metadata => Emit::Metadata,
+            CliEmit::TestPlan => Emit::TestPlan,
             CliEmit::Source => Emit::Source,
             CliEmit::Expanded => Emit::Expanded,
             CliEmit::Tokens => Emit::Tokens,
@@ -275,7 +292,11 @@ pub fn run() -> ExitCode {
     let mut request = CompileRequest::new(SourceInput::path(file), emit.clone())
         .with_debug(cli.debug)
         .with_lint_levels(lints)
-        .with_link(cli.link);
+        .with_link(cli.link)
+        .with_module_sources(cli.modules);
+    if !cli.test_sources.is_empty() {
+        request = request.with_test_sources(cli.test_sources);
+    }
     if let Some(output) = cli.out {
         request = request.with_output(output);
     }
