@@ -73,6 +73,10 @@ struct Cli {
     /// Limit canonical test roots to declarations owned by this source (repeatable).
     #[arg(long = "test-source", value_name = "PATH")]
     test_sources: Vec<PathBuf>,
+    /// Set a conditional-compilation option for `#[cfg]`/`cfg!`, as rustc
+    /// (repeatable: `--cfg 'feature="fast"'`, `--cfg name`).
+    #[arg(long = "cfg", value_name = "SPEC")]
+    cfg: Vec<String>,
     /// Do not report a lint (`-A unused_signal`; `warnings` names them all).
     #[arg(short = 'A', long = "allow", value_name = "LINT")]
     allow: Vec<String>,
@@ -182,7 +186,13 @@ fn print_queries(cli: &Cli) -> Result<String, String> {
                     .ok_or("native linker path cannot be represented by a line-based query")?;
                 path.to_owned()
             }
-            PrintRequest::Cfg => ToolchainInfo::current().host_cfg.join("\n"),
+            PrintRequest::Cfg => {
+                let mut options = ToolchainInfo::current().host_cfg;
+                options.extend(cli.cfg.iter().cloned());
+                options.sort();
+                options.dedup();
+                options.join("\n")
+            }
             PrintRequest::TargetTriple => ToolchainInfo::current()
                 .native_target
                 .ok_or("this compiler was built without a native backend")?,
@@ -293,7 +303,8 @@ pub fn run() -> ExitCode {
         .with_debug(cli.debug)
         .with_lint_levels(lints)
         .with_link(cli.link)
-        .with_module_sources(cli.modules);
+        .with_module_sources(cli.modules)
+        .with_cfg(cli.cfg);
     if !cli.test_sources.is_empty() {
         request = request.with_test_sources(cli.test_sources);
     }

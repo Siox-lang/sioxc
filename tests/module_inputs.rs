@@ -334,3 +334,33 @@ fn an_explicit_module_is_a_library_root_for_its_submodules() {
         Some(siox::compiler::Artifact::Text("app::Own\n".into()))
     );
 }
+
+#[test]
+fn the_entry_module_is_a_library_root_too() {
+    // A dependency compiled on its own (`sioxc /dep/src/lib.siox`) finds its
+    // submodules where its dependents do, beside the root file.
+    let dir = std::env::temp_dir().join(format!("siox_entry_root_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = dir.join("lib.siox");
+    std::fs::write(
+        &library,
+        "module fifo; use fifo::sync::depth; pub fn size() -> integer { return depth(); }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sync.siox"),
+        "module fifo::sync; pub fn depth() -> integer { return 4; }",
+    )
+    .unwrap();
+    let compilation = compiler().compile(CompileRequest::new(
+        SourceInput::path(&library),
+        Emit::Metadata,
+    ));
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+}

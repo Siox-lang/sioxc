@@ -26,6 +26,7 @@
 //! tokens; only `core`'s macro bodies may write one, and it takes the
 //! outermost invocation's span so a failure names the call site.
 
+use crate::syntax::cfg::CfgSet;
 use std::collections::{HashMap, HashSet};
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
@@ -68,13 +69,14 @@ pub fn expand(
     operators: &HashMap<String, u8>,
     sink: &mut DiagnosticSink,
 ) -> Vec<Diagnostic> {
-    expand_logged(modules, operators, sink).0
+    expand_logged(modules, operators, &CfgSet::default(), sink).0
 }
 
 /// [`expand`], also returning every expansion in the order it was made.
 pub fn expand_logged(
     modules: &mut [Module],
     operators: &HashMap<String, u8>,
+    cfg: &CfgSet,
     sink: &mut DiagnosticSink,
 ) -> (Vec<Diagnostic>, Vec<MacroExpansion>) {
     let mut expansions = Vec::new();
@@ -98,6 +100,7 @@ pub fn expand_logged(
         let mut expander = Expander {
             index: &index,
             operators,
+            cfg,
             sink: &mut *sink,
             module: name,
             args: std::mem::take(&mut module.macro_args),
@@ -322,6 +325,8 @@ enum Expansion {
 struct Expander<'a> {
     index: &'a Index,
     operators: &'a HashMap<String, u8>,
+    /// The `#[cfg]`/`cfg!` options expansions are parsed under.
+    cfg: &'a CfgSet,
     sink: &'a mut DiagnosticSink,
     /// The module being expanded.
     module: String,
@@ -454,6 +459,7 @@ impl Expander<'_> {
                     let param = &form.params[i.min(form.params.len() - 1)];
                     let mut scratch = DiagnosticSink::new();
                     Parser::from_macro_tokens(arg, &mut scratch, self.operators, false, span)
+                        .with_cfg(self.cfg)
                         .is_fragment(param.kind)
                 })
         });
@@ -491,7 +497,8 @@ impl Expander<'_> {
             self.operators,
             matches!(position, Position::Stmts(true)),
             span,
-        );
+        )
+        .with_cfg(self.cfg);
         let expansion = match position {
             Position::Expr => Expansion::Expr(parser.expansion_expr()),
             Position::Stmts(_) => Expansion::Stmts(parser.expansion_stmts()),
