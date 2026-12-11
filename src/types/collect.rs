@@ -234,6 +234,9 @@ impl<'a> Checker<'a> {
             partial_ranges: HashMap::new(),
             slice_constants: HashMap::new(),
             packed_slices: HashSet::new(),
+            specializations: HashMap::new(),
+            specialized_methods: HashMap::new(),
+            specialized_calls: std::cell::RefCell::new(HashMap::new()),
             conflicting_attr_reads: HashSet::new(),
             conflicting_expr_types: HashSet::new(),
             promotions: HashMap::new(),
@@ -269,6 +272,7 @@ impl<'a> Checker<'a> {
             partial_ranges: self.partial_ranges,
             slice_constants: self.slice_constants,
             packed_slices: self.packed_slices,
+            specialized_calls: self.specialized_calls.into_inner(),
         }
     }
 
@@ -314,6 +318,41 @@ impl<'a> Checker<'a> {
             self.method_param_types.entry(key.clone()).or_insert(params);
             self.method_has_self.entry(key).or_insert(has_self);
         }
+        // A specialized impl's owner (`Vector<_, 3>`) has every method of the
+        // general one (`Vector`) it does not declare itself.
+        let specialized: Vec<(String, String)> = self
+            .specializations
+            .iter()
+            .flat_map(|(head, specs)| specs.iter().map(|(_, key)| (head.clone(), key.clone())))
+            .collect();
+        macro_rules! inherit {
+            ($($map:ident),*) => {$(
+                let general: Vec<_> = self
+                    .$map
+                    .iter()
+                    .filter(|((owner, _), _)| specialized.iter().any(|(head, _)| head == owner))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                for ((owner, name), value) in general {
+                    for (head, key) in &specialized {
+                        if *head == owner {
+                            self.$map.entry((key.clone(), name.clone())).or_insert(value.clone());
+                        }
+                    }
+                }
+            )*};
+        }
+        inherit!(
+            methods,
+            method_ids,
+            method_param_types,
+            method_overloads,
+            method_has_self,
+            method_visibility,
+            generic_methods,
+            static_method_params,
+            method_traits
+        );
         self.resolve_array_families();
         // A sized index-contract argument names its vector family, or nothing
         // when it is an array of plain elements (#493).
@@ -408,6 +447,7 @@ impl<'a> Checker<'a> {
                     Some("*".to_string())
                 } else {
                     self.type_key(&im.target)
+                        .map(|head| self.specialized_owner(&head, im).unwrap_or(head))
                 };
                 if let Some(ty) = owner {
                     for it in &im.items {
@@ -1638,6 +1678,32 @@ fn runtime_string(ty: &mut Ty, string: DefId) {
             }
         }
         _ => {}
+    }
+}
+
+impl Checker<'_> {
+    /// The owner key of a specialized impl's methods (`impl<T> Vector<T, 3>`
+    /// is `Vector<_, 3>`), registered with its pattern under `head`. `None`
+    /// when every argument is a bound name.
+    fn specialized_owner(&mut self, head: &str, im: &ImplDecl) -> Option<String> {
+        if im.trait_.is_some() {
+            return None;
+        }
+        let pattern = specialization_pattern(&im.target)?;
+        let key = specialized_key(head, &pattern);
+        for item in &im.items {
+            if let ImplItem::Fn(function) = item {
+                self.specialized_methods.insert(
+                    (key.clone(), function.name.text.clone()),
+                    specialized_method_name(&function.name.text, &pattern),
+                );
+            }
+        }
+        let specs = self.specializations.entry(head.to_string()).or_default();
+        if !specs.iter().any(|(_, existing)| *existing == key) {
+            specs.push((pattern, key.clone()));
+        }
+        Some(key)
     }
 }
 

@@ -693,6 +693,10 @@ fn assignment_labels_in_if<'b>(iff: &'b IfStmt, out: &mut Vec<&'b Ident>) {
     }
 }
 
+/// An inherent member's declaring-impl constant arguments (`impl<T>
+/// Vector<T, 3>` is `[None, Some(3)]`), span, and kind.
+type InherentMember = (Vec<Option<u64>>, Span, &'static str);
+
 /// Semantic owner of an inherent impl. Applied views are overloaded by their
 /// backing type, so both declarations participate in the identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -779,7 +783,9 @@ struct Resolver<'a> {
     /// Named members contributed by every inherent impl of one semantic owner.
     /// Split impl blocks share a scope, so duplicates must be rejected before
     /// type checking/lowering can silently overwrite a registry entry.
-    inherent_members: HashMap<(ImplOwner, String), (Span, &'static str)>,
+    /// Inherent members per owner and name, with the constant arguments of the
+    /// impl declaring them (`impl<T> Vector<T, 3>` is `[None, Some(3)]`).
+    inherent_members: HashMap<(ImplOwner, String), Vec<InherentMember>>,
     /// The `module` path of every source that was actually loaded. A `use`
     /// naming a path absent from this set imports from a file the compiler
     /// never read, which is a different mistake from importing a name the
@@ -2203,9 +2209,36 @@ impl<'a> Resolver<'a> {
             return;
         }
 
+        // A specialized impl (`impl<T> Vector<T, 3>`) only covers instances
+        // with its constants, so `cross` in `Vector<T, 3>` and `Vector<T, 7>`
+        // coexist; a general impl overlaps every specialization (rustc E0592).
+        let pattern: Vec<Option<u64>> = match &im.target {
+            Type::Generic { args, .. } => args
+                .iter()
+                .map(|argument| match argument {
+                    GenericArg::Positional(Expr::Int { text, .. }) => {
+                        crate::syntax::unsigned_literal_value(text)
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let overlaps = |other: &[Option<u64>]| {
+            pattern.len() != other.len()
+                || pattern
+                    .iter()
+                    .zip(other)
+                    .all(|(a, b)| a.is_none() || b.is_none() || a == b)
+        };
         for (name, span, kind) in im.items.iter().flat_map(impl_members) {
-            let key = (owner, name.clone());
-            if let Some(&(previous, previous_kind)) = self.inherent_members.get(&key) {
+            let declared = self
+                .inherent_members
+                .entry((owner, name.clone()))
+                .or_default();
+            if let Some(&(_, previous, previous_kind)) =
+                declared.iter().find(|(other, ..)| overlaps(other))
+            {
                 self.sink.emit(
                     Diagnostic::error(format!(
                         "duplicate inherent member `{name}` for `{display}`"
@@ -2216,7 +2249,7 @@ impl<'a> Resolver<'a> {
                     .help("rename or remove one of the members"),
                 );
             } else {
-                self.inherent_members.insert(key, (span, kind));
+                declared.push((pattern.clone(), span, kind));
             }
         }
     }
@@ -3065,23 +3098,10 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        if im.params.params.len() != declared {
-            self.sink.emit(
-                Diagnostic::error(format!(
-                    "`impl` binds {} parameter(s) but applies {args} to `{owner}`",
-                    im.params.params.len()
-                ))
-                .with_code(codes::TYPE_MISMATCH)
-                .at(span)
-                .help("every parameter applied to the target must be bound by the `impl`"),
-            );
-            return;
-        }
-        // Each argument must BE one of the bound names. siox has no partial
-        // implementations, so a concrete argument (`impl<W: integer>
-        // Counter<8>`) says nothing the declaration does not — and it was
-        // accepted, leaving `W` to mean the instance's value while the target
-        // claimed 8.
+        // Each argument is one of the bound names, or a constant that
+        // specializes the impl to the instances with that value (`impl<T>
+        // Vector<T, 3>`, owner 2026-12-10), as rustc's `impl Foo<3>`. Every
+        // bound name is applied, or `W` would mean nothing the target says.
         let bound: HashSet<&str> = im
             .params
             .params
@@ -3091,28 +3111,45 @@ impl<'a> Resolver<'a> {
         let Type::Generic { args, .. } = &im.target else {
             return;
         };
+        let mut applied: HashSet<&str> = HashSet::new();
         for arg in args {
-            let named = match arg {
-                GenericArg::Positional(Expr::Path(path)) => match path.segments.as_slice() {
-                    [seg] => bound.contains(seg.text.as_str()),
-                    _ => false,
-                },
-                _ => false,
-            };
-            if !named {
-                self.sink.emit(
-                    Diagnostic::error(format!(
-                        "`{owner}` must be applied to the parameters this `impl` binds"
-                    ))
-                    .with_code(codes::TYPE_MISMATCH)
-                    .at(span)
-                    .help(
-                        "siox has no per-value implementations: write \
-                         `impl<W: ..> Owner<W>`, not a concrete argument",
-                    ),
-                );
-                return;
+            match arg {
+                GenericArg::Positional(Expr::Path(path)) if matches!(path.segments.as_slice(), [seg] if bound.contains(seg.text.as_str())) =>
+                {
+                    applied.insert(path.segments[0].text.as_str());
+                }
+                GenericArg::Positional(Expr::Int { .. }) => {}
+                _ => {
+                    self.sink.emit(
+                        Diagnostic::error(format!(
+                            "`{owner}` must be applied to the parameters this `impl` binds"
+                        ))
+                        .with_code(codes::TYPE_MISMATCH)
+                        .at(span)
+                        .help(
+                            "apply a bound name, or an integer literal for an impl of \
+                             the instances with that value: `impl<T> Vector<T, 3>`",
+                        ),
+                    );
+                    return;
+                }
             }
+        }
+        if let Some(unapplied) = im
+            .params
+            .params
+            .iter()
+            .find(|p| !applied.contains(p.name.text.as_str()))
+        {
+            self.sink.emit(
+                Diagnostic::error(format!(
+                    "`impl` binds `{}` but does not apply it to `{owner}`",
+                    unapplied.name.text
+                ))
+                .with_code(codes::TYPE_MISMATCH)
+                .at(span)
+                .help("every parameter the `impl` binds must be applied to the target"),
+            );
         }
     }
 

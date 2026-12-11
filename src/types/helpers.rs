@@ -427,14 +427,7 @@ pub(super) fn signed_lit(e: &Expr) -> Option<i64> {
 /// An unsigned integer literal's value, honouring radix prefixes and `_`
 /// separators.
 pub(super) fn unsigned_lit_text(text: &str) -> Option<u64> {
-    let text = text.replace('_', "");
-    if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        u64::from_str_radix(digits, 16).ok()
-    } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-        u64::from_str_radix(digits, 2).ok()
-    } else {
-        text.parse().ok()
-    }
+    crate::syntax::unsigned_literal_value(text)
 }
 
 /// The element count an explicit range covers, when both bounds are
@@ -448,4 +441,41 @@ pub(super) fn explicit_range_len(e: &Expr) -> Option<u32> {
     u32::try_from((i128::from(lo) - i128::from(hi)).unsigned_abs())
         .ok()?
         .checked_add(1)
+}
+
+/// An impl target's constant arguments by position (`impl<T> Vector<T, 3>`
+/// is `[None, Some(3)]`); `None` when every argument is a bound name.
+pub(crate) fn specialization_pattern(target: &Type) -> Option<Vec<Option<i128>>> {
+    let Type::Generic { args, .. } = target else {
+        return None;
+    };
+    let pattern: Vec<Option<i128>> = args
+        .iter()
+        .map(|argument| match argument {
+            GenericArg::Positional(Expr::Int { text, .. }) => {
+                unsigned_lit_text(text).map(i128::from)
+            }
+            _ => None,
+        })
+        .collect();
+    pattern.iter().any(Option::is_some).then_some(pattern)
+}
+
+/// `Vector<_, 3>`: a specialized impl's owner key.
+pub(super) fn specialized_key(head: &str, pattern: &[Option<i128>]) -> String {
+    format!("{head}<{}>", pattern_text(pattern, ", "))
+}
+
+/// The name a specialized impl's method takes after checking, unique per
+/// impl: `cross` of `impl<T> Vector<T, 3>` is `cross$_3`.
+pub(crate) fn specialized_method_name(name: &str, pattern: &[Option<i128>]) -> String {
+    format!("{name}${}", pattern_text(pattern, "_"))
+}
+
+fn pattern_text(pattern: &[Option<i128>], separator: &str) -> String {
+    pattern
+        .iter()
+        .map(|value| value.map_or_else(|| "_".to_string(), |value| value.to_string()))
+        .collect::<Vec<_>>()
+        .join(separator)
 }
