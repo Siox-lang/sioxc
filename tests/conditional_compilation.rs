@@ -1,0 +1,105 @@
+//! `#[cfg(..)]`, `cfg!(..)` and `--cfg`, exactly as rustc (2026-12-11 ruling).
+
+use siox::compiler::{Artifact, CompileRequest, Compiler, Emit, FailureKind, SourceInput};
+
+fn compile(source: &str, emit: Emit, cfg: &[&str]) -> siox::compiler::Compilation {
+    Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(SourceInput::memory("/project/app.siox", source), emit)
+            .with_cfg(cfg.iter().map(|option| option.to_string())),
+    )
+}
+
+fn plan(source: &str, cfg: &[&str]) -> String {
+    let compilation = compile(source, Emit::TestPlan, cfg);
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    match compilation.artifact {
+        Some(Artifact::Text(text)) => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+const FEATURES: &str = r#"module app;
+#[cfg(feature = "fast")]
+fn speed() -> integer { return 2; }
+#[cfg(not(feature = "fast"))]
+fn speed() -> integer { return 1; }
+#[test] entity Base {}
+impl Base { process { assert!(speed() > 0, "speed"); } }
+#[cfg(all(feature = "fast", any(feature = "wide", unix)))]
+#[test] entity Fast {}
+impl Fast { process { assert!(speed() == 2, "fast"); } }
+"#;
+
+#[test]
+fn a_false_cfg_removes_an_item_before_it_is_resolved() {
+    // The two `speed` definitions never coexist, and `Fast` (entity and
+    // impl) exists only with both features.
+    let fast_impl = FEATURES.replace(
+        "impl Fast {",
+        "#[cfg(all(feature = \"fast\", any(feature = \"wide\", unix)))]\nimpl Fast {",
+    );
+    assert_eq!(plan(&fast_impl, &[]), "app::Base\n");
+    assert_eq!(
+        plan(&fast_impl, &["feature=\"fast\"", "feature=\"wide\""]),
+        "app::Base\napp::Fast\n"
+    );
+}
+
+#[test]
+fn removed_code_must_parse_but_is_never_checked() {
+    let source = r#"module app;
+#[cfg(any())]
+fn broken() -> integer { return nowhere(); }
+#[test] entity Uses {}
+impl Uses {
+    #[cfg(feature = "probe")]
+    let probe: Bit = missing_value;
+    process {
+        #[cfg(feature = "probe")]
+        undefined = 1;
+        assert!(true, "kept");
+    }
+}
+"#;
+    assert_eq!(plan(source, &[]), "app::Uses\n");
+    let enabled = compile(source, Emit::TestPlan, &["feature=\"probe\""]);
+    assert!(!enabled.succeeded(), "the enabled member must be checked");
+    let unparsable = compile(
+        "module app; #[cfg(any())] fn broken( -> integer {}",
+        Emit::Metadata,
+        &[],
+    );
+    assert!(unparsable.diagnostics.has_errors());
+}
+
+#[test]
+fn cfg_macro_is_the_predicate_as_bool_and_host_facts_are_set() {
+    let source = format!(
+        "module app; fn f() -> Bool {{ return cfg!(feature = \"fast\") or cfg!(not(target_arch = {:?})); }}",
+        std::env::consts::ARCH
+    );
+    let expanded = |cfg: &[&str]| match compile(&source, Emit::Expanded, cfg).artifact {
+        Some(Artifact::Text(text)) => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        expanded(&[]).contains("false or false"),
+        "{}",
+        expanded(&[])
+    );
+    assert!(expanded(&["feature=\"fast\""]).contains("true or false"));
+}
+
+#[test]
+fn invalid_cfg_options_are_input_failures() {
+    let compilation = compile("module app;", Emit::Metadata, &["feature=fast"]);
+    assert_eq!(
+        compilation.failure.map(|failure| failure.kind),
+        Some(FailureKind::Input)
+    );
+}

@@ -170,6 +170,9 @@ pub struct CompileRequest {
     pub test_sources: Option<Vec<PathBuf>>,
     /// Explicit semantic compilation-unit identity, not a package/version resolver.
     pub crate_identity: Option<crate::resolve::CrateIdentity>,
+    /// Conditional-compilation options, as rustc's `--cfg` takes them
+    /// (`feature="fast"`), added to the host's `--print cfg` facts.
+    pub cfg: Vec<String>,
 }
 
 impl CompileRequest {
@@ -187,7 +190,15 @@ impl CompileRequest {
             module_sources: Vec::new(),
             test_sources: None,
             crate_identity: None,
+            cfg: Vec::new(),
         }
+    }
+
+    /// Set conditional-compilation options (`feature="fast"`, `name`), as
+    /// rustc's `--cfg` does.
+    pub fn with_cfg(mut self, options: impl IntoIterator<Item = String>) -> Self {
+        self.cfg.extend(options);
+        self
     }
 
     /// Link these object files or libraries into a test executable.
@@ -545,6 +556,17 @@ impl Compiler {
             ));
             return result;
         }
+        let mut cfg = crate::syntax::cfg::CfgSet::default();
+        for option in toolchain::ToolchainInfo::current()
+            .host_cfg
+            .iter()
+            .chain(&request.cfg)
+        {
+            if let Err(message) = cfg.insert(option) {
+                result.failure = Some(CompileFailure::new(FailureKind::Input, message));
+                return result;
+            }
+        }
         let module_sources = match module_inputs::index(&request.module_sources) {
             Ok(modules) => modules,
             Err(failure) => {
@@ -598,6 +620,7 @@ impl Compiler {
             &mut result.diagnostics,
         )
         .with_custom_operators(&operators)
+        .with_cfg(&cfg)
         .parse_module();
         let entry_module = entry
             .path
@@ -640,6 +663,7 @@ impl Compiler {
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
             let module = parser::Parser::new(&dependency.source, tokens, &mut result.diagnostics)
                 .with_custom_operators(&operators)
+                .with_cfg(&cfg)
                 .parse_module();
             // The import chose this file by its path, so the file must declare
             // that module. Otherwise its declarations land under another name
@@ -702,6 +726,7 @@ impl Compiler {
         let (macro_warnings, expansions) = crate::syntax::macros::expand_logged(
             &mut result.modules,
             &operators,
+            &cfg,
             &mut result.diagnostics,
         );
         result.macro_expansions = expansions;
@@ -842,6 +867,33 @@ impl Compiler {
                                 .then_some(module.span.file)
                         })
                         .collect::<HashSet<_>>()
+                });
+                // Without a selection, tests inside explicit (dependency)
+                // modules are not roots, as Cargo never runs a dependency's
+                // tests in a dependent's harness; `--test-source` selects them.
+                let selected = selected.or_else(|| {
+                    (!request.module_sources.is_empty()).then(|| {
+                        result
+                            .modules
+                            .iter()
+                            .filter(|module| {
+                                if Some(module.span.file) == result.entry_file {
+                                    return true;
+                                }
+                                let name: Vec<&str> = module
+                                    .path
+                                    .segments
+                                    .iter()
+                                    .map(|segment| segment.text.as_str())
+                                    .collect();
+                                !request.module_sources.iter().any(|source| {
+                                    let root: Vec<&str> = source.module.split("::").collect();
+                                    name.starts_with(&root)
+                                })
+                            })
+                            .map(|module| module.span.file)
+                            .collect::<HashSet<_>>()
+                    })
                 });
                 let (hierarchy, plan) = crate::testbench::elaborate_selected(
                     &result.modules,
@@ -1289,6 +1341,34 @@ fn discover_dependencies(
 ) -> Result<Vec<DependencySource>, CompileFailure> {
     let load_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut loaded = HashSet::from([load_key(entry_path)]);
+    // Library roots: every explicit module, and the entry's declared module
+    // (a dependency compiled on its own finds its submodules as a dependent
+    // does).
+    let mut roots: Vec<(Vec<String>, PathBuf)> = module_sources
+        .iter()
+        .map(|(root, input)| (root.clone(), input.name().to_path_buf()))
+        .collect();
+    let mut entry_root = Vec::new();
+    let mut tokens = entry_tokens
+        .iter()
+        .filter(|token| token.kind != TokenKind::Comment);
+    if tokens
+        .next()
+        .is_some_and(|token| token.kind == TokenKind::Module)
+    {
+        for token in tokens {
+            match token.kind {
+                TokenKind::Ident => entry_root.push(
+                    entry_source[token.span.start as usize..token.span.end as usize].to_string(),
+                ),
+                TokenKind::ColonColon => {}
+                _ => break,
+            }
+        }
+    }
+    if !entry_root.is_empty() {
+        roots.push((entry_root, entry_path.to_path_buf()));
+    }
     let mut queue: VecDeque<Vec<String>> =
         discover_import_modules(entry_source, entry_tokens, module_sources).into();
     queue.push_front(vec!["core".to_string(), "prelude".to_string()]);
@@ -1313,7 +1393,11 @@ fn discover_dependencies(
         }
         let explicit = module_sources.get(&module);
         let path = explicit.map_or_else(
-            || module_file(source_root, std_root, &module),
+            || {
+                library_module_file(&roots, &module)
+                    .filter(|path| path.is_file())
+                    .unwrap_or_else(|| module_file(source_root, std_root, &module))
+            },
             |input| input.name().to_path_buf(),
         );
         if !loaded.insert(load_key(&path)) {
@@ -1577,6 +1661,21 @@ fn core_source(segments: &[String]) -> Option<&'static str> {
 /// The file backing a module path: `<core>/…` for an embedded `core::` path,
 /// under the standard-library root for a `std::` path, otherwise beside the
 /// entry file.
+/// A module under an explicit one (`fifo::sync` under `--module
+/// fifo=/dep/src/lib.siox`) or under the entry's own module lives beside that
+/// file, `/dep/src/sync.siox`: each is a library root, as `std` is and as rustc reads a crate root's
+/// submodules beside `lib.rs`. The longest explicit prefix wins.
+fn library_module_file(roots: &[(Vec<String>, PathBuf)], segments: &[String]) -> Option<PathBuf> {
+    let (root, file) = roots
+        .iter()
+        .filter(|(root, _)| root.len() < segments.len() && segments.starts_with(root))
+        .max_by_key(|(root, _)| root.len())?;
+    let mut path = file.parent()?.to_path_buf();
+    path.extend(&segments[root.len()..]);
+    path.set_extension("siox");
+    Some(path)
+}
+
 fn module_file(source_root: &Path, std_root: &Path, segments: &[String]) -> PathBuf {
     if segments.first().is_some_and(|segment| segment == "core") {
         let mut path = PathBuf::from("<core>");

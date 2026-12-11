@@ -170,6 +170,10 @@ fn print_queries_return_actual_targets_and_shared_filenames_without_io() {
     let target = ToolchainInfo::current().native_target.unwrap();
     let cfg = ToolchainInfo::current().host_cfg.join("\n");
     assert_eq!(success(cli(&["--print", "cfg"])), format!("{cfg}\n"));
+    // `--cfg` options are reported with the host facts, as rustc does.
+    let with_feature = success(cli(&["--print", "cfg", "--cfg", "feature=\"fast\""]));
+    assert!(with_feature.lines().any(|line| line == "feature=\"fast\""));
+    assert_eq!(with_feature.lines().count(), cfg.lines().count() + 1);
     assert_eq!(
         success(cli(&["--print", "target-triple"])),
         format!("{target}\n")

@@ -16,8 +16,10 @@
 use crate::diag::lints::{Level, LintDirective};
 use crate::diag::{Applicability, Diagnostic, DiagnosticSink, Span, SuggestionEdit};
 use crate::syntax::ast::*;
+use crate::syntax::cfg::CfgSet;
 use crate::syntax::token::{Token, TokenKind};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Keep diagnostic construction off the recursive parsing/expansion stack.
 #[cold]
@@ -284,6 +286,13 @@ pub struct Parser<'a> {
     /// tuple `let (q: A, r: B) = e;`, waiting for the loop collecting items
     /// or statements to take them.
     grouped_lets: Vec<Stmt>,
+    /// The set conditional-compilation options (`--cfg`, host facts).
+    /// Shared, and kept small: nested macro expansions each hold a parser
+    /// on the stack.
+    cfg: Rc<CfgSet>,
+    /// Token indices where an attribute list with a false `#[cfg(..)]`
+    /// began: the item, member or statement parsed from there is dropped.
+    cfg_off: Vec<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -324,6 +333,8 @@ impl<'a> Parser<'a> {
             last: 0,
             macro_args: HashMap::new(),
             grouped_lets: Vec::new(),
+            cfg: Rc::default(),
+            cfg_off: Vec::new(),
         }
     }
 
@@ -386,14 +397,19 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKind::Eof) {
             let before = self.pos;
             let statement_start = self.span();
+            let begin = self.pos;
             for attr in self.parse_attrs() {
                 self.error_at(
                     attr.span,
                     "only a lint directive (`#[allow(...)]`, …) can be applied to a statement",
                 );
             }
-            stmts.push(self.parse_stmt());
-            stmts.append(&mut self.grouped_lets);
+            let stmt = self.parse_stmt();
+            let mut grouped = std::mem::take(&mut self.grouped_lets);
+            if !self.cfg_removed(begin) {
+                stmts.push(stmt);
+                stmts.append(&mut grouped);
+            }
             self.close_lint_scope(statement_start);
             if self.pos == before {
                 self.bump();
@@ -426,7 +442,9 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKind::Eof) {
             let before = self.pos;
             let item_start = self.span();
+            let begin = self.pos;
             match self.parse_item() {
+                Some(_) if self.cfg_removed(begin) => {}
                 Some(item) => items.push(item),
                 None => self.recover_to_item_boundary(),
             }
@@ -508,6 +526,35 @@ impl<'a> Parser<'a> {
         self
     }
 
+    /// Supply the conditional-compilation options `#[cfg]` and `cfg!` test.
+    pub fn with_cfg(mut self, cfg: &CfgSet) -> Self {
+        self.cfg = Rc::new(cfg.clone());
+        self
+    }
+
+    /// Share already-allocated options, in place: a by-value builder would
+    /// add a parser-sized temporary to every nested macro expansion's frame.
+    pub fn share_cfg(&mut self, cfg: &Rc<CfgSet>) {
+        self.cfg = Rc::clone(cfg);
+    }
+
+    /// Whether the attribute list read at `begin` held a false `#[cfg]`,
+    /// forgetting it.
+    fn cfg_removed(&mut self, begin: usize) -> bool {
+        let found = self.cfg_off.iter().position(|&at| at == begin);
+        found.map(|index| self.cfg_off.swap_remove(index)).is_some()
+    }
+
+    /// The value of a whole token stream read as one cfg predicate: a
+    /// `cfg!(..)` call's arguments, which macro expansion evaluates.
+    pub fn cfg_predicate_value(&mut self) -> bool {
+        let value = self.parse_cfg_predicate();
+        if !self.at(TokenKind::Eof) {
+            self.error_here("`cfg!` takes one predicate");
+        }
+        value
+    }
+
     // --- top level ----------------------------------------------------------
 
     /// Parse one source file: `module <path>;` followed by its items.
@@ -548,7 +595,9 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKind::Eof) {
             let before = self.pos;
             let item_start = self.span();
+            let begin = self.pos;
             match self.parse_item() {
+                Some(_) if self.cfg_removed(begin) => {}
                 Some(item) => items.push(item),
                 None => self.recover_to_item_boundary(),
             }
@@ -843,7 +892,45 @@ impl<'a> Parser<'a> {
     // --- attributes ---------------------------------------------------------
 
     /// Parse any run of `#[...]` attribute applications.
+    /// A `cfg` predicate, evaluated against the set options: `name`, `name =
+    /// "value"`, `all(..)`, `any(..)` or `not(..)`.
+    fn parse_cfg_predicate(&mut self) -> bool {
+        let name = self.parse_ident();
+        if self.at(TokenKind::LParen) && matches!(name.text.as_str(), "all" | "any" | "not") {
+            self.bump();
+            let mut values = Vec::new();
+            while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
+                values.push(self.parse_cfg_predicate());
+                if !self.eat(TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(TokenKind::RParen, "to close a cfg predicate");
+            return match name.text.as_str() {
+                "all" => values.iter().all(|value| *value),
+                "any" => values.iter().any(|value| *value),
+                _ => {
+                    if values.len() != 1 {
+                        self.error_at(name.span, "`not(..)` takes exactly one predicate");
+                    }
+                    !values.first().copied().unwrap_or(true)
+                }
+            };
+        }
+        if self.eat(TokenKind::Eq) {
+            if !self.at(TokenKind::StrLit) {
+                self.error_here("a cfg value is a string literal: `name = \"value\"`");
+                return false;
+            }
+            let literal = self.bump();
+            let value = self.text_of(literal.span).trim_matches('"').to_string();
+            return self.cfg.contains(&name.text, Some(&value));
+        }
+        self.cfg.contains(&name.text, None)
+    }
+
     fn parse_attrs(&mut self) -> Vec<Attr> {
+        let begin = self.pos;
         let mut attrs = Vec::new();
         while self.at(TokenKind::Pound) {
             let start = self.span();
@@ -856,6 +943,15 @@ impl<'a> Parser<'a> {
             }
             self.expect(TokenKind::LBracket, "to open an attribute");
             let name = self.parse_path();
+            if path_text(&name) == "cfg" {
+                self.expect(TokenKind::LParen, "to open `#[cfg(...)]`");
+                if !self.parse_cfg_predicate() {
+                    self.cfg_off.push(begin);
+                }
+                self.expect(TokenKind::RParen, "to close `#[cfg(...)]`");
+                self.expect(TokenKind::RBracket, "to close an attribute");
+                continue;
+            }
             if let Some(directive) = self.parse_lint_directive(start, &name) {
                 self.pending_lints.push(directive);
                 continue;
@@ -1791,6 +1887,15 @@ impl<'a> Parser<'a> {
 
     /// Parse one impl member. `None` after junk that was reported and skipped.
     fn parse_impl_item(&mut self) -> Option<ImplItem> {
+        let begin = self.pos;
+        let item = self.parse_impl_item_unfiltered();
+        if self.cfg_removed(begin) {
+            return None;
+        }
+        item
+    }
+
+    fn parse_impl_item_unfiltered(&mut self) -> Option<ImplItem> {
         // `type Item = integer;`: a trait's associated type, named here.
         if self.at(TokenKind::Type) {
             let start = self.span();
@@ -2615,6 +2720,7 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
             let before = self.pos;
             let statement_start = self.span();
+            let begin = self.pos;
             // A statement takes lint directives, as in Rust; nothing else.
             for attr in self.parse_attrs() {
                 self.error_at(
@@ -2622,8 +2728,12 @@ impl<'a> Parser<'a> {
                     "only a lint directive (`#[allow(...)]`, …) can be applied to a statement",
                 );
             }
-            stmts.push(self.parse_stmt());
-            stmts.append(&mut self.grouped_lets);
+            let stmt = self.parse_stmt();
+            let mut grouped = std::mem::take(&mut self.grouped_lets);
+            if !self.cfg_removed(begin) {
+                stmts.push(stmt);
+                stmts.append(&mut grouped);
+            }
             self.close_lint_scope(statement_start);
             if self.pos == before {
                 self.bump();
@@ -3934,8 +4044,10 @@ impl<'a> Parser<'a> {
     /// Re-read tokens known to be comma-separated expressions.
     fn expression_args(&mut self, tokens: &[MacroToken]) -> Vec<Expr> {
         let at = self.prev_span();
+        let cfg = Rc::clone(&self.cfg);
         let mut sub =
             Parser::from_macro_tokens(tokens, &mut *self.sink, &self.custom_operators, false, at);
+        sub.share_cfg(&cfg);
         let args = sub.parse_comma_exprs();
         let nested = sub.take_macro_args();
         merge_macro_args(&mut self.macro_args, nested);
