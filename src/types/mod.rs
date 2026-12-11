@@ -31,6 +31,8 @@ mod helpers;
 mod impls;
 mod indexing;
 mod inference;
+mod persistent;
+pub use persistent::{PersistentTy, TypeIdentityError, TypeImportContext, TypeImportError};
 mod items;
 mod keys;
 mod literals;
@@ -136,10 +138,24 @@ impl Ty {
     }
 }
 
+/// Resolved method requirements retained for downstream semantic consumers.
+/// Method IDs refer to declarations owned by the trait, not an implementation.
+#[derive(Clone, Debug, Default)]
+pub struct TraitContract {
+    /// Methods an implementation must provide.
+    pub required_methods: Vec<DefId>,
+    /// Methods with a default body, which an implementation may omit.
+    pub default_methods: Vec<DefId>,
+}
+
 /// Outcome of type checking: a type for every expression/signal, ready for the
 /// elaborator and IR lowering.
 #[derive(Clone, Default)]
 pub struct Typed {
+    /// Nominal array family keys mapped to their defining declarations.
+    array_families: HashMap<String, DefId>,
+    /// Trait requirements keyed by resolved declaration identity.
+    trait_contracts: HashMap<DefId, TraitContract>,
     /// Checked type of each expression, keyed by its span.
     expr_types: HashMap<Span, Ty>,
     /// Each read of a type attribute (`x::integers`), keyed by the read's
@@ -188,6 +204,17 @@ pub struct Conversion {
 }
 
 impl Typed {
+    /// Nominal array families, independent of import alias spelling.
+    pub fn array_families(&self) -> &HashMap<String, DefId> {
+        &self.array_families
+    }
+
+    /// Resolved trait contracts; IDs map through `Resolved::persistent_id`.
+    /// These method requirements are not yet importable compiled metadata.
+    pub fn trait_contracts(&self) -> &HashMap<DefId, TraitContract> {
+        &self.trait_contracts
+    }
+
     /// Whether the tuple `match` at `span` covers its scrutinee without a
     /// `_` arm.
     pub fn covers_tuple_match(&self, span: Span) -> bool {
@@ -504,6 +531,9 @@ struct Checker<'a> {
     views: HashMap<String, Type>,
     /// Nominal newtypes whose representation is an array (`struct F(T[])`).
     array_families: HashSet<String>,
+    /// Trait identity -> its required and defaulted method declarations,
+    /// handed on in [`Typed`] for persistent metadata.
+    trait_contracts: HashMap<DefId, TraitContract>,
     /// Nominal array family -> element type, following derived array bases.
     array_elements: HashMap<String, String>,
     /// Trait/operator keys implemented generically for an unconstrained array

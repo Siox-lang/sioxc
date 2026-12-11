@@ -3,7 +3,7 @@
 //! Resolves identifiers to declarations: top-level item names, `use`
 //! imports/aliases, `::` path resolution, associated items (`State::Idle`),
 //! impl/instance type names, and attribute names. Each declaration gets a
-//! stable [`DefId`]; every resolved use-site is recorded by span so later
+//! compilation-local [`DefId`]; every resolved use-site is recorded by span so later
 //! stages (types, elaboration) can look up what a name refers to.
 //!
 //! Acceptance (spec Stage 3):
@@ -137,8 +137,12 @@ pub(crate) fn is_enabled_std_test_attribute(resolved: &Resolved, attr: &Attr) ->
             .is_some_and(|id| resolved.lang_of(id) == Some("test"))
 }
 
-/// Stable id for a resolved declaration. Later stages key off this instead of
-/// raw names.
+mod identity;
+pub use identity::{
+    CrateIdentity, DefinitionNamespace, DefinitionPath, PersistentDefId, PersistentReference,
+};
+
+/// Compilation-local index for a resolved declaration, not a persistent identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DefId(pub u32);
 
@@ -212,6 +216,12 @@ struct ImportSite {
 /// from every resolved name-use site (keyed by its span) to its [`DefId`].
 #[derive(Default)]
 pub struct Resolved {
+    /// Portable item keys. Body locals use owner-local indices in future typed metadata.
+    persistent: Vec<Option<PersistentDefId>>,
+    /// Impl/process scopes keyed locally by span, persistently by declaration path.
+    scope_ids: HashMap<Span, PersistentDefId>,
+    /// Local definition -> (owning body, owner-local binding index).
+    body_bindings: HashMap<DefId, (BindingOwner, usize)>,
     /// Every definition, indexed by [`DefId`].
     defs: Vec<DefInfo>,
     /// Each definition's [`Resolved::qualified_name`], built once with it so
@@ -238,6 +248,43 @@ impl Resolved {
     /// `value` inside a method of a struct with a `value` field.
     pub fn implicit_field(&self, span: Span) -> Option<&str> {
         self.implicit_fields.get(&span).map(String::as_str)
+    }
+
+    /// Persistent item/generic-parameter identity, independent of source paths and
+    /// definition allocation order. Body locals return None; they must not be
+    /// serialized as global item IDs.
+    pub fn persistent_id(&self, id: DefId) -> Option<&PersistentDefId> {
+        self.persistent.get(id.0 as usize)?.as_ref()
+    }
+
+    /// Reference an item or a function/process value binding without persisting
+    /// session DefIds/spans. Unknown and unowned local scopes return None.
+    pub fn persistent_reference(&self, id: DefId) -> Option<PersistentReference<'_>> {
+        if let Some(item) = self.persistent_id(id) {
+            return Some(PersistentReference::Item(item));
+        }
+        let (owner, index) = self.body_bindings.get(&id)?;
+        Some(PersistentReference::Local {
+            owner: match owner {
+                BindingOwner::Function(owner) => self.persistent_id(*owner)?,
+                BindingOwner::Process(span) => self.process_id(*span)?,
+            },
+            index: *index,
+        })
+    }
+
+    /// Persistent owner for an impl block, without allocating a fake global name.
+    pub fn implementation_id(&self, span: Span) -> Option<&PersistentDefId> {
+        self.scope_ids
+            .get(&span)
+            .filter(|id| matches!(id.path, DefinitionPath::Implementation { .. }))
+    }
+
+    /// Source process owner, separate from elaborated runtime process/instance IDs.
+    pub fn process_id(&self, span: Span) -> Option<&PersistentDefId> {
+        self.scope_ids
+            .get(&span)
+            .filter(|id| !matches!(id.path, DefinitionPath::Implementation { .. }))
     }
 
     /// The declaration that plays `role` for the compiler (`"operator"`,
@@ -295,11 +342,34 @@ impl Resolved {
 
 /// Resolve a crate's worth of parsed modules.
 pub fn resolve(modules: &mut [Module], sink: &mut DiagnosticSink) -> Resolved {
-    let resolved = resolve_names(modules, sink);
+    let name = modules
+        .first()
+        .and_then(|module| module.path.segments.first())
+        .map_or("siox", |name| name.text.as_str())
+        .to_string();
+    resolve_with_crate(modules, sink, &CrateIdentity::new(&name, ""))
+}
+
+/// Resolve with an explicit compilation-unit identity for future external metadata.
+pub fn resolve_with_crate(
+    modules: &mut [Module],
+    sink: &mut DiagnosticSink,
+    crate_identity: &CrateIdentity,
+) -> Resolved {
+    resolve_with_module_crates(modules, sink, crate_identity, &HashMap::new())
+}
+
+/// Resolve source modules with explicit owners, separate from their import paths.
+pub fn resolve_with_module_crates(
+    modules: &mut [Module],
+    sink: &mut DiagnosticSink,
+    crate_identity: &CrateIdentity,
+    module_crates: &HashMap<String, CrateIdentity>,
+) -> Resolved {
+    let resolved = resolve_names(modules, sink, crate_identity, module_crates);
     rewrite_attribute_accesses(modules, &resolved);
     resolved
 }
-
 fn rewrite_attribute_accesses(modules: &mut [Module], resolved: &Resolved) {
     for module in modules {
         for item in &mut module.items {
@@ -343,7 +413,12 @@ fn rewrite_attribute_accesses(modules: &mut [Module], resolved: &Resolved) {
     }
 }
 
-fn resolve_names(modules: &[Module], sink: &mut DiagnosticSink) -> Resolved {
+fn resolve_names(
+    modules: &[Module],
+    sink: &mut DiagnosticSink,
+    crate_identity: &CrateIdentity,
+    module_crates: &HashMap<String, CrateIdentity>,
+) -> Resolved {
     let mut r = Resolver::new(sink);
     r.seed_builtins();
     r.type_attribute_names = modules
@@ -543,6 +618,13 @@ fn resolve_names(modules: &[Module], sink: &mut DiagnosticSink) -> Resolved {
     r.lint_private_imports(&std_files);
     r.lint_unused_imports(&std_files);
     r.lint_unused_params(&std_files);
+    (r.out.persistent, r.out.scope_ids) = identity::index(
+        &r.out,
+        modules,
+        crate_identity,
+        module_crates,
+        &r.decl_param_order,
+    );
     r.out
 }
 
@@ -708,6 +790,13 @@ struct ImplOwner {
     backing: Option<DefId>,
 }
 
+/// Compilation-local lookup key for a body; never serialized as a portable ID.
+#[derive(Clone, Copy)]
+enum BindingOwner {
+    Function(DefId),
+    Process(Span),
+}
+
 /// Walks the modules binding every name to a [`DefId`], reporting into
 /// `sink` and accumulating the result in `out`.
 struct Resolver<'a> {
@@ -728,6 +817,8 @@ struct Resolver<'a> {
     field_defs: HashMap<DefId, String>,
     /// The resolution being built; returned once the walk completes.
     out: Resolved,
+    /// Current body owner and next binding index (after function value parameters).
+    current_body: Option<(BindingOwner, usize)>,
     /// Module-level + builtin type/value namespace.
     globals: HashMap<String, DefId>,
     /// Compiler-provided names remain available even when std declares the
@@ -813,6 +904,7 @@ impl<'a> Resolver<'a> {
             trait_types: Vec::new(),
             field_defs: HashMap::new(),
             out: Resolved::default(),
+            current_body: None,
             globals: HashMap::new(),
             builtins: HashMap::new(),
             module_defs: HashMap::new(),
@@ -1982,6 +2074,14 @@ impl<'a> Resolver<'a> {
                 self.bind_synthetic_local("Self");
                 self.trait_types = t.types.iter().map(|name| name.text.clone()).collect();
                 for f in &t.items {
+                    // Trait signatures are declarations too, but not bare local-call bindings.
+                    self.add_def(
+                        f.name.text.clone(),
+                        DefKind::Local,
+                        t.is_pub,
+                        Some(f.name.span),
+                        None,
+                    );
                     self.resolve_fn(f);
                 }
                 self.trait_types.clear();
@@ -2325,7 +2425,11 @@ impl<'a> Resolver<'a> {
                     "assignment label",
                     &owner,
                 );
-                self.resolve_block(&process.body)
+                let previous_body = self
+                    .current_body
+                    .replace((BindingOwner::Process(process.span), 0));
+                self.resolve_block(&process.body);
+                self.current_body = previous_body;
             }
             ImplItem::Stmt(s) => self.resolve_stmt(s),
             ImplItem::AttrBinding(binding) => self.resolve_attr_binding(binding),
@@ -2346,11 +2450,16 @@ impl<'a> Resolver<'a> {
     /// Resolve a function: its generic parameters scope over both the signature
     /// and the body.
     fn resolve_fn(&mut self, f: &FnDecl) {
+        let previous_body = self.current_body.take();
+        self.current_body = self
+            .out
+            .declared(f.name.span)
+            .map(|owner| (BindingOwner::Function(owner), f.params.len()));
         self.enter();
         // Function parameters scope over both the signature and body. This is
         // needed here (rather than only in the module-level Item arm) for
         // generic methods and trait defaults as well.
-        self.bind_params(&f.generics, true, None);
+        self.bind_params(&f.generics, true, self.out.declared(f.name.span));
         // A member with a receiver sees its struct's fields by name; its
         // parameters, bound next in this scope, and its locals shadow them.
         if f.params.iter().any(|p| p.is_self) {
@@ -2360,20 +2469,16 @@ impl<'a> Resolver<'a> {
                 self.field_defs.insert(id, name);
             }
         }
-        let mut has_self = false;
-        for p in &f.params {
-            if p.is_self {
-                has_self = true;
-            }
+        for (index, p) in f.params.iter().enumerate() {
             if let Some(name) = &p.name {
-                self.bind_local(&name.text, name.span);
+                self.bind_value_parameter(&name.text, Some(name.span), index);
             }
             if let Some(t) = &p.ty {
                 self.resolve_type(t);
             }
         }
-        if has_self {
-            self.bind_synthetic_local("self");
+        if let Some(index) = f.params.iter().position(|parameter| parameter.is_self) {
+            self.bind_value_parameter("self", None, index);
         }
         if let Some(r) = &f.ret {
             self.resolve_type(r);
@@ -2382,6 +2487,7 @@ impl<'a> Resolver<'a> {
             self.resolve_block(body);
         }
         self.exit();
+        self.current_body = previous_body;
     }
 
     /// Resolve a block in its own scope. Locals are bound before the statements
@@ -3530,12 +3636,29 @@ impl<'a> Resolver<'a> {
     /// Bind a local name in the innermost scope.
     fn bind_local(&mut self, name: &str, span: Span) {
         let id = self.add_def(name.to_string(), DefKind::Local, false, Some(span), None);
+        self.record_body_local(id);
         self.bind(name, id);
+    }
+
+    fn bind_value_parameter(&mut self, name: &str, span: Option<Span>, index: usize) {
+        let id = self.add_def(name.to_string(), DefKind::Local, false, span, None);
+        if let Some((owner, _)) = self.current_body {
+            self.out.body_bindings.insert(id, (owner, index));
+        }
+        self.bind(name, id);
+    }
+
+    fn record_body_local(&mut self, id: DefId) {
+        if let Some((owner, next)) = &mut self.current_body {
+            self.out.body_bindings.insert(id, (*owner, *next));
+            *next += 1;
+        }
     }
 
     /// Bind a local the compiler introduced, which has no source span.
     fn bind_synthetic_local(&mut self, name: &str) {
         let id = self.add_def(name.to_string(), DefKind::Local, false, None, None);
+        self.record_body_local(id);
         self.bind(name, id);
     }
 

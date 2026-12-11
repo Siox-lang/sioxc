@@ -168,6 +168,8 @@ pub struct CompileRequest {
     /// Source modules whose tests may become roots. None retains all tests.
     /// Selection follows the owning module, including expanded declarations.
     pub test_sources: Option<Vec<PathBuf>>,
+    /// Explicit semantic compilation-unit identity, not a package/version resolver.
+    pub crate_identity: Option<crate::resolve::CrateIdentity>,
 }
 
 impl CompileRequest {
@@ -184,6 +186,7 @@ impl CompileRequest {
             link: Vec::new(),
             module_sources: Vec::new(),
             test_sources: None,
+            crate_identity: None,
         }
     }
 
@@ -222,6 +225,12 @@ impl CompileRequest {
     /// match their source declarations; core/std cannot be overridden.
     pub fn with_module_sources(mut self, modules: impl IntoIterator<Item = ModuleSource>) -> Self {
         self.module_sources.extend(modules);
+        self
+    }
+
+    /// Set the semantic identity used by persistent declaration keys.
+    pub fn with_crate_identity(mut self, identity: crate::resolve::CrateIdentity) -> Self {
+        self.crate_identity = Some(identity);
         self
     }
 
@@ -517,6 +526,16 @@ impl Compiler {
 
     fn compile_inner(&self, request: CompileRequest) -> Compilation {
         let mut result = Compilation::empty();
+        if let Some(identity) = &request.crate_identity {
+            if !matches!(module_inputs::segments(&identity.name), Ok(segments) if segments.len() == 1)
+            {
+                result.failure = Some(CompileFailure::new(
+                    FailureKind::Input,
+                    "crate identity requires one valid identifier",
+                ));
+                return result;
+            }
+        }
         if request.test_sources.is_some()
             && !matches!(request.emit, Emit::TestPlan | Emit::TestExecutable)
         {
@@ -580,6 +599,14 @@ impl Compiler {
         )
         .with_custom_operators(&operators)
         .parse_module();
+        let entry_module = entry
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        let mut module_crates = HashMap::new();
         // Retain the tokens for editor consumers. Re-lexing is deterministic
         // and avoids cloning every token before the parser takes ownership.
         result.entry_tokens = Lexer::new(file, &source).tokenize(&mut DiagnosticSink::new());
@@ -589,6 +616,17 @@ impl Compiler {
         // resolution still runs and reports everything else, best-effort.
         let mut mismatches = Vec::new();
         for dependency in dependencies {
+            let module_name = dependency.module.join("::");
+            if let Some(identity) = module_inputs::owner(&module_name, &request.module_sources) {
+                if module_name == entry_module {
+                    result.failure = Some(CompileFailure::new(
+                        FailureKind::Input,
+                        "an imported source crate cannot own the entry module",
+                    ));
+                    return result;
+                }
+                module_crates.insert(module_name, identity.clone());
+            }
             let file = if dependency.on_disk {
                 result
                     .sources
@@ -713,7 +751,22 @@ impl Compiler {
         }
         crate::syntax::imports::desugar(&mut result.modules, &mut result.diagnostics);
         crate::syntax::methods::format_constructors(&mut result.modules);
-        let resolved = crate::resolve::resolve(&mut result.modules, &mut result.diagnostics);
+        let identity = request.crate_identity.clone().unwrap_or_else(|| {
+            crate::resolve::CrateIdentity::new(
+                result
+                    .modules
+                    .first()
+                    .and_then(|module| module.path.segments.first())
+                    .map_or("siox", |segment| segment.text.as_str()),
+                "",
+            )
+        });
+        let resolved = crate::resolve::resolve_with_module_crates(
+            &mut result.modules,
+            &mut result.diagnostics,
+            &identity,
+            &module_crates,
+        );
         crate::syntax::attributes::attach(&mut result.modules, &mut result.diagnostics);
         crate::resolve::rewrite_implicit_fields(&mut result.modules, &resolved);
         result.stats.definitions = Some(resolved.defs().len());
