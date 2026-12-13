@@ -862,8 +862,11 @@ impl Expander<'_> {
             text: text.to_string(),
             span,
         };
+        // Fully qualified, so a local `Bool` cannot capture it (#892).
         *expression = Expr::Path(Path {
             segments: vec![
+                segment("core"),
+                segment("primitive"),
                 segment("Bool"),
                 segment(if value { "true" } else { "false" }),
             ],

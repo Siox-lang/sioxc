@@ -137,6 +137,9 @@ fn a_library_object_needs_no_single_top() {
         "module library; pub fn value() -> integer { return 42; }",
         "module library; entity A { y: integer out } impl A { y = 1; } \
          entity B { y: integer out } impl B { y = 2; }",
+        // A generic entity is instantiated by its users (#898).
+        "module library; use std::bits::unsigned; \
+         pub entity Counter<W: integer> { q: unsigned<W> out } impl<W: integer> Counter<W> { q = 0; }",
     ] {
         let object = std::env::temp_dir().join(format!("siox_library_{}.o", std::process::id()));
         let request = |library| {
@@ -158,4 +161,31 @@ fn a_library_object_needs_no_single_top() {
         assert!(std::fs::metadata(&object).unwrap().len() > 0);
         let _ = std::fs::remove_file(&object);
     }
+}
+
+#[test]
+fn a_design_of_only_generic_entities_says_it_needs_a_concrete_root() {
+    let compilation = compiler().compile(CompileRequest::new(
+        SourceInput::memory(
+            "/project/lib.siox",
+            "module library; use std::bits::unsigned; \
+             pub entity Counter<W: integer> { q: unsigned<W> out } impl<W: integer> Counter<W> { q = 0; }",
+        ),
+        Emit::Object { top: None },
+    ));
+    let failure = compilation.failure.expect("no single top").to_string();
+    assert!(
+        failure.contains("every entity is generic (library::Counter)"),
+        "{failure}"
+    );
+    // A check analyses the generic body without elaborating it.
+    let check = compiler().compile(CompileRequest::new(
+        SourceInput::memory(
+            "/project/lib.siox",
+            "module library; use std::bits::unsigned; \
+             pub entity Counter<W: integer> { q: unsigned<W> out } impl<W: integer> Counter<W> { q = 0; }",
+        ),
+        Emit::Metadata,
+    ));
+    assert!(check.succeeded(), "{}", check.render_diagnostics());
 }

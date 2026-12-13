@@ -796,13 +796,22 @@ impl Compiler {
         result
             .diagnostics
             .set_lint_levels(request.lints.clone(), directives);
-        // A dependency's lints are its own compilation's to report.
+        // A dependency's lints are its own compilation's to report, and
+        // `core`/`std`'s are never the user's (#902), as rustc's never are.
         let dependency_files: Vec<_> = result
             .modules
             .iter()
             .filter(|module| {
                 Some(module.span.file) != result.entry_file
-                    && in_dependency(module, &request.module_sources)
+                    && (in_dependency(module, &request.module_sources)
+                        || matches!(
+                            module
+                                .path
+                                .segments
+                                .first()
+                                .map(|segment| segment.text.as_str()),
+                            Some("core" | "std")
+                        ))
             })
             .map(|module| module.span.file)
             .collect();
@@ -1262,7 +1271,12 @@ fn entry_roots(modules: &[Module], resolved: &Resolved) -> HashSet<DefId> {
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Entity(entity) => resolved.declared(entity.name.span),
+            // A generic entity is instantiated by its users, as rustc
+            // generates no code for a library's generic items; its body is
+            // still type-checked.
+            Item::Entity(entity) if entity.params.params.is_empty() => {
+                resolved.declared(entity.name.span)
+            }
             _ => None,
         })
         .collect();
@@ -1323,8 +1337,21 @@ fn select_top(
         .filter(|(id, _, _)| roots.contains(id))
         .map(|(_, _, qualified)| qualified.as_str())
         .collect();
+    let generic: Vec<&str> = entities
+        .iter()
+        .filter(|(_, entity, _)| !entity.params.params.is_empty())
+        .map(|(_, _, qualified)| qualified.as_str())
+        .collect();
     match tops.as_slice() {
         [top] => Ok((*top).to_string()),
+        [] if !generic.is_empty() && generic.len() == entities.len() => Err(CompileFailure::new(
+            FailureKind::Selection,
+            format!(
+                "every entity is generic ({}); a design needs a concrete root: \
+                     instantiate one in a wrapper entity, or build a library (`--crate-type lib`)",
+                generic.join(", ")
+            ),
+        )),
         // Entities declared but every one instantiated: almost always they
         // instantiate each other, and `--top` reaches elaboration's cycle
         // diagnostic.
