@@ -274,6 +274,44 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// The human rendering `sioxc` prints: headline, location, snippet,
+    /// labels, notes and help, each line newline-terminated.
+    pub fn render(&self, sources: &SourceMap) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let severity = self.severity.as_str();
+        match self.code {
+            Some(code) => {
+                let _ = writeln!(out, "{severity}[{code}]: {}", self.message);
+            }
+            None => {
+                let _ = writeln!(out, "{severity}: {}", self.message);
+            }
+        }
+        if let Some(span) = self.primary {
+            let (line, column) = sources.line_col(span.file, span.start);
+            let name = sources
+                .get(span.file)
+                .map(|source| source.name.as_str())
+                .unwrap_or("<unknown>");
+            let _ = writeln!(out, "  --> {name}:{line}:{column}");
+            if let Some(snippet) = sources.snippet(span.file, span.start) {
+                let _ = writeln!(out, "{snippet}");
+            }
+        }
+        for label in &self.labels {
+            let (line, column) = sources.line_col(label.span.file, label.span.start);
+            let _ = writeln!(out, "   = {} (at {line}:{column})", label.message);
+        }
+        for note in &self.notes {
+            let _ = writeln!(out, "   = note: {note}");
+        }
+        if let Some(help) = &self.help {
+            let _ = writeln!(out, "   = help: {help}");
+        }
+        out
+    }
+
     /// A new error with no code, span, or labels yet; add them with the
     /// builder methods below.
     pub fn error(message: impl Into<String>) -> Self {

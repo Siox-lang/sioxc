@@ -69,7 +69,10 @@ impl Diagnostic {
             }
             out.push_str("]}");
         }
-        out.push_str("]}");
+        // The human form, as rustc's `rendered`: build tools print it.
+        out.push_str("],\"rendered\":");
+        string(&mut out, &self.render(sources));
+        out.push('}');
         out
     }
 }
@@ -213,6 +216,7 @@ mod tests {
             "\"help\":\"help\"",
             "\"replacement\":\"new\"",
             "\"applicability\":\"MachineApplicable\"",
+            "\"rendered\":\"warning[W-P003]: message\\n",
         ] {
             assert!(json.contains(expected), "{json}");
         }

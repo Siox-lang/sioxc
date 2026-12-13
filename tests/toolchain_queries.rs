@@ -2,7 +2,7 @@
 
 use siox::compiler::{FileArtifact, ToolchainInfo};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -229,7 +229,7 @@ fn invalid_queries_and_missing_compile_inputs_fail_without_partial_output() {
         vec!["--print=file-names"],
         vec!["--print=target-triple,file-names"],
         vec!["bad\nname.siox", "--print=file-names"],
-        vec!["missing.siox", "--print=file-names", "--emit", "metadata"],
+        vec!["missing.siox", "--print=file-names", "--emit", "ir"],
         vec![
             "missing.siox",
             "--test",
@@ -304,4 +304,54 @@ fn queried_default_names_match_actual_native_artifacts() {
         }
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_check_writes_its_metadata_artifact_only_when_asked_and_only_on_success() {
+    // `--emit metadata --out` is `wafer check`'s artifact, like rustc's `.rmeta`.
+    let root = std::env::temp_dir().join(format!("siox-check-artifact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("lib.siox");
+    let check = |source: &str, out: Option<&Path>| {
+        std::fs::write(&file, source).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
+        command
+            .arg(&file)
+            .args(["--emit", "metadata", "--std"])
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/std"));
+        if let Some(out) = out {
+            command.arg("--out").arg(out);
+        }
+        command.output().unwrap()
+    };
+    let queried = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .arg(&file)
+        .args(["--emit", "metadata", "--print=file-names"])
+        .output()
+        .unwrap();
+    assert_eq!(success(queried).trim(), "lib.smeta");
+    let out = root.join("lib.smeta");
+    assert!(
+        check("module lib; pub fn one() -> integer { return 1; }\n", None)
+            .status
+            .success()
+    );
+    assert!(!out.exists(), "a plain check writes nothing");
+    assert!(check(
+        "module lib; pub fn one() -> integer { return 1; }\n",
+        Some(&out)
+    )
+    .status
+    .success());
+    assert!(std::fs::metadata(&out).unwrap().len() > 0);
+    std::fs::remove_file(&out).unwrap();
+    assert!(!check(
+        "module lib; pub fn one() -> integer { return true; }\n",
+        Some(&out)
+    )
+    .status
+    .success());
+    assert!(!out.exists(), "a failed check writes no artifact");
+    let _ = std::fs::remove_dir_all(&root);
 }
