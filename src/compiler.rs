@@ -454,37 +454,7 @@ impl Compilation {
     pub fn render_diagnostics(&self) -> String {
         let mut out = String::new();
         for diagnostic in self.diagnostics() {
-            let severity = diagnostic.severity.as_str();
-            match diagnostic.code {
-                Some(code) => {
-                    let _ = writeln!(out, "{severity}[{code}]: {}", diagnostic.message);
-                }
-                None => {
-                    let _ = writeln!(out, "{severity}: {}", diagnostic.message);
-                }
-            }
-            if let Some(span) = diagnostic.primary {
-                let (line, column) = self.sources.line_col(span.file, span.start);
-                let name = self
-                    .sources
-                    .get(span.file)
-                    .map(|source| source.name.as_str())
-                    .unwrap_or("<unknown>");
-                let _ = writeln!(out, "  --> {name}:{line}:{column}");
-                if let Some(snippet) = self.sources.snippet(span.file, span.start) {
-                    let _ = writeln!(out, "{snippet}");
-                }
-            }
-            for label in &diagnostic.labels {
-                let (line, column) = self.sources.line_col(label.span.file, label.span.start);
-                let _ = writeln!(out, "   = {} (at {line}:{column})", label.message);
-            }
-            for note in &diagnostic.notes {
-                let _ = writeln!(out, "   = note: {note}");
-            }
-            if let Some(help) = &diagnostic.help {
-                let _ = writeln!(out, "   = help: {help}");
-            }
+            out.push_str(&diagnostic.render(&self.sources));
         }
         out
     }
