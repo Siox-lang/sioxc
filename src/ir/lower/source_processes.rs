@@ -12546,7 +12546,25 @@ fn inline_process_call(
     let mut arguments = lower_call_arguments(args, &parameter_types, receiver, process, context);
     if !ret_bindings.is_empty() {
         for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
-            if let Some(expected) = expected {
+            // `T` bound to `Vec<integer>` (`Some(vec![7, 8])`) is the runtime
+            // array `integer[]`: the literal must become one (#890).
+            let vec = match expected {
+                Some(crate::types::Ty::Named(definition, arguments))
+                    if context.resolved.lang("vec") == Some(*definition) =>
+                {
+                    match arguments.as_slice() {
+                        [element] => Some(crate::types::Ty::Array {
+                            elem: Box::new(element.clone()),
+                            len: 0,
+                            family: None,
+                            low: 0,
+                        }),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(expected) = vec.as_ref().or(expected.as_ref()) {
                 if is_runtime_string_ty(expected, context)
                     || runtime_array_element(Some(expected)).is_some()
                 {

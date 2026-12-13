@@ -356,3 +356,19 @@ impl Map { process {
     );
     assert!(out.contains("5 passed"), "{out}");
 }
+
+#[test]
+fn issue_890_a_vec_literal_in_a_generic_constructor_is_a_runtime_vec() {
+    let out = compile(
+        "some_vec",
+        "module some_vec;\n#[test] entity T {}\nimpl T { process {\n\
+         let ov: Option<Vec<integer>> = Some(vec![7, 8]);\n\
+         assert!(ov.unwrap().len() == 2, \"len\");\n\
+         assert!(ov.unwrap()[1] == 8, \"elem\");\n\
+         let r: Result<Vec<integer>, integer> = Ok(vec![1, 2, 3]);\n\
+         assert!(r.unwrap().len() == 3, \"ok\");\n} }\n",
+        &[],
+        true,
+    );
+    assert!(out.contains("1 passed"), "{out}");
+}
