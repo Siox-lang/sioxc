@@ -311,3 +311,48 @@ fn issue_902_std_lints_json_cli_errors_and_runtime_import_help() {
     );
     assert!(out.contains("call `read(..)` directly"), "{out}");
 }
+
+#[test]
+fn issues_870_891_string_results_compare_with_literals() {
+    // `format!`, `to_string()` and generic methods returning `String`
+    // compared with a literal by text, not by handle bits.
+    let out = compile(
+        "string_equality",
+        r#"module string_equality;
+use std::collections::{VecDeque, BTreeMap};
+#[test] entity Fmt {}
+impl Fmt { process {
+    assert!(format!("{}", 42) == "42", "fmt");
+    assert!((42).to_string() == "42", "to_string");
+    assert!(format!("{}", 42) != "43", "ne");
+} }
+#[test] entity Unwrap {}
+impl Unwrap { process {
+    let s2: String = format!("hel{}", "lo");
+    let o: Option<String> = Some(s2);
+    assert!(o.unwrap() == "hello", "unwrap");
+} }
+#[test] entity UnwrapOr {}
+impl UnwrapOr { process {
+    let n: Option<String> = None;
+    let got: String = n.unwrap_or("fallback");
+    assert!(got == "fallback", "unwrap_or");
+} }
+#[test] entity Deque {}
+impl Deque { process {
+    let dq: VecDeque<String> = VecDeque::default();
+    dq.push_back("a");
+    assert!(dq.pop_front().unwrap() == "a", "deque");
+} }
+#[test] entity Map {}
+impl Map { process {
+    let m: BTreeMap<String, String> = BTreeMap::default();
+    m.insert("k1", "hello");
+    assert!(m.get("k1").unwrap() == "hello", "map");
+} }
+"#,
+        &[],
+        true,
+    );
+    assert!(out.contains("5 passed"), "{out}");
+}
