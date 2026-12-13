@@ -6313,10 +6313,16 @@ fn process_value_source_layout(
         }
         // An inlined call is its result: `front(d)` returning a generic
         // `Option<T>` the checker leaves without its argument (#889).
+        // Only an aggregate of its width: a scalar result (an `integer`
+        // word a float returns) is converted where it is used, by its type.
         ProcessValueKind::InlineCall { operand, source } => source
             .result_layout
             .as_ref()
-            .or_else(|| process_value_source_layout(*operand, process_ir)),
+            .or_else(|| process_value_source_layout(*operand, process_ir))
+            .filter(|layout| {
+                matches!(layout.kind, LayoutKind::Struct { .. })
+                    && layout.packed_width() == value.bit_width
+            }),
         _ => None,
     }
 }
