@@ -12321,7 +12321,7 @@ fn process_value_is_runtime_string(
         } => true,
         // `format!` / `to_string()` build a new runtime string (#891).
         ProcessValueKind::Format { .. } => true,
-        // A call returning `String` / `T[]` (`o.unwrap()`, `q.pop_front()`
+        // A call returning `String` / `[T]` (`o.unwrap()`, `q.pop_front()`
         // of a generic) returns its handle (#870).
         ProcessValueKind::Call { .. } => matches!(
             value.ty,
@@ -12545,7 +12545,7 @@ fn inline_process_call(
     if !ret_bindings.is_empty() {
         for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
             // `T` bound to `Vec<integer>` (`Some(vec![7, 8])`) is the runtime
-            // array `integer[]`: the literal must become one (#890).
+            // array `[integer]`: the literal must become one (#890).
             let vec = match expected {
                 Some(crate::types::Ty::Named(definition, arguments))
                     if context.resolved.lang("vec") == Some(*definition) =>
