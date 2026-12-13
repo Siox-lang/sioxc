@@ -1753,6 +1753,14 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder
             .build_store(self.index_value_ptr(), i64.const_zero())
             .unwrap();
+        // A test's arithmetic failure is its own: it leaked into the next.
+        for name in ["arith_error", "arith_kind"] {
+            if let Some(global) = self.module.get_global(name) {
+                self.builder
+                    .build_store(global.as_pointer_value(), i32.const_zero())
+                    .unwrap();
+            }
+        }
         for id in 0..self.n {
             let signal = &self.design.signals[id as usize];
             let init = self

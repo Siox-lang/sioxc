@@ -339,6 +339,7 @@ pub(super) fn process_entry<'ctx>(
         }
         let mut failed = false;
         for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            let latches = LATCHES.load(std::sync::atomic::Ordering::Relaxed);
             if let (Some(debug), Some(scope)) = (debug, scope) {
                 debug.sync(&builder);
                 debug.sync_parameters(
@@ -662,6 +663,9 @@ pub(super) fn process_entry<'ctx>(
                 failed = true;
                 break;
             }
+            if LATCHES.load(std::sync::atomic::Ordering::Relaxed) != latches {
+                exit_on_latched_failure(context, module, &builder, runtime_failed);
+            }
             if matches!(
                 instruction,
                 ProcessInstruction::Declare { .. }
@@ -712,6 +716,7 @@ pub(super) fn process_entry<'ctx>(
                 builder.unset_current_debug_location();
             }
         }
+        let latches = LATCHES.load(std::sync::atomic::Ordering::Relaxed);
         let branch_condition = match &block.terminator {
             ProcessTerminator::Branch { condition, .. } => process_value(
                 context,
@@ -739,6 +744,10 @@ pub(super) fn process_entry<'ctx>(
             ),
             _ => None,
         };
+        // A loop test that faulted (`while 10 / z == 0`) leaves, not loops.
+        if !failed && LATCHES.load(std::sync::atomic::Ordering::Relaxed) != latches {
+            exit_on_latched_failure(context, module, &builder, runtime_failed);
+        }
         if failed
             || matches!(block.terminator, ProcessTerminator::Branch { .. })
                 && branch_condition.is_none()

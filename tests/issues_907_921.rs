@@ -1,4 +1,4 @@
-//! Regression tests for #907, #908, #909, #910 and #921.
+//! Regression tests for #903, #907, #908, #909, #910 and #921.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use siox::diag::lints::Level;
@@ -155,4 +155,61 @@ impl Tb {
         Vec::new(),
     );
     assert!(out.contains("<3 3 5 true>"), "{out}");
+}
+
+/// A division by zero or a fixed array read out of range stops the process
+/// there: nothing after it runs, a `while` over it does not spin, and the
+/// next test does not inherit it (#903).
+#[test]
+fn issue_903_a_runtime_fault_stops_the_process_at_once() {
+    let (_, out) = run(
+        "fault_stops",
+        r#"module fault_stops;
+#[test]
+entity A {}
+impl A {
+    process {
+        let z: integer = 0;
+        let q: integer = 10 / z;
+        print!("AFTER_DIVISION {}\n", q);
+    }
+}
+#[test]
+entity B {}
+impl B {
+    process {
+        let table: [integer; 2] = [1, 2];
+        let bad: integer = 99;
+        let x: integer = table[bad];
+        print!("AFTER_INDEX {}\n", x);
+    }
+}
+#[test]
+entity C {}
+impl C {
+    process {
+        let z: integer = 0;
+        while (10 / z) == 0 {
+        }
+    }
+}
+#[test]
+entity D {}
+impl D {
+    process {
+        let z: integer = 2;
+        print!("CLEAN {}\n", 10 / z);
+    }
+}
+"#,
+        Vec::new(),
+    );
+    assert!(!out.contains("AFTER_"), "{out}");
+    assert_eq!(out.matches("division by zero").count(), 2, "{out}");
+    assert!(
+        out.contains("index 99 is outside declared range 0..1"),
+        "{out}"
+    );
+    assert!(out.contains("CLEAN 5"), "{out}");
+    assert!(out.contains("1 passed; 3 failed"), "{out}");
 }
