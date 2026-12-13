@@ -1446,6 +1446,17 @@ fn discover_dependencies(
     if !entry_root.is_empty() {
         roots.push((entry_root, entry_path.to_path_buf()));
     }
+    // A renamed dependency, as Cargo's `serial = { package = "my-uart" }`:
+    // `--module serial=…` names a file declaring `module my_uart`. Its tree is
+    // mounted under the alias, its own name included.
+    let renames: HashMap<String, String> = module_sources
+        .iter()
+        .filter(|(root, _)| root.len() == 1)
+        .filter_map(|(root, input)| {
+            let declared = declared_root(&input.read().ok()?)?;
+            (declared != root[0]).then(|| (root[0].clone(), declared))
+        })
+        .collect();
     let mut queue: VecDeque<Vec<String>> =
         discover_import_modules(entry_source, entry_tokens, module_sources).into();
     queue.push_front(vec!["core".to_string(), "prelude".to_string()]);
@@ -1498,6 +1509,13 @@ fn discover_dependencies(
                 },
             },
         };
+        let source = match module
+            .first()
+            .and_then(|root| Some((root, renames.get(root)?)))
+        {
+            Some((alias, declared)) => rename_root(&source, declared, alias),
+            None => source,
+        };
         let mut discovery_sink = DiagnosticSink::new();
         let tokens = Lexer::new(FileId(0), &source).tokenize(&mut discovery_sink);
         operators.extend(parser::discover_custom_operators(&source, &tokens));
@@ -1510,6 +1528,50 @@ fn discover_dependencies(
         });
     }
     Ok(dependencies)
+}
+
+/// The first segment of a source's `module` declaration.
+fn declared_root(source: &str) -> Option<String> {
+    let tokens = Lexer::new(FileId(0), source).tokenize(&mut DiagnosticSink::new());
+    let mut tokens = tokens.iter().filter(|t| t.kind != TokenKind::Comment);
+    (tokens.next()?.kind == TokenKind::Module).then_some(())?;
+    let name = tokens.next().filter(|t| t.kind == TokenKind::Ident)?;
+    source
+        .get(name.span.start as usize..name.span.end as usize)
+        .map(str::to_string)
+}
+
+/// `source` with every path that starts at the library root `from` starting at
+/// `to` instead: the `module` line, `use` paths and qualified paths.
+// ponytail: a textual rewrite, so diagnostics inside a renamed dependency
+// quote the alias; a value binding named like the library and read with
+// `::` (`my_uart::length`) is renamed too. Move to a resolver-level mount if
+// either matters.
+fn rename_root(source: &str, from: &str, to: &str) -> String {
+    let tokens: Vec<Token> = Lexer::new(FileId(0), source)
+        .tokenize(&mut DiagnosticSink::new())
+        .into_iter()
+        .filter(|t| t.kind != TokenKind::Comment)
+        .collect();
+    let mut out = String::with_capacity(source.len());
+    let mut copied = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        let (start, end) = (token.span.start as usize, token.span.end as usize);
+        let before = i.checked_sub(1).map(|i| &tokens[i].kind);
+        let after = tokens.get(i + 1).map(|t| &t.kind);
+        if token.kind == TokenKind::Ident
+            && &source[start..end] == from
+            && !matches!(before, Some(TokenKind::ColonColon | TokenKind::Dot))
+            && (matches!(after, Some(TokenKind::ColonColon))
+                || matches!(before, Some(TokenKind::Module | TokenKind::Use)))
+        {
+            out.push_str(&source[copied..start]);
+            out.push_str(to);
+            copied = end;
+        }
+    }
+    out.push_str(&source[copied..]);
+    out
 }
 
 /// Module paths a file's `use` declarations may need loaded, at module level

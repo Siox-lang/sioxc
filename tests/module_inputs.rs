@@ -397,3 +397,54 @@ fn a_dependency_s_lints_are_reported_by_its_own_compilation_only() {
     );
     assert!(dependent.diagnostics.diagnostics().is_empty());
 }
+
+#[test]
+fn a_renamed_library_is_mounted_under_its_alias() {
+    // Cargo's `serial = { package = "my-uart" }`: `--module serial=…` names a
+    // library declaring `module my_uart`. The dependent sees only `serial`;
+    // the library's own `my_uart::…` paths follow it there.
+    let dir = std::env::temp_dir().join(format!("siox_renamed_library_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("uart/src")).unwrap();
+    let library = dir.join("uart/src/lib.siox");
+    std::fs::write(
+        &library,
+        "module my_uart; use my_uart::rates::fast; \
+         #[cfg(feature = \"turbo\")] pub fn baud() -> integer { return fast() * 2; } \
+         #[cfg(not(feature = \"turbo\"))] pub fn baud() -> integer { return my_uart::rates::fast(); }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("uart/src/rates.siox"),
+        "module my_uart::rates; pub fn fast() -> integer { return 115200; }",
+    )
+    .unwrap();
+    let entry = dir.join("app.siox");
+    let compile = |entry_source: &str, cfg: &[&str]| {
+        std::fs::write(&entry, entry_source).unwrap();
+        compiler().compile(
+            CompileRequest::new(SourceInput::path(&entry), Emit::TestPlan)
+                .with_module_sources([ModuleSource::new("serial", SourceInput::path(&library))
+                    .with_cfg(cfg.iter().map(|option| option.to_string()))]),
+        )
+    };
+    let uses = "module app; use serial::baud; \
+                #[test] entity Rate {} impl Rate { process { assert!(baud() == 230400, \"rate\"); } }";
+    let compilation = compile(uses, &["feature=\"turbo\""]);
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    assert_eq!(
+        compilation.artifact,
+        Some(siox::compiler::Artifact::Text("app::Rate\n".into()))
+    );
+    let plain = compile(uses.replace("230400", "115200").as_str(), &[]);
+    assert!(plain.succeeded(), "{}", plain.render_diagnostics());
+    // The package's own name is not visible to the dependent.
+    let own_name = compile("module app; use my_uart::baud;", &[]);
+    assert!(!own_name.succeeded());
+    let _ = std::fs::remove_dir_all(&dir);
+}
