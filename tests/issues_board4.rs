@@ -15,7 +15,11 @@ fn run(name: &str, source: &str) -> String {
         )
         .with_output(&binary),
     );
-    assert!(compilation.succeeded(), "{}", compilation.render_diagnostics());
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
     let output = Command::new(&binary).output().unwrap();
     String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
 }
@@ -289,5 +293,8 @@ impl Worker {
 "#,
     );
     assert!(!built, "{rendered}");
-    assert!(rendered.contains("`clk` is already visible from an enclosing scope"), "{rendered}");
+    assert!(
+        rendered.contains("`clk` is already visible from an enclosing scope"),
+        "{rendered}"
+    );
 }

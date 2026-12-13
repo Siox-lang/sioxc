@@ -94,13 +94,12 @@ fn value_arguments_differ(port: &str, signal: &str) -> bool {
     };
     port_base == signal_base
         && ports.len() == signals.len()
-        && ports
-            .iter()
-            .zip(&signals)
-            .any(|(port, signal)| match (port.parse::<i128>(), signal.parse::<i128>()) {
+        && ports.iter().zip(&signals).any(|(port, signal)| {
+            match (port.parse::<i128>(), signal.parse::<i128>()) {
                 (Ok(port), Ok(signal)) => port != signal,
                 _ => value_arguments_differ(port, signal),
-            })
+            }
+        })
 }
 
 /// Whether two array element types differ: in shape (nesting depth, or a
