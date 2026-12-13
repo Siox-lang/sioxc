@@ -271,7 +271,8 @@ enum { INDEX = 0, WORD = 1, VALUE = 2 };
 
 int main(void) {
     sx_reset();
-    if (sx_process_entries[0](sx_process_initial_blocks[0]) != 0) return 1;
+    /* The failed index stops the process (#903). */
+    if (sx_process_entries[0](sx_process_initial_blocks[0]) != 2) return 1;
     if (sx_index_error() == 0 || sx_index_value() != 0) return 2;
 
     sx_reset();
