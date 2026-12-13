@@ -11905,11 +11905,19 @@ fn runtime_array_copy(
     // runtime string, and the selection picks a handle. Selecting the fixed
     // texts first was as wide as the text, not a handle, and did not lower.
     if runtime_string {
+        // Also through an inlined call (`o.unwrap_or("fallback")` of an
+        // `Option<String>`, #870); the inline record is inspection-only.
+        let mut selected = value;
+        while let ProcessValueKind::InlineCall { operand, .. } =
+            &context.process_ir.values[selected.0 as usize].kind
+        {
+            selected = *operand;
+        }
         if let ProcessValueKind::Select {
             condition,
             then_value,
             else_value,
-        } = context.process_ir.values[value.0 as usize].kind.clone()
+        } = context.process_ir.values[selected.0 as usize].kind.clone()
         {
             let then_value = runtime_array_copy(then_value, ty, context);
             let else_value = runtime_array_copy(else_value, ty, context);
@@ -12311,6 +12319,18 @@ fn process_value_is_runtime_string(
                 | ProcessHostValueOp::StringFrom,
             ..
         } => true,
+        // `format!` / `to_string()` build a new runtime string (#891).
+        ProcessValueKind::Format { .. } => true,
+        // A call returning `String` / `T[]` (`o.unwrap()`, `q.pop_front()`
+        // of a generic) returns its handle (#870).
+        ProcessValueKind::Call { .. } => matches!(
+            value.ty,
+            Some(crate::types::Ty::Array {
+                len: 0,
+                family: None,
+                ..
+            })
+        ),
         // A `String` storage is one whatever initialized it (`""` is handle
         // zero), as a runtime local is.
         ProcessValueKind::Storage(storage) => context
@@ -12524,7 +12544,25 @@ fn inline_process_call(
     let mut arguments = lower_call_arguments(args, &parameter_types, receiver, process, context);
     if !ret_bindings.is_empty() {
         for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
-            if let Some(expected) = expected {
+            // `T` bound to `Vec<integer>` (`Some(vec![7, 8])`) is the runtime
+            // array `integer[]`: the literal must become one (#890).
+            let vec = match expected {
+                Some(crate::types::Ty::Named(definition, arguments))
+                    if context.resolved.lang("vec") == Some(*definition) =>
+                {
+                    match arguments.as_slice() {
+                        [element] => Some(crate::types::Ty::Array {
+                            elem: Box::new(element.clone()),
+                            len: 0,
+                            family: None,
+                            low: 0,
+                        }),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(expected) = vec.as_ref().or(expected.as_ref()) {
                 if is_runtime_string_ty(expected, context)
                     || runtime_array_element(Some(expected)).is_some()
                 {
