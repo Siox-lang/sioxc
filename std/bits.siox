@@ -300,15 +300,50 @@ impl Ord<signed> for signed {
 // on the numeric ladder, so `r + u` with `r: real` promotes `u` to `real`.
 impl From<unsigned> for real {
     static fn from(value: unsigned) -> real {
-        return real(integer(value) - ((integer(value) >> value::length) << value::length));
+        if value::length < 64 {
+            return real(integer(value) - ((integer(value) >> value::length) << value::length));
+        }
+        // 32 bits at a time from the top: `integer(value)` is signed and 64
+        // bits wide, so 64 bits with the top one set read negative and wider
+        // ones lost their high bits (#921).
+        // ponytail: one rounding per chunk past 2^53, so it can sit an ulp
+        // from correctly rounded; round once on a sticky bit if that matters.
+        let chunks: integer = (value::length + 31) / 32;
+        let r: real = 0.0;
+        for c in 1..chunks {
+            let w: integer = integer(value >> ((chunks - c) * 32));
+            r = r * 4294967296.0 + real(w - ((w >> 32) << 32));
+        }
+        return r;
     }
 }
 
 impl From<signed> for real {
     static fn from(value: signed) -> real {
-        let w: integer = integer(value) - ((integer(value) >> value::length) << value::length);
-        if (w >> (value::length - 1)) == 1 { return real(w - (1 << value::length)); }
-        return real(w);
+        if value::length < 64 {
+            let w: integer = integer(value) - ((integer(value) >> value::length) << value::length);
+            if (w >> (value::length - 1)) == 1 { return real(w - (1 << value::length)); }
+            return real(w);
+        }
+        // Two's complement: the bits' unsigned value (as for `unsigned`,
+        // #921) less 2^length.
+        // A negative value is minus its magnitude, the bits complemented
+        // plus one: subtracting 2^length from their unsigned reading
+        // cancelled to 0 in a `real` (#921).
+        let negative: integer = 0;
+        if integer(value >> (value::length - 1)) != 0 { negative = 1; }
+        let chunks: integer = (value::length + 31) / 32;
+        let r: real = 0.0;
+        for c in 1..chunks {
+            let bits: integer = 32;
+            if c == 1 { bits = value::length - (chunks - 1) * 32; }
+            let w: integer = integer(value >> ((chunks - c) * 32));
+            w = w - ((w >> bits) << bits);
+            if negative == 1 { w = ((1 << bits) - 1) - w; }
+            r = r * 4294967296.0 + real(w);
+        }
+        if negative == 1 { return 0.0 - (r + 1.0); }
+        return r;
     }
 }
 

@@ -9841,7 +9841,7 @@ fn lower_process_kernel_conversion(
         .and_then(|ty| process_type_key(&ty, context))
         .and_then(|source| context.functions.get_conversion(&name, &source))
     {
-        return inline_process_function(
+        if let Some(value) = inline_process_function(
             function,
             ast::expr_span(expression),
             None,
@@ -9849,7 +9849,21 @@ fn lower_process_kernel_conversion(
             process,
             context,
             Some(&target),
-        );
+        ) {
+            return Some(value);
+        }
+        // A body that is not one value (a loop, a reassigned local) expands
+        // in the CFG, which finds it by the call's type: untyped, as a
+        // format argument is, it stayed an unlowerable call (#921).
+        let callee = value_ref(callee, process, context);
+        let kind = ProcessValueKind::Call {
+            callee,
+            type_arguments: Vec::new(),
+            arguments: vec![operand],
+            bang: false,
+        };
+        let width = source_value_width(&kind, Some(&target), process, context);
+        return Some(push_value(*span, Some(target), width, kind, context));
     }
     let operand_is_real = matches!(operand_type, Some(crate::types::Ty::Real))
         || process_value_is_real(operand, context);
