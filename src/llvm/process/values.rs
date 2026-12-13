@@ -1148,7 +1148,6 @@ pub(super) fn process_value<'ctx>(
         // `format!`: the message as a print renders it, registered as a new
         // runtime string.
         ProcessValueKind::Format { parts } => {
-            let pointer = context.ptr_type(AddressSpace::default());
             let text = emit_process_format(
                 context,
                 module,
@@ -1161,17 +1160,9 @@ pub(super) fn process_value<'ctx>(
                 index_sites,
                 cache,
             )?;
-            let from = module
-                .get_function("sx_runtime_string_from_utf8")
-                .unwrap_or_else(|| {
-                    module.add_function(
-                        "sx_runtime_string_from_utf8",
-                        context.i64_type().fn_type(&[pointer.into()], false),
-                        Some(Linkage::External),
-                    )
-                });
+            let (from, arguments) = string_from_format(context, module, builder, text)?;
             let handle = match builder
-                .build_call(from, &[text.into()], "process.format.string")
+                .build_call(from, &arguments, "process.format.string")
                 .ok()?
                 .try_as_basic_value()
             {
@@ -1539,10 +1530,11 @@ pub(super) fn process_value<'ctx>(
                         index_sites,
                         cache,
                     )?;
+                    let length = format_length(context, module, builder)?;
                     (
-                        "sx_runtime_string_from_utf8",
-                        i64.fn_type(&[pointer.into()], false),
-                        vec![text.into()],
+                        "sx_runtime_string_from_bytes",
+                        i64.fn_type(&[pointer.into(), i64.into()], false),
+                        vec![text.into(), length.into()],
                     )
                 }
                 ProcessHostValueOp::ArrayFrom => {
@@ -2607,4 +2599,55 @@ fn foreign_call_value<'ctx>(
             fit(builder, returned, width)?
         }
     })
+}
+
+/// The bytes formatted so far: a string made of them keeps a `\0` (#908).
+fn format_length<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+) -> Option<inkwell::values::IntValue<'ctx>> {
+    let length = module
+        .get_function("sx_runtime_format_length")
+        .unwrap_or_else(|| {
+            module.add_function(
+                "sx_runtime_format_length",
+                context.i64_type().fn_type(&[], false),
+                Some(Linkage::External),
+            )
+        });
+    match builder
+        .build_call(length, &[], "process.format.length")
+        .ok()?
+        .try_as_basic_value()
+    {
+        inkwell::values::ValueKind::Basic(length) => Some(length.into_int_value()),
+        _ => None,
+    }
+}
+
+/// `sx_runtime_string_from_bytes` and its arguments for the formatted `text`.
+fn string_from_format<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    text: PointerValue<'ctx>,
+) -> Option<(
+    inkwell::values::FunctionValue<'ctx>,
+    Vec<inkwell::values::BasicMetadataValueEnum<'ctx>>,
+)> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let length = format_length(context, module, builder)?;
+    let from = module
+        .get_function("sx_runtime_string_from_bytes")
+        .unwrap_or_else(|| {
+            module.add_function(
+                "sx_runtime_string_from_bytes",
+                context
+                    .i64_type()
+                    .fn_type(&[pointer.into(), context.i64_type().into()], false),
+                Some(Linkage::External),
+            )
+        });
+    Some((from, vec![text.into(), length.into()]))
 }

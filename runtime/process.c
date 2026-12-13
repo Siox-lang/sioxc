@@ -308,7 +308,12 @@ static uint64_t sx_runtime_string_register(char *bytes, uint32_t *values,
 /* A runtime string of `text` (a fixed `Char[N]` assigned to a `string`
  * element or local). */
 uint64_t sx_runtime_string_from_utf8(const char *text) {
-    size_t length = text ? strlen(text) : 0;
+    return sx_runtime_string_from_bytes(text, text ? strlen(text) : 0);
+}
+
+/* A runtime string of `length` bytes of UTF-8 at `text`: an embedded NUL is
+ * a character, not the end (#908). */
+uint64_t sx_runtime_string_from_bytes(const char *text, uint64_t length) {
     char *bytes = malloc(length + 1);
     uint32_t *values = calloc(length ? length : 1, sizeof(uint32_t));
     if (!bytes || !values) {
@@ -521,8 +526,8 @@ uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right) 
     if (!string) return 0;
     uint64_t high = left > right ? left : right;
     if (high >= string->length) {
-        sx_set_error("slice %llu..%llu is outside declared range 0..%lld",
-                     (unsigned long long)left, (unsigned long long)right,
+        sx_set_error("slice %lld..%lld is outside declared range 0..%lld",
+                     (long long)left, (long long)right,
                      (long long)string->length - 1);
         return 0;
     }
@@ -704,8 +709,8 @@ void sx_runtime_array_store(uint64_t handle, uint64_t index,
     }
     if (index >= string->length) {
         int64_t right = string->length ? (int64_t)string->length - 1 : -1;
-        sx_set_error("index %llu is outside declared range 0..%lld",
-                     (unsigned long long)index, (long long)right);
+        sx_set_error("index %lld is outside declared range 0..%lld",
+                     (long long)index, (long long)right);
         return;
     }
     uint64_t *element = string->elements + index * string->element_words;
@@ -773,7 +778,7 @@ uint8_t sx_runtime_read_utf8_fixed(const char *path, uint64_t *words,
     if (!string) return 0;
     if (string->length > character_capacity) {
         sx_set_error(
-            "read(\"%s\"): %llu characters do not fit Char[%u]",
+            "read(\"%s\"): %llu characters do not fit [Char; %u]",
             path ? path : "", (unsigned long long)string->length,
             (unsigned)character_capacity);
         return 0;
@@ -919,8 +924,8 @@ uint64_t sx_runtime_string_index(uint64_t handle, uint64_t index) {
     sx_runtime_string *string = sx_runtime_array_for(handle);
     if (!string) return 0;
     if (index >= string->length) {
-        sx_set_error("runtime string index %llu is out of bounds for length %llu",
-                     (unsigned long long)index,
+        sx_set_error("runtime string index %lld is out of bounds for length %llu",
+                     (long long)index,
                      (unsigned long long)string->length);
         return 0;
     }
@@ -1058,11 +1063,25 @@ void sx_runtime_format_begin(void) {
 }
 
 void sx_runtime_format_text(const char *text) {
+    if (text) sx_runtime_format_bytes(text, strlen(text));
+}
+
+/* Append `length` bytes, NULs included (#908). */
+void sx_runtime_format_bytes(const char *text, uint64_t length) {
     if (!text || sx_error) return;
-    size_t length = strlen(text);
     if (!sx_format_reserve(length)) return;
-    memcpy(sx_format + sx_format_len, text, length + 1);
+    memcpy(sx_format + sx_format_len, text, length);
     sx_format_len += length;
+    sx_format[sx_format_len] = 0;
+}
+
+/* The bytes formatted so far, for a string made of them. */
+uint64_t sx_runtime_format_length(void) { return sx_format_len; }
+
+/* A runtime string's text, all its bytes. */
+void sx_runtime_format_string(uint64_t handle) {
+    sx_runtime_string *string = handle ? sx_runtime_string_for(handle) : 0;
+    if (string && string->utf8) sx_runtime_format_bytes(string->utf8, string->byte_length);
 }
 
 void sx_runtime_format_notation(uint32_t form, int32_t precision, uint32_t flags) {
@@ -1128,6 +1147,11 @@ void sx_runtime_format_close(void) {
         /* Zeros go after the sign and any radix prefix: -0042, 0x002a. */
         size_t at = start;
         if (at < sx_format_len && (sx_format[at] == '-' || sx_format[at] == '+')) ++at;
+        /* NaN and inf are no digits: spaces, right-aligned, as in Rust (#909). */
+        if (at < sx_format_len && (sx_format[at] == 'N' || sx_format[at] == 'i')) {
+            sx_format_insert(start, ' ', pad);
+            return;
+        }
         if (at + 1 < sx_format_len && sx_format[at] == '0' &&
             (sx_format[at + 1] == 'x' || sx_format[at + 1] == 'b' ||
              sx_format[at + 1] == 'o'))
@@ -1406,23 +1430,27 @@ void sx_runtime_format_real(uint64_t bits) {
 
 void sx_runtime_format_char(uint32_t value) {
     char encoded[5] = {0};
+    size_t length = 1;
     if (value > 0x10ffffu || (value >= 0xd800u && value <= 0xdfffu)) value = 0xfffdu;
     if (value <= 0x7fu) {
         encoded[0] = (char)value;
     } else if (value <= 0x7ffu) {
         encoded[0] = (char)(0xc0u | (value >> 6u));
         encoded[1] = (char)(0x80u | (value & 0x3fu));
+        length = 2;
     } else if (value <= 0xffffu) {
         encoded[0] = (char)(0xe0u | (value >> 12u));
         encoded[1] = (char)(0x80u | ((value >> 6u) & 0x3fu));
         encoded[2] = (char)(0x80u | (value & 0x3fu));
+        length = 3;
     } else {
         encoded[0] = (char)(0xf0u | (value >> 18u));
         encoded[1] = (char)(0x80u | ((value >> 12u) & 0x3fu));
         encoded[2] = (char)(0x80u | ((value >> 6u) & 0x3fu));
         encoded[3] = (char)(0x80u | (value & 0x3fu));
+        length = 4;
     }
-    sx_runtime_format_text(encoded);
+    sx_runtime_format_bytes(encoded, length);
 }
 
 const char *sx_runtime_format_end(void) {
@@ -1464,8 +1492,8 @@ uint64_t sx_runtime_string_index_at(uint64_t handle, uint64_t index,
     }
     if (index >= string->length) {
         int64_t right = string->length ? (int64_t)string->length - 1 : -1;
-        sx_set_error("index %llu is outside declared range 0..%lld",
-                     (unsigned long long)index, (long long)right);
+        sx_set_error("index %lld is outside declared range 0..%lld",
+                     (long long)index, (long long)right);
         sx_append_error_location(sx_source_location(file, offset));
         return 0;
     }
@@ -1484,8 +1512,8 @@ void sx_runtime_array_index_words(uint64_t handle, uint64_t index,
     if (!string || !string->elements) return;
     if (index >= string->length) {
         int64_t right = string->length ? (int64_t)string->length - 1 : -1;
-        sx_set_error("index %llu is outside declared range 0..%lld",
-                     (unsigned long long)index, (long long)right);
+        sx_set_error("index %lld is outside declared range 0..%lld",
+                     (long long)index, (long long)right);
         return;
     }
     size_t copy = count < string->element_words ? count : string->element_words;
