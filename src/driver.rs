@@ -292,10 +292,7 @@ pub fn run() -> ExitCode {
                 print!("{output}");
                 ExitCode::SUCCESS
             }
-            Err(error) => {
-                eprintln!("error: {error}");
-                ExitCode::FAILURE
-            }
+            Err(error) => cli.error_format.error(error),
         };
     }
     let file = cli
@@ -323,8 +320,9 @@ pub fn run() -> ExitCode {
             .split_once('=')
             .and_then(|(name, spec)| Some((modules.iter_mut().find(|m| m.module == name)?, spec)));
         let Some((module, spec)) = target else {
-            eprintln!("error: `--module-cfg {option}` names no `--module` (write NAME=SPEC)");
-            return ExitCode::FAILURE;
+            return cli.error_format.error(format!(
+                "`--module-cfg {option}` names no `--module` (write NAME=SPEC)"
+            ));
         };
         module.cfg.push(spec.to_string());
     }

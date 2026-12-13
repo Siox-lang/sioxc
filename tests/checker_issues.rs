@@ -252,3 +252,57 @@ fn issue_167_resolve_on_a_struct_with_fields_is_rejected() {
         "{out}"
     );
 }
+
+#[test]
+fn issue_902_std_lints_json_cli_errors_and_runtime_import_help() {
+    // std's own warnings are not the user's: `-D warnings` still builds.
+    let out = compile(
+        "deny_std_sync",
+        "module deny_std_sync;\nuse std::sync::Sync2;\n#[test] entity Tb {}\n\
+         impl Tb {\n  let clk: Bit = '0';\n  let d: Bit = '0';\n  let q: Bit;\n\
+           let u: Sync2 = Sync2 { .clk = clk, .d = d, .q = q };\n\
+           process { await 1ns; assert!(q == '0'); }\n}\n",
+        &["-D", "warnings"],
+        true,
+    );
+    assert!(!out.contains("W-P015") && out.contains("1 passed"), "{out}");
+    // Every CLI error is JSON under `--error-format json`.
+    for args in [
+        vec!["--error-format", "json", "--print", "file-names"],
+        vec![
+            "--error-format",
+            "json",
+            "--module-cfg",
+            "nosuch=foo",
+            "x.siox",
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+            .args(&args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr
+                .lines()
+                .all(|line| line.starts_with("{\"$message_type\":\"diagnostic\"")),
+            "{args:?}: {stderr}"
+        );
+    }
+    // Only real runtime functions are offered.
+    let out = metadata(
+        "fs_import",
+        "module fs_import;\nuse std::fs::read_to_string;\n",
+    );
+    assert!(
+        !out.contains("call `read_to_string(..)` directly")
+            && out.contains("`read(..)`, `exists(..)`"),
+        "{out}"
+    );
+    let out = metadata(
+        "fs_read_import",
+        "module fs_read_import;\nuse std::fs::read;\n",
+    );
+    assert!(out.contains("call `read(..)` directly"), "{out}");
+}

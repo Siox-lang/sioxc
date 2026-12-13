@@ -1438,11 +1438,26 @@ impl<'a> Resolver<'a> {
                     .at(n.span);
                     // std::rand / std::fs ship runtime-provided functions that
                     // are documented but not declared — callable bare.
-                    if matches!(base_str.as_str(), "std::rand" | "std::fs") {
+                    let runtime: &[&str] = match base_str.as_str() {
+                        "std::rand" => &["rand", "uniform", "randint", "seed"],
+                        "std::fs" => &["read", "exists"],
+                        _ => &[],
+                    };
+                    if runtime.contains(&n.text.as_str()) {
                         diag = diag.help(format!(
                             "`{base_str}` functions are runtime-provided: call \
                              `{}(..)` directly, no import needed",
                             n.text
+                        ));
+                    } else if !runtime.is_empty() {
+                        // Only the real runtime functions are suggested (#902).
+                        diag = diag.help(format!(
+                            "`{base_str}` provides {}, called directly without an import",
+                            runtime
+                                .iter()
+                                .map(|name| format!("`{name}(..)`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
                         ));
                     } else if let Some(s) = self.suggest(&n.text) {
                         diag = diag.help(format!("did you mean `{s}`?"));
