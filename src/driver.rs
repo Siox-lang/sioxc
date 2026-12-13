@@ -218,8 +218,13 @@ fn print_queries(cli: &Cli) -> Result<String, String> {
                     FileArtifact::TestExecutable
                 } else if cli.emit == CliEmit::Object {
                     FileArtifact::Object
+                } else if cli.emit == CliEmit::Metadata {
+                    FileArtifact::Metadata
                 } else {
-                    return Err("--print file-names requires --emit object or --test".into());
+                    return Err(
+                        "--print file-names requires --emit object, --emit metadata or --test"
+                            .into(),
+                    );
                 };
                 let path = cli.out.clone().unwrap_or_else(|| kind.default_path(input));
                 let filename = path
@@ -403,6 +408,7 @@ pub fn run() -> ExitCode {
                     "built test binary {} (run it to execute the testbench)",
                     path.display()
                 ),
+                FileArtifact::Metadata => {}
             },
         }
     }

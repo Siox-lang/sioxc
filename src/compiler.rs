@@ -283,6 +283,9 @@ pub enum FileArtifact {
     Object,
     /// A self-contained executable that runs the design's `#[test]` entities.
     TestExecutable,
+    /// The record of a successful check (`--emit metadata`), like rustc's
+    /// `.rmeta`: build tools key check freshness on it.
+    Metadata,
 }
 
 impl FileArtifact {
@@ -291,6 +294,7 @@ impl FileArtifact {
         input.with_extension(match self {
             Self::Object => "o",
             Self::TestExecutable => "test",
+            Self::Metadata => "smeta",
         })
     }
 }
@@ -1046,6 +1050,26 @@ impl Compiler {
                 .as_ref()
                 .map(|design| Artifact::Text(design.to_ir_string()));
             return result;
+        }
+        if request.emit == Emit::Metadata && !result.diagnostics.has_errors() {
+            if let Some(output) = request.output.clone() {
+                // ponytail: a check stamp only; compiled libraries will put
+                // their interface here.
+                match std::fs::write(&output, "siox-metadata 1\n") {
+                    Ok(()) => {
+                        result.artifact = Some(Artifact::File {
+                            kind: FileArtifact::Metadata,
+                            path: output,
+                        })
+                    }
+                    Err(error) => {
+                        result.failure = Some(CompileFailure::new(
+                            FailureKind::Output,
+                            format!("cannot write {}: {error}", output.display()),
+                        ))
+                    }
+                }
+            }
         }
         if request.emit == Emit::Metadata || result.diagnostics.has_errors() {
             return result;
