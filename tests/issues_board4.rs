@@ -1,4 +1,4 @@
-//! Regression tests for #887 and #918.
+//! Regression tests for #887, #889 and #918.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -78,4 +78,35 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<true true -1>"), "{out}");
+}
+
+/// A struct element of a collection that wraps another (`LinkedList` over
+/// `VecDeque` over `Vec`) keeps its fields past the first 64 bits, and a
+/// generic function's `Option<T>` result unwraps (#889).
+#[test]
+fn issue_889_nested_collections_keep_struct_elements() {
+    let out = run(
+        "nested_collections",
+        r#"module nested_collections;
+use std::collections::{LinkedList, VecDeque};
+struct Item { pub a: integer, pub b: integer }
+fn front<T>(d: VecDeque<T>) -> Option<T> { return d.pop_front(); }
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let ll: LinkedList<Item> = LinkedList::default();
+        ll.push_back(Item { .a = 3, .b = 30 });
+        ll.push_back(Item { .a = 4, .b = 40 });
+        let x: Item = ll.pop_back().unwrap();
+        let y: Item = ll.pop_front().unwrap();
+        let d: VecDeque<Item> = VecDeque::default();
+        d.push_back(Item { .a = 2, .b = 20 });
+        let z: Item = front(d).unwrap();
+        print!("<{} {} {} {} {} {}>\n", x.a, x.b, y.a, y.b, z.a, z.b);
+    }
+}
+"#,
+    );
+    assert!(out.contains("<4 40 3 30 2 20>"), "{out}");
 }

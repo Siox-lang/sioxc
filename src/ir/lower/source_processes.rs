@@ -6311,6 +6311,12 @@ fn process_value_source_layout(
             let else_layout = process_value_source_layout(*else_value, process_ir)?;
             process_layout_same_shape(then_layout, else_layout).then_some(then_layout)
         }
+        // An inlined call is its result: `front(d)` returning a generic
+        // `Option<T>` the checker leaves without its argument (#889).
+        ProcessValueKind::InlineCall { operand, source } => source
+            .result_layout
+            .as_ref()
+            .or_else(|| process_value_source_layout(*operand, process_ir)),
         _ => None,
     }
 }
@@ -16323,6 +16329,22 @@ fn value_ref_with_type_inner(
                             return symbol_decode(code, element, index_span, process, context)
                                 .unwrap_or(code);
                         }
+                    }
+                    // `self.items.buf[i]` two generic structs deep: the
+                    // checker has no element type, the base's layout has
+                    // (a 128-bit struct read as a 64-bit word, #889).
+                    let element = matches!(ty, Some(crate::types::Ty::Error))
+                        .then(|| match operand_source_layout(base, process, context)?.kind {
+                            LayoutKind::Array { range: None, element } => Some(*element),
+                            _ => None,
+                        })
+                        .flatten();
+                    if let Some(element) = element {
+                        let ty = process_type_from_layout(&element, context.resolved);
+                        let width = element.packed_width();
+                        let value = push_value(index_span, ty, width, kind, context);
+                        context.process_ir.value_layouts[value.0 as usize] = Some(element);
+                        return value;
                     }
                     let width = source_value_width(&kind, ty.as_ref(), process, context);
                     return push_value(index_span, ty, width, kind, context);
