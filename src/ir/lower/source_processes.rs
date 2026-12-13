@@ -746,7 +746,8 @@ fn process_type_from_layout(
                 .and_then(|length| u32::try_from(length).ok())
                 .unwrap_or(*width),
             family: Some(family.clone()),
-            low: 0,
+            // `float<32, 23>` is `8..-23`, not `31..0` (#887).
+            low: range.map_or(0, |range| range.left.min(range.right)),
         }),
         LayoutKind::Array { range, element } => Some(crate::types::Ty::Array {
             elem: Box::new(process_type_from_layout(element, resolved)?),
@@ -942,7 +943,7 @@ fn process_layout_for_type(
             elem: _,
             len,
             family: Some(family),
-            ..
+            low,
         } => {
             let element_enum = context
                 .design
@@ -955,13 +956,24 @@ fn process_layout_for_type(
                         .and_then(|leaf| context.design.array_element_of_family.get(leaf))
                 })
                 .cloned();
+            // A format's range is its type (`float<32, 23>` is `8..-23`):
+            // a local of a type parameter bound to one is laid out from this
+            // type alone, and read `self::low` as 0 (#887).
+            let range = if *low != 0 {
+                crate::ir::LayoutRange {
+                    left: *low + i64::from(*len) - 1,
+                    right: *low,
+                }
+            } else {
+                crate::ir::LayoutRange {
+                    left: 0,
+                    right: i64::from(*len) - 1,
+                }
+            };
             LayoutKind::Packed {
                 width: *len,
                 family: family.clone(),
-                range: (*len != 0).then(|| crate::ir::LayoutRange {
-                    left: 0,
-                    right: i64::from(*len) - 1,
-                }),
+                range: (*len != 0).then_some(range),
                 element_enum,
             }
         }

@@ -1,0 +1,51 @@
+//! Regression tests for #887.
+
+use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+use std::process::Command;
+
+/// Build `source` as a test executable and run it: its stdout and stderr.
+fn run(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_issues_board4_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let binary = dir.join(name);
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join(format!("{name}.siox")), source.to_string()),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    assert!(compilation.succeeded(), "{}", compilation.render_diagnostics());
+    let output = Command::new(&binary).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+/// A reassigned local of a type parameter bound to a float format keeps the
+/// format's range (`8..-23`), through a generic function and through a
+/// generic struct's methods such as `Vector::dot` (#887).
+#[test]
+fn issue_887_generic_float_locals_keep_their_format() {
+    let out = run(
+        "generic_float",
+        r#"module generic_float;
+use std::linalg::{Vector, Matrix};
+use std::float::float;
+fn twice<T>(a: T) -> T { let acc: T = a; acc = acc + a; return acc; }
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let f1: float<32, 23> = float<32, 23>(1.5);
+        let f2: float<32, 23> = float<32, 23>(2.0);
+        let f3: float<32, 23> = float<32, 23>(3.0);
+        let fa: Vector<float<32, 23>, 2> = [f1, f2];
+        let fb: Vector<float<32, 23>, 2> = [f2, f3];
+        let m: Matrix<float<32, 23>, 2, 2> = [[f1, f2], [f2, f1]];
+        let p: Matrix<float<32, 23>, 2, 2> = m * m;
+        print!("<{} {} {} {}>\n", real(twice(f1)), real(fa.dot(fb)), real(p[0][0]), real(p[0][1]));
+    }
+}
+"#,
+    );
+    assert!(out.contains("<3 9 6.25 6>"), "{out}");
+}
