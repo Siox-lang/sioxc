@@ -7,8 +7,8 @@
 //! - `a < 3` on `ufixed` compared the raw word 3 in hardware, not 3.0.
 //! - An integer stored into a fixed format was its word: `= 1` was 1/16.
 //! - `{}` of a real kept six digits (`166.215`), where Rust's is exact.
-//! - `{:?}` of a newtype over `Logic[N]` (and so of `sfixed`) did not
-//!   generate, and `B("0110")` for `struct B(Bit[4])` did not lower.
+//! - `{:?}` of a newtype over `[Logic; N]` (and so of `sfixed`) did not
+//!   generate, and `B("0110")` for `struct B([Bit; 4])` did not lower.
 
 #[cfg(feature = "llvm")]
 fn compile(name: &str, source: &str) -> siox::compiler::Compilation {
@@ -174,7 +174,7 @@ fn logic_newtypes_print_and_construct() {
     let report = run(
         "newtypes",
         "module m;\nuse std::logic::{Logic, Bit};\nuse std::fixed::sfixed;\n\
-         struct B(Bit[4]);\n\
+         struct B([Bit; 4]);\n\
          #[test] entity T {}\nimpl T { check: process {\n\
              let s: sfixed<8, 4> = sfixed<8, 4>(0.0 - 1.5);\n\
              let b: B = B(\"0110\");\n\

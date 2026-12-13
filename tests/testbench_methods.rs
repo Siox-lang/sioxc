@@ -151,8 +151,8 @@ fn value_calls_return_lexical_aggregates_through_cfgs() {
             for i in 0..steps { self.n = self.n + i; }
             await 1ns; return self;
         } }
-        fn relabel(rows: Packet[3..2]) -> Packet[-1..0] {
-            let copied: Packet[-1..0] = rows;
+        fn relabel(rows: [Packet; 3..2]) -> [Packet; -1..0] {
+            let copied: [Packet; -1..0] = rows;
             for i in -1..0 { copied[i].n = copied[i].n + 1; }
             return copied;
         }
@@ -163,7 +163,7 @@ fn value_calls_return_lexical_aggregates_through_cfgs() {
         fn bump(target: integer) -> integer { target = 9; return 2; }
         fn observe(value: integer) -> integer { await 1ns; return value + bump(value); }
         fn observe_after(value: integer) -> integer { await 1ns; return value + (bump(value) + value); }
-        fn trio(value: integer) -> integer[3] { await 1ns; return [value, bump(value), value]; }
+        fn trio(value: integer) -> [integer; 3] { await 1ns; return [value, bump(value), value]; }
         fn formatted(value: integer) -> integer {
             print!("snapshot={} return={} after={}", value, bump(value), value);
             await 1ns; return value;
@@ -182,16 +182,16 @@ fn value_calls_return_lexical_aggregates_through_cfgs() {
             let after: integer = observe_after(original);
             assert!(after == 15 and original == 9, "later read sees call's write");
             original = 4;
-            let three: integer[3] = trio(original);
+            let three: [integer; 3] = trio(original);
             assert!(three[0] == 4 and three[1] == 2 and three[2] == 9, "array operands retain written order");
             original = 4;
             let printed: integer = formatted(original);
             assert!(printed == 9 and original == 9, "formatted call writes its caller alias");
-            let rows: Packet[3..2] = [{.n=4,.data=18446744073709551616,.mark='Z'},
+            let rows: [Packet; 3..2] = [{.n=4,.data=18446744073709551616,.mark='Z'},
                                      {.n=20,.data=7,.mark='X'}];
             let advanced: Packet = rows[3].advance(2);
             assert!(advanced.n == 7 and advanced.data == 18446744073709551616 and advanced.mark == 'Z', "aggregate return");
-            let copied: Packet[-1..0] = relabel(rows);
+            let copied: [Packet; -1..0] = relabel(rows);
             assert!(copied[-1].n == 8 and copied[0].n == 21 and copied[0].mark == 'X', "array return");
             let held: Packet = hold(advanced, 2);
             assert!(held.n == 7 and held.data == 18446744073709551616 and held.mark == 'Z', "generic return");
@@ -232,11 +232,11 @@ fn delayed_value_calls_capture_targets_and_values() {
         fn duration_and_change(value: Bit, selector: integer) -> time {
             value = '0'; selector = 0; await 1ns; return 1ns;
         }
-        entity Probe { pulses: Bit[2] in, seen: Bit[2] out }
+        entity Probe { pulses: [Bit; 2] in, seen: [Bit; 2] out }
         impl Probe { seen = pulses; }
         #[test] entity Test {}
         impl Test {
-            let pulses: Bit[2] = ['0', '0'];
+            let pulses: [Bit; 2] = ['0', '0'];
             let dut: Probe = {.pulses=pulses};
             process {
                 let selector: integer = 0;
@@ -282,7 +282,7 @@ fn delayed_dynamic_composites_keep_scalar_masks_and_packed_metadata() {
         struct Packet { pub data: unsigned<128>, pub tag: Logic }
         #[test] entity Test {}
         impl Test {
-            let rows: Packet[3..2] = [{.data=0,.tag='Z'}, {.data=0,.tag='X'}];
+            let rows: [Packet; 3..2] = [{.data=0,.tag='Z'}, {.data=0,.tag='X'}];
             let bus: unsigned<128> = 0;
             process {
                 let index: integer = 3;
@@ -412,7 +412,7 @@ fn procedural_calls_share_cfg_and_preserve_call_evaluation() {
         fn delayed(target: Bit) { target = '1' after 1ns; await 2ns; return; }
         #[test] entity Test {}
         impl Test {
-            let rows: Counter[-1..0] = [
+            let rows: [Counter; -1..0] = [
                 { .n = 4, .bits = 18446744073709551616 }, { .n = 20, .bits = 7 }
             ];
             let selector: integer = 0;

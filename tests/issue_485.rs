@@ -1,5 +1,5 @@
 //! Regression for sioxc #485: an instance array declared with a range
-//! (`let s: Sub[10..12];`) is indexed by its declared labels, and a label
+//! (`let s: [Sub; 10..12];`) is indexed by its declared labels, and a label
 //! outside them is reported.
 
 use std::process::Command;
@@ -59,7 +59,7 @@ entity Top {
 }
 
 impl Top {
-    let s: Sub[10..12];
+    let s: [Sub; 10..12];
     s[10].in_val = x;
     s[11].in_val = s[10].out_val;
     s[12].in_val = s[11].out_val;
@@ -94,7 +94,7 @@ entity Top {
 }
 
 impl Top {
-    let s: Sub[10..12];
+    let s: [Sub; 10..12];
     s[0].in_val = x;
 }
 "#;

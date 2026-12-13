@@ -250,7 +250,7 @@ impl TestAttr {
 entity TestAttr {}
 impl TestAttr {
     process {
-        let arr: integer[3] = [10, 20, 30];
+        let arr: [integer; 3] = [10, 20, 30];
         let len: integer = arr[0..2]::length;
         assert!(len == 3); // Fails! len evaluates to 64!
     }
@@ -262,7 +262,7 @@ impl TestAttr {
             "204_array",
             r#"module test_generic_fn;
 
-fn make_arr<T>(x: T) -> T[2] {
+fn make_arr<T>(x: T) -> [T; 2] {
     return [x, x];
 }
 
@@ -280,7 +280,7 @@ impl TestGeneric {
             "204_element",
             r#"module test_head;
 
-fn head<T>(arr: T[4]) -> T {
+fn head<T>(arr: [T; 4]) -> T {
     return arr[0];
 }
 
@@ -451,7 +451,7 @@ impl TB {
             "194",
             r#"module test_foreign_string;
 
-fn puts(s: Char[]) -> integer;
+fn puts(s: [Char]) -> integer;
 
 #[test] entity TB {}
 impl TB {
@@ -489,7 +489,7 @@ entity TB {}
 
 impl TB {
     run: process {
-        let matrix: integer[3][2] = [[1, 2, 3], [4, 5, 6]];
+        let matrix: [[integer; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
         let x: integer = matrix[0][5]; // Index 5 is out of bounds for 3-element inner array
     }
 }
@@ -505,12 +505,12 @@ impl TB {
 entity TestPushFixed {}
 impl TestPushFixed {
     process {
-        let xs: integer[3] = [1, 2, 3];
+        let xs: [integer; 3] = [1, 2, 3];
         xs.push(4); // Or xs.nonexistent_method();
     }
 }
 "#,
-            r#"`integer[3]` has no method `push`"#,
+            r#"`[integer; 3]` has no method `push`"#,
             true,
         ),
         (
@@ -540,7 +540,7 @@ entity Top {
 }
 
 impl Top {
-    const ARR: unsigned<8>[3] = [10, 20, 30];
+    const ARR: [unsigned<8>; 3] = [10, 20, 30];
 
     for v in ARR {
         y = v;
@@ -595,7 +595,7 @@ impl Top {
 use std::bits::unsigned;
 
 struct Dynamic {
-    pub data: unsigned<8>[],
+    pub data: [unsigned<8>],
 }
 
 entity Top {
@@ -612,7 +612,7 @@ impl Top {}
             r#"module test;
 
 struct S {
-    pub arr: integer[3],
+    pub arr: [integer; 3],
 }
 
 #[test]
@@ -666,8 +666,8 @@ entity Top {}
 
 impl Top {
     main: process {
-        let a: Point[2];
-        let b: Point[2];
+        let a: [Point; 2];
+        let b: [Point; 2];
         let c: unsigned<4> = { a, b };
         print!("done\n");
     }

@@ -1051,19 +1051,19 @@ use std::bits::unsigned;
 struct Pair { pub gain: real, pub tag: integer }
 struct Reverse { pub tag: integer, pub gain: real }
 struct Nested { pub pair: Pair }
-struct Reals { pub values: real[2] }
+struct Reals { pub values: [real; 2] }
 struct Gain { pub gain: real }
 struct Head { pub marker: Char, pub gain: real }
 struct Tail { pub gain: real, pub marker: Char }
 struct NestedHead { pub marker: Char, pub inner: Gain }
-struct CharTail { pub gain: real, pub markers: Char[2] }
+struct CharTail { pub gain: real, pub markers: [Char; 2] }
 struct SmallHead { pub tag: unsigned<8>, pub gain: real }
 struct TinyHead { pub tag: unsigned<3>, pub gain: real }
 struct SmallTail { pub gain: real, pub first: unsigned<8>, pub second: unsigned<8> }
 struct SubPair { pub first: unsigned<3>, pub second: signed<3> }
 struct SubTail { pub gain: real, pub first: unsigned<3>, pub second: signed<3> }
 struct SubNested { pub gain: real, pub pair: SubPair }
-struct SubArray { pub values: unsigned<3>[3] }
+struct SubArray { pub values: [unsigned<3>; 3] }
 fn make_pair(tag: integer, gain: real) -> Pair {
     return Pair { .gain = gain, .tag = tag }; // mixed pair return stop
 }
@@ -1407,8 +1407,8 @@ use std::bits::{unsigned, signed};
 struct Triple { pub left: integer, pub gain: real, pub right: integer }
 struct Wide { pub data: unsigned<81>, pub gain: real }
 struct Signed { pub data: signed<81>, pub gain: real }
-struct Nested { pub body: Signed, pub gains: real[2..0] }
-struct Packet { pub tag: unsigned<3>, pub gain: real, pub data: signed<81>[2..1] }
+struct Nested { pub body: Signed, pub gains: [real; 2..0] }
+struct Packet { pub tag: unsigned<3>, pub gain: real, pub data: [signed<81>; 2..1] }
 #[inline(__INLINE__)]
 fn identity<T>(value: T) -> T {
     let copy: T = value;
@@ -1778,7 +1778,7 @@ fn packed_expression_bindings_expose_logic_companions() {
     let source = directory.join("companions.siox");
     let text = r#"module debug_expression_logic;
 use std::bits::unsigned;
-struct Packet { pub tag: integer, pub data: unsigned<9>, pub tail: unsigned<3>, pub matrix: unsigned<3>[-1..-2] }
+struct Packet { pub tag: integer, pub data: unsigned<9>, pub tail: unsigned<3>, pub matrix: [unsigned<3>; -1..-2] }
 fn tap(value: unsigned<9>) -> Logic {
     let copy: unsigned<9> = value;
     let result: Logic = copy[6];
@@ -2611,7 +2611,7 @@ fn between(value: integer) -> integer {
     return pair.left + putchar(value + 2) + pair.right;
 }
 #[inline(HINT)]
-fn checked(value: integer[2], index: integer) -> Pair {
+fn checked(value: [integer; 2], index: integer) -> Pair {
     return Pair {
         .right = value[1 - index],
         .left = value[index]
@@ -3490,24 +3490,24 @@ fn mixed_partial_returns_keep_wide_array_and_real_fragments() {
     let text = r#"module mixed_partial_return;
 use std::bits::signed;
 extern "C" { fn abort() -> integer; }
-struct Mixed { pub data: signed<81>[2..1], pub unused: integer, pub gain: real }
+struct Mixed { pub data: [signed<81>; 2..1], pub unused: integer, pub gain: real }
 #[inline(HINT)]
 fn echo<T>(value: T) -> T { return value; }
 #[inline(HINT)]
-fn partial(data: signed<81>[2..1], gain: real) -> Mixed {
+fn partial(data: [signed<81>; 2..1], gain: real) -> Mixed {
     return Mixed { .data = [echo(data[2]), echo(data[1])], .unused = abort(), .gain = echo(gain) };
 }
-fn consume(data: signed<81>[2..1], gain: real) -> real {
+fn consume(data: [signed<81>; 2..1], gain: real) -> real {
     let value: Mixed = partial(data, gain);
     let first: Bool = value.data[2] == data[2];
     let second: Bool = value.data[1] == data[1];
     return (if first == second { 1.0 } else { -1.0 }) * value.gain;
 }
-entity Probe { data: signed<81>[2..1] in, gain: real in, result: real out }
+entity Probe { data: [signed<81>; 2..1] in, gain: real in, result: real out }
 impl Probe { result = consume(data, gain); }
 #[test] entity T {}
 impl T {
-    let data: signed<81>[2..1] = [-2, -3];
+    let data: [signed<81>; 2..1] = [-2, -3];
     let gain: real = 2.5;
     let probe: Probe = { .data = data, .gain = gain };
     stimulus: process {
@@ -4105,7 +4105,7 @@ entity Risky { value: integer in, enabled: Bool in, total: integer out }
 impl Risky { total = consume_risky_pair(value, enabled); }
 struct Bundle {
     pub tag: integer, pub gain: real, pub wide: unsigned<81>, pub unused: integer,
-    pub nested: Nested, pub lanes: integer[2..1], pub samples: integer[-1..0]
+    pub nested: Nested, pub lanes: [integer; 2..1], pub samples: [integer; -1..0]
 }
 fn inspect_bundle(value: Bundle, wrapped: Wrapper) -> integer {
     let copy: Bundle = value;
@@ -4179,7 +4179,7 @@ fn formal_result(value: integer<-8..7>) -> integer {
     let converted: Count = Count(value);
     return converted.value + bounded(generic(value)) + integer(2ticks) + integer(real(1.5scale));
 }
-struct Word(Logic[]);
+struct Word([Logic]);
 impl Add<Word, Word> for Word {
     fn add(rhs: Self) -> Self {
         let sum: integer = self + rhs;
@@ -4189,7 +4189,7 @@ impl Add<Word, Word> for Word {
 entity Formals { value: integer<-8..7> in, fixed: ufixed<8, 4> in, result: integer out, packed: integer out, resized: integer out }
 impl Formals {
     result = formal_result(value);
-    packed = integer(Word[5](value) + 1);
+    packed = integer(Word<5>(value) + 1);
     resized = integer(ufixed<7, 2>(fixed));
 }
 enum Level { Low, High }
@@ -4899,11 +4899,11 @@ fn check_binary(value: unsigned<9>) {
 impl T {
     stimulus: process {
         let local: integer = 10;
-        let cells: integer[2] = [0, 10];
+        let cells: [integer; 2] = [0, 10];
         let index: integer = 1;
         let packet: Payload = { .tag = 9, .gain = 1.5, .wide = 18446744073709551617, .data = "01XZUWLH-" };
         let bits: unsigned<9> = "01XZUWLH-";
-        let packed_cells: unsigned<9>[-1..-2] = ["01XZUWLH-", "01XZUWLH-"];
+        let packed_cells: [unsigned<9>; -1..-2] = ["01XZUWLH-", "01XZUWLH-"];
         let packed_index: integer = -1;
         let text: String = read<String>("argument.txt");
         leaf(1); // first call
@@ -5254,7 +5254,7 @@ use std::bits::{unsigned, signed};
 enum Mode { Idle = 3, Active = 7 }
 struct Packet { pub tag: unsigned<3>, pub data: unsigned<128>, pub gain: real }
 struct LogicPacket { pub tag: unsigned<3>, pub gain: real, pub data: unsigned<4> }
-entity LogicProbe { states: unsigned<9> in, ascending: Logic[-2..0] in, echo: unsigned<9> out }
+entity LogicProbe { states: unsigned<9> in, ascending: [Logic; -2..0] in, echo: unsigned<9> out }
 impl LogicProbe { echo = states; }
 entity Probe { a: unsigned<3> in, b: unsigned<5> in, y: unsigned<8> out, negative: signed<81> in }
 impl Probe { y = unsigned<8>(a) + unsigned<8>(b); }
@@ -5272,13 +5272,13 @@ impl T {
     let negative: signed<3> = -2;
     let mode: Mode = Mode::Active;
     let packet: Packet = { .tag = 5, .data = 18446744073709551616, .gain = 1.5 };
-    let words: unsigned<128>[2] = [18446744073709551616, 9];
-    let labels: unsigned<3>[3..2] = [5, 6];
-    let bits: unsigned<3>[-1..0] = [2, 7];
+    let words: [unsigned<128>; 2] = [18446744073709551616, 9];
+    let labels: [unsigned<3>; 3..2] = [5, 6];
+    let bits: [unsigned<3>; -1..0] = [2, 7];
     let states: unsigned<9> = "01XZUWLH-";
-    let ascending: Logic[-2..0] = ['0', 'X', '1'];
+    let ascending: [Logic; -2..0] = ['0', 'X', '1'];
     let logic_packet: LogicPacket = { .tag = 5, .gain = 2.5, .data = "1XZ0" };
-    let logic_matrix: unsigned<4>[3..2] = ["1XZ0", "0ZX1"];
+    let logic_matrix: [unsigned<4>; 3..2] = ["1XZ0", "0ZX1"];
     let logic_probe: LogicProbe = { .states = states, .ascending = ascending };
     stimulus: process {
         let local_text: String = read<String>("short.txt");

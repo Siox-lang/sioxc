@@ -54,7 +54,7 @@ impl<'a> Checker<'a> {
     /// built from a struct or an unpacked array needs a `From` for that pair,
     /// as a struct or enum target does; without one it passed the checker
     /// and had no hardware form, or reread the bytes in a test (#327).
-    /// `unsigned(v)` of a `Logic[]` stays: std declares it.
+    /// `unsigned(v)` of a `[Logic]` stays: std declares it.
     pub(super) fn check_composite_conversion(
         &mut self,
         callee: &Expr,
@@ -488,7 +488,7 @@ impl<'a> Checker<'a> {
                 family: Some(name),
                 ..
             } => self.key_leaf(name).to_string(),
-            // A format family (`struct ufixed<W, F>(Logic[W - F - 1 .. 0 - F])`)
+            // A format family (`struct ufixed<W, F>([Logic; W - F - 1 .. 0 - F])`)
             // shows its parameters: the length and the fraction width.
             Ty::Array {
                 elem: _,
@@ -501,17 +501,16 @@ impl<'a> Checker<'a> {
                 len,
                 family: Some(name),
                 ..
-            } => match self.key_leaf(name) {
+            } => {
                 // A vector family's width is written `unsigned<8>`.
-                leaf @ ("unsigned" | "signed") => format!("{leaf}<{len}>"),
-                leaf => format!("{leaf}[{len}]"),
-            },
+                format!("{}<{len}>", self.key_leaf(name))
+            }
             Ty::Array {
                 elem,
                 len,
                 family: None,
                 ..
-            } => format!("{}[{len}]", self.ty_display(elem)),
+            } => format!("[{}; {len}]", self.ty_display(elem)),
             Ty::Tuple(elems) => format!(
                 "({})",
                 elems
@@ -568,7 +567,7 @@ impl<'a> Checker<'a> {
                     .map(|elem| self.call_return_type(elem, function, args, sym))
                     .collect(),
             ),
-            // `-> T[2]`: an array of a bound parameter. It typed as an array
+            // `-> [T; 2]`: an array of a bound parameter. It typed as an array
             // of errors, and `make_arr(42)[0]` did not lower (#204).
             Type::Indexed {
                 base,
@@ -595,6 +594,7 @@ impl<'a> Checker<'a> {
             Type::Indexed {
                 base,
                 index: Some(index),
+                vector,
                 span,
             } if self.value_generic(index, function).is_some() => {
                 let name = self.value_generic(index, function).unwrap_or_default();
@@ -621,6 +621,7 @@ impl<'a> Checker<'a> {
                 };
                 self.ast_ty(&Type::Indexed {
                     base: base.clone(),
+                    vector: *vector,
                     index: Some(Box::new(Expr::Int {
                         text: length.to_string(),
                         span: *span,
@@ -637,7 +638,7 @@ impl<'a> Checker<'a> {
                             .any(|parameter| parameter.name.text == *parameter_name) =>
                     {
                         // Bound where it appears in a parameter, directly
-                        // (`x: T`) or as an element (`arr: T[4]`, `p: (T, U)`).
+                        // (`x: T`) or as an element (`arr: [T; 4]`, `p: (T, U)`).
                         params
                             .iter()
                             .zip(args)
@@ -940,7 +941,7 @@ impl<'a> Checker<'a> {
             if self.check_struct_literal_for_ty(&want, arg, sym) {
                 continue;
             }
-            // `check_bits({ a, a })` with `a: integer[2]` (#218).
+            // `check_bits({ a, a })` with `a: [integer; 2]` (#218).
             if self.report_bitless_concat(&want, arg, sym) {
                 continue;
             }
@@ -1016,7 +1017,7 @@ impl<'a> Checker<'a> {
                         .to_string(),
                 );
             } else if let Some(requested_type) = type_args[0].type_ref() {
-                // `read<Vec<integer>>` reads a whole file; a `T[]` cannot
+                // `read<Vec<integer>>` reads a whole file; a `[T]` cannot
                 // hold one, its length is fixed by its value (vec phase 5).
                 let declared = self.ast_ty(requested_type);
                 if let Ty::Array {
@@ -1038,7 +1039,7 @@ impl<'a> Checker<'a> {
                         codes::TYPE_MISMATCH,
                         type_head_span(requested_type).unwrap_or(expr_span(callee)),
                         format!(
-                            "`read<{}[]>` cannot hold a file of any length",
+                            "`read<[{}]>` cannot hold a file of any length",
                             self.ty_display(elem)
                         ),
                         help,
@@ -1047,7 +1048,7 @@ impl<'a> Checker<'a> {
                 }
                 let requested = runtime_view(&declared);
                 // A runtime array's element: `integer`, a sized packed
-                // numeric, or a fixed array of them (`unsigned<8>[4][]`).
+                // numeric, or a fixed array of them (`[[unsigned<8>; 4]]`).
                 fn element(ty: &Ty) -> bool {
                     match ty {
                         Ty::Integer => true,
@@ -1065,7 +1066,7 @@ impl<'a> Checker<'a> {
                         _ => false,
                     }
                 }
-                // `read<Logic[]>`: a character enum reads as text.
+                // `read<[Logic]>`: a character enum reads as text.
                 let symbols = |ty: &Ty| matches!(ty, Ty::Named(id, ..) if self.is_char_enum(*id));
                 let supported = matches!(requested, Ty::Integer)
                     // `read<String>`: the file's text.
@@ -1224,7 +1225,7 @@ impl<'a> Checker<'a> {
                         expr_span(argument),
                         format!("`{function}` needs a file path string"),
                         format!(
-                            "write `{function}(\"path/to/file\")`, or pass a `String` or `Char[N]`"
+                            "write `{function}(\"path/to/file\")`, or pass a `String` or `[Char; N]`"
                         ),
                     );
                 }

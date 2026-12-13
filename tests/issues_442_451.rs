@@ -68,18 +68,18 @@ fn a_call_into_a_slice_is_reported() {
 const PLACES: &str = r#"module p442;
 
 struct Container {
-    pub pair: integer[2],
+    pub pair: [integer; 2],
 }
 
 #[test]
 entity Top {}
 impl Top {
     check: process {
-        let arr: integer[4] = [1, 2, 3, 4];
+        let arr: [integer; 4] = [1, 2, 3, 4];
         let c: Container = Container { .pair = [10, 20] };
         arr[0..1] = c.pair;
         assert!(arr[0] == 10 and arr[1] == 20, "field {} {}", arr[0], arr[1]);
-        let matrix: integer[2][2] = [[30, 40], [50, 60]];
+        let matrix: [[integer; 2]; 2] = [[30, 40], [50, 60]];
         arr[2..3] = matrix[1];
         assert!(arr[2] == 50 and arr[3] == 60, "row {} {}", arr[2], arr[3]);
     }
@@ -92,7 +92,7 @@ const STRING: &str = r#"module test_str_slice;
 entity Top {}
 impl Top {
     check: process {
-        let s: Char[11] = "hello world";
+        let s: [Char; 11] = "hello world";
         s[0..4] = "HELLO";
         print!("s = {}\n", s);
         assert!(s == "HELLO world");
@@ -103,7 +103,7 @@ impl Top {
 const FIELD: &str = r#"module test_field_slice;
 
 struct S {
-    pub field: integer[2],
+    pub field: [integer; 2],
 }
 
 #[test]
@@ -111,7 +111,7 @@ entity Top {}
 impl Top {
     check: process {
         let s: S = S { .field = [10, 20] };
-        let arr: integer[4] = [1, 2, 3, 4];
+        let arr: [integer; 4] = [1, 2, 3, 4];
         arr[0..1] = s.field;
         print!("arr[0] = {}, arr[1] = {}\n", arr[0], arr[1]);
         assert!(arr[0] == 10);
@@ -122,7 +122,7 @@ impl Top {
 
 const CALL: &str = r#"module test_fn_slice;
 
-fn get_two() -> integer[2] {
+fn get_two() -> [integer; 2] {
     return [10, 20];
 }
 
@@ -130,7 +130,7 @@ fn get_two() -> integer[2] {
 entity Top {}
 impl Top {
     check: process {
-        let arr: integer[4] = [1, 2, 3, 4];
+        let arr: [integer; 4] = [1, 2, 3, 4];
         arr[0..1] = get_two();
         print!("arr[0] = {}, arr[1] = {}\n", arr[0], arr[1]);
         assert!(arr[0] == 10);

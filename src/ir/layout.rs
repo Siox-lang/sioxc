@@ -201,8 +201,8 @@ impl SourceLayout {
     /// The width this layout takes as a struct field. An unranged array
     /// field is a runtime-owned handle (a `Vec` or `String` field): 64
     /// bits. Anywhere else an unranged array is unconstrained, sized by its
-    /// use (`fn f(v: Logic[])`), and has no width of its own.
-    // ponytail: a generic `T[N]` field before `N` is bound reads as a
+    /// use (`fn f(v: [Logic])`), and has no width of its own.
+    // ponytail: a generic `[T; N]` field before `N` is bound reads as a
     // handle too; give handles their own `LayoutKind` if that ever matters.
     pub fn field_width(&self) -> Option<u32> {
         match &self.kind {

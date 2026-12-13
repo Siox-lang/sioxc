@@ -55,7 +55,7 @@ impl Default for Logic { fn default() -> Logic { return 'U'; } }
 ## 2. `From` stays explicit
 
 ```siox
-impl From<Logic[]> for unsigned { fn from(v: Logic[]) -> unsigned { … } }
+impl From<[Logic]> for unsigned { fn from(v: [Logic]) -> unsigned { … } }
 let u: unsigned<8> = unsigned<8>(arr);
 ```
 
@@ -71,11 +71,10 @@ pub trait Into<T> {
 }
 
 // std::bits
-impl Into<Logic[]> for unsigned {
-    fn into(self) -> Logic[] { … }      // written directly
+impl Into<[Logic]> for unsigned {
+    fn into(self) -> [Logic] { … }      // written directly
 }
-impl Into<unsigned> for Logic[] {
-    fn into(self) -> unsigned { return unsigned(self); }   // or through a From
+impl Into<unsigned> for [Lo; Lo; Lo]Lo]Lo]Lo]Logic]   fn into(self) -> unsigned { return unsigned(self); }   // or through a From
 }
 ```
 
@@ -100,15 +99,15 @@ It does **not** apply where nothing names a single target:
 
 ### Which pairs std declares
 
-`Into` both ways between `Logic[]` and each vector family that is a newtype
+`Into` both ways between `[Logic]` and each vector family that is a newtype
 over it:
 
 ```siox
-pub struct unsigned(Logic[]);
-pub struct signed(Logic[]);
-pub struct ufixed<W, F>(Logic[W - F - 1 .. 0 - F]);
-pub struct sfixed<W, F>(Logic[W - F - 1 .. 0 - F]);
-pub struct float<W, M>(Logic[W - M - 1 .. 0 - M]);
+pub struct unsigned([Logic]);
+pub struct signed([Logic]);
+pub struct ufixed<W, F>([Logic; W - F - 1 .. 0 - F]);
+pub struct sfixed<W, F>([Logic; W - F - 1 .. 0 - F]);
+pub struct float<W, M>([Logic; W - M - 1 .. 0 - M]);
 ```
 
 Same representation, equal lengths (the strict width rule still applies), so
@@ -125,14 +124,14 @@ saturate.
 ### Assignment between families
 
 With `Into` in place, the checker stops treating nominal families as
-interchangeable ("families do not gate assignment"): `Logic[N]` and
+interchangeable ("families do not gate assignment"): `[Logic; N]` and
 `unsigned<N>` are different types, and an assignment between them is legal
 because of the `Into` impl, and lowers through its body. Today it typechecks
 and copies raw storage, which gives wrong values in a testbench and does not
 lower in a design (#298, #301):
 
 ```siox
-let arr: Logic[8] = "00011000";
+let arr: [Logic; 8] = "00011000";
 let f: ufixed<8, 4> = arr;    // printed 0, not 1.5
 ```
 

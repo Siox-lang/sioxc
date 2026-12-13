@@ -13,6 +13,7 @@ pub(in crate::ir) fn expr_to_type(e: &ast::Expr) -> Option<ast::Type> {
         ast::Expr::Index { base, index, span } => Some(ast::Type::Indexed {
             base: Box::new(expr_to_type(base)?),
             index: Some(index.clone()),
+            vector: true,
             span: *span,
         }),
         // `Box<(integer, integer)>`: a tuple type argument parses as a tuple
@@ -36,9 +37,15 @@ pub(in crate::ir) fn subst_type_params(
             .get(&p.segments[0].text)
             .cloned()
             .unwrap_or_else(|| ty.clone()),
-        ast::Type::Indexed { base, index, span } => ast::Type::Indexed {
+        ast::Type::Indexed {
+            base,
+            index,
+            vector,
+            span,
+        } => ast::Type::Indexed {
             base: Box::new(subst_type_params(base, subst)),
             index: index.clone(),
+            vector: *vector,
             span: *span,
         },
         ast::Type::Generic { base, args, span } => ast::Type::Generic {
@@ -93,9 +100,15 @@ pub(in crate::ir) fn subst_type_values(
         return ty.clone();
     }
     match ty {
-        ast::Type::Indexed { base, index, span } => ast::Type::Indexed {
+        ast::Type::Indexed {
+            base,
+            index,
+            vector,
+            span,
+        } => ast::Type::Indexed {
             base: Box::new(subst_type_values(base, map)),
             index: index.as_ref().map(|i| Box::new(subst_expr_paths(i, map))),
+            vector: *vector,
             span: *span,
         },
         ast::Type::Generic { base, args, span } => ast::Type::Generic {
@@ -720,9 +733,15 @@ fn subst_generic_arg(arg: &ast::GenericArg, var: &str, val: i64) -> ast::Generic
 
 pub(in crate::ir) fn subst_type(t: &ast::Type, var: &str, val: i64) -> ast::Type {
     match t {
-        ast::Type::Indexed { base, index, span } => ast::Type::Indexed {
+        ast::Type::Indexed {
+            base,
+            index,
+            vector,
+            span,
+        } => ast::Type::Indexed {
             base: Box::new(subst_type(base, var, val)),
             index: index.as_ref().map(|i| Box::new(subst_expr(i, var, val))),
+            vector: *vector,
             span: *span,
         },
         ast::Type::Generic { base, args, span } => ast::Type::Generic {

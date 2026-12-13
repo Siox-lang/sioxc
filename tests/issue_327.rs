@@ -78,7 +78,7 @@ impl Top {
 use std::bits::unsigned;
 
 entity Top {
-    arr: unsigned<4>[2] in,
+    arr: [unsigned<4>; 2] in,
     dout: unsigned<8> out,
 }
 
@@ -86,7 +86,7 @@ impl Top {
     dout = unsigned<8>(arr);
 }
 "#,
-            "no conversion from `unsigned<4>[2]` to `unsigned<8>`",
+            "no conversion from `[unsigned<4>; 2]` to `unsigned<8>`",
         ),
     ];
     for (name, source, message) in cases {
@@ -98,7 +98,7 @@ impl Top {
     }
 }
 
-/// std's `From<Logic[]>` routes still convert.
+/// std's `From<[Logic]>` routes still convert.
 #[test]
 fn a_logic_array_still_converts() {
     let out = run(
@@ -107,7 +107,7 @@ fn a_logic_array_still_converts() {
 use std::fixed::ufixed;
 #[test] entity T {}
 impl T { process {
-    let arr: Logic[8] = "00011000";
+    let arr: [Logic; 8] = "00011000";
     let u: unsigned<8> = unsigned<8>(arr);
     let f: ufixed<8, 4> = ufixed<8, 4>(arr);
     print!("{} {}\n", u, real(f));

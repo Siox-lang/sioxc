@@ -53,7 +53,7 @@ impl Tb {
         pairs[1] = (30, 40);
         assert!(pairs[0].0 == 1 and pairs[0].1 == 2 and pairs[1].0 == 30 and pairs[1].1 == 40);
 
-        let rows: Vec<integer[2]> = [];
+        let rows: Vec<[integer; 2]> = [];
         rows.push([5, 6]);
         rows[0] = [50, 60];
         assert!(rows[0][0] == 50 and rows[0][1] == 60);

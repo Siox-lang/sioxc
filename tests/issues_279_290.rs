@@ -75,21 +75,21 @@ const R: range = 1..2;
 const RV: range = 3..0;
 struct Point { pub x: integer, pub y: integer, }
 struct S { pub v: integer, }
-impl S { pub fn make_array() -> integer[3] { return [self.v, self.v * 2, self.v * 3]; } }
-fn get_arr() -> integer[4] { return [1, 2, 3, 4]; }
-fn sum2(a: integer[2]) -> integer { return a[0] + a[1]; }
+impl S { pub fn make_array() -> [integer; 3] { return [self.v, self.v * 2, self.v * 3]; } }
+fn get_arr() -> [integer; 4] { return [1, 2, 3, 4]; }
+fn sum2(a: [integer; 2]) -> integer { return a[0] + a[1]; }
 entity Child { p_in: Point in, p_out: Point out, }
 impl Child { p_out = p_in; }
 entity Pass<T> { input: T in, output: T out, }
 impl<T> Pass<T> { output = input; }
 entity Top {
-    arr: integer[4] in, v: unsigned<8> in,
-    m1: integer[2][2] in, m2: integer[2][2] in, p1: Point[2] in, p2: Point[2] in,
+    arr: [integer; 4] in, v: unsigned<8> in,
+    m1: [[integer; 2]; 2] in, m2: [[integer; 2]; 2] in, p1: [Point; 2] in, p2: [Point; 2] in,
     s: S in, pin: Point in,
-    sl: integer[2] out, vs: unsigned<4> out,
+    sl: [integer; 2] out, vs: unsigned<4> out,
     eqm: Bool out, nem: Bool out, eqp: Bool out,
-    pout: Point out, aout: integer[4] out,
-    c1: integer[2] out, c2: integer[2] out, c3: integer out,
+    pout: Point out, aout: [integer; 4] out,
+    c1: [integer; 2] out, c2: [integer; 2] out, c3: integer out,
 }
 impl Top {
     sl = arr[R];
@@ -100,7 +100,7 @@ impl Top {
     let c: Child;
     c.p_in = pin;
     pout = c.p_out;
-    let p: Pass<integer[4]>;
+    let p: Pass<[integer; 4]>;
     p.input = arr;
     aout = p.output;
     c1 = get_arr()[1..2];
@@ -109,13 +109,13 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let arr: integer[4] = [10, 20, 30, 40]; let v: unsigned<8> = 0xA5;
-    let m1: integer[2][2] = [[1, 2], [3, 4]]; let m2: integer[2][2] = [[1, 2], [3, 5]];
-    let p1: Point[2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
-    let p2: Point[2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
+    let arr: [integer; 4] = [10, 20, 30, 40]; let v: unsigned<8> = 0xA5;
+    let m1: [[integer; 2]; 2] = [[1, 2], [3, 4]]; let m2: [[integer; 2]; 2] = [[1, 2], [3, 5]];
+    let p1: [Point; 2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
+    let p2: [Point; 2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
     let s: S = S { .v = 7 }; let pin: Point = Point { .x = 8, .y = 9 };
-    let sl: integer[2]; let vs: unsigned<4>; let eqm: Bool; let nem: Bool; let eqp: Bool;
-    let pout: Point; let aout: integer[4]; let c1: integer[2]; let c2: integer[2]; let c3: integer;
+    let sl: [integer; 2]; let vs: unsigned<4>; let eqm: Bool; let nem: Bool; let eqp: Bool;
+    let pout: Point; let aout: [integer; 4]; let c1: [integer; 2]; let c2: [integer; 2]; let c3: integer;
     let t: Top = { .arr = arr, .v = v, .m1 = m1, .m2 = m2, .p1 = p1, .p2 = p2, .s = s, .pin = pin,
         .sl = sl, .vs = vs, .eqm = eqm, .nem = nem, .eqp = eqp, .pout = pout, .aout = aout,
         .c1 = c1, .c2 = c2, .c3 = c3 };
@@ -146,7 +146,7 @@ impl Top {
     process { if clk.rising() { (r, _) = (x, 10); } }
     z = r;
 }
-entity Sl { arr: integer[4] in, matrix: integer[4][4] in, e: integer out, sub: integer[2] out, row: integer[4] out, }
+entity Sl { arr: [integer; 4] in, matrix: [[integer; 4]; 4] in, e: integer out, sub: [integer; 2] out, row: [integer; 4] out, }
 impl Sl {
     e = arr[0..2][1];
     sub = arr[0..3][1..2];
@@ -156,9 +156,9 @@ impl Sl {
 impl T {
     let clk: Bit = '0'; let x: integer = 7; let y: integer; let z: integer;
     let t: Top = { .clk = clk, .x = x, .y = y, .z = z };
-    let arr: integer[4] = [10, 20, 30, 40];
-    let m: integer[4][4] = [[1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16]];
-    let e: integer; let sub: integer[2]; let row: integer[4];
+    let arr: [integer; 4] = [10, 20, 30, 40];
+    let m: [[integer; 4]; 4] = [[1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16]];
+    let e: integer; let sub: [integer; 2]; let row: [integer; 4];
     let s: Sl = { .arr = arr, .matrix = m, .e = e, .sub = sub, .row = row };
     process {
         await 1ns; clk = '1'; await 1ns;
@@ -174,19 +174,19 @@ impl T {
 struct Pair { pub a: integer, pub b: integer, }
 struct Point { pub x: integer, pub y: integer, }
 fn step(p: Pair) -> Pair { return Pair { .a = p.b, .b = p.a + p.b }; }
-fn make_arr(x: integer) -> integer[2] { return [x, x + 1]; }
+fn make_arr(x: integer) -> [integer; 2] { return [x, x + 1]; }
 const P1: Pair = Pair { .a = 1, .b = 2 };
 const P2: Pair = P1;
 const P3: Pair = step(Pair { .a = 1, .b = 1 });
-const M: integer[2][2] = [[1, 2], [3, 4]];
-const PT: Point[2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
-const A1: integer[2] = [1, 2];
-const A2: integer[2] = A1;
-const ARR: integer[2] = make_arr(5);
+const M: [[integer; 2]; 2] = [[1, 2], [3, 4]];
+const PT: [Point; 2] = [Point { .x = 1, .y = 2 }, Point { .x = 3, .y = 4 }];
+const A1: [integer; 2] = [1, 2];
+const A2: [integer; 2] = A1;
+const ARR: [integer; 2] = make_arr(5);
 entity Top {
     i: integer<0..1> in,
     o1: integer out, o2: integer out, o3: integer out, o4: integer out,
-    pw: Pair out, row: integer[2] out, pt: Point out, arr: integer[2] out, a2: integer[2] out,
+    pw: Pair out, row: [integer; 2] out, pt: Point out, arr: [integer; 2] out, a2: [integer; 2] out,
     dyn: integer out,
 }
 impl Top {
@@ -205,7 +205,7 @@ impl Top {
 impl T {
     let i: integer<0..1> = 1;
     let o1: integer; let o2: integer; let o3: integer; let o4: integer;
-    let pw: Pair; let row: integer[2]; let pt: Point; let arr: integer[2]; let a2: integer[2]; let dyn: integer;
+    let pw: Pair; let row: [integer; 2]; let pt: Point; let arr: [integer; 2]; let a2: [integer; 2]; let dyn: integer;
     let t: Top = { .i = i, .o1 = o1, .o2 = o2, .o3 = o3, .o4 = o4, .pw = pw, .row = row, .pt = pt, .arr = arr, .a2 = a2, .dyn = dyn };
     process {
         await 1ns;
@@ -247,9 +247,9 @@ impl Top { c = a ++ b; }
             r#"module v;
 entity Cell { din: unsigned<8> in, dout: unsigned<8> out, }
 impl Cell { dout = not din; }
-entity Top { a: unsigned<8>[2] in, y: unsigned<8>[2] out, }
+entity Top { a: [unsigned<8>; 2] in, y: [unsigned<8>; 2] out, }
 impl Top {
-    let stage: Cell[2];
+    let stage: [Cell; 2];
     for i in 0..1 {
         stage[i].din = a[i];
         y[i] = stage[i].dout;
@@ -257,9 +257,9 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned<8>[2] = [0x0F, 0xF0]; let y: unsigned<8>[2];
+    let a: [unsigned<8>; 2] = [0x0F, 0xF0]; let y: [unsigned<8>; 2];
     let t: Top = { .a = a, .y = y };
-    let stage: Cell[2];
+    let stage: [Cell; 2];
     for i in 0..1 { stage[i].din = 42; }
     process {
         await 1ns;
@@ -275,9 +275,9 @@ impl T {
             r#"module v;
 entity Cell { din: unsigned<8> in, dout: unsigned<8> out, }
 impl Cell { dout = not din; }
-entity Top { a: unsigned<8>[2] in, y: unsigned<8>[2] out, }
+entity Top { a: [unsigned<8>; 2] in, y: [unsigned<8>; 2] out, }
 impl Top {
-    let stage: Cell[2];
+    let stage: [Cell; 2];
     for i in 0..1 {
         stage[i] = { .din = a[i] };
         y[i] = stage[i].dout;
@@ -285,7 +285,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let a: unsigned<8>[2] = [0x0F, 0xF0]; let y: unsigned<8>[2];
+    let a: [unsigned<8>; 2] = [0x0F, 0xF0]; let y: [unsigned<8>; 2];
     let t: Top = { .a = a, .y = y };
     process { await 1ns; assert!(y[0] == 0xF0 and y[1] == 0x0F, "name-less"); }
 }
@@ -306,7 +306,7 @@ impl Cell {
 #[test]
 entity TestTop {}
 impl TestTop {
-    let stage: Cell[2];
+    let stage: [Cell; 2];
     for i in 0..1 {
         stage[i] = Cell {};
         stage[i].din = 42;
@@ -343,11 +343,11 @@ impl Cell {
 }
 
 entity Top {
-    a: unsigned<8>[2] in,
-    y: unsigned<8>[2] out,
+    a: [unsigned<8>; 2] in,
+    y: [unsigned<8>; 2] out,
 }
 impl Top {
-    let stage: Cell[2];
+    let stage: [Cell; 2];
     for i in 0..1 {
         stage[i] = Cell {};
         stage[i].din = a[i];

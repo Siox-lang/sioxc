@@ -1,5 +1,5 @@
 //! Regressions for sioxc #618 and #627: signals initialized from aggregate
-//! constants. A table of rows or of structs (`MATRIX`, `TABLE: Entry[2]`)
+//! constants. A table of rows or of structs (`MATRIX`, `TABLE: [Entry; 2]`)
 //! seeds each leaf (#618), and a struct constant with a nested struct
 //! field (`.inner = K_INNER`) folds that field's leaves to words (#627).
 //! Both were "the initializer ... is not a constant".
@@ -56,12 +56,12 @@ struct Entry {
     pub val: unsigned<8>,
 }
 
-const MATRIX: unsigned<8>[2][2] = [
+const MATRIX: [[unsigned<8>; 2]; 2] = [
     [10, 20],
     [30, 40],
 ];
 
-const TABLE: Entry[2] = [
+const TABLE: [Entry; 2] = [
     Entry { .val = 42 },
     Entry { .val = 99 },
 ];
@@ -74,8 +74,8 @@ entity Top {
 }
 
 impl Top {
-    let m: unsigned<8>[2][2] = MATRIX;
-    let t: Entry[2] = TABLE;
+    let m: [[unsigned<8>; 2]; 2] = MATRIX;
+    let t: [Entry; 2] = TABLE;
     m00 = m[0][0];
     m11 = m[1][1];
     t0 = t[0].val;

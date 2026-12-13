@@ -74,13 +74,13 @@ fn generic_returns_and_hardware_vecs_are_checked() {
     // each is reported rather than passing as an error type: the `Vec`'s
     // return an `Option` (owner, 2026-12-02).
     assert_eq!(
-        text.matches("cannot initialize Char[3] with Option")
+        text.matches("cannot initialize [Char; 3] with Option")
             .count(),
         2,
         "{text}"
     );
     assert_eq!(
-        text.matches("cannot initialize Char[3] with integer")
+        text.matches("cannot initialize [Char; 3] with integer")
             .count(),
         1,
         "{text}"
@@ -167,12 +167,12 @@ impl Tb {
     process {
         let v: Vec<integer>;
         v.push(10);
-        let bad_last: Char[3] = v.last();
-        let bad_pop: Char[3] = v.pop();
+        let bad_last: [Char; 3] = v.last();
+        let bad_pop: [Char; 3] = v.pop();
         v.last().non_existent_on_last();
 
         let b: Box<integer> = Box { .val = 42 };
-        let bad_box: Char[3] = b.get();
+        let bad_box: [Char; 3] = b.get();
         b.get().also_non_existent();
     }
 }

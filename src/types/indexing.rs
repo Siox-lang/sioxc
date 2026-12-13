@@ -148,7 +148,7 @@ impl<'a> Checker<'a> {
             } => declared_bounds_of(base, &self.array_bounds)
                 .map(|(lo, hi)| (lo, hi, "bit"))
                 .unwrap_or((low, low + len as i64 - 1, "bit")),
-            // `Sub[10..12]` is `s[10]` to `s[12]` (#485).
+            // `[Sub; 10..12]` is `s[10]` to `s[12]` (#485).
             Ty::Array {
                 elem,
                 len,
@@ -156,7 +156,7 @@ impl<'a> Checker<'a> {
                 low,
             } if self.is_entity_ty(&elem) => (low, low + len as i64 - 1, "instance"),
             // A data array's bounds come from its declaration, not its
-            // length: `Logic[15..8]` is indexed `8..15`.
+            // length: `[Logic; 15..8]` is indexed `8..15`.
             // An array literal (`[10, 20, 30][5]`) is labelled from 0. It was
             // not checked at all and failed to lower (#198, #213). A field or
             // element of a declaration keeps labels its checked type lacks.

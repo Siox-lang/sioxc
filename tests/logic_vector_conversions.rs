@@ -1,4 +1,4 @@
-//! `unsigned(v)` / `signed(v)` for a `Logic[N]` (VHDL's `unsigned(slv)`),
+//! `unsigned(v)` / `signed(v)` for a `[Logic; N]` (VHDL's `unsigned(slv)`),
 //! and the hardware gaps it ran into:
 //!
 //! - The conversion gave 0 in the testbench and failed to lower in hardware.
@@ -42,7 +42,7 @@ fn logic_vectors_convert_to_numeric_families() {
 use std::logic::Logic;
 use std::bits::{unsigned, signed};
 entity E {
-    a: Logic[4] in, d: Logic[3 .. 0] in, n: Logic[4] in, w: Logic[70] in, m: Logic[4] in,
+    a: [Logic; 4] in, d: [Logic; 3 .. 0] in, n: [Logic; 4] in, w: [Logic; 70] in, m: [Logic; 4] in,
     oa: unsigned<4> out, od: unsigned<4> out, on: signed<4> out, ou: unsigned<4> out,
     ow: unsigned<70> out, om: unsigned<4> out,
 }
@@ -52,9 +52,9 @@ impl E {
 }
 #[test] entity T {}
 impl T {
-    let a: Logic[4] = "0110"; let d: Logic[3 .. 0] = "0110"; let n: Logic[4] = "1110";
-    let m: Logic[4] = "1X0Z";
-    let w: Logic[70] = "1000000000000000000000000000000000000000000000000000000000000000000011";
+    let a: [Logic; 4] = "0110"; let d: [Logic; 3 .. 0] = "0110"; let n: [Logic; 4] = "1110";
+    let m: [Logic; 4] = "1X0Z";
+    let w: [Logic; 70] = "1000000000000000000000000000000000000000000000000000000000000000000011";
     let e: E = { .a = a, .d = d, .n = n, .w = w, .m = m };
     check: process {
         let ta: unsigned<4> = unsigned<4>(a); let td: unsigned<4> = unsigned<4>(d);
@@ -85,22 +85,22 @@ fn array_arguments_in_hardware_bodies() {
         r#"module g;
 use std::logic::Logic;
 use std::bits::unsigned;
-fn at(v: Logic[]) -> Logic { return v[0 + 1]; }
-fn low(v: Logic[]) -> Logic { return v[v::low + 1]; }
-fn high(v: Logic[]) -> Logic { return v[v::high - 1]; }
-fn reverse(x: Logic[], up: Bool) -> unsigned<24> {
+fn at(v: [Logic]) -> Logic { return v[0 + 1]; }
+fn low(v: [Logic]) -> Logic { return v[v::low + 1]; }
+fn high(v: [Logic]) -> Logic { return v[v::high - 1]; }
+fn reverse(x: [Logic], up: Bool) -> unsigned<24> {
     let r: unsigned<x::length> = 0;
     for k in 0..23 {
         if up { r[k] = x[k]; } else { r[k] = x[23 - k]; }
     }
     return r;
 }
-entity E { v: Logic[4] in, x: Logic[24] in, a: Logic out, b: Logic out, c: Logic out, r: unsigned<24> out }
+entity E { v: [Logic; 4] in, x: [Logic; 24] in, a: Logic out, b: Logic out, c: Logic out, r: unsigned<24> out }
 impl E { a = at(v); b = low(v); c = high(v); r = reverse(x, false); }
 #[test] entity T {}
 impl T {
-    let v: Logic[4] = "0110";
-    let x: Logic[24] = "000000000000000000000001";
+    let v: [Logic; 4] = "0110";
+    let x: [Logic; 24] = "000000000000000000000001";
     let e: E = { .v = v, .x = x };
     check: process { await 1ns; print!("|{} {} {} {}\n", e.a, e.b, e.c, e.r); }
 }

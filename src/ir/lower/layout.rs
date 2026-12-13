@@ -24,8 +24,8 @@ impl<'a> Lowering<'a> {
             subst_ty = subst_type_params(ty, &self.cur_type_env);
             &subst_ty
         };
-        // Substitute `type X = T;` aliases transitively; an index applied to an alias of
-        // an unconstrained array fills its hole (`string[5]` = `Char[5]`).
+        // Substitute `type X = T;` aliases transitively. An index never fills
+        // an alias's unconstrained length: `[Bytes; 4]` is four `Bytes`.
         let resolved;
         let ty = match ty {
             ast::Type::Path(_) => {
@@ -37,31 +37,9 @@ impl<'a> Lowering<'a> {
                     &resolved
                 }
             }
-            ast::Type::Indexed {
-                base,
-                index: Some(i),
-                span,
-            } => {
-                let inner = self.resolve_alias(base);
-                match inner {
-                    ast::Type::Indexed {
-                        base: elem,
-                        index: None,
-                        ..
-                    } => {
-                        resolved = ast::Type::Indexed {
-                            base: elem.clone(),
-                            index: Some(i.clone()),
-                            span: *span,
-                        };
-                        &resolved
-                    }
-                    _ => ty,
-                }
-            }
             _ => ty,
         };
-        // An unconstrained array (`Char[]`) has no length to flatten with.
+        // An unconstrained array (`[Char]`) has no length to flatten with.
         if let ast::Type::Indexed { index: None, .. } = ty {
             self.sink.emit(
                 crate::diag::Diagnostic::error(format!(
@@ -353,7 +331,7 @@ impl<'a> Lowering<'a> {
         // An unconstrained ordinary array still has an array shape even though
         // its concrete range comes from a declaration use or initializer.
         // `array_of` intentionally handles only `index: Some(_)`; falling
-        // through here used to turn `string = Char[]` into a zero-width Char
+        // through here used to turn `string = [Char]` into a zero-width Char
         // scalar and discarded the very dimension later stages must constrain.
         if let ast::Type::Indexed {
             base, index: None, ..
@@ -494,22 +472,6 @@ impl<'a> Lowering<'a> {
             ast::Type::Path(path) if path.segments.len() == 1 => {
                 self.resolve_alias(&substituted).clone()
             }
-            ast::Type::Indexed {
-                base,
-                index: Some(index),
-                span,
-            } => match self.resolve_alias(base) {
-                ast::Type::Indexed {
-                    base: element,
-                    index: None,
-                    ..
-                } => ast::Type::Indexed {
-                    base: element.clone(),
-                    index: Some(index.clone()),
-                    span: *span,
-                },
-                _ => substituted,
-            },
             _ => substituted,
         }
     }
@@ -646,7 +608,7 @@ impl<'a> Lowering<'a> {
             let base = declaration.base.as_ref()?;
             // A newtype over an *array* is a derived vector, not an enum
             // wearing a new name: `struct Byte(unsigned<8>)` is eight bits.
-            // Walking on reached `unsigned` -> `Logic[]` -> `Logic` and took
+            // Walking on reached `unsigned` -> `[Logic]` -> `Logic` and took
             // the element's four, so every `Byte` signal silently truncated.
             if matches!(base, ast::Type::Indexed { .. }) {
                 return None;

@@ -32,7 +32,7 @@ fn instantiated_generic_entities_are_checked() {
     let (ok, text, _) = compile("operator", OPERATOR);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("cannot apply `*` to integer and Char[11]"),
+        text.contains("cannot apply `*` to integer and [Char; 11]"),
         "{text}"
     );
     let (ok, text, _) = compile("assign", ASSIGN);

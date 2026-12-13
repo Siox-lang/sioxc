@@ -1,6 +1,6 @@
 //! Regression for sioxc #737 (part): a string literal passed through a
 //! function's `string` parameter and returned (`echo("hello")`) is the
-//! fixed `Char[5]` it is, converted when stored into a `string` local.
+//! fixed `[Char; 5]` it is, converted when stored into a `string` local.
 //! Typed as the callee's unsized result, it was stored as a runtime handle
 //! and the test did not lower.
 

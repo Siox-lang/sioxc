@@ -20,7 +20,7 @@ use std::math::Complex;
 
 enum Kind { Idle, Data }
 struct Point { pub x: integer, pub y: integer }
-struct Packet { pub kind: Kind, pub at: Point, pub payload: integer[3], pub flags: Logic[3..0] }
+struct Packet { pub kind: Kind, pub at: Point, pub payload: [integer; 3], pub flags: [Logic; 3..0] }
 struct Pair { pub a: integer, pub b: integer }
 
 impl Display for Pair {
@@ -54,7 +54,7 @@ impl T {
             .payload = [4, 5, 6],
             .flags = "10XZ",
         };
-        let bits: Bit[7..0] = "10100101";
+        let bits: [Bit; 7..0] = "10100101";
         print!("{}", p);
         print!("[{:<24}] bits = {}", p.at, bits);
         let y: float<32, 23> = float<32, 23>(0.0 - 2.25);
@@ -151,7 +151,7 @@ fn debug_placeholders_print_the_structural_form() {
 module debug;
 use std::math::Complex;
 enum Kind { Idle, Data }
-struct Tag { pub name: Char[2], pub c: Char, pub k: Kind }
+struct Tag { pub name: [Char; 2], pub c: Char, pub k: Kind }
 struct Pair { pub a: integer, pub b: integer }
 impl Display for Pair {
     fn fmt(f: Formatter) { write!(f, "<{} {}>", self.a, self.b); }

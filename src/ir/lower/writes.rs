@@ -834,7 +834,7 @@ impl<'a> Lowering<'a> {
         )
     }
 
-    /// `{x, y} = c` with `c: Logic[2]`, an array stored per element: one
+    /// `{x, y} = c` with `c: [Logic; 2]`, an array stored per element: one
     /// element per part, most significant (highest label) first, as the
     /// spec orders a concatenation. Read as one signal, `c` was "not in
     /// scope" (#249). `None` unless the parts match the elements one to one.
@@ -847,7 +847,7 @@ impl<'a> Lowering<'a> {
             return None;
         };
         let path = self.folded_elem_path(value).or_else(|| expr_path(value))?;
-        // A packed vector of enum elements (`Logic[2]`) too: its parts are
+        // A packed vector of enum elements (`[Logic; 2]`) too: its parts are
         // elements, not raw bits, and sliced bitwise a `Logic` part read
         // one value bit as a whole discriminant.
         let range = match &self.persisted_layout(&path)?.kind {

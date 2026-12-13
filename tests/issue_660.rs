@@ -71,7 +71,7 @@ entity Top {
 }
 
 impl Top {
-    let cells: Cell[2];
+    let cells: [Cell; 2];
     out_val = cells[0].step();
 }
 "#;
@@ -90,7 +90,7 @@ impl Cell {
 entity TestTop {}
 
 impl TestTop {
-    let cells: Cell[2];
+    let cells: [Cell; 2];
 
     process {
         let x: integer = cells[0].step();
@@ -114,7 +114,7 @@ entity Top {
 }
 
 impl Top {
-    let grid: Cell[2][2];
+    let grid: [[Cell; 2]; 2];
     out_val = grid[0][1].step();
 }
 "#;
@@ -136,7 +136,7 @@ entity Top {
 }
 
 impl Top {
-    let cells: Cell[2];
+    let cells: [Cell; 2];
     a = cells[1].step();
     b = cells[sel].step();
 }

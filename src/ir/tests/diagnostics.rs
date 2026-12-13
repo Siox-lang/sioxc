@@ -57,7 +57,7 @@ fn late_ir_lints_point_at_the_signal_declaration() {
 fn late_ir_errors_keep_stable_codes_and_source_spans() {
     let cases = [
             (
-                "module m;\nentity E {}\nimpl E { let data: unsigned<8>[2] = read<unsigned<8>>(\"__siox_missing_span_fixture__.bin\"); }\n",
+                "module m;\nentity E {}\nimpl E { let data: [unsigned<8>; 2] = read<unsigned<8>>(\"__siox_missing_span_fixture__.bin\"); }\n",
                 crate::diag::codes::COMPILE_TIME_IO,
                 "let data:",
             ),
@@ -103,7 +103,7 @@ fn generated_dead_assignments_warn_after_specialization() {
     let overlapping = "module m;
              entity E { y: unsigned<8> out, }
              impl E {
-                 let values: unsigned<8>[4];
+                 let values: [unsigned<8>; 4];
                  process {
                      for i in 0..2 { values[i] = 11; }
                      for i in 2..3 { values[i] = 22; }
@@ -119,7 +119,7 @@ fn generated_dead_assignments_warn_after_specialization() {
     let repeated_instance = "module m;
              entity E { y: unsigned<8> out, }
              impl E {
-                 let values: unsigned<8>[4];
+                 let values: [unsigned<8>; 4];
                  process {
                      for i in 0..2 { values[i] = 11; }
                      for i in 2..3 { values[i] = 22; }
@@ -158,7 +158,7 @@ fn generated_dead_assignments_warn_after_specialization() {
     let disjoint = "module m;
              entity E { y: unsigned<8> out, }
              impl E {
-                 let values: unsigned<8>[4];
+                 let values: [unsigned<8>; 4];
                  process {
                      for i in 0..1 { values[i] = 11; }
                      for i in 2..3 { values[i] = 22; }
@@ -297,7 +297,7 @@ fn conflicting_drivers_name_the_conflict_and_its_sites() {
               let p2: Producer = { .bus = wire, .value = b };\n\
             }\n";
     let mut sink = DiagnosticSink::new();
-    let full = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n{CLK_PRELUDE}");
+    let full = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
     let mut module = crate::syntax::parse_module(FileId(0), &full, &mut sink);
     let modules = std::slice::from_mut(&mut module);
     let resolved = crate::resolve::resolve(modules, &mut sink);

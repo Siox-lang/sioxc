@@ -45,9 +45,9 @@ fn programs_that_failed_to_lower_now_run() {
 use std::bits::unsigned;
 entity Top {
     idx: unsigned<3> in, i: unsigned<2> in,
-    m: unsigned<8>[2][4] in, a: unsigned<8> in, b: unsigned<4> in,
-    c1: Char out, c2: Char out, s: Char[3] out,
-    row: unsigned<8>[2] out,
+    m: [[unsigned<8>; 2]; 4] in, a: unsigned<8> in, b: unsigned<4> in,
+    c1: Char out, c2: Char out, s: [Char; 3] out,
+    row: [unsigned<8>; 2] out,
     x: unsigned<8> out, o: unsigned<8> out,
 }
 impl Top {
@@ -61,9 +61,9 @@ impl Top {
 #[test] entity T {}
 impl T {
     let idx: unsigned<3> = 4; let i: unsigned<2> = 2;
-    let m: unsigned<8>[2][4] = [[1, 2], [3, 4], [5, 6], [7, 8]];
+    let m: [[unsigned<8>; 2]; 4] = [[1, 2], [3, 4], [5, 6], [7, 8]];
     let a: unsigned<8> = 0xF5; let b: unsigned<4> = 0x5;
-    let c1: Char; let c2: Char; let s: Char[3]; let row: unsigned<8>[2]; let x: unsigned<8>; let o: unsigned<8>;
+    let c1: Char; let c2: Char; let s: [Char; 3]; let row: [unsigned<8>; 2]; let x: unsigned<8>; let o: unsigned<8>;
     let t: Top = { .idx = idx, .i = i, .m = m, .a = a, .b = b, .c1 = c1, .c2 = c2, .s = s, .row = row, .x = x, .o = o };
     process {
         await 1ns;
@@ -110,7 +110,7 @@ impl TestStrLit {
         let ch: Char = "hello"[1];
         assert!(ch == 'e');
 
-        let sub: Char[3] = "hello"[1..3];
+        let sub: [Char; 3] = "hello"[1..3];
         assert!(sub[0] == 'e');
         assert!(sub[1] == 'l');
         assert!(sub[2] == 'l');
@@ -142,9 +142,9 @@ fn designs_compile() {
 use std::bits::unsigned;
 
 entity Top {
-    din: unsigned<8>[4][4] in,
+    din: [[unsigned<8>; 4]; 4] in,
     idx: unsigned<2> in,
-    dout: unsigned<8>[2] out,
+    dout: [unsigned<8>; 2] out,
 }
 
 impl Top {
@@ -160,9 +160,9 @@ use std::bits::unsigned;
 
 entity Top {
     clk: Logic in,
-    din: unsigned<8>[4][4] in,
+    din: [[unsigned<8>; 4]; 4] in,
     idx: unsigned<2> in,
-    dout: unsigned<8>[2] out,
+    dout: [unsigned<8>; 2] out,
 }
 
 impl Top {
@@ -192,7 +192,7 @@ impl Top {
             r#"module test;
 
 entity Top {
-    sub: Char[3] out,
+    sub: [Char; 3] out,
 }
 
 impl Top {
@@ -241,7 +241,7 @@ impl Top {
 }
 
 /// An array of an enum has no constructor, as an array of `integer` has
-/// none: `Bit[4](din)` passed the checker and failed to lower (#324).
+/// none: `[Bit; 4](din)` passed the checker and failed to lower (#324).
 #[test]
 fn an_enum_array_has_no_constructor() {
     let out = run(
@@ -252,16 +252,16 @@ use std::bits::unsigned;
 
 entity Top {
     din: unsigned<4> in,
-    dout: Bit[4] out,
+    dout: [Bit; 4] out,
 }
 
 impl Top {
-    dout = Bit[4](din);
+    dout = [Bit; 4](din);
 }
 "#,
     );
     assert!(
-        out.contains("`Bit[4]` is an array, not a vector family, and has no constructor"),
+        out.contains("`[Bit; 4]` is an array, not a vector family, and has no constructor"),
         "{out}"
     );
 }

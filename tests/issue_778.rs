@@ -1,6 +1,6 @@
-//! #778: fixed text (`Char[N]`) in testbenches. A `match` of strings had no
-//! width or layout; a `-> Char[]` function's branches lost their length to
-//! the unsized return type; a `Char[]` parameter written with text of another
+//! #778: fixed text (`[Char; N]`) in testbenches. A `match` of strings had no
+//! width or layout; a `-> [Char]` function's branches lost their length to
+//! the unsized return type; a `[Char]` parameter written with text of another
 //! length stopped the run.
 
 #![cfg(feature = "llvm")]
@@ -54,30 +54,30 @@ fn a_parameter_written_with_another_length_is_reported() {
 }
 
 const PRINT: &str = r#"module i778;
-fn label(a: integer) -> Char[] { if a > 0 { return "pos"; } else { return "neg"; } }
+fn label(a: integer) -> [Char] { if a > 0 { return "pos"; } else { return "neg"; } }
 struct Pair { pub a: integer }
-impl Display for Pair { fn fmt(f: Formatter) { let s: Char[] = label(self.a); write!(f, "{}", s); } }
+impl Display for Pair { fn fmt(f: Formatter) { let s: [Char] = label(self.a); write!(f, "{}", s); } }
 struct PairMatch { pub a: integer }
 impl Display for PairMatch {
-    fn fmt(f: Formatter) { let s: Char[] = match self.a { 1 => "one", _ => "two" }; write!(f, "{}", s); }
+    fn fmt(f: Formatter) { let s: [Char] = match self.a { 1 => "one", _ => "two" }; write!(f, "{}", s); }
 }
 #[test] entity Tb {}
 impl Tb {
     process {
         let pm: PairMatch = PairMatch { .a = 1 };
         print!("pm={}\n", pm);
-        let m: Char[] = match 2 { 1 => "one", _ => "two" };
+        let m: [Char] = match 2 { 1 => "one", _ => "two" };
         print!("m={}\n", m);
         let p: Pair = Pair { .a = 1 };
         print!("p={}\n", p);
-        let s_call: Char[] = label(1);
+        let s_call: [Char] = label(1);
         print!("s_call={}\n", s_call);
     }
 }
 "#;
 
 const LENGTH: &str = r#"module i778y;
-fn modify_diff(s: Char[]) -> Char[] { s = "hi"; return s; }
+fn modify_diff(s: [Char]) -> [Char] { s = "hi"; return s; }
 #[test] entity Tb {}
-impl Tb { process { let orig: Char[] = "hello"; let o: Char[] = modify_diff(orig); print!("o={}\n", o); } }
+impl Tb { process { let orig: [Char] = "hello"; let o: [Char] = modify_diff(orig); print!("o={}\n", o); } }
 "#;

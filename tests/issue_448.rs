@@ -1,5 +1,5 @@
 //! Regression for sioxc #448: an array whose outer dimension starts above
-//! or below 0 (`integer[2][10..11]`, `integer[-1..0][-2..-1]`) is indexed
+//! or below 0 (`[[integer; 2]; 10..11]`, `[[integer; -1..0]; -2..-1]`) is indexed
 //! by its declared labels, and a slice of one of its rows lowers.
 
 use std::process::Command;
@@ -52,12 +52,12 @@ const ISSUE: &str = r#"module test_2d_slice;
 entity Top {}
 impl Top {
     check: process {
-        let grid: integer[2][10..11] = [
+        let grid: [[integer; 2]; 10..11] = [
             [100, 200],
             [300, 400],
         ];
         // Slicing inner row of multidimensional array with non-zero outer bounds
-        let s: integer[2] = grid[10][0..1];
+        let s: [integer; 2] = grid[10][0..1];
         print!("s[0] = {}, s[1] = {}\n", s[0], s[1]);
         assert!(s[0] == 100);
         assert!(s[1] == 200);
@@ -71,9 +71,9 @@ const LABELS: &str = r#"module p448;
 entity Top {}
 impl Top {
     check: process {
-        let grid: integer[2][10..11] = [[100, 200], [300, 400]];
-        let neg: integer[-1..0][-2..-1] = [[1, 2], [3, 4]];
-        let s: integer[2] = grid[11][0..1];
+        let grid: [[integer; 2]; 10..11] = [[100, 200], [300, 400]];
+        let neg: [[integer; -1..0]; -2..-1] = [[1, 2], [3, 4]];
+        let s: [integer; 2] = grid[11][0..1];
         assert!(grid[10][1] == 200 and s[0] == 300, "grid {} {}", grid[10][1], s[0]);
         assert!(neg[-2][-1] == 1 and neg[-1][0] == 4, "neg {} {}", neg[-2][-1], neg[-1][0]);
     }

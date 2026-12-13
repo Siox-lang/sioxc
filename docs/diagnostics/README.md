@@ -58,6 +58,7 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [E-P039](E-P039.md) | Match expression has no value for some cases |
 | [E-P040](E-P040.md) | Unsupported derived implementation |
 | [E-P041](E-P041.md) | Retired apostrophe attribute accessor |
+| [E-P042](E-P042.md) | Retired postfix array type |
 | [W-P002](W-P002.md) | Possible combinational latch |
 | [W-P003](W-P003.md) | Unused internal signal |
 | [W-P004](W-P004.md) | Unused generic parameter |
@@ -77,4 +78,4 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [W-P019](W-P019.md) | Runtime hardware-loop bound |
 | [W-P020](W-P020.md) | Default constructor was renamed |
 | [W-P021](W-P021.md) | Instance-array slot is unwired |
-| [W-P022](W-P022.md) | Retired spelling (`unsigned<8>` for `unsigned<8>`) |
+| [W-P022](W-P022.md) | Retired spelling (no longer emitted; see E-P042) |

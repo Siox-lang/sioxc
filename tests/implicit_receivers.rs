@@ -94,7 +94,7 @@ fn a_function_cannot_return_an_entity() {
         "entity_return",
         "module m;\nentity Cell { a: Bit in, y: Bit out }\nimpl Cell { y = a; }\n\
          fn make() -> Cell { }\n\
-         struct H { pub v: integer }\nimpl H { pub static fn build() -> Cell[2] { } }\n",
+         struct H { pub v: integer }\nimpl H { pub static fn build() -> [Cell; 2] { } }\n",
     );
     assert!(!ok, "{text}");
     assert!(text.contains("`make` cannot return an entity"), "{text}");

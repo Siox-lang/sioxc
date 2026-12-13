@@ -49,7 +49,7 @@ pub enum EType {
     Named(String),
     /// A sized array. A bit vector is just an array of bits: `unsigned<8>` is
     /// `Array { elem: Named("unsigned"), len: 8 }` (element names the family so it
-    /// renders as `unsigned<8>`), the same encoding as `Bit[8]` or `Point[4]`.
+    /// renders as `unsigned<8>`), the same encoding as `[Bit; 8]` or `[Point; 4]`.
     /// Signedness/behaviour lives in the family's operator impls, not here.
     Array {
         /// The element type; for a bit vector this names the family.
@@ -91,10 +91,10 @@ fn value_arguments_differ(port: &str, signal: &str) -> bool {
 /// Whether two array element types differ: in shape (nesting depth, or a
 /// known length: `unsigned<16>` elements against `unsigned<8>` ones, or
 /// against a scalar element), or at the leaves, by name, where either is
-/// `definite` (a struct, a user enum, a kernel type): `Pt[8]` or
-/// `integer[8]` wired to `unsigned<8>`, `State[2]` to `Color[2]` (#776).
+/// `definite` (a struct, a user enum, a kernel type): `[Pt; 8]` or
+/// `[integer; 8]` wired to `unsigned<8>`, `[State; 2]` to `[Color; 2]` (#776).
 /// What `bit` accepts (the logic elements and the vector families) is one
-/// kind of bit and interconnects: `Logic[8]` to `unsigned<8>`.
+/// kind of bit and interconnects: `[Logic; 8]` to `unsigned<8>`.
 fn elements_differ(port: &EType, signal: &EType, bit: &dyn Fn(&EType) -> bool) -> bool {
     match (port, signal) {
         (EType::Named(port_name), EType::Named(signal_name)) => {
@@ -142,8 +142,8 @@ impl fmt::Display for EType {
             {
                 write!(f, "{elem}<{l}>")
             }
-            EType::Array { elem, len: Some(l) } => write!(f, "{elem}[{l}]"),
-            EType::Array { elem, len: None } => write!(f, "{elem}[]"),
+            EType::Array { elem, len: Some(l) } => write!(f, "[{elem}; {l}]"),
+            EType::Array { elem, len: None } => write!(f, "[{elem}]"),
             EType::Other(s) => write!(f, "{s}"),
         }
     }
@@ -170,7 +170,7 @@ pub struct Connection {
 /// slot from an ordinary unresolved signal path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceArrayFact {
-    /// The local declaration name (`stage` in `let stage: Cell[N]`).
+    /// The local declaration name (`stage` in `let stage: [Cell; N]`).
     pub name: String,
     /// Ordered indices implied by the declaration after parameter evaluation.
     pub declared: Vec<i64>,
@@ -680,7 +680,7 @@ struct Elaborator<'a> {
     impls: HashMap<DefId, Vec<&'a ImplDecl>>,
     /// Names of structs with fields, which are connected field by field.
     record_structs: HashSet<String>,
-    /// Newtypes over an array (`unsigned`, `struct Byte(Bit[8])`): vector
+    /// Newtypes over an array (`unsigned`, `struct Byte([Bit; 8])`): vector
     /// families, whose elements are bits like `Logic`'s (#776).
     vector_families: HashSet<String>,
     /// Names of user enums and newtypes: types as definite as a record
@@ -1000,7 +1000,7 @@ impl<'a> Elaborator<'a> {
                 }
             }
         }
-        // Every declared slot exists (`let stage: Cell[N];`); a construction
+        // Every declared slot exists (`let stage: [Cell; N];`); a construction
         // of one (`stage[i] = Cell { .. }`, `= { .. }`) only wires it, so it
         // replaces that slot's declaration and no other.
         let constructed: HashSet<String> = specs
@@ -1144,7 +1144,7 @@ impl<'a> Elaborator<'a> {
             return Some((ty, args.clone(), *span));
         }
         // New forms need a bare entity-typed annotation. An *array* of an
-        // entity (`let stage: Inc[N]`) is an instance array, built element-wise
+        // entity (`let stage: [Inc; N]`) is an instance array, built element-wise
         // by `stage[i] = Inc { .. }` assignments — not a single instance here.
         let ann = l.ty.as_ref()?;
         if matches!(ann, Type::Indexed { .. }) {
@@ -1190,8 +1190,8 @@ impl<'a> Elaborator<'a> {
         tparams: &HashSet<String>,
         out: &mut Vec<InstanceSpec<'a>>,
     ) {
-        // `let stage: Cell[N];` declares its N instances (#290), and
-        // `Cell[R][C]` its C * R (#300); ports are wired afterwards,
+        // `let stage: [Cell; N];` declares its N instances (#290), and
+        // `[[Cell; R]; C]` its C * R (#300); ports are wired afterwards,
         // `stage[i].din = ..`.
         if let (None, Some(ty)) = (&l.value, &l.ty) {
             if let Some((base, slots)) = array_slots(ty, env) {
@@ -1778,7 +1778,7 @@ impl<'a> Elaborator<'a> {
                     definite(&c.ty) || definite(sig)
                 }
                 // An array's elements have their own shape: `unsigned<4>`
-                // wired to `unsigned<16>[4]` matched on the outer length
+                // wired to `[unsigned<16>; 4]` matched on the outer length
                 // alone (#719).
                 (EType::Array { elem: port, .. }, EType::Array { elem: signal, .. }) => {
                     let bit = |ty: &EType| {
@@ -2177,7 +2177,7 @@ fn project_once(ty: &EType, inner: &str, nominal: &dyn Fn(&str) -> bool) -> Opti
                     Some(elem.as_ref().clone())
                 }
                 // An element of an array of records, enums or newtypes
-                // (`pts[0]` of `Other[2]`) is that type; only a bit vector's
+                // (`pts[0]` of `[Other; 2]`) is that type; only a bit vector's
                 // element name is its family, not its element (#719).
                 EType::Named(name) if nominal(name) => Some(elem.as_ref().clone()),
                 _ => None,
@@ -2235,15 +2235,25 @@ fn render_concrete(t: &Type, env: &HashMap<String, i128>) -> String {
             .map(|s| s.text.as_str())
             .collect::<Vec<_>>()
             .join("::"),
+        Type::Indexed {
+            base,
+            index: Some(index),
+            vector: true,
+            ..
+        } => format!(
+            "{}<{}>",
+            render_concrete(base, env),
+            render_index(index, env)
+        ),
         Type::Indexed { base, index, .. } => match index {
             Some(index) => {
                 format!(
-                    "{}[{}]",
+                    "[{}; {}]",
                     render_concrete(base, env),
                     render_index(index, env)
                 )
             }
-            None => format!("{}[]", render_concrete(base, env)),
+            None => format!("[{}]", render_concrete(base, env)),
         },
         Type::Generic { base, args, .. } => {
             let inner = args
@@ -2473,7 +2483,7 @@ fn render_signal(e: &Expr, env: &HashMap<String, i128>) -> String {
 }
 
 /// An instance array's element type and slot suffixes, outer index first:
-/// `Cell[2][3]` is three rows of `Cell[2]`, slots `[0][0]` to `[2][1]`.
+/// `[[Cell; 2]; 3]` is three rows of `[Cell; 2]`, slots `[0][0]` to `[2][1]`.
 /// `None` for a type that is not indexed, or a bound that does not fold.
 pub(crate) fn instance_array_slots<'t>(
     ty: &'t Type,
@@ -2565,7 +2575,7 @@ mod tests {
     /// the hierarchy and its error count.
     fn elaborate_src(src: &str) -> (Hierarchy, usize) {
         // unsigned/signed are `#[vector]` library types, not seeded.
-        let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n");
+        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
         let src = src.as_str();
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
@@ -2580,7 +2590,7 @@ mod tests {
 
     /// As `elaborate_src`, but through the root selection `check` uses.
     fn check_src(src: &str) -> usize {
-        let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n");
+        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
@@ -2825,7 +2835,7 @@ mod tests {
             impl Cell { y = '1'; }\n\
             entity Chain<N: integer> { y: Bit out }\n\
             impl<N: integer> Chain<N> {\n\
-              let stage: Cell[3..1];\n\
+              let stage: [Cell; 3..1];\n\
               for i in 3..1 { if i > N { stage[i] = Cell {}; } }\n\
               y = stage[3].y;\n\
             }\n\
@@ -2861,7 +2871,7 @@ mod tests {
               let y: Bit;\n\
               let dut: Sub = { .a = a, .y = y };\n\
             }\n\
-            struct unsigned(Logic[]);\nstruct signed(Logic[]);\n";
+            struct unsigned([Logic]);\nstruct signed([Logic]);\n";
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
         let modules = std::slice::from_mut(&mut module);
@@ -2894,7 +2904,7 @@ mod tests {
             entity Buf<T> { a: T in, y: T out }\n\
             impl Buf<T> {\n\
               let s: T;\n\
-              let values: T[2];\n\
+              let values: [T; 2];\n\
               s = a;\n\
               values[0] = s;\n\
               y = values[0];\n\
@@ -2914,7 +2924,7 @@ mod tests {
         assert_eq!(dut.entity, "Buf");
         assert!(
             dut.children.is_empty(),
-            "`let s: T` and `let values: T[2]` must be data, not instances"
+            "`let s: T` and `let values: [T; 2]` must be data, not instances"
         );
         assert!(
             dut.instance_arrays.is_empty(),
@@ -2985,10 +2995,10 @@ mod tests {
     /// structurally rather than through a marker trait.
     fn nominal_array_connection_width_is_checked_without_a_marker_trait() {
         let src = "module m; \
-                   struct Word(integer[]); \
-                   entity Sub { a: Word[8] in } impl Sub {} \
+                   struct Word([integer]); \
+                   entity Sub { a: Word<8> in } impl Sub {} \
                    entity Top {} \
-                   impl Top { let a: Word[4]; let dut: Sub = { .a = a }; }";
+                   impl Top { let a: Word<4>; let dut: Sub = { .a = a }; }";
         let (_, errors) = elaborate_src(src);
         assert_eq!(errors, 1, "nominal arrays retain their written length");
     }

@@ -269,13 +269,13 @@ Directional Siox range information should be retained where it affects interface
 For example:
 
 ```siox
-Bit[7..0]
+[Bit; 7..0]
 ```
 
 and:
 
 ```siox
-Bit[0..7]
+[Bit; 0..7]
 ```
 
 may have the same storage width but should not silently lose their external indexing convention if that information matters to emitted interfaces.

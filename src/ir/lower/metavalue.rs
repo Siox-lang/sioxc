@@ -183,7 +183,7 @@ impl<'a> Lowering<'a> {
                 current = base;
             }
         }
-        // A packed vector over a plain enum (`struct States(State[2])`, no
+        // A packed vector over a plain enum (`struct States([State; 2])`, no
         // `impl LogicEncoding`) packs as `Logic` does: the first two variants
         // are the value bit's 0 and 1, every other one is carried whole by
         // the companion plane (4 bits, so up to 16 variants). A plain enum

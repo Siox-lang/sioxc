@@ -26,7 +26,7 @@ extern "C" {
     fn make_three(a: c_float, b: c_float, c: c_float) -> Three;
     fn make_four(a: c_float, b: c_float, c: c_float, d: c_float) -> Four;
     fn wide_next(p: unsigned<128>) -> unsigned<128>;
-    fn memcpy(dst: c_uchar[8], src: Two, count: natural) -> natural;
+    fn memcpy(dst: [c_uchar; 8], src: Two, count: natural) -> natural;
 }
 
 #[test]
@@ -53,7 +53,7 @@ impl ReturnsTest {
         let n: unsigned<128> = wide_next(w);
         assert!(n == 18446744073709551616, "128 bits as words and in registers");
         let t: Two = Two { .f = 1.5, .g = -2.0 };
-        let b: c_uchar[8] = [0, 0, 0, 0, 0, 0, 0, 0];
+        let b: [c_uchar; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
         memcpy(b, t, 8);
         assert!(b[2] == 192 and b[3] == 63 and b[7] == 192, "c_float fields are floats");
     }

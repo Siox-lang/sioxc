@@ -85,7 +85,7 @@ pub(super) fn layout_width(layout: &siox::ir::SourceLayout) -> Option<u32> {
 }
 
 /// Dynamic UTF-8 strings cross the fixed runtime ABI as opaque handles. Their
-/// source type remains the unconstrained `Char[]` array, so its semantic bit
+/// source type remains the unconstrained `[Char]` array, so its semantic bit
 /// width is deliberately zero; only Process-frame storage uses this ABI width.
 pub(super) fn runtime_handle_width(ty: Option<&siox::types::Ty>) -> Option<u32> {
     matches!(

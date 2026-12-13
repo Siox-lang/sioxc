@@ -37,7 +37,7 @@ fn programs_that_did_not_lower_now_run() {
 #[test] entity T {}
 impl T {
     process {
-        let arr: integer[4] = [1, 2, 3, 4];
+        let arr: [integer; 4] = [1, 2, 3, 4];
         print!("{} {} {} {} {}\n", [10, 20, 30]::high, [10, 20, 30]::low, arr[2..1]::left, arr[2..1]::right, arr[2..1]::high);
         print!("{} {}\n", arr[1..3]::low, arr[1..3]::length);
     }
@@ -49,7 +49,7 @@ impl T {
             "225",
             r#"module test_const_generic_fn;
 
-fn sum<N: integer>(arr: integer[N]) -> integer {
+fn sum<N: integer>(arr: [integer; N]) -> integer {
     let s: integer = 0;
     for i in 0..N - 1 {
         s = s + arr[i];
@@ -62,7 +62,7 @@ entity Top {}
 
 impl Top {
     p: process {
-        let a: integer[3] = [10, 20, 30];
+        let a: [integer; 3] = [10, 20, 30];
         let total: integer = sum(a);
         print!("total = {}\n", total);
     }
@@ -131,7 +131,7 @@ impl Top { process { let b: Box<(integer, integer)> = { .val = (10, 20) }; print
             "229",
             r#"module m;
 struct S { pub a: integer, pub b: integer }
-const SA: S[2] = [S { .a = 1, .b = 5 }, S { .a = 2, .b = 6 }];
+const SA: [S; 2] = [S { .a = 1, .b = 5 }, S { .a = 2, .b = 6 }];
 entity Top { y: integer out, z: integer out, }
 impl Top { y = SA[0].a; z = SA[1].b; }
 #[test] entity T {}
@@ -150,7 +150,7 @@ impl T {
     let dut: E = { .a = a, .d = d };
     process {
         await 1ns;
-        let arr: integer[4] = [1, 2, 3, 4];
+        let arr: [integer; 4] = [1, 2, 3, 4];
         assert!(arr[1..2]::ascending, "up");
         assert!(not arr[2..1]::ascending, "down");
         assert!(a and not d, "hardware");
@@ -188,12 +188,12 @@ entity Top {}
 
 impl Top {
     p: process {
-        let a: integer[2] = [1, 2];
+        let a: [integer; 2] = [1, 2];
         let res: unsigned<128> = check_bits({ a, a });
     }
 }
 "#,
-            r#"a concatenation joins bits, and `a` is a `integer[2]`"#,
+            r#"a concatenation joins bits, and `a` is a `[integer; 2]`"#,
             true,
         ),
         (
@@ -207,7 +207,7 @@ fn check_bits(x: unsigned<128>) -> unsigned<128> {
 }
 
 entity Top {
-    a: integer[2] in,
+    a: [integer; 2] in,
     y: unsigned<128> out,
 }
 
@@ -227,10 +227,10 @@ entity Top {}
 
 impl Top {
     main: process {
-        let arr: integer[4] = [1, 2, 3, 4];
+        let arr: [integer; 4] = [1, 2, 3, 4];
         let lo: integer = 0;
         let hi: integer = 1;
-        let sub: integer[2] = arr[hi..lo];
+        let sub: [integer; 2] = arr[hi..lo];
     }
 }
 "#,
@@ -246,7 +246,7 @@ entity Top {}
 
 impl Top {
     main: process {
-        let arr: integer[4] = [1, 2, 3, 4];
+        let arr: [integer; 4] = [1, 2, 3, 4];
         let lo: integer = 0;
         let hi: integer = 1;
         arr[hi..lo] = [9, 9];
@@ -328,19 +328,19 @@ entity Top {}
 
 impl Top {
     p: process {
-        let x: integer[4] = [1, 2, 3, 4];
-        let y: integer[2] = integer[2](x);
+        let x: [integer; 4] = [1, 2, 3, 4];
+        let y: [integer; 2] = [integer; 2](x);
     }
 }
 "#,
-            r#"`integer[2]` is an array, not a vector family"#,
+            r#"`[integer; 2]` is an array, not a vector family"#,
             true,
         ),
         (
             "228",
             r#"module test_const_arr_bounds;
 
-const ARR: integer[3] = [10, 20, 30];
+const ARR: [integer; 3] = [10, 20, 30];
 
 entity Top {
     y: integer out,

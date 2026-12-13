@@ -17,7 +17,7 @@ fn unorderable_positions_are_reported_at_the_derive() {
     for message in [
         "cannot derive `Ord` for `BitPair`: `Bit` has no ordering",
         "cannot derive `Ord` for `NestedTuple`: `tuple` has no ordering",
-        "cannot derive `Ord` for `IntArrField`: `integer[2]` has no ordering",
+        "cannot derive `Ord` for `IntArrField`: `[integer; 2]` has no ordering",
     ] {
         assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
     }
@@ -66,16 +66,16 @@ const N: integer = 4;
 type MyBit = Bit;
 
 #[derive(Eq)]
-struct ConstArr(Bit[N]);
+struct ConstArr([Bit; N]);
 
 #[derive(Eq)]
-struct HexArr(Bit[0x4]);
+struct HexArr([Bit; 0x4]);
 
 #[derive(Eq)]
-struct NegRange(Bit[-1..1]);
+struct NegRange([Bit; -1..1]);
 
 #[derive(Eq)]
-struct AliasArr(MyBit[4]);
+struct AliasArr([MyBit; 4]);
 
 #[derive(Eq, Ord)]
 struct BitPair((Bit, Bit));
@@ -85,7 +85,7 @@ struct NestedTuple((integer, (integer, integer)));
 
 #[derive(Eq, Ord)]
 struct IntArrField {
-    pub arr: integer[2],
+    pub arr: [integer; 2],
 }
 "#;
 
@@ -93,13 +93,13 @@ const RUN: &str = r#"module i771b;
 const N: integer = 4;
 type MyBit = Bit;
 #[derive(Eq)]
-struct ConstArr(Bit[N]);
+struct ConstArr([Bit; N]);
 #[derive(Eq)]
-struct HexArr(Bit[0x4]);
+struct HexArr([Bit; 0x4]);
 #[derive(Eq)]
-struct NegRange(Bit[-1..1]);
+struct NegRange([Bit; -1..1]);
 #[derive(Eq)]
-struct AliasArr(MyBit[4]);
+struct AliasArr([MyBit; 4]);
 #[derive(Eq, Ord)]
 struct IntPair((integer, integer));
 #[test] entity Tb {}

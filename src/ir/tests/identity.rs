@@ -674,7 +674,7 @@ fn custom_logic_encoding_trait_cannot_create_backend_metadata() {
 fn nominal_array_shape_selects_array_family_not_a_trait_name() {
     let sources = [
         ("module scalar; pub struct Word(integer);", FileId(0)),
-        ("module arrays; pub struct Word(integer[]);", FileId(1)),
+        ("module arrays; pub struct Word([integer]);", FileId(1)),
     ];
     let mut sink = DiagnosticSink::new();
     let mut modules: Vec<Module> = sources
@@ -839,7 +839,7 @@ fn a_labelled_generate_scopes_its_signal_names() {
          impl Stage { o = i; }\n\
          entity Top { a: Bit in, y: Bit out }\n\
          impl Top {\n\
-           let w: Bit[0..2];\n\
+           let w: [Bit; 0..2];\n\
            w[0] = a;\n\
            stages: for k in 0..1 { let s: Stage = { .i = w[k], .o = w[k + 1] }; }\n\
            tap: if 1 == 1 { let t: Stage = { .i = w[2], .o = y }; }\n\

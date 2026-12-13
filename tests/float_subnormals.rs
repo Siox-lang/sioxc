@@ -32,7 +32,7 @@ fn binary32_has_subnormals() {
         "subnormals",
         r#"module m;
 use std::float::float;
-fn f(bits: Logic[32]) -> float<32, 23> { return bits; }
+fn f(bits: [Logic; 32]) -> float<32, 23> { return bits; }
 #[test] entity Tb {}
 impl Tb { process {
     // 2^-149, 3 * 2^-149, 2^-126 and 1.5 * 2^-126.
@@ -68,7 +68,7 @@ fn resize_rounds_in_every_mode() {
 use std::float::float;
 use std::fixed::{ufixed, sfixed};
 use std::numeric::{Rounding, Overflow};
-fn h(x: float<32, 23>, r: Rounding, bits: Logic[16]) -> Bool {
+fn h(x: float<32, 23>, r: Rounding, bits: [Logic; 16]) -> Bool {
     let expected: float<16, 10> = bits;
     return float<16, 10>::resize(x, r) == expected;
 }
@@ -81,14 +81,14 @@ impl Tb { process {
     let t: float<32, 23> = float<32, 23>(1.00048828125);
     let big: float<32, 23> = float<32, 23>(70000.0);
     let nbig: float<32, 23> = float<32, 23>(0.0 - 70000.0);
-    let one: Logic[16] = "0011110000000000";
-    let next: Logic[16] = "0011110000000001";
-    let minus_one: Logic[16] = "1011110000000000";
-    let minus_next: Logic[16] = "1011110000000001";
-    let inf: Logic[16] = "0111110000000000";
-    let most: Logic[16] = "0111101111111111";
-    let minus_inf: Logic[16] = "1111110000000000";
-    let minus_most: Logic[16] = "1111101111111111";
+    let one: [Logic; 16] = "0011110000000000";
+    let next: [Logic; 16] = "0011110000000001";
+    let minus_one: [Logic; 16] = "1011110000000000";
+    let minus_next: [Logic; 16] = "1011110000000001";
+    let inf: [Logic; 16] = "0111110000000000";
+    let most: [Logic; 16] = "0111101111111111";
+    let minus_inf: [Logic; 16] = "1111110000000000";
+    let minus_most: [Logic; 16] = "1111101111111111";
     print!("<{} {} {} {} {}>", h(z, Rounding::Nearest, next), h(z, Rounding::Truncate, one),
         h(z, Rounding::Ceil, next), h(z, Rounding::Floor, one), h(z, Rounding::NearestAway, next));
     print!("<{} {} {} {} {}>", h(n, Rounding::Nearest, minus_next), h(n, Rounding::Truncate, minus_one),

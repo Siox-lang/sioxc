@@ -53,7 +53,7 @@ pub(in crate::ir) fn instance_let_parts(
         }
     }
     let ann = l.ty.as_ref()?;
-    // An entity *array* (`let stage: Inc[N]`) is built element-wise, not a
+    // An entity *array* (`let stage: [Inc; N]`) is built element-wise, not a
     // single instance.
     if matches!(ann, ast::Type::Indexed { .. }) {
         return None;

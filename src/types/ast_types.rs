@@ -7,26 +7,26 @@ impl<'a> Checker<'a> {
     pub(super) fn ast_ty(&self, t: &Type) -> Ty {
         match t {
             Type::Path(p) => self.path_ty(p),
-            Type::Indexed { base, index, .. } => {
-                // Unconstrained (`Char[]`): width 0 = "set at use".
+            Type::Indexed {
+                base,
+                index,
+                vector,
+                ..
+            } => {
+                // Unconstrained (`[Char]`): width 0 = "set at use".
                 let (width, low) = index
                     .as_deref()
                     .map(|index| self.index_shape(index))
                     .unwrap_or((0, 0));
-                // A base that is already indexed is a sized element, even when
-                // its size is a parameter not yet known (`unsigned<W>[4]` is
-                // four `unsigned<W>`, not `unsigned<4>`).
-                let indexed_base = matches!(base.as_ref(), Type::Indexed { index: Some(_), .. });
                 match self.ast_ty(base) {
-                    // The *first* index on a nominal array family sets its width
-                    // (`unsigned<8>`). A *second* index makes an array of those
-                    // vectors (`unsigned<8>[4]` = 4 elements, each 8 wide).
+                    // `unsigned<8>` sets a nominal array family's width; an
+                    // array of those vectors is `[unsigned<8>; 4]`.
                     Ty::Array {
                         elem,
                         len: 0,
                         family: Some(family),
                         ..
-                    } if !indexed_base => Ty::Array {
+                    } if *vector => Ty::Array {
                         elem,
                         len: width,
                         family: Some(family),
@@ -38,28 +38,15 @@ impl<'a> Checker<'a> {
                         elem: Box::new(v),
                         len: width,
                         family: None,
-                        // `unsigned<8>[10..13]` is labelled 10..13, so a
+                        // `[unsigned<8>; 10..13]` is labelled 10..13, so a
                         // partial range (`arr[..12]`) starts at 10 (#500).
                         low,
                     },
-                    // A sized index on an *unconstrained* array fills its
-                    // hole rather than nesting: `string[5]` is `Char[5]`, not
-                    // `Char[0][5]` (`type string = Char[]`, std::text). An
-                    // unsized one nests: `integer[][]` is an array of
-                    // runtime arrays, `string[]` an array of strings.
-                    Ty::Array {
-                        elem,
-                        len: 0,
-                        family: None,
-                        ..
-                    } if index.is_some() && !indexed_base => Ty::Array {
-                        elem,
-                        len: width,
-                        family: None,
-                        low,
-                    },
+                    // A plain array's index always nests (Rust's `[T; N]`):
+                    // `[[Char]; 5]` is five unconstrained texts, never
+                    // `[Char; 5]` (#871).
                     // An array of elements keeps its declared lowest label:
-                    // `integer[2][10..11]` is indexed 10 and 11 (#448).
+                    // `[[integer; 2]; 10..11]` is indexed 10 and 11 (#448).
                     other => Ty::Array {
                         elem: Box::new(other),
                         len: width,
@@ -74,7 +61,7 @@ impl<'a> Checker<'a> {
             // body) leaves the application bare, as before.
             Type::Generic { base, args, .. } => match self.ast_ty(base) {
                 // `Vec<T>` (std's `vec` lang item) is its own type while
-                // checking, so a fixed `T[]` is not one (vec phase 2); it
+                // checking, so a fixed `[T]` is not one (vec phase 2); it
                 // is the runtime array once checked (`finish`), as a
                 // `String` is the runtime string.
                 Ty::Named(id, _) if self.resolved.lang("vec") == Some(id) => {
@@ -254,9 +241,9 @@ impl<'a> Checker<'a> {
                 self.expanding.borrow_mut().remove(&key);
                 result
             }
-            // A nominal array family (`struct F(Logic[])`): the first index
+            // A nominal array family (`struct F([Logic])`): the first index
             // supplies its unconstrained base length.
-            // A sized base (`struct Word(Logic[15..8])`, `struct Byte(
+            // A sized base (`struct Word([Logic; 15..8])`, `struct Byte(
             // unsigned<8>)`) gives it its length: unsized, a `Word` took or
             // gave any width (#244).
             None if self.is_array_family(&key) => {

@@ -23,7 +23,7 @@ impl E {{
     if enable {{
         let local: unsigned<8> = a;
         {writes}
-        let matrix: unsigned<8>[2][2] = [[a, 2], [3, 4]];
+        let matrix: [[unsigned<8>; 2]; 2] = [[a, 2], [3, 4]];
         matrix[1][index] = local;
         selected = matrix[1][index];
         word = local;

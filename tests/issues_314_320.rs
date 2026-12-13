@@ -43,18 +43,18 @@ fn programs_that_failed_to_lower_now_run() {
             "314_320_values",
             r#"module v;
 use std::bits::unsigned;
-fn sum2(x: unsigned<8>[2]) -> unsigned<8> { return x[0] + x[1]; }
+fn sum2(x: [unsigned<8>; 2]) -> unsigned<8> { return x[0] + x[1]; }
 fn get_val() -> unsigned<8> { return 0xA5; }
 entity Top {
     clk: Logic in,
     sel: unsigned<1> in, idx: unsigned<2> in, r: unsigned<2> in,
-    arr: unsigned<8>[4] in, a: unsigned<8> in, b: unsigned<8> in, din: unsigned<8>[2] in, d: unsigned<8> in,
-    s314: unsigned<8> out, m314: unsigned<8>[2] out, i314: unsigned<8>[2] out,
+    arr: [unsigned<8>; 4] in, a: unsigned<8> in, b: unsigned<8> in, din: [unsigned<8>; 2] in, d: unsigned<8> in,
+    s314: unsigned<8> out, m314: [unsigned<8>; 2] out, i314: [unsigned<8>; 2] out,
     s315: unsigned<8> out,
     bit1: Logic out, bit2: Logic out,
-    l1: unsigned<8> out, l2: unsigned<8>[2] out,
-    w319: unsigned<8>[4] out,
-    w320: unsigned<8>[2][4] out,
+    l1: unsigned<8> out, l2: [unsigned<8>; 2] out,
+    w319: [unsigned<8>; 4] out,
+    w320: [[unsigned<8>; 2]; 4] out,
     q320: unsigned<8> out,
 }
 impl Top {
@@ -68,7 +68,7 @@ impl Top {
     l2 = [a, b, d, 7][1..2];
     w319[0..1] = din;
     w319[2..3] = din;
-    let mem: unsigned<8>[2][4];
+    let mem: [[unsigned<8>; 2]; 4];
     reg: process {
         if clk.rising() {
             mem[r][0..1] = [d, d + 1];
@@ -81,11 +81,11 @@ impl Top {
 impl T {
     let clk: Logic = '0';
     let sel: unsigned<1> = 1; let idx: unsigned<2> = 1; let r: unsigned<2> = 2;
-    let arr: unsigned<8>[4] = [10, 20, 30, 40]; let a: unsigned<8> = 3; let b: unsigned<8> = 4;
-    let din: unsigned<8>[2] = [5, 6]; let d: unsigned<8> = 9;
-    let s314: unsigned<8>; let m314: unsigned<8>[2]; let i314: unsigned<8>[2]; let s315: unsigned<8>;
-    let bit1: Logic; let bit2: Logic; let l1: unsigned<8>; let l2: unsigned<8>[2];
-    let w319: unsigned<8>[4]; let w320: unsigned<8>[2][4]; let q320: unsigned<8>;
+    let arr: [unsigned<8>; 4] = [10, 20, 30, 40]; let a: unsigned<8> = 3; let b: unsigned<8> = 4;
+    let din: [unsigned<8>; 2] = [5, 6]; let d: unsigned<8> = 9;
+    let s314: unsigned<8>; let m314: [unsigned<8>; 2]; let i314: [unsigned<8>; 2]; let s315: unsigned<8>;
+    let bit1: Logic; let bit2: Logic; let l1: unsigned<8>; let l2: [unsigned<8>; 2];
+    let w319: [unsigned<8>; 4]; let w320: [[unsigned<8>; 2]; 4]; let q320: unsigned<8>;
     let t: Top = { .clk = clk, .sel = sel, .idx = idx, .r = r, .arr = arr, .a = a, .b = b, .din = din, .d = d,
         .s314 = s314, .m314 = m314, .i314 = i314, .s315 = s315, .bit1 = bit1, .bit2 = bit2,
         .l1 = l1, .l2 = l2, .w319 = w319, .w320 = w320, .q320 = q320 };
@@ -110,7 +110,7 @@ use std::bits::unsigned;
 entity Tb {}
 impl Tb {
     test: process {
-        let row: unsigned<8>[4];
+        let row: [unsigned<8>; 4];
         row[0] = 10;
         row[1] = 20;
         row[2] = 30;
@@ -150,14 +150,14 @@ use std::bits::unsigned;
 entity Tb {}
 impl Tb {
     test: process {
-        let arr: unsigned<8>[4];
+        let arr: [unsigned<8>; 4];
         arr[0] = 10;
         arr[1] = 20;
         arr[2] = 30;
         arr[3] = 40;
         let lo: unsigned<2> = 1;
         let hi: unsigned<2> = 2;
-        let sub: unsigned<8>[] = arr[lo..hi];
+        let sub: [unsigned<8>] = arr[lo..hi];
         assert!(sub[0] == 20);
         assert!(sub[1] == 30);
     }
@@ -183,12 +183,12 @@ fn designs_compile() {
             r#"module test;
 use std::bits::unsigned;
 
-fn sum2(x: unsigned<8>[2]) -> unsigned<8> {
+fn sum2(x: [unsigned<8>; 2]) -> unsigned<8> {
     return x[0] + x[1];
 }
 
 entity Top {
-    arr: unsigned<8>[4] in,
+    arr: [unsigned<8>; 4] in,
     dout: unsigned<8> out,
 }
 
@@ -204,8 +204,8 @@ use std::bits::unsigned;
 
 entity Top {
     sel: unsigned<1> in,
-    arr: unsigned<8>[4] in,
-    dout: unsigned<8>[2] out,
+    arr: [unsigned<8>; 4] in,
+    dout: [unsigned<8>; 2] out,
 }
 
 impl Top {
@@ -220,8 +220,8 @@ use std::bits::unsigned;
 
 entity Top {
     sel: unsigned<1> in,
-    arr: unsigned<8>[4] in,
-    dout: unsigned<8>[2] out,
+    arr: [unsigned<8>; 4] in,
+    dout: [unsigned<8>; 2] out,
 }
 
 impl Top {
@@ -238,7 +238,7 @@ impl Top {
 use std::bits::unsigned;
 
 entity Top {
-    row: unsigned<8>[4] in,
+    row: [unsigned<8>; 4] in,
     idx: unsigned<2> in,
     dout: unsigned<8> out,
 }
@@ -295,7 +295,7 @@ entity Top {
     d: unsigned<8> in,
     idx: unsigned<2> in,
     x: unsigned<8> out,
-    y: unsigned<8>[2] out,
+    y: [unsigned<8>; 2] out,
 }
 
 impl Top {
@@ -310,8 +310,8 @@ impl Top {
 use std::bits::unsigned;
 
 entity Top {
-    din: unsigned<8>[2] in,
-    dout: unsigned<8>[4] out,
+    din: [unsigned<8>; 2] in,
+    dout: [unsigned<8>; 4] out,
 }
 
 impl Top {
@@ -327,8 +327,8 @@ use std::bits::unsigned;
 
 entity Top {
     clk: Logic in,
-    din: unsigned<8>[2] in,
-    dout: unsigned<8>[4] out,
+    din: [unsigned<8>; 2] in,
+    dout: [unsigned<8>; 4] out,
 }
 
 impl Top {
@@ -348,7 +348,7 @@ use std::bits::unsigned;
 entity Top {
     din: unsigned<8> in,
     i: unsigned<2> in,
-    dout: unsigned<8>[4][4] out,
+    dout: [[unsigned<8>; 4]; 4] out,
 }
 
 impl Top {
@@ -370,7 +370,7 @@ entity Top {
 }
 
 impl Top {
-    let mem: unsigned<8>[4][4];
+    let mem: [[unsigned<8>; 4]; 4];
     reg: process {
         if clk.rising() {
             mem[i][0..1] = [din, din];

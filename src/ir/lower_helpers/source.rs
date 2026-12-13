@@ -95,8 +95,8 @@ pub(in crate::ir) fn access_steps(e: &ast::Expr) -> Option<(String, Vec<AccessSt
 /// The `(element type, length)` if `ty` is an ordinary indexed array rather
 /// than the first constraint on a nominal array family (`unsigned<8>`).
 /// The element type and **ordered element indices** of an array type.
-/// A width-only index (`Bit[4]`) is ascending `0..=3`; a range keeps its
-/// written direction (`Logic[7..0]` yields 7,6,...,0). A single-segment path
+/// A width-only index (`[Bit; 4]`) is ascending `0..=3`; a range keeps its
+/// written direction (`[Logic; 7..0]` yields 7,6,...,0). A single-segment path
 /// as the index may name a range constant.
 pub(in crate::ir) fn array_of<'t>(
     ty: &'t ast::Type,
@@ -108,15 +108,16 @@ pub(in crate::ir) fn array_of<'t>(
     let ast::Type::Indexed {
         base,
         index: Some(index),
+        vector,
         ..
     } = ty
     else {
         return None;
     };
-    // A scalar nominal array family (unsigned/signed/user) `F[N]` is one packed
-    // N-element value, but only when the base is directly the family. An
-    // already constrained base (`unsigned<8>[4]`) is an array of four words.
-    let base_is_family = matches!(base.as_ref(), ast::Type::Path(_))
+    // A vector `unsigned<8>` is one packed value, not an array; an array of
+    // vectors is `[unsigned<8>; 4]`.
+    let base_is_family = *vector
+        && matches!(base.as_ref(), ast::Type::Path(_))
         && fns
             .type_head_key(base)
             .is_some_and(|head| families.contains(&head));

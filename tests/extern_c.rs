@@ -204,7 +204,7 @@ fn aggregates_are_testbench_parameters_only() {
     std::fs::write(
         &source,
         "module m;\nstruct P { pub a: integer, }\n\
-         extern \"C\" { fn take(p: P) -> integer; fn give() -> P; fn bad(c: Char[2]) -> integer; }\n\
+         extern \"C\" { fn take(p: P) -> integer; fn give() -> P; fn bad(c: [Char; 2]) -> integer; }\n\
          entity E { y: integer out, z: integer out, }\n\
          impl E { process { let p: P = P { .a = 1 }; y = take(p); let q: P = give(); z = q.a; } }\n",
     )

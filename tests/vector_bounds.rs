@@ -37,7 +37,7 @@ impl Tb { process {
     let a: unsigned<8> = 200;
     let r: unsigned<15..8> = 3;
     let s: signed<4> = -3;
-    let arr: unsigned<8>[2] = [1, 2];
+    let arr: [unsigned<8>; 2] = [1, 2];
     let w: unsigned<16> = widen(a);
     let c: unsigned<4> = unsigned<4>(9);
     print!("<{} {} {} {} {} {} {} {} {}>", a, a::length, r::left, r::right, s, arr[1], w,
@@ -53,20 +53,28 @@ impl Tb { process {
 }
 
 #[test]
-fn the_bracket_form_warns_and_one_bit_signed_is_an_error() {
+fn the_bracket_form_is_an_error_and_one_bit_signed_is_an_error() {
     let (_, text, _) = build(
         "old",
         r#"module m;
 use std::bits::{unsigned, signed};
 fn f(x: unsigned[8]) -> integer { return unsigned[4](3)::length; }
-fn g() -> signed<1> { let y: signed<1> = 0; return y; }
 "#,
         Emit::Metadata,
     );
-    assert_eq!(text.matches("warning[W-P022]").count(), 2, "{text}");
+    assert_eq!(text.matches("error[E-P042]").count(), 2, "{text}");
+    assert!(text.contains("`unsigned<8>`"), "{text}");
     assert!(
         text.contains("`unsigned[..]` is written `unsigned<..>`"),
         "{text}"
+    );
+    let (_, text, _) = build(
+        "one_bit",
+        r#"module m;
+use std::bits::signed;
+fn g() -> signed<1> { let y: signed<1> = 0; return y; }
+"#,
+        Emit::Metadata,
     );
     assert_eq!(
         text.matches("a one-bit `signed` holds only its sign bit")

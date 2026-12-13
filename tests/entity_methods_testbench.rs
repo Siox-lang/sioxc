@@ -42,7 +42,7 @@ const SOURCE: &str = r#"module tb_methods;
 entity Fifo { clk: Bit in }
 
 impl Fifo {
-    let buf: unsigned<8>[4];
+    let buf: [unsigned<8>; 4];
     let wp: unsigned<2>;
     let rp: unsigned<2>;
     let count: unsigned<3>;

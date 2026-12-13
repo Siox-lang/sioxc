@@ -58,7 +58,7 @@ fn a_field_and_a_ranged_element_are_widths() {
 
 const HARDWARE: &str = r#"module test_const_array_width_hw;
 
-const WIDTHS: integer[3] = [8, 16, 32];
+const WIDTHS: [integer; 3] = [8, 16, 32];
 
 struct Config {
     pub width: integer,
@@ -77,13 +77,13 @@ impl Dut {
 
 const LENGTH: &str = r#"module test_array_len_const_index;
 
-const SIZES: integer[2] = [3, 5];
+const SIZES: [integer; 2] = [3, 5];
 
 #[test]
 entity TestArrayLenConstIndex {}
 impl TestArrayLenConstIndex {
     check: process {
-        let arr: integer[SIZES[0]] = [10, 20, 30];
+        let arr: [integer; SIZES[0]] = [10, 20, 30];
         print!("arr length = {}\n", arr::length);
         assert!(arr::length == 3, "arr::length == 3");
     }
@@ -96,14 +96,14 @@ struct Config {
     pub width: integer,
 }
 const CFG: Config = Config { .width = 6 };
-const RANGE: integer[1..2] = [4, 7];
+const RANGE: [integer; 1..2] = [4, 7];
 
 #[test]
 entity Tb {}
 impl Tb {
     check: process {
         let a: unsigned<CFG.width> = 40;
-        let b: integer[RANGE[2]];
+        let b: [integer; RANGE[2]];
         assert!(a::length == 6 and b::length == 7, "a={} b={}", a::length, b::length);
     }
 }

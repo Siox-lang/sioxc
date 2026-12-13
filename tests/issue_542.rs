@@ -1,5 +1,5 @@
-//! #542 (part): a function returning `Logic[]` from a fixed local. A `T[]`
-//! is never a runtime array (2026-11-05 ruling), so `let l: Logic[] = f();`
+//! #542 (part): a function returning `[Logic]` from a fixed local. A `[T]`
+//! is never a runtime array (2026-11-05 ruling), so `let l: [Logic] = f();`
 //! is as long as the value; it was read as a runtime handle and the packed
 //! bits as one ("invalid runtime string handle").
 
@@ -13,13 +13,13 @@ fn an_unsized_local_is_as_long_as_its_value() {
     let binary = dir.join("sized");
     let source = r#"module m;
 use std::logic::Logic;
-fn make_logic() -> Logic[] {
-    let r: Logic[8] = "0101UX10";
+fn make_logic() -> [Logic] {
+    let r: [Logic; 8] = "0101UX10";
     return r;
 }
 #[test] entity Tb {}
 impl Tb { process {
-    let l: Logic[] = make_logic();
+    let l: [Logic] = make_logic();
     print!("<{} {}>", l::length, l);
 } }
 "#;
@@ -50,9 +50,9 @@ use std::bits::{unsigned, signed};
 #[test] entity Tb {}
 impl Tb { process {
     let u: unsigned<8> = 42;
-    let l: Logic[] = u.into();
+    let l: [Logic] = u.into();
     let s: signed<8> = -1;
-    let ls: Logic[] = s.into();
+    let ls: [Logic] = s.into();
     print!("<{} {}|{} {}>", l::length, l, ls::length, ls);
 } }
 "#;
@@ -87,12 +87,12 @@ fn unsigned_into_logic_in_hardware_continuous_assignment() {
     let source = r#"module m;
 use std::logic::Logic;
 use std::bits::unsigned;
-entity Dut { u: unsigned<8> in, l: Logic[8] out }
+entity Dut { u: unsigned<8> in, l: [Logic; 8] out }
 impl Dut { l = u.into(); }
 #[test] entity Tb {}
 impl Tb {
     let u: unsigned<8> = 42;
-    let l: Logic[8];
+    let l: [Logic; 8];
     let dut: Dut = { .u = u, .l = l };
     process {
         await 1ns;

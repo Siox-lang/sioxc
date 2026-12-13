@@ -1259,7 +1259,7 @@ pub fn unary_operator_symbol(key: &str) -> Option<&str> {
 /// `impl Add<Rhs, Out> for <type of a>`, with the implementation
 /// selected by the right-hand operand's type. Siox uses one type-directed
 /// contract for both scalar boolean and per-element `and`, so the same variant
-/// covers `Bool and Bool` and `Logic[] and Logic[]`. Comparisons call
+/// covers `Bool and Bool` and `[Logic] and [Logic]`. Comparisons call
 /// `Eq`/`Ord` methods where the operand type has them, and are built in
 /// otherwise.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1339,14 +1339,18 @@ pub enum Type {
     /// `Bit`, `Logic`, `State`, or a path like `std::logic::Bit`.
     Path(Path),
     /// `unsigned<W>`, `signed<8>` — a parameterized builtin width type.
-    /// Also covers array/slice types `Logic[31..0]` (spec 3.23); the bracket
+    /// Also covers array/slice types `[Logic; 31..0]` (spec 3.23); the bracket
     /// content is an expression (a width or a range). `None` is the
-    /// unconstrained form `Char[]` — the range is set at use (spec 3.23).
+    /// unconstrained form `[Char]` — the range is set at use (spec 3.23).
     Indexed {
         /// The element or base type being sized.
         base: Box<Type>,
         /// A width or a range. `None` is the unconstrained form.
         index: Option<Box<Expr>>,
+        /// `unsigned<8>`: the index sets a vector family's bounds. Otherwise
+        /// it is an array, `[T; N]`, which never fills an unconstrained
+        /// length.
+        vector: bool,
         /// Base type through the closing bracket.
         span: Span,
     },
@@ -1423,6 +1427,7 @@ impl GenericArg {
                 Expr::Index { base, index, span } => Some(Type::Indexed {
                     base: Box::new(expr_type(base)?),
                     index: Some(index.clone()),
+                    vector: true,
                     span: *span,
                 }),
                 // `(integer, integer)` of `IndexAssign<integer, (integer,

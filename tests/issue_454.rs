@@ -78,7 +78,7 @@ impl TestUnboxArg {
 const ARRAY_FIELD: &str = r#"module test_generic_construct_field;
 
 struct Buffer<N: integer> {
-    pub data: integer[N],
+    pub data: [integer; N],
 }
 
 #[test]

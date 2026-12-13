@@ -61,10 +61,10 @@ struct GenericAlias {
 }
 
 /// A struct whose integer parameters only shape its base's index *range* —
-/// `struct float<W: integer, M: integer>(Logic[W - M - 1 .. 0 - M]);` — is
+/// `struct float<W: integer, M: integer>([Logic; W - M - 1 .. 0 - M]);` — is
 /// that family over the range: `float<32, 23>` stands for `float[8..-23]`,
-/// and the struct itself is the plain family `float(Logic[])`. A base sized
-/// by a width (`Word<N>(Logic[N])`) keeps its ordinary generic meaning.
+/// and the struct itself is the plain family `float([Logic])`. A base sized
+/// by a width (`Word<N>([Logic; N])`) keeps its ordinary generic meaning.
 fn format_struct_alias(s: &StructDecl) -> Option<GenericAlias> {
     if s.params.params.is_empty() || !s.fields.is_empty() {
         return None;
@@ -100,6 +100,7 @@ fn format_struct_alias(s: &StructDecl) -> Option<GenericAlias> {
                 span: s.name.span,
             })),
             index: Some(index.clone()),
+            vector: true,
             span: *span,
         },
         structure: true,
@@ -1670,6 +1671,7 @@ fn type_constructor(ty: Type) -> Option<Expr> {
             base,
             index: Some(index),
             span,
+            ..
         } => Some(Expr::Index {
             base: Box::new(type_constructor(*base)?),
             index,
@@ -1738,6 +1740,7 @@ fn substitute_expr(expression: &mut Expr, bindings: &HashMap<String, GenericArg>
                         base,
                         index: Some(index),
                         span,
+                        ..
                     })) => {
                         if let Type::Path(path) = base.as_ref() {
                             *expression = Expr::Index {

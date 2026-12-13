@@ -420,7 +420,7 @@ impl<'a> Checker<'a> {
             );
             return true;
         }
-        // A plain array (`integer[2]`, `Bit[4]`) compares only for equality,
+        // A plain array (`[integer; 2]`, `[Bit; 4]`) compares only for equality,
         // element by element (a struct element field by field, #290): it has
         // no ordering, as a vector family such as `unsigned<4>` does. `<`
         // passed, and failed to lower (#772).
@@ -629,7 +629,7 @@ impl<'a> Checker<'a> {
     /// Whether `value` may be stored into `lhs` where a value is stored — a
     /// `let` initializer, an assignment, an argument, a returned value. A
     /// nominal vector family and a plain array over the same elements
-    /// (`unsigned<8>`, `Logic[8]`) are different types there; an `impl Into`
+    /// (`unsigned<8>`, `[Logic; 8]`) are different types there; an `impl Into`
     /// converts between them, and the site is recorded for lowering. A
     /// literal or constructor keeps reading through its target.
     /// Check a call to a generic constructor / static factory (such as
@@ -798,7 +798,7 @@ impl<'a> Checker<'a> {
                     && unify(target, lhs, false, &mut bindings, &parameter)
             } else {
                 // Only the type arguments are held: the keys already match,
-                // and an array's declared length (`Into<Logic[]>`) is open.
+                // and an array's declared length (`Into<[Logic]>`) is open.
                 let agree = |declared: &Ty, actual: &Ty| {
                     let (declared, actual) = (arguments(declared), arguments(actual));
                     declared.is_empty()
@@ -819,7 +819,7 @@ impl<'a> Checker<'a> {
                 .is_some_and(|signatures| signatures.iter().any(fits))
         })
         // An array into an impl over any array (`Into<Vector<T, N>> for
-        // T[N]`), keyed `*[]`.
+        // [T; N]`), keyed `*[]`.
         .or_else(|| {
             if !matches!(rhs, Ty::Array { family: None, .. }) {
                 return None;
@@ -859,13 +859,13 @@ impl<'a> Checker<'a> {
     /// Whether `value` may be assigned to `lhs`. Widths are strict, but a
     /// contextual literal adopts the target's type.
     pub(super) fn assignable(&self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> bool {
-        // A `Vec<T>` takes what a runtime `T[]` does: `[]`, `[1, 2]`, a
+        // A `Vec<T>` takes what a runtime `[T]` does: `[]`, `[1, 2]`, a
         // slice, another `Vec<T>` (vec phase 2).
         if vec_element(lhs).is_some() {
             return self.assignable(&runtime_view(lhs), value, sym);
         }
-        // A `String` takes fixed text (`Char[N]`, a literal) or another
-        // `String`; a `String` never becomes a `Char[N]` (alloc proposal).
+        // A `String` takes fixed text (`[Char; N]`, a literal) or another
+        // `String`; a `String` never becomes a `[Char; N]` (alloc proposal).
         if self.is_string(lhs) {
             let value_ty = self.type_of(value, sym);
             return self.is_string(&value_ty)
@@ -952,7 +952,7 @@ impl<'a> Checker<'a> {
                     family: None,
                     ..
                 } => {
-                    // An unconstrained `T[]` takes the literal's length.
+                    // An unconstrained `[T]` takes the literal's length.
                     (*len == 0 || elems.len() as u32 == *len)
                         && elems.iter().all(|e| self.assignable(elem, e, sym))
                 }
@@ -978,7 +978,7 @@ impl<'a> Checker<'a> {
             Expr::Concat { parts, .. } => match lhs {
                 Ty::Named(id, ..) => self.struct_field_count(*id) == Some(parts.len()),
                 Ty::Error => true,
-                // Bits concatenate into a plain bit vector too (`Bit[8] =
+                // Bits concatenate into a plain bit vector too (`[Bit; 8] =
                 // { v[3..0], v[7..4] }`) when every part holds its element.
                 Ty::Array {
                     elem, family: None, ..
@@ -1011,7 +1011,7 @@ impl<'a> Checker<'a> {
                         family: Some(_),
                         ..
                     } => (*len == 0 || n == *len) && text.chars().all(|c| "01ZXUWLH-".contains(c)),
-                    // A char-enum array (`Color[3] = "rgb"`): each char a variant.
+                    // A char-enum array (`[Color; 3] = "rgb"`): each char a variant.
                     Ty::Array {
                         elem,
                         len,
@@ -1024,7 +1024,7 @@ impl<'a> Checker<'a> {
                         (*len == 0 || n == *len)
                             && text.chars().all(|c| self.enum_has_char_variant(*id, c))
                     }
-                    // `Char[]` (a `string`) and everything else keep the existing
+                    // `[Char]` (a `string`) and everything else keep the existing
                     // structural check.
                     _ => compatible(lhs, &self.type_of(value, sym)),
                 }

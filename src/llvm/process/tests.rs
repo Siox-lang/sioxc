@@ -16,7 +16,7 @@ fn string_return_boundary_preserves_array_types_and_payload_widths() {
         let builder = context.create_builder();
         let mut sources = siox::diag::SourceMap::new();
         let text = if fixed {
-            "fn echo(value: Char[1]) -> Char[1] { return value; }"
+            "fn echo(value: [Char; 1]) -> [Char; 1] { return value; }"
         } else {
             "fn echo(value: String) -> String { return value; }"
         };
@@ -84,7 +84,7 @@ fn string_return_boundary_preserves_array_types_and_payload_widths() {
             .unwrap();
         if fixed {
             let debug::SourceReturn::Direct(ty) = &result else {
-                panic!("fixed Char[1] must not acquire a dynamic string view");
+                panic!("fixed [Char; 1] must not acquire a dynamic string view");
             };
             assert_eq!(*ty, bits.into());
         } else {

@@ -89,7 +89,7 @@ fn late_failures_are_diagnosed() {
         ),
         (
             "180_array",
-            format!("module m;\nuse std::bits::unsigned;\n{TB}let a: unsigned<8>[2] = (unsigned<8>[2])([1, 2]); }} }}\n"),
+            format!("module m;\nuse std::bits::unsigned;\n{TB}let a: [unsigned<8>; 2] = (unsigned<8>[2])([1, 2]); }} }}\n"),
             "an array type cannot be called",
         ),
         (

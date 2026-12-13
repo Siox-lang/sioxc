@@ -62,7 +62,7 @@ fn issues_146_149_157_type_widths_are_checked_everywhere() {
     }
     let out = metadata(
         "negative_local",
-        "module m;\n#[test] entity T {}\nimpl T { process { let x: integer[-5]; await 1ns; } }\n",
+        "module m;\n#[test] entity T {}\nimpl T { process { let x: [integer; -5]; await 1ns; } }\n",
     );
     assert!(out.contains("a type width cannot be negative"), "{out}");
 }

@@ -1,6 +1,6 @@
 //! Regression for sioxc #705: the constant environment Process IR folds
 //! calls with labels a descending array constant from its left end
-//! (`integer[1..0] = [4, 8]` holds `[1] = 4`), and holds impl constants and
+//! (`[integer; 1..0] = [4, 8]` holds `[1] = 4`), and holds impl constants and
 //! positional struct constants. A folded call read `WIDTHS[1]` as 8 where
 //! the run-time call read 4.
 
@@ -42,7 +42,7 @@ const SOURCE: &str = r#"module p705;
 
 use std::bits::unsigned;
 
-const WIDTHS: integer[1..0] = [4, 8];
+const WIDTHS: [integer; 1..0] = [4, 8];
 
 pub struct Pair {
     pub a: integer,

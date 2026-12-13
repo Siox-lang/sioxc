@@ -60,7 +60,7 @@ entity Top {
 }
 
 impl Top {
-    let grid: Cell[2][2];
+    let grid: [[Cell; 2]; 2];
     for r in 0..1 {
         for c in 0..1 {
             grid[r][c].din = data;
@@ -105,7 +105,7 @@ entity Top {
 }
 
 impl Top {
-    let grid: Cell[2][2];
+    let grid: [[Cell; 2]; 2];
     for row in 0..1 {
         for col in 0..1 {
             grid[row][col].din = data + row * 10 + col;
@@ -204,7 +204,7 @@ entity Top {
 }
 
 impl Top {
-    let grid: Cell[2][2];
+    let grid: [[Cell; 2]; 2];
     for r in 0..1 {
         for c in 0..1 {
             grid[r][c].din = data;

@@ -58,7 +58,7 @@ const ELEMENTS: &str = r#"module test_tuple_arr;
 entity Top {}
 impl Top {
     check: process {
-        let arr: integer[2] = [10, 20];
+        let arr: [integer; 2] = [10, 20];
         (arr[0], arr[1]) = (arr[1], arr[0]);
         print!("arr[0] = {}, arr[1] = {}\n", arr[0], arr[1]);
         assert!(arr[0] == 20);
@@ -95,7 +95,7 @@ impl Top {
     check: process {
         let a: integer = 1;
         let b: integer = 2;
-        let arr: integer[2] = [10, 20];
+        let arr: [integer; 2] = [10, 20];
         (a, b) = (arr[0], arr[1]);
         assert!(a == 10 and b == 20, "a={} b={}", a, b);
     }

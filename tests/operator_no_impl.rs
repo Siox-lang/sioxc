@@ -119,7 +119,7 @@ fn plain_vector_arithmetic_is_untouched() {
 
 #[test]
 fn a_std_nominal_array_family_is_not_reported() {
-    // `pub struct unsigned(Logic[])` is a struct, so testing only "the left
+    // `pub struct unsigned([Logic])` is a struct, so testing only "the left
     // operand is a struct" reports on ordinary vector expressions. A field-less
     // newtype is one word with builtin arithmetic behind it; whether `u * l`
     // should be rejected for other reasons is not this check's business, and

@@ -1,5 +1,5 @@
 //! Regression for sioxc #561: a packed vector over a plain user enum
-//! (`struct States(State[3])`, no `impl LogicEncoding`) is packed as `Logic`
+//! (`struct States([State; 3])`, no `impl LogicEncoding`) is packed as `Logic`
 //! is, its first two variants on the value bit and every other one in the
 //! companion plane. It could be declared but not constructed, indexed or
 //! passed to hardware.
@@ -58,7 +58,7 @@ const ISSUE: &str = r#"module enum_array_newtype;
 
 enum State { Idle, Run, Done }
 
-struct States(State[2]);
+struct States([State; 2]);
 
 #[test]
 entity Tb {}
@@ -75,7 +75,7 @@ const FULL: &str = r#"module f561;
 enum State { Idle, Run, Done }
 
 #[derive(Eq)]
-struct States(State[3]);
+struct States([State; 3]);
 
 entity Pick {
     s: States in,

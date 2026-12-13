@@ -89,19 +89,19 @@ fn option_and_result_are_in_core() {
     let out = run(
         "core",
         r#"module m;
-fn find(xs: integer[4], wanted: integer) -> Option<integer> {
+fn find(xs: [integer; 4], wanted: integer) -> Option<integer> {
     for k in 0..3 {
         if xs[k] == wanted { return Some(k); }
     }
     return None;
 }
-fn digit(c: Char) -> Result<integer, Char[5]> {
+fn digit(c: Char) -> Result<integer, [Char; 5]> {
     if c >= '0' and c <= '9' { return Ok(std::text::unicode(c) - 48); }
     return Err("digit");
 }
 #[test] entity Tb {}
 impl Tb { process {
-    let xs: integer[4] = [5, 7, 9, 11];
+    let xs: [integer; 4] = [5, 7, 9, 11];
     print!("<");
     match find(xs, 9) {
         Some(at) => print!("at{} ", at),
@@ -109,8 +109,8 @@ impl Tb { process {
     }
     let miss: Option<integer> = find(xs, 4);
     print!("{} {} {} ", miss.is_none(), miss.unwrap_or(-1), find(xs, 11).unwrap());
-    let d: Result<integer, Char[5]> = digit('7');
-    let e: Result<integer, Char[5]> = digit('x');
+    let d: Result<integer, [Char; 5]> = digit('7');
+    let e: Result<integer, [Char; 5]> = digit('x');
     print!("{} {} {} {} ", d.is_ok(), d.unwrap(), e.is_err(), e.unwrap_or(0));
     match e {
         Ok(v) => print!("ok{}", v),
@@ -206,7 +206,7 @@ enum Command { Idle, Write { addr: unsigned<16>, data: unsigned<32> }, Read(unsi
 impl Tb { process {
     let a: Option<integer> = Some(3);
     let n: Option<integer> = None;
-    let r: Result<integer, Char[3]> = Err("bad");
+    let r: Result<integer, [Char; 3]> = Err("bad");
     let w: Command = Command::Write { .addr = 16, .data = 255 };
     print!("<{} {} {} {} {} {}>", a, n, r, w, Command::Read(7), Command::Idle);
 } }

@@ -55,7 +55,7 @@ impl Cell {
 #[test]
 entity TestTop {}
 impl TestTop {
-    let stage: Cell[2];
+    let stage: [Cell; 2];
     run: process {
         for i in 0..1 {
             stage[i].din = 42;
@@ -75,7 +75,7 @@ impl TestTop {
 use std::bits::unsigned;
 
 entity Receiver {
-    data: unsigned<8>[4] in
+    data: [unsigned<8>; 4] in
 }
 impl Receiver {}
 
@@ -107,7 +107,7 @@ impl Receiver {
 #[test]
 entity TestInstDynRead {}
 impl TestInstDynRead {
-    let rxs: Receiver[2];
+    let rxs: [Receiver; 2];
     run: process {
         rxs[0].data = 42;
         rxs[1].data = 99;
@@ -135,7 +135,7 @@ impl Receiver {
 #[test]
 entity TestInstDynWrite {}
 impl TestInstDynWrite {
-    let rxs: Receiver[2];
+    let rxs: [Receiver; 2];
     run: process {
         let idx: unsigned<8> = 0;
         rxs[idx].data = 42;
@@ -213,8 +213,8 @@ impl Top {
             r#"module test;
 use std::bits::unsigned;
 
-fn table() -> unsigned<8>[4] {
-    let t: unsigned<8>[4];
+fn table() -> [unsigned<8>; 4] {
+    let t: [unsigned<8>; 4];
     t[0] = 10;
     t[1] = 20;
     t[2] = 30;

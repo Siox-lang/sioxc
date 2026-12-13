@@ -92,7 +92,7 @@ impl<'a> Checker<'a> {
             // A char literal defaults to `Char`; an annotation/target
             // overrides it (Bit/Logic/enum) via `assignable`.
             Expr::CharLit { .. } => Ty::Char,
-            // A string literal is `string` = `Char[N]`.
+            // A string literal is `string` = `[Char; N]`.
             Expr::StrLit { text, .. } => Ty::Array {
                 elem: Box::new(Ty::Char),
                 len: text.chars().count() as u32,
@@ -140,7 +140,7 @@ impl<'a> Checker<'a> {
                 "event" => self.ty_from_head("Bool"),
                 "old" => self.type_of(base, sym),
                 "length" | "high" | "low" | "left" | "right" => {
-                    // `integer::low`, `Logic[8]::length`: VHDL's type
+                    // `integer::low`, `[Logic; 8]::length`: VHDL's type
                     // attributes, folded to their constant (#539).
                     if let Some(shape) = self.type_shape_value(base, attr, *span) {
                         return shape.map_or(Ty::Error, |(_, ty)| ty);
@@ -244,7 +244,7 @@ impl<'a> Checker<'a> {
                             return self.ty_from_head(&output);
                         }
                     }
-                    // An operator lifted from the element (`for T[]`) gives
+                    // An operator lifted from the element (`for [T]`) gives
                     // the array: `(a xor b) xor c` read `a xor b` as an
                     // error and rejected the outer `xor`.
                     if let BinOp::Custom { symbol, .. } = op {
@@ -427,8 +427,8 @@ impl<'a> Checker<'a> {
                                 .or_else(|| self.const_int(e).and_then(|v| i64::try_from(v).ok()))
                         };
                         // An open end of an element array's slice (`s[2..]` of
-                        // a `Char[5]`) is the array's own: the slice is sized
-                        // too, rather than read as a runtime `T[]`.
+                        // a `[Char; 5]`) is the array's own: the slice is sized
+                        // too, rather than read as a runtime `[T]`.
                         let open = || {
                             let Expr::PartialRange { lo, hi, .. } = index.as_ref() else {
                                 return None;
@@ -462,8 +462,8 @@ impl<'a> Checker<'a> {
                             };
                             u32::try_from(left.abs_diff(right) + 1).ok()
                         };
-                        // In a testbench an unsized `T[]` is a runtime array,
-                        // and so is its slice: sized, `let c: Char[] =
+                        // In a testbench an unsized `[T]` is a runtime array,
+                        // and so is its slice: sized, `let c: [Char] =
                         // r[1..3]` gave `c` fixed storage for a handle.
                         let runtime = self.in_testbench.get() && family.is_none() && *base_len == 0;
                         let width = if runtime {
@@ -519,7 +519,7 @@ impl<'a> Checker<'a> {
                     }
                     Ty::Array { elem, len, low, .. } if !is_range => {
                         // An unconstrained array (`len` 0: a runtime string or
-                        // `T[]`) checks its bounds when the test runs. A
+                        // `[T]`) checks its bounds when the test runs. A
                         // bounded one runs from its lowest label: `[10..11]`
                         // holds 10 and 11, not 0 (#448).
                         let (low, len) = (i128::from(*low), i128::from(*len));
@@ -778,7 +778,7 @@ impl<'a> Checker<'a> {
 
 impl Checker<'_> {
     /// The written type a base names, when it names one: `integer`,
-    /// `Byte` (an alias), `Logic[8]`, `unsigned<7..0>`.
+    /// `Byte` (an alias), `[Logic; 8]`, `unsigned<7..0>`.
     fn written_type_base(&self, base: &Expr) -> Option<Type> {
         let root = match base {
             Expr::Path(path) => path,
@@ -806,7 +806,7 @@ impl Checker<'_> {
     }
 
     /// `integer::low`, `integer<0..255>::high` (through an alias),
-    /// `natural::high`, `Logic[8]::length`, `unsigned<7..0>::left`: a type's
+    /// `natural::high`, `[Logic; 8]::length`, `unsigned<7..0>::left`: a type's
     /// shape attributes, as VHDL's `T::low`, recorded as the constant they
     /// read. They lowered to an invalid value (#539). `None` when `base` is
     /// not a type; a type with no such attribute (`real::low`) is reported.

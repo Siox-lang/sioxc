@@ -1,5 +1,5 @@
 //! #776: port connection checks. Arrays of the same length and depth passed
-//! whatever their elements (`Pt[8]` into `unsigned<8>`), and a struct
+//! whatever their elements (`[Pt; 8]` into `unsigned<8>`), and a struct
 //! field whose width names a module constant checked as no width at all.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
@@ -18,10 +18,10 @@ fn metadata(name: &str, source: &str) -> String {
 fn mismatched_array_elements_and_field_widths_are_reported() {
     let text = metadata("issue", ISSUE);
     for message in [
-        "the port is `unsigned<8>` but `pts8` is `Pt[8]`",
-        "the port is `unsigned<8>` but `ints8` is `integer[8]`",
-        "the port is `Pt[2]` but `others2` is `Other[2]`",
-        "the port is `Color[2]` but `states2` is `State[2]`",
+        "the port is `unsigned<8>` but `pts8` is `[Pt; 8]`",
+        "the port is `unsigned<8>` but `ints8` is `[integer; 8]`",
+        "the port is `[Pt; 2]` but `others2` is `[Other; 2]`",
+        "the port is `[Color; 2]` but `states2` is `[State; 2]`",
         "width mismatch on port `x`: the port is `unsigned<8>` but `pkt.a` is `unsigned<16>`",
     ] {
         assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
@@ -64,13 +64,13 @@ entity SubVec8 {
 impl SubVec8 { y = x; }
 
 entity SubPtArr {
-    arr: Pt[2] in,
+    arr: [Pt; 2] in,
     y: unsigned<8> out,
 }
 impl SubPtArr { y = arr[0].x; }
 
 entity SubColorArr {
-    arr: Color[2] in,
+    arr: [Color; 2] in,
     y: unsigned<8> out,
 }
 impl SubColorArr { y = 1; }
@@ -84,16 +84,16 @@ entity Hw {
 }
 
 impl Hw {
-    let pts8: Pt[8];
+    let pts8: [Pt; 8];
     let u1: SubVec8 = { .x = pts8, .y = o1 };
 
-    let ints8: integer[8];
+    let ints8: [integer; 8];
     let u2: SubVec8 = { .x = ints8, .y = o2 };
 
-    let others2: Other[2];
+    let others2: [Other; 2];
     let u3: SubPtArr = { .arr = others2, .y = o3 };
 
-    let states2: State[2];
+    let states2: [State; 2];
     let u4: SubColorArr = { .arr = states2, .y = o4 };
 
     let pkt: PktConst;
@@ -107,7 +107,7 @@ entity Sub { x: unsigned<8> in, y: unsigned<8> out }
 impl Sub { y = x; }
 #[test] entity Tb {}
 impl Tb {
-    let l: Logic[8]; let b: Bit[8]; let s: signed<8>;
+    let l: [Logic; 8]; let b: [Bit; 8]; let s: signed<8>;
     let y1: unsigned<8>; let y2: unsigned<8>; let y3: unsigned<8>;
     let a: Sub = { .x = l, .y = y1 };
     let c: Sub = { .x = b, .y = y2 };

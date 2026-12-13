@@ -143,7 +143,7 @@ entity Top {
 }
 impl Top {
     // wires elements are 16 bits; Sub.p is 8 bits
-    let wires: unsigned<16>[4];
+    let wires: [unsigned<16>; 4];
     wires[0] = 0x1234;
     let sub: Sub = { .p = wires[0], .q = outp };
 }

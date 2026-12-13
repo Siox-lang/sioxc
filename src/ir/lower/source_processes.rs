@@ -314,7 +314,7 @@ fn module_constant_integers(
             let parts: Vec<(String, &ast::Expr)> = match &constant.value {
                 ast::Expr::Array { elems, .. } => {
                     // The elements run from `'left`, as collection labels
-                    // them (#619): `integer[1..0]` holds `[1]` first, and
+                    // them (#619): `[integer; 1..0]` holds `[1]` first, and
                     // labelled from the low end they were reversed (#705).
                     let (left, step) = match &constant.ty {
                         ast::Type::Indexed {
@@ -430,7 +430,7 @@ fn declared_process_type(ty: &ast::Type, resolved: &Resolved) -> Option<crate::t
 /// not persist a type for every contextual aggregate literal, so call
 /// arguments such as `[1, 2]` and `{ .a = 1 }` must inherit the signature's
 /// recursive shape before that signature disappears from Process IR.
-/// The sized vector a field-less struct wraps (`struct W(Logic[7..0])`):
+/// The sized vector a field-less struct wraps (`struct W([Logic; 7..0])`):
 /// written without an index, `W` is that width and range, as a signal of it
 /// already is.
 fn sized_struct_base<'a>(
@@ -556,7 +556,12 @@ fn process_declared_type_inner(
             })
         }
         .or_else(|| declared_process_type(ty, context.resolved)),
-        ast::Type::Indexed { base, index, .. } => {
+        ast::Type::Indexed {
+            base,
+            index,
+            vector,
+            ..
+        } => {
             let base = process_declared_type_inner(base, context, aliases)?;
             let length = match index.as_deref() {
                 None => 0,
@@ -589,25 +594,13 @@ fn process_declared_type_inner(
                     len: 0,
                     family: Some(family),
                     ..
-                } => Some(crate::types::Ty::Array {
+                } if *vector => Some(crate::types::Ty::Array {
                     elem,
                     len: length,
                     family: Some(family),
                     low: 0,
                 }),
-                // A sized index fills an unconstrained array's hole
-                // (`string[5]` is `Char[5]`); `[]` nests (`integer[][]`).
-                crate::types::Ty::Array {
-                    elem,
-                    len: 0,
-                    family: None,
-                    ..
-                } if index.is_some() => Some(crate::types::Ty::Array {
-                    elem,
-                    len: length,
-                    family: None,
-                    low: 0,
-                }),
+                // A plain array's index always nests (`[T; N]`), #871.
                 element => Some(crate::types::Ty::Array {
                     elem: Box::new(element),
                     len: length,
@@ -716,7 +709,7 @@ fn nominal_type_from_name(name: &str, resolved: &Resolved) -> Option<crate::type
 
 /// Recover the checked value shape from the declaration-owned layout. This is
 /// more authoritative than an initializer expression for contextual literals:
-/// `let bits: Bit[3..0] = "1010"` has a string token on the right but an array
+/// `let bits: [Bit; 3..0] = "1010"` has a string token on the right but an array
 /// of `Bit` values in storage.
 fn process_type_from_layout(
     layout: &crate::ir::SourceLayout,
@@ -1272,7 +1265,7 @@ fn bound_type_layout(
 }
 
 /// Read the generics among `params` off `layout` where `written` names them:
-/// `T` is the layout's type, `T[N]`'s `N` its length.
+/// `T` is the layout's type, `[T; N]`'s `N` its length.
 fn match_generic_layout(
     written: &ast::Type,
     layout: &SourceLayout,
@@ -1380,8 +1373,8 @@ fn match_generic_layout(
     }
 }
 
-/// A struct field's array type with the struct's parameters bound: `T[N]`
-/// of `Vector<integer, 3>` is `integer[3]`. A length is a value parameter,
+/// A struct field's array type with the struct's parameters bound: `[T; N]`
+/// of `Vector<integer, 3>` is `[integer; 3]`. A length is a value parameter,
 /// a literal or a module constant.
 fn applied_array_type(
     ty: &ast::Type,
@@ -1517,8 +1510,8 @@ fn struct_layout_with_arguments(
                 }
                 _ => None,
             };
-            // An array over the parameters (`e: T[N]` of `Vector<T, N>`, `m:
-            // T[C][R]`): its elements and lengths bound. Unbound it read as an
+            // An array over the parameters (`e: [T; N]` of `Vector<T, N>`, `m:
+            // [[T; C]; R]`): its elements and lengths bound. Unbound it read as an
             // unsized array, a runtime handle.
             let applied = applied.or_else(|| match &field.ty {
                 ast::Type::Indexed { index: Some(_), .. } => {
@@ -2835,7 +2828,7 @@ fn lower_legacy_process(
     process
 }
 
-/// A testbench's instance arrays (`let stage: Cell[N];`) are hardware, so a
+/// A testbench's instance arrays (`let stage: [Cell; N];`) are hardware, so a
 /// `for` over constant bounds that touches one is a generate loop: unrolled,
 /// each slot named by its index. Building a slot (`stage[i] = Cell { .din =
 /// x }`, or `= { .. }`) writes the ports it names (#290).
@@ -3439,7 +3432,7 @@ fn lower_statement(
                     process.locals[local.0 as usize].ty = Some(bound);
                 }
             }
-            // `let s: string = "hello";` is the `Char[5]` the checker binds
+            // `let s: string = "hello";` is the `[Char; 5]` the checker binds
             // `s` to: a string is a fixed `Char` array (2026-11-13 ruling),
             // here where its length is known, not a runtime handle.
             if let (
@@ -3595,7 +3588,7 @@ fn lower_statement(
                     process.locals[local.0 as usize].layout = Some(layout);
                 }
             }
-            // `let fixed: integer[4] = xs;`: declared, then copied element by
+            // `let fixed: [integer; 4] = xs;`: declared, then copied element by
             // element from the runtime array (#457).
             if let (
                 Some(crate::types::Ty::Array {
@@ -3662,7 +3655,7 @@ fn lower_statement(
                 _ => 0,
             };
             // Each element's index is a number, not a literal: a negative
-            // label (`State[-2..-1]`) spelled as one read as 0 (#774).
+            // label (`[State; -2..-1]`) spelled as one read as 0 (#774).
             let _ = (label, span);
             write_family_elements(
                 |process, context| Some(value_ref(target, process, context)),
@@ -3814,7 +3807,7 @@ fn lower_statement(
                     // without its arguments and has no width; it takes the
                     // result's layout, as a field literal does (#412).
                     give_construct_result_layout(target, value, context);
-                    // `-> Logic[]`: the result has the shape the body returns.
+                    // `-> [Logic]`: the result has the shape the body returns.
                     adopt_returned_layout(target, value, process, context);
                     process.blocks[block.0 as usize].instructions.push(
                         ProcessInstruction::Assign {
@@ -3882,7 +3875,7 @@ fn array_slice_elements(
     };
     // A negative label is a negation of its magnitude, as the parser writes
     // it: an `Int` holds digits only, and `"-2"` read as `0`, so a slice of
-    // `integer[-2..0]` copied element 0 (#452, #444).
+    // `[integer; -2..0]` copied element 0 (#452, #444).
     let label = |n: i64, span| {
         let digits = ast::Expr::Int {
             text: n.unsigned_abs().to_string(),
@@ -4162,7 +4155,7 @@ fn give_construct_result_layout(
     }
 }
 
-/// Give an unsized call result (`-> Logic[]`) the layout of the value its
+/// Give an unsized call result (`-> [Logic]`) the layout of the value its
 /// body returns, which is where the size is set.
 fn adopt_returned_layout(
     target: ProcessValueId,
@@ -4931,7 +4924,7 @@ fn inline_process_procedure_call(
 }
 
 /// A slice of an unpacked array place passed to a procedure (`arr[0..1]` of
-/// an `integer[4]`): lowered as its element reads (`[arr[0], arr[1]]`), each
+/// an `[integer; 4]`): lowered as its element reads (`[arr[0], arr[1]]`), each
 /// itself a place. Those places, in order, and how they are assigned.
 fn unpacked_slice_argument(
     value: ProcessValueId,
@@ -5228,6 +5221,7 @@ fn family_literals_in(
                     ast::Expr::Path(path) => ast::Type::Indexed {
                         base: Box::new(ast::Type::Path(path.clone())),
                         index: Some(index.clone()),
+                        vector: true,
                         span: *span,
                     },
                     _ => return true,
@@ -5300,7 +5294,7 @@ fn packed_enum_elements<'d>(
     let ast::Expr::Call { callee, args, .. } = value else {
         return None;
     };
-    // `States([..])`, or an indexed unsized family `States[3]([..])` (#774).
+    // `States([..])`, or an indexed unsized family `[States; 3]([..])` (#774).
     let path = match callee.as_ref() {
         ast::Expr::Path(path) => path,
         ast::Expr::Index { base, .. } => match base.as_ref() {
@@ -5613,7 +5607,7 @@ fn lower_format_value(
     }
     // A DUT's aggregate port read directly (`print!("{}", dut.z)`) is its
     // signals, untyped: take the checked type, as a `let` copy would.
-    // Its layout too, which a `Logic[4]` port needs to print as symbols.
+    // Its layout too, which a `[Logic; 4]` port needs to print as symbols.
     if let Some(expression) = expression {
         let ty = process_value_type(value, context).or_else(|| {
             context
@@ -5752,7 +5746,7 @@ fn lower_format_display(
                     .as_ref()
                     .and_then(|ty| process_declared_type(ty, context));
                 // `let s: string = if .. { "pos" } else { "neg" }` is the
-                // `Char[3]` the checker binds `s` to: as a runtime string
+                // `[Char; 3]` the checker binds `s` to: as a runtime string
                 // its conversion had no block here to run in and printed
                 // empty (#729).
                 let fixed = context
@@ -6091,7 +6085,7 @@ fn lower_format_composite(
         } => {
             // An element read is the element type's whole value (a `Logic`
             // discriminant, four bits), as in `element_match`: one bit made
-            // `{:?}` of any newtype over `Logic[N]` fail to generate.
+            // `{:?}` of any newtype over `[Logic; N]` fail to generate.
             let element_layout = nominal_type_from_name(element, context.resolved)
                 .and_then(|ty| process_layout_for_type(&ty, layout.span, context))
                 .unwrap_or_else(|| crate::ir::SourceLayout {
@@ -6238,7 +6232,7 @@ fn field_layout<'a>(
 
 /// The layout of a `Vec` or `String` field read (`q.items`): its runtime
 /// handle, an unranged array. A field typed as an unsized array but laid out
-/// with a length (`payload: unsigned<8>[N]` at `N = 3`) is not one.
+/// with a length (`payload: [unsigned<8>; N]` at `N = 3`) is not one.
 fn store_field_layout<'a>(
     value: ProcessValueId,
     process: &'a ProcessCfg,
@@ -7063,8 +7057,8 @@ fn assign_process_value(
     let target_type = target_type
         .filter(|ty| !matches!(ty, crate::types::Ty::Error))
         .or_else(|| process_value_type(target, context));
-    // A `string` parameter bound to a fixed `Char[N]` argument writes that
-    // argument's storage: `s = "world"` is a `Char[5]`, not a runtime handle
+    // A `string` parameter bound to a fixed `[Char; N]` argument writes that
+    // argument's storage: `s = "world"` is a `[Char; 5]`, not a runtime handle
     // written over it (#737).
     let fixed_string = |ty: &crate::types::Ty| {
         matches!(ty, crate::types::Ty::Array { elem, len, family: None, .. }
@@ -7074,7 +7068,7 @@ fn assign_process_value(
         matches!(ty, crate::types::Ty::Array { elem, len: 0, family: None, .. }
             if matches!(elem.as_ref(), crate::types::Ty::Char))
     };
-    // A generic struct's field (`v.e: T[N]` of a `V<integer, 3>`) is typed as
+    // A generic struct's field (`v.e: [T; N]` of a `V<integer, 3>`) is typed as
     // declared, its parameters open; the place holds what they bound.
     let open = |ty: &crate::types::Ty| match ty {
         crate::types::Ty::Array { elem, len, .. } => {
@@ -7152,7 +7146,7 @@ fn assign_process_value(
             return Some(block);
         }
     }
-    // A `Char[]` parameter is its argument, length and all: `s = "hi"` into
+    // A `[Char]` parameter is its argument, length and all: `s = "hi"` into
     // a 5-character argument wrote 2 into 5 and stopped the run (#778).
     if let (Some(crate::types::Ty::Array { len: place, .. }), Some(written)) =
         (target_type.as_ref(), written)
@@ -7170,7 +7164,7 @@ fn assign_process_value(
                     .with_code(crate::diag::codes::TYPE_MISMATCH)
                     .at(span)
                     .help(
-                        "a `Char[]` parameter is its argument, with its length; write text \
+                        "a `[Char]` parameter is its argument, with its length; write text \
                          of that length, or return a new value instead",
                     ),
                 );
@@ -8905,7 +8899,7 @@ fn generic_struct_layout(
             .copied()?;
         return generic_struct_layout(aliased, span, context);
     }
-    // `Box<integer>[2]`: an array of them, each element laid out from the
+    // `[Box<integer>; 2]`: an array of them, each element laid out from the
     // written element type (#408).
     if let ast::Type::Indexed {
         base,
@@ -9016,7 +9010,7 @@ fn generic_struct_layout(
             let mut layout = generic_struct_layout(&ty, span, context).or_else(|| {
                 process_layout_for_type(&process_declared_type(&ty, context)?, span, context)
             })?;
-            // `data: integer[5..N]` as `integer[5..6]`: its declared labels,
+            // `data: [integer; 5..N]` as `[integer; 5..6]`: its declared labels,
             // which a layout built from the type alone numbers from 0 (#449).
             let _ =
                 apply_process_declared_ranges(&mut layout, &ty, context, &mut Default::default());
@@ -9066,7 +9060,7 @@ fn apply_process_declared_ranges(
                     sized_struct_base(definition, context).map(|base| (definition, base))
                 })
             {
-                // `W` for `struct W(Logic[7..0])` takes the wrapped range.
+                // `W` for `struct W([Logic; 7..0])` takes the wrapped range.
                 if !aliases.insert(definition) {
                     return None;
                 }
@@ -9147,12 +9141,13 @@ fn sized_by_value(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<ast::LetDecl> {
-    // `let l: Logic[] = u.into();`: a `T[]` is never a runtime array (2026-11-05
+    // `let l: [Logic] = u.into();`: a `[T]` is never a runtime array (2026-11-05
     // ruling), so an unsized local is as long as its value (#542). It was
     // read as a runtime handle and the value's packed bits as one.
     if let Some(ast::Type::Indexed {
         base,
         index: None,
+        vector,
         span,
     }) = declaration.ty.as_ref()
     {
@@ -9171,6 +9166,7 @@ fn sized_by_value(
         let mut sized = declaration.clone();
         sized.ty = Some(ast::Type::Indexed {
             base: base.clone(),
+            vector: *vector,
             index: Some(Box::new(ast::Expr::Int {
                 text: length?.to_string(),
                 span: *span,
@@ -9182,6 +9178,7 @@ fn sized_by_value(
     let Some(ast::Type::Indexed {
         base,
         index: Some(index),
+        vector,
         span,
     }) = declaration.ty.as_ref()
     else {
@@ -9202,6 +9199,7 @@ fn sized_by_value(
     let mut sized = declaration.clone();
     sized.ty = Some(ast::Type::Indexed {
         base: base.clone(),
+        vector: *vector,
         index: Some(Box::new(ast::Expr::Int {
             text: width?.to_string(),
             span: ast::expr_span(index),
@@ -9325,7 +9323,7 @@ fn declares_string(declaration: &ast::LetDecl, context: &LoweringContext<'_>) ->
             && context.resolved.resolved(path.span) == context.resolved.lang("String"))
 }
 
-/// `ty` with each unconstrained (`T[]`) level sized by the array literal
+/// `ty` with each unconstrained (`[T]`) level sized by the array literal
 /// `value` at that level, the first element standing for the rest.
 fn literal_lengths(ty: &crate::types::Ty, value: &ast::Expr) -> Option<crate::types::Ty> {
     let (
@@ -9378,7 +9376,7 @@ fn push_local(
                     && is_concrete_type(ty, context)
         })
         .or_else(|| match (&declared, declaration.value.as_ref()) {
-            // `let xs: T[] = [a, b, c];` takes the literal's length.
+            // `let xs: [T] = [a, b, c];` takes the literal's length.
             (
                 Some(crate::types::Ty::Array {
                     len: 0,
@@ -9387,8 +9385,8 @@ fn push_local(
                 }),
                 Some(ast::Expr::Array { elems, .. }),
             ) if elems.is_empty() => declared.clone(),
-            // Every unconstrained level does: `integer[][] = [[1, 2], [3,
-            // 4]]` is an `integer[2][2]` (#423).
+            // Every unconstrained level does: `[[integer]] = [[1, 2], [3,
+            // 4]]` is an `[[integer; 2]; 2]` (#423).
             // A `Vec<T>` stays growable, whatever fills it.
             (Some(declared), Some(value @ ast::Expr::Array { .. }))
                 if matches!(declaration.ty, Some(ast::Type::Indexed { .. })) =>
@@ -9607,11 +9605,11 @@ fn inline_bound_value(path: &ast::Path, context: &LoweringContext<'_>) -> Option
         .find_map(|bindings| bindings.get(&definition).copied())
 }
 
-/// A conversion's source key: a type's own, or `Logic[]` for an anonymous
-/// array of `Logic`, as `From<Logic[]>` registers it.
+/// A conversion's source key: a type's own, or `[Logic]` for an anonymous
+/// array of `Logic`, as `From<[Logic]>` registers it.
 fn conversion_source_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<String> {
     match ty {
-        // A nested array (`integer[3][2]`) is `integer[][]`.
+        // A nested array (`[[integer; 3]; 2]`) is `[[integer]]`.
         crate::types::Ty::Array {
             family: None, elem, ..
         } if matches!(elem.as_ref(), crate::types::Ty::Array { family: None, .. }) => {
@@ -10145,7 +10143,7 @@ fn lower_process_raw_resize(
             truncate_process_values(context, first_width_value);
 
             let operand_type = process_value_type(operand, context);
-            // A widening `resize(x, n)` is `F[n](x)` for `x`'s family `F`, as
+            // A widening `resize(x, n)` is `[F; n](x)` for `x`'s family `F`, as
             // in hardware: `From<signed> for signed` sign-extends.
             let widening = context.process_ir.values[operand.0 as usize]
                 .bit_width
@@ -10304,7 +10302,7 @@ fn lower_process_raw_resize(
                     .is_some_and(|leaf| context.design.array_element_of_family.contains_key(leaf));
             if packed {
                 // A string literal is the vector under the family: `B("0110")`
-                // for `struct B(Bit[4])` lowered "0110" as text.
+                // for `struct B([Bit; 4])` lowered "0110" as text.
                 let operand_type = match (argument, target) {
                     (
                         ast::Expr::StrLit { .. },
@@ -10349,7 +10347,7 @@ fn lower_process_raw_resize(
                     crate::types::Ty::Named(definition, Vec::new())
                 }
                 // A newtype over a vector is checked as that vector of its
-                // own family (`struct B(Bit[4])` is `B`-family `Bit[4]`).
+                // own family (`struct B([Bit; 4])` is `B`-family `[Bit; 4]`).
                 Some(
                     vector @ crate::types::Ty::Array {
                         family: Some(name), ..
@@ -10373,7 +10371,7 @@ fn lower_process_raw_resize(
         return None;
     }
     // A string literal reads through the newtype's field: `B("0110")` with
-    // `struct B(Bit[4])` lowered "0110" as text, which no raw resize can
+    // `struct B([Bit; 4])` lowered "0110" as text, which no raw resize can
     // carry.
     let field_type = match (argument, &target) {
         (ast::Expr::StrLit { .. }, crate::types::Ty::Array { elem, len, low, .. }) => {
@@ -10676,7 +10674,7 @@ fn lower_process_family_from(
             .cloned()?;
         // The body builds the operand's own width (`unsigned<value::length>`);
         // a wider or narrower format resizes that, as `resize(unsigned(a), 8)`
-        // does. Typed as the format, `unsigned<8>(a)` of a `Logic[4]` did
+        // does. Typed as the format, `unsigned<8>(a)` of a `[Logic; 4]` did
         // not lower.
         let natural = match (&target_type, process_value_type(operand, context)) {
             (
@@ -11572,7 +11570,7 @@ fn lower_process_file_call(
 }
 
 /// A character enum's symbols with their discriminants, in code order: the
-/// code a runtime array (`read<Logic[]>`) holds per element is the position.
+/// code a runtime array (`read<[Logic]>`) holds per element is the position.
 fn runtime_symbols(
     element: &crate::types::Ty,
     span: crate::diag::Span,
@@ -11835,8 +11833,8 @@ fn rebase_place(
     push_value(node.span, node.ty, node.bit_width, node.kind, context)
 }
 
-/// The fixed type of an array literal given to an unconstrained `T[]`
-/// (`xs = [7, 8, 9]` is an `integer[3]`, converted to a runtime array).
+/// The fixed type of an array literal given to an unconstrained `[T]`
+/// (`xs = [7, 8, 9]` is an `[integer; 3]`, converted to a runtime array).
 fn literal_type(value: &ast::Expr, ty: Option<&crate::types::Ty>) -> Option<crate::types::Ty> {
     let ast::Expr::Array { elems, .. } = value else {
         return None;
@@ -11946,7 +11944,7 @@ fn runtime_array_copy(
         }
     }
     // A call returning a fixed string through a `string` result (`echo(
-    // "hello")` of `fn echo(s: string) -> string`) carries that `Char[5]`:
+    // "hello")` of `fn echo(s: string) -> string`) carries that `[Char; 5]`:
     // typed as the unsized result, it was stored as a runtime handle it is
     // not, and did not lower (#737).
     if runtime_string {
@@ -11971,7 +11969,7 @@ fn runtime_array_copy(
             },
         };
         // A result shaped by what its body returned (`return s` of a
-        // `Char[5]` argument: `adopt_returned_layout`) is that fixed string,
+        // `[Char; 5]` argument: `adopt_returned_layout`) is that fixed string,
         // though typed as the unsized `string` result (#737).
         let fixed =
             fixed.or_else(
@@ -12057,8 +12055,8 @@ fn runtime_array_copy(
     let Some(element) = runtime_array_element(ty).cloned() else {
         return value;
     };
-    // A call returning a fixed array through an unsized `T[]` result
-    // (`u.into()` of `-> Logic[]`, whose body returns a `Logic[8]`) carries
+    // A call returning a fixed array through an unsized `[T]` result
+    // (`u.into()` of `-> [Logic]`, whose body returns a `[Logic; 8]`) carries
     // that array: typed as the unsized result, its bits were taken for a
     // runtime handle ("invalid runtime string handle", #542).
     if !runtime_string
@@ -12101,7 +12099,7 @@ fn runtime_array_copy(
             });
         }
     }
-    // A fixed array (`[1, 2]`, an `integer[4]` local) becomes a new runtime
+    // A fixed array (`[1, 2]`, an `[integer; 4]` local) becomes a new runtime
     // array of its elements.
     let span = context.process_ir.values[value.0 as usize].span;
     let fixed_len = match process_value_type(value, context) {
@@ -12212,7 +12210,7 @@ fn runtime_array_copy(
             context,
         );
     }
-    // Arrays nested in it are copied too: `integer[][]` is one level deep.
+    // Arrays nested in it are copied too: `[[integer]]` is one level deep.
     let mut levels = 0u64;
     let mut inner = runtime_array_element(ty);
     while let Some(element) = inner.and_then(|element| runtime_array_element(Some(element))) {
@@ -12238,8 +12236,8 @@ fn runtime_array_copy(
     )
 }
 
-/// The element type of a runtime-sized array request (`unsigned<16>[]`), not
-/// a string: `Char[]` is read as UTF-8.
+/// The element type of a runtime-sized array request (`[unsigned<16>]`), not
+/// a string: `[Char]` is read as UTF-8.
 fn runtime_array_element(ty: Option<&crate::types::Ty>) -> Option<&crate::types::Ty> {
     match ty? {
         crate::types::Ty::Array {
@@ -12269,7 +12267,7 @@ fn runtime_handle_width(layout: Option<&SourceLayout>) -> Option<u32> {
             ..
         }
     );
-    // An element that is a runtime array itself (`integer[][]`) is a handle.
+    // An element that is a runtime array itself (`[[integer]]`) is a handle.
     (character
         || element.packed_width().is_some_and(|width| width > 0)
         || runtime_handle_width(Some(element)).is_some())
@@ -12292,7 +12290,7 @@ fn process_value_is_runtime_string(
         ProcessValueKind::Field { .. } => {
             store_field_layout(id, process, context.process_ir).is_some()
         }
-        // An element of `integer[][]` is a runtime array itself.
+        // An element of `[[integer]]` is a runtime array itself.
         ProcessValueKind::HostCall {
             operation: ProcessHostValueOp::StringIndex,
             ..
@@ -12323,7 +12321,7 @@ fn process_value_is_runtime_string(
         } => true,
         // `format!` / `to_string()` build a new runtime string (#891).
         ProcessValueKind::Format { .. } => true,
-        // A call returning `String` / `T[]` (`o.unwrap()`, `q.pop_front()`
+        // A call returning `String` / `[T]` (`o.unwrap()`, `q.pop_front()`
         // of a generic) returns its handle (#870).
         ProcessValueKind::Call { .. } => matches!(
             value.ty,
@@ -12547,7 +12545,7 @@ fn inline_process_call(
     if !ret_bindings.is_empty() {
         for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
             // `T` bound to `Vec<integer>` (`Some(vec![7, 8])`) is the runtime
-            // array `integer[]`: the literal must become one (#890).
+            // array `[integer]`: the literal must become one (#890).
             let vec = match expected {
                 Some(crate::types::Ty::Named(definition, arguments))
                     if context.resolved.lang("vec") == Some(*definition) =>
@@ -12585,7 +12583,7 @@ fn inline_process_call(
     if result.is_none() {
         truncate_process_values(context, first_value);
     }
-    // `-> Logic[]`: the result has the shape the body sets.
+    // `-> [Logic]`: the result has the shape the body sets.
     if let Some(result) = result {
         if process_value_source_layout(result, context.process_ir).is_none() {
             if let Some(layout) = unsized_call_layout(
@@ -13229,7 +13227,7 @@ fn expand_process_function(
         matches!(ty, crate::types::Ty::Named(own, arguments)
             if Some(*own) == declared_struct && !arguments.is_empty())
     });
-    // A `-> Char[]` return is whatever fixed text a branch returns: as the
+    // A `-> [Char]` return is whatever fixed text a branch returns: as the
     // branches' context it overrode each literal's own length, so they had
     // no layout and the call could not be stored or printed (#778). (A
     // `-> String` is runtime text and keeps its context.)
@@ -15801,7 +15799,7 @@ fn value_ref_with_type_inner(
                     let value = value_ref_with_type(initializer, process, context, ty.as_ref());
                     context.constant_stack.remove(&definition);
                     // A table keeps its declared labels: `const UP:
-                    // unsigned<8>[1..4]` is indexed from 1, which its
+                    // [unsigned<8>; 1..4]` is indexed from 1, which its
                     // literal, labelled from 0, does not say (#619).
                     if let Some(declared) = constant_declared_type(definition, context) {
                         if let Some(mut layout) =
@@ -16077,10 +16075,10 @@ fn value_ref_with_type_inner(
                 }
             }
         }
-        // A slice of an element-wise array (`a[0..3]` into a `Bit[4]`): its
+        // A slice of an element-wise array (`a[0..3]` into a `[Bit; 4]`): its
         // elements as written, a concatenation of one. It did not lower.
         ast::Expr::Index { base, index, .. }
-            // Sized only, the array and its slice: a runtime `T[]` is sliced
+            // Sized only, the array and its slice: a runtime `[T]` is sliced
             // below, at run time.
             if matches!(
                 index.as_ref(),
@@ -16089,7 +16087,7 @@ fn value_ref_with_type_inner(
                 ty.as_ref(),
                 Some(crate::types::Ty::Array { family: None, len, .. }) if *len > 0
             ) || matches!(
-                // An argument for a `T[]` parameter has the slice's own
+                // An argument for a `[T]` parameter has the slice's own
                 // sized type, not the parameter's unsized one (#237).
                 (ty.as_ref(), context.typed.expr_type(span)),
                 (
@@ -16250,7 +16248,7 @@ fn value_ref_with_type_inner(
                         let left = bound(lo, false);
                         let right = bound(hi, true);
                         // A handle, typed as the runtime array it came from:
-                        // the checked `Char[3]` of `r[1..3]` is not its form.
+                        // the checked `[Char; 3]` of `r[1..3]` is not its form.
                         let sliced = process_value_type(base, context).or_else(|| {
                             ty.clone()
                                 .filter(|ty| !matches!(ty, crate::types::Ty::Error))
@@ -16507,7 +16505,7 @@ fn value_ref_with_type_inner(
                 let mut right_handle = string_store_element(right, process, context)
                     || process_value_is_runtime_string(right, process, context)
                         && text(right, context);
-                // Fixed text beside a `String` (`s == u` of a `Char[5]` and a
+                // Fixed text beside a `String` (`s == u` of a `[Char; 5]` and a
                 // `String`) compares as text: it becomes a runtime string.
                 let fixed_text = |value: ProcessValueId, context: &LoweringContext<'_>| {
                     !process_value_is_string_literal(value, context)
@@ -17137,7 +17135,7 @@ fn value_ref_with_type_inner(
     id
 }
 
-/// The shape of a call to a function with an unsized result (`-> Logic[]`),
+/// The shape of a call to a function with an unsized result (`-> [Logic]`),
 /// which its body sets: a returned `let`'s declared type, or a returned
 /// parameter's argument.
 fn unsized_call_layout(
@@ -17180,8 +17178,8 @@ fn unsized_call_layout_inner(
             .position(|parameter| parameter.name.as_ref().is_some_and(|n| n.text == name))?;
         arguments.get(index).copied()
     };
-    // Follow a thin forwarding wrapper (`impl Into<Logic[]> for unsigned { fn
-    // into() -> Logic[] { return elements(self); } }`) to the callee that
+    // Follow a thin forwarding wrapper (`impl Into<[Logic]> for unsigned { fn
+    // into() -> [Logic] { return elements(self); } }`) to the callee that
     // declares the returned local's length (#542).
     if let Some(body) = &function.body {
         if let [ast::Stmt::Return {
@@ -17240,7 +17238,7 @@ fn unsized_call_layout_inner(
                         }
                     }
                 }
-                // `let r: Logic[value::length]; return r;` where `value` is a
+                // `let r: [Logic; value::length]; return r;` where `value` is a
                 // parameter or `self` with a known layout (#542).
                 if let ast::Type::Indexed {
                     base,
@@ -17278,7 +17276,7 @@ fn unsized_call_layout_inner(
             }
             None => {
                 let argument = resolve_param(name)?;
-                // A string literal argument is its `Char[N]`, whatever the
+                // A string literal argument is its `[Char; N]`, whatever the
                 // `string` parameter typed it as (#737).
                 if let ProcessValueKind::String(text) =
                     &context.process_ir.values[argument.0 as usize].kind
@@ -17319,7 +17317,7 @@ fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
         .retain(|_, shared| shared.is_none_or(|id| id.0 < functions));
 }
 
-/// `{ v[3..0], '1' }` into a `Bit[N]`/`Logic[N]`: the parts' elements in
+/// `{ v[3..0], '1' }` into a `[Bit; N]`/`[Logic; N]`: the parts' elements in
 /// order (a slice as written, a whole array from `'left`), as the elements
 /// of an array value. `None` for a packed (numeric) target.
 fn element_array_concat(
@@ -17335,9 +17333,9 @@ fn element_array_concat(
         return None;
     };
     // Any element with a packed form: a nominal one (`Bit`), a kernel one
-    // (`integer[4]`, #158) or a vector (`unsigned<8>[4]`).
+    // (`[integer; 4]`, #158) or a vector (`[unsigned<8>; 4]`).
     let element_layout = process_layout_for_type(elem, ast::expr_span(&parts[0]), context);
-    // A struct or array element too (`Pair[4]`, `unsigned<8>[4][4]`, #182):
+    // A struct or array element too (`[Pair; 4]`, `[[unsigned<8>; 4]; 4]`, #182):
     // anything with a packed width.
     let element_width = match element_layout.as_ref().map(|layout| &layout.kind) {
         Some(
@@ -17425,8 +17423,8 @@ fn push_value(
     // Places and projections already have a declaration-owned layout whose
     // labels and direction are more precise than `Ty` (which stores only an
     // array length). Retain a type-derived layout only for values that own
-    // their aggregate representation; otherwise `Bit[3..0]` would silently
-    // become `Bit[0..3]` merely because it was read into the arena.
+    // their aggregate representation; otherwise `[Bit; 3..0]` would silently
+    // become `[Bit; 0..3]` merely because it was read into the arena.
     let layout = match &kind {
         // Entity-qualified ports do not enter through a lexical storage node.
         // Carry their declaration's range/nominal shape before indexing; a
@@ -17465,7 +17463,7 @@ fn push_value(
             }
             _ => None,
         },
-        // A match of aggregates (`"one"`/`"two"`, `Char[3]`) has its arms'
+        // A match of aggregates (`"one"`/`"two"`, `[Char; 3]`) has its arms'
         // layout when they share one, as a `Select` does (#778).
         ProcessValueKind::Match { arms, .. } => {
             let mut layouts = arms
@@ -17480,7 +17478,7 @@ fn push_value(
                 })
                 .cloned()
         }
-        // An element of `string[]` or `integer[][]` is a runtime handle the
+        // An element of `string[]` or `[[integer]]` is a runtime handle the
         // backend recognizes by its layout (printing it, reading its text).
         ProcessValueKind::HostCall {
             operation: ProcessHostValueOp::StringIndex,
@@ -17497,7 +17495,7 @@ fn push_value(
             ty.as_ref()
                 .and_then(|ty| process_layout_for_type(ty, span, context))
         }
-        // An element of `Vec<Point>`, `Vec<(A, B)>` or `Vec<integer[2]>` is
+        // An element of `Vec<Point>`, `Vec<(A, B)>` or `Vec<[integer; 2]>` is
         // the composite its type lays out: the runtime keeps it in as many
         // words as it takes, and it read as one word (#424, #470).
         ProcessValueKind::HostCall {
@@ -17507,7 +17505,7 @@ fn push_value(
         _ => None,
     };
     // Only the composite arm above: a runtime-array element (`rows[0]` of
-    // `integer[][]`) is a handle with its own layout, read as one word.
+    // `[[integer]]`) is a handle with its own layout, read as one word.
     let composite = matches!(
         kind,
         ProcessValueKind::HostCall {
@@ -17636,7 +17634,7 @@ fn runtime_array_text(
 ) -> Option<ProcessValueId> {
     use crate::types::Ty;
     // A value laid out with a length (`v.e` of a `Vector<integer, 3>`, whose
-    // field the checker types `T[N]`, unsized) holds its elements.
+    // field the checker types `[T; N]`, unsized) holds its elements.
     if process_value_source_layout(value, context.process_ir)
         .is_some_and(|layout| layout.index_range().is_some())
     {
@@ -18054,7 +18052,7 @@ fn source_value_width(
         | ProcessValueKind::Call { .. }
         | ProcessValueKind::Construct { .. }
         | ProcessValueKind::Invalid => None,
-        // As a `Select` is: its widest arm. A `Char[3]` match had no width,
+        // As a `Select` is: its widest arm. A `[Char; 3]` match had no width,
         // and nothing could store or print it (#778).
         ProcessValueKind::Match { arms, .. } => arms
             .iter()
@@ -18726,8 +18724,8 @@ mod tests {
                let wrapped: Wrap = Wrap(12);\n\
                let concat_high: Bool = false;\n\
                let concat_low: Bool = false;\n\
-               let cells: Cell[2] = [Cell::Low, Cell::High];\n\
-               let flipped: Cell[2] = not cells;\n\
+               let cells: [Cell; 2] = [Cell::Low, Cell::High];\n\
+               let flipped: [Cell; 2] = not cells;\n\
                let dut: Device = { .input = flag, .output = observed };\n\
                clock: process { flag = not flag after 1ns; }\n\
                stimulus: process {\n\
@@ -18760,10 +18758,10 @@ mod tests {
              pub trait Not<Out> { fn not() -> Out; } attr lang for Not = \"not\"; \
              impl Boolean for Bool { fn as_bool() -> Bool { return self; } } \
              impl Not<Bool> for Bool { fn not() -> Bool { return self; } } \
-             impl<T: Not<T>> Not<T> for T[] { \
-               fn not() -> T[] { let result: T[] = self; \
+             impl<T: Not<T>> Not<T> for [T] { \
+               fn not() -> [T] { let result: [T] = self; \
                  for i in self::range { result[i] = not self[i]; } return result; } } \
-             pub trait Suffix<symbol: Char[], input> { static fn suffix(data: input) {} } \
+             pub trait Suffix<symbol: [Char], input> { static fn suffix(data: input) {} } \
              attr lang for Suffix = \"suffix\";",
             "module std::prelude; pub use std::logic::Bool; pub use std::attrs::test; \
              pub use std::ops::{Boolean, Not};",
@@ -19151,7 +19149,7 @@ mod tests {
              enum State { Idle, Run, Done }\n\
              #[test] entity Smoke {}\n\
              impl Smoke {\n\
-               let flags: Bool[0..1] = [false, true];\n\
+               let flags: [Bool; 0..1] = [false, true];\n\
                let state: State = State::Run;\n\
                let text: string = \"hello\";\n\
                run: process {\n\
@@ -19164,7 +19162,7 @@ mod tests {
             "module std::attrs; use std::logic::Bool; pub attr test: Bool for entity; attr lang for test = \"test\";",
             "module std::ops; use std::logic::Bool; pub trait Boolean { fn as_bool() -> Bool; } attr lang for Boolean = \"boolean\"; \
              impl Boolean for Bool { fn as_bool() -> Bool { return self; } }",
-            "module std::text; pub type string = Char[];",
+            "module std::text; pub type string = [Char];",
             "module std::prelude; pub use std::logic::Bool; pub use std::attrs::test; \
              pub use std::ops::Boolean; pub use std::text::string;",
         ];
@@ -19467,17 +19465,17 @@ mod tests {
         let sources = [
             "module tests; \
              struct Pair { pub a: integer, pub b: integer } \
-             type Row = integer[7..4][-2..-1]; type Alias = Row; \
-             fn first(values: integer[2]) -> integer { return values[0]; } \
+             type Row = [[integer; 7..4]; -2..-1]; type Alias = Row; \
+             fn first(values: [integer; 2]) -> integer { return values[0]; } \
              fn first_pair(value: Pair) -> integer { return value.a; } \
              #[test] entity Smoke {} \
              impl Smoke { \
-               const VALUES: integer[2] = [7, 8]; \
+               const VALUES: [integer; 2] = [7, 8]; \
                let seed: Pair = { .a = 0, .b = 0 }; \
                let result: integer = 0; \
                run: process { \
-                 let local: integer[2] = [1, 2]; \
-                 let labelled: Alias[5..4] = [[[1, 2, 3, 4], [5, 6, 7, 8]], [[9, 10, 11, 12], [13, 14, 15, 16]]]; \
+                 let local: [integer; 2] = [1, 2]; \
+                 let labelled: [Alias; 5..4] = [[[1, 2, 3, 4], [5, 6, 7, 8]], [[9, 10, 11, 12], [13, 14, 15, 16]]]; \
                  result = first(local); \
                  result = first(VALUES); \
                  result = first_pair({ .a = 3, .b = 4 }); \

@@ -47,8 +47,8 @@ impl<N: integer> Sub<N> {
 }
 
 entity Top {
-    ins: unsigned<8>[3] in,
-    outs: unsigned<8>[3] out,
+    ins: [unsigned<8>; 3] in,
+    outs: [unsigned<8>; 3] out,
 }
 impl Top {
     gen: for i in 0..2 {
@@ -59,8 +59,8 @@ impl Top {
 #[test]
 entity Test {}
 impl Test {
-    let ins: unsigned<8>[3];
-    let outs: unsigned<8>[3];
+    let ins: [unsigned<8>; 3];
+    let outs: [unsigned<8>; 3];
     let dut: Top = { .ins = ins, .outs = outs };
 
     check: process {

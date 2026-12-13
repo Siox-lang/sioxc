@@ -73,7 +73,7 @@ fn a_failing_assertion_names_its_line() {
 fn failed_cfg_initializer_reads_name_the_read_expression() {
     for (name, ty, constructor) in [
         ("initializer_utf8", "String", "String"),
-        ("initializer_fixed_utf8", "Char[4]", "Char[4]"),
+        ("initializer_fixed_utf8", "[Char; 4]", "[Char; 4]"),
         ("initializer_binary", "unsigned<16>", "unsigned<16>"),
     ] {
         let declaration = format!(
@@ -107,7 +107,7 @@ fn a_hardware_index_violation_names_the_access_and_declared_direction() {
                use std::bits::unsigned;\n\
                entity Lookup { index: integer in, value: unsigned<8> out }\n\
                impl Lookup {\n\
-               \x20   let values: unsigned<8>[4..2] = [10, 20, 30];\n\
+               \x20   let values: [unsigned<8>; 4..2] = [10, 20, 30];\n\
                \x20   value = values[index];\n\
                }\n\
                #[test] entity T {}\n\
@@ -134,7 +134,7 @@ fn a_native_index_violation_is_not_a_silent_write() {
                use std::bits::unsigned;\n\
                #[test] entity T {}\n\
                impl T {\n\
-               \x20   let values: unsigned<8>[4..2] = [10, 20, 30];\n\
+               \x20   let values: [unsigned<8>; 4..2] = [10, 20, 30];\n\
                \x20   let index: integer = 9;\n\
                \x20   values[index] = 99;\n\
                }\n";
@@ -224,7 +224,7 @@ fn an_untaken_guard_suppresses_a_dynamic_index_check() {
                use std::bits::unsigned;\n\
                entity Lookup { index: integer in, value: unsigned<8> out }\n\
                impl Lookup {\n\
-               \x20   let values: unsigned<8>[4..2] = [10, 20, 30];\n\
+               \x20   let values: [unsigned<8>; 4..2] = [10, 20, 30];\n\
                \x20   value = 0;\n\
                \x20   if index >= 2 { if index <= 4 { value = values[index]; } }\n\
                }\n\

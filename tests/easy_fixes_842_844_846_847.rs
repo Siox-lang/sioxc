@@ -146,10 +146,10 @@ fn generate_signal_shadowing_in_processes() {
 use std::bits::unsigned;
 
 entity GenShadowDut {
-    a: unsigned<8>[2] in,
-    y: unsigned<8>[2] out,
-    z: unsigned<8>[2] out,
-    loop_y: unsigned<8>[2] out,
+    a: [unsigned<8>; 2] in,
+    y: [unsigned<8>; 2] out,
+    z: [unsigned<8>; 2] out,
+    loop_y: [unsigned<8>; 2] out,
 }
 
 impl GenShadowDut {
@@ -178,10 +178,10 @@ impl GenShadowDut {
 #[test]
 entity Tb {}
 impl Tb {
-    let a: unsigned<8>[2] = [10, 20];
-    let y: unsigned<8>[2] = [0, 0];
-    let z: unsigned<8>[2] = [0, 0];
-    let loop_y: unsigned<8>[2] = [0, 0];
+    let a: [unsigned<8>; 2] = [10, 20];
+    let y: [unsigned<8>; 2] = [0, 0];
+    let z: [unsigned<8>; 2] = [0, 0];
+    let loop_y: [unsigned<8>; 2] = [0, 0];
     let dut: GenShadowDut = GenShadowDut { .a = a, .y = y, .z = z, .loop_y = loop_y };
 
     process {
@@ -239,7 +239,7 @@ impl BlkMatchDut {
 
 entity BlkGenRegDut {
     clk: Bit in,
-    y: unsigned<8>[2] out,
+    y: [unsigned<8>; 2] out,
 }
 
 impl BlkGenRegDut {
@@ -264,7 +264,7 @@ impl Tb {
     let d1: BlkMatchDut = BlkMatchDut { .a = ma, .y = my };
 
     let clk: Bit = '0';
-    let reg_y: unsigned<8>[2] = [0, 0];
+    let reg_y: [unsigned<8>; 2] = [0, 0];
     let d2: BlkGenRegDut = BlkGenRegDut { .clk = clk, .y = reg_y };
 
     process {

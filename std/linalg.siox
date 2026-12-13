@@ -20,13 +20,13 @@ module std::linalg;
 // newtype's position `.0` (`v.0[k] = x` writes one).
 
 // A column of `N` numbers.
-pub struct Vector<T, N: integer>(T[N]);
+pub struct Vector<T, N: integer>([T; N]);
 
 // `R` rows of `C` numbers (a row is a `T[C]`).
-pub struct Matrix<T, R: integer, C: integer>(T[C][R]);
+pub struct Matrix<T, R: integer, C: integer>([[T; C]; R]);
 
 // `P` planes of `R` rows of `C` numbers (a plane is a `T[C][R]`).
-pub struct Tensor<T, P: integer, R: integer, C: integer>(T[C][R][P]);
+pub struct Tensor<T, P: integer, R: integer, C: integer>([[[T; C]; R]; P]);
 
 impl<T, N: integer> Vector<T, N> {
     // Every element times `s`.
@@ -84,12 +84,12 @@ impl<T, N: integer> Index<integer, T> for Vector<T, N> {
 }
 
 // `Vector<integer, 3>([1, 2, 3])`: a vector of its elements.
-impl<T, N: integer> From<T[N]> for Vector<T, N> {
-    static fn from(e: T[N]) -> Vector<T, N> { return Vector { e }; }
+impl<T, N: integer> From<[T; N]> for Vector<T, N> {
+    static fn from(e: [T; N]) -> Vector<T, N> { return Vector { e }; }
 }
 
 // `let v: Vector<integer, 3> = [1, 2, 3];`: the conversion is implicit.
-impl<T, N: integer> Into<Vector<T, N>> for T[N] {
+impl<T, N: integer> Into<Vector<T, N>> for [T; N] {
     fn into() -> Vector<T, N> { return Vector { self }; }
 }
 
@@ -142,17 +142,17 @@ impl<T, R: integer, C: integer> Matrix<T, R, C> {
 }
 
 // `m[r]` is row `r`, so `m[r][c]` is an element.
-impl<T, R: integer, C: integer> Index<integer, T[C]> for Matrix<T, R, C> {
-    fn index(index: integer) -> T[C] { return self.0[index]; }
+impl<T, R: integer, C: integer> Index<integer, [T; C]> for Matrix<T, R, C> {
+    fn index(index: integer) -> [T; C] { return self.0[index]; }
 }
 
 // `Matrix<integer, 2, 3>([[1, 2, 3], [4, 5, 6]])`: a matrix of its rows.
-impl<T, R: integer, C: integer> From<T[C][R]> for Matrix<T, R, C> {
-    static fn from(m: T[C][R]) -> Matrix<T, R, C> { return Matrix { m }; }
+impl<T, R: integer, C: integer> From<[[T; C]; R]> for Matrix<T, R, C> {
+    static fn from(m: [[T; C]; R]) -> Matrix<T, R, C> { return Matrix { m }; }
 }
 
 // `let m: Matrix<integer, 2, 2> = [[1, 2], [3, 4]];`: implicit too.
-impl<T, R: integer, C: integer> Into<Matrix<T, R, C>> for T[C][R] {
+impl<T, R: integer, C: integer> Into<Matrix<T, R, C>> for [[T; C]; R] {
     fn into() -> Matrix<T, R, C> { return Matrix { self }; }
 }
 
@@ -206,17 +206,17 @@ impl<T, P: integer, R: integer, C: integer> Tensor<T, P, R, C> {
 }
 
 // `t[p]` is plane `p`, so `t[p][r][c]` is an element.
-impl<T, P: integer, R: integer, C: integer> Index<integer, T[C][R]> for Tensor<T, P, R, C> {
-    fn index(index: integer) -> T[C][R] { return self.0[index]; }
+impl<T, P: integer, R: integer, C: integer> Index<integer, [[T; C]; R]> for Tensor<T, P, R, C> {
+    fn index(index: integer) -> [[T; C]; R] { return self.0[index]; }
 }
 
 // `Tensor<integer, 2, 2, 2>([[[1, 2], [3, 4]], [[5, 6], [7, 8]]])`.
-impl<T, P: integer, R: integer, C: integer> From<T[C][R][P]> for Tensor<T, P, R, C> {
-    static fn from(t: T[C][R][P]) -> Tensor<T, P, R, C> { return Tensor { t }; }
+impl<T, P: integer, R: integer, C: integer> From<[[[T; C]; R]; P]> for Tensor<T, P, R, C> {
+    static fn from(t: [[[T; C]; R]; P]) -> Tensor<T, P, R, C> { return Tensor { t }; }
 }
 
 // `let t: Tensor<integer, 2, 2, 2> = [[[..], ..], ..];`: implicit too.
-impl<T, P: integer, R: integer, C: integer> Into<Tensor<T, P, R, C>> for T[C][R][P] {
+impl<T, P: integer, R: integer, C: integer> Into<Tensor<T, P, R, C>> for [[[T; C]; R]; P] {
     fn into() -> Tensor<T, P, R, C> { return Tensor { self }; }
 }
 

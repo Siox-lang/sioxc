@@ -1,7 +1,7 @@
 //! Regression for sioxc #454 and #408 (in part): a generic struct value
 //! constructed with its arguments written (`Box<integer> { .. }`) takes its
 //! layout from the written type, and an array of generic structs
-//! (`Box<integer>[2]`) is laid out from its element type; both had no width
+//! (`[Box<integer>; 2]`) is laid out from its element type; both had no width
 //! and failed native lowering.
 
 use std::process::Command;
@@ -96,7 +96,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let arr: Node<8>[2] = [
+        let arr: [Node<8>; 2] = [
             Node { .val = 10 },
             Node { .val = 20 }
         ];

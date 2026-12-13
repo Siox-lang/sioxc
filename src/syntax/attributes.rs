@@ -926,7 +926,7 @@ mod tests {
              pub enum Bool { false, true } attr lang for Bool = \"bool\";
              pub enum Bit { '0', '1' }
              pub enum Logic { '0', '1' }
-             pub struct unsigned(Logic[]);",
+             pub struct unsigned([Logic]);",
             &mut sink,
         ));
         modules.push(crate::syntax::parse_module(

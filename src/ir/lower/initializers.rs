@@ -126,7 +126,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// An array-typed initializer other than a literal: a module constant
-    /// (`let w: T[3] = K`) seeds from its folded elements, and a function
+    /// (`let w: [T; 3] = K`) seeds from its folded elements, and a function
     /// whose body returns one array literal (`= table()`) seeds from that
     /// literal, as a struct initializer does. Anything else, a read of a
     /// signal among them, is E-P021. All of these powered on at zero.
@@ -199,8 +199,8 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        // A table of rows or of structs (`MATRIX: unsigned<8>[2][2]`,
-        // `TABLE: Entry[2]`) is folded leaf by leaf (`MATRIX[0][1]`,
+        // A table of rows or of structs (`MATRIX: [[unsigned<8>; 2]; 2]`,
+        // `TABLE: [Entry; 2]`) is folded leaf by leaf (`MATRIX[0][1]`,
         // `TABLE[0].a`), not as one row, and seeded nothing (#618): each
         // leaf seeds the signal's leaf of the same path.
         if let Some(key) = self.free_fns.constant_expr_key(value) {
@@ -427,7 +427,7 @@ impl<'a> Lowering<'a> {
 
     /// The elements of a family literal: a constructor of a newtype over an
     /// array given an array literal, `States([a, b, c])` or an indexed
-    /// unsized family's `States[3]([..])`. It is that array, element `k` at
+    /// unsized family's `[States; 3]([..])`. It is that array, element `k` at
     /// the vector's lowest label plus `k` (#774).
     pub(super) fn family_literal<'e>(&self, e: &'e ast::Expr) -> Option<&'e [ast::Expr]> {
         let ast::Expr::Call { callee, args, .. } = e else {
@@ -617,7 +617,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// The one argument of a newtype over an array (`struct Vector<T, N:
-    /// integer>(T[N])`, a struct of the position `.0`) given an array literal,
+    /// integer>([T; N])`, a struct of the position `.0`) given an array literal,
     /// as it is written (`= [1, 2]`) or converted (`= Vector<..>([1, 2])`).
     pub(super) fn newtype_array_args(
         &self,
@@ -680,7 +680,7 @@ impl<'a> Lowering<'a> {
     /// `fold_const` left in the constant table. `None` when `name` names no
     /// struct constant.
     pub(super) fn const_struct_value(&self, name: &str) -> Option<Vec<(String, Expr)>> {
-        // `K.a` is field `a`; `T[0].x` is leaf `[0].x` of `T`.
+        // `K.a` is field `a`; `[T; 0].x` is leaf `[0].x` of `T`.
         let mut fields: Vec<(String, Expr)> = self
             .const_values
             .iter()
@@ -937,7 +937,7 @@ impl<'a> Lowering<'a> {
             }
             // A plain string on a logic-vector target reads as a logic array —
             // each character is a `std_ulogic` (no prefix needed). Only
-            // reached for a single-signal (packed vector) target; a `Char[]`
+            // reached for a single-signal (packed vector) target; a `[Char]`
             // flattens and never lands here.
             ast::Expr::StrLit { text, .. } => Some(self.decode_bit_string('b', text).0),
             // --- integer / const-fn arithmetic ---

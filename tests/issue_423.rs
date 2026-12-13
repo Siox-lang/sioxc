@@ -1,8 +1,8 @@
 //! Regression for sioxc #423: an initialized nested unconstrained array
-//! (`let rows: integer[][] = [[10, 20], [30, 40]];`) typed only its outer
+//! (`let rows: [[integer]] = [[10, 20], [30, 40]];`) typed only its outer
 //! level from the literal, so `rows[0]` was lowered as a fixed element of a
 //! runtime array and the test stopped. Every unconstrained level takes the
-//! literal's length (vec phase 5): it is an `integer[2][2]`.
+//! literal's length (vec phase 5): it is an `[[integer; 2]; 2]`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -32,7 +32,7 @@ fn a_nested_literal_sizes_every_level() {
         "module m;\n\
          #[test] entity Tb {}\n\
          impl Tb { process {\n\
-             let rows: integer[][] = [[10, 20], [30, 40]];\n\
+             let rows: [[integer]] = [[10, 20], [30, 40]];\n\
              print!(\"{} {} {} {}\\n\", rows[0][1], rows::length, rows[1]::length, rows[1][0]);\n\
              rows[0][1] = 7;\n\
              print!(\"{}\\n\", rows[0][1]);\n\
@@ -53,8 +53,8 @@ fn a_ragged_or_growing_row_is_reported() {
         "module m;\n\
          #[test] entity Tb {}\n\
          impl Tb { process {\n\
-             let ragged: integer[][] = [[1, 2], [3]];\n\
-             let rows: integer[][] = [[1, 2]];\n\
+             let ragged: [[integer]] = [[1, 2], [3]];\n\
+             let rows: [[integer]] = [[1, 2]];\n\
              rows[0].push(3);\n\
          } }\n",
         Emit::Metadata,

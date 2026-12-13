@@ -8,7 +8,7 @@ impl<'a> Checker<'a> {
     pub(super) fn check_expr(&mut self, e: &Expr, sym: &HashMap<String, Ty>) {
         match e {
             Expr::SysAttr { base, attr, span } => {
-                // `integer::low`, `Logic[8]::length`: a type's shape attribute
+                // `integer::low`, `[Logic; 8]::length`: a type's shape attribute
                 // is a constant, recorded here; the base is no value (#539).
                 if matches!(
                     attr.text.as_str(),
@@ -392,7 +392,7 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
-                // `u + arr`: an `unsigned` and a `Logic[]` are different
+                // `u + arr`: an `unsigned` and a `[Logic]` are different
                 // types, and an operator's operand never converts implicitly
                 // (conversions proposal), so one is converted by hand.
                 let literal = |e: &Expr| {
@@ -523,7 +523,7 @@ impl<'a> Checker<'a> {
                             && self.operator_accepts(symbol, &rhs_ty, &rhs_ty, false);
                     // A plain array has no type head, so the exact
                     // `(symbol, owner)` lookup above cannot see the blanket
-                    // `for T[]` impl that lifts the element's operator.
+                    // `for [T]` impl that lifts the element's operator.
                     // `and`/`or` never reach here — they are built-in
                     // operators with their own array handling — which is why
                     // only the textual half of the logic family failed on
@@ -890,7 +890,7 @@ impl<'a> Checker<'a> {
                     // `check_known_call` validates the constructor family, so
                     // check only the width/range index expression here.
                     Expr::Index { base, index, .. } if matches!(base.as_ref(), Expr::Path(_)) => {
-                        // `integer[2](x)`: a sized constructor is a packed
+                        // `[integer; 2](x)`: a sized constructor is a packed
                         // family's; an array of scalars or structs has none,
                         // and the call did not lower (#223).
                         if let Expr::Path(path) = base.as_ref() {
@@ -905,15 +905,15 @@ impl<'a> Checker<'a> {
                                     .get(key)
                                     .is_some_and(|(_, fields)| !fields.is_empty())
                             });
-                            // `Bit[4](x)`, `Logic[4](x)`: an array of an enum
-                            // has no constructor either (#324). A `Logic[]`
+                            // `[Bit; 4](x)`, `[Logic; 4](x)`: an array of an enum
+                            // has no constructor either (#324). A `[Logic]`
                             // takes a vector family implicitly, by `Into`.
                             let enumeration = key
                                 .as_ref()
                                 .is_some_and(|key| self.enum_variants.contains_key(key));
                             if kernel || record || enumeration {
                                 let help = if enumeration && path.segments[0].text == "Logic" {
-                                    "store the vector into a `Logic[N]` (`let v: Logic[4] = u;`), \
+                                    "store the vector into a `[Logic; N]` (`let v: [Logic; 4] = u;`), \
                                      which converts it, or slice or build the array"
                                         .to_string()
                                 } else {
@@ -925,8 +925,9 @@ impl<'a> Checker<'a> {
                                     codes::TYPE_MISMATCH,
                                     expr_span(callee),
                                     format!(
-                                        "`{}` is an array, not a vector family, and has no constructor",
-                                        crate::syntax::pretty::expr_string(callee)
+                                        "`[{}; {}]` is an array, not a vector family, and has no constructor",
+                                        crate::syntax::pretty::expr_string(base),
+                                        crate::syntax::pretty::expr_string(index)
                                     ),
                                     help,
                                 );
@@ -949,7 +950,7 @@ impl<'a> Checker<'a> {
                         }
                         self.check_expr(index, sym);
                     }
-                    // `(integer, integer)(1, 2)` and `(unsigned<8>[2])([..])`
+                    // `(integer, integer)(1, 2)` and `([unsigned<8>; 2])([..])`
                     // name no conversion: `T(x)` is for a named type. Typed
                     // as an error, they passed silently and did not lower
                     // (#180).

@@ -104,15 +104,15 @@ impl TB {
 struct Box<T> { pub val: T }
 struct Pair<A, B> { pub a: A, pub b: B }
 fn wrap_box<T>(b: Box<T>) -> Box<T> { return Box { .val = b.val }; }
-fn reverse<T>(arr: T[2]) -> T[2] { return [arr[1], arr[0]]; }
+fn reverse<T>(arr: [T; 2]) -> [T; 2] { return [arr[1], arr[0]]; }
 fn swap_pair<A, B>(p: Pair<A, B>) -> Pair<B, A> { return Pair { .a = p.b, .b = p.a }; }
 entity Top { v_in: integer in, v_out: integer out, r0: integer out, s: Bool out }
 impl Top {
     let b: Box<integer>; b.val = v_in;
     let b2: Box<integer>; b2 = wrap_box(b);
     v_out = b2.val;
-    let arr: integer[2]; arr[0] = v_in; arr[1] = 7;
-    let rev: integer[2]; rev = reverse(arr);
+    let arr: [integer; 2]; arr[0] = v_in; arr[1] = 7;
+    let rev: [integer; 2]; rev = reverse(arr);
     r0 = rev[0];
     let p: Pair<integer, Bool>; p.a = v_in; p.b = true;
     let q: Pair<Bool, integer>; q = swap_pair(p);
@@ -335,7 +335,7 @@ fn a_wildcard_match_covers_only_what_every_arm_assigns() {
 
 entity Top {
     sel: integer in,
-    arr: integer[2] out,
+    arr: [integer; 2] out,
 }
 impl Top {
     match sel {

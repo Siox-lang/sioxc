@@ -45,12 +45,12 @@ fn programs_that_failed_to_lower_now_run() {
 use std::bits::unsigned;
 struct Link { pub req: unsigned<8>, pub ack: unsigned<8>, }
 view Up for Link { req out, ack in, }
-entity Line { data: unsigned<8>[4] out, buses: Link[4] Up, }
+entity Line { data: [unsigned<8>; 4] out, buses: [Link; 4] Up, }
 impl Line {
     data = [1, 2, 3, 4];
     buses[0].req = 10; buses[1].req = 20; buses[2].req = 30; buses[3].req = 40;
 }
-entity Grid { m: unsigned<8>[2][2] out, }
+entity Grid { m: [[unsigned<8>; 2]; 2] out, }
 impl Grid { m = [[1, 2], [3, 4]]; }
 entity Top { r: unsigned<2> in, c: unsigned<1> in, dout: unsigned<8> out, req_out: unsigned<8> out, g: unsigned<8> out, }
 impl Top {
@@ -84,7 +84,7 @@ use std::bits::unsigned;
 struct Link { pub req: unsigned<8>, pub ack: unsigned<8> }
 
 entity Line {
-    links: Link[4] out,
+    links: [Link; 4] out,
 }
 
 impl Line {
@@ -129,7 +129,7 @@ fn designs_compile() {
 use std::bits::unsigned;
 
 entity Line {
-    data: unsigned<8>[4] out,
+    data: [unsigned<8>; 4] out,
 }
 
 impl Line {
@@ -164,7 +164,7 @@ view Up for Link {
 }
 
 entity Line {
-    buses: Link[4] Up,
+    buses: [Link; 4] Up,
 }
 
 impl Line {

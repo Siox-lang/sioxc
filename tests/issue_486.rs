@@ -32,11 +32,11 @@ fn generic_literal_fields_are_checked() {
     let (ok, text, _) = compile("issue", ISSUE);
     assert!(!ok, "{text}");
     assert!(text.contains("Box.val` (integer) with real"), "{text}");
-    assert!(text.contains("Box.val` (integer) with Char[5]"), "{text}");
+    assert!(text.contains("Box.val` (integer) with [Char; 5]"), "{text}");
     let (ok, text, _) = compile("more", MORE);
     assert!(!ok, "{text}");
     assert!(text.contains("Box.val` (integer) with real"), "{text}");
-    assert!(text.contains("Box.val` (integer) with Char[1]"), "{text}");
+    assert!(text.contains("Box.val` (integer) with [Char; 1]"), "{text}");
     assert!(
         text.contains("`300` does not fit in a 8-bit vector"),
         "{text}"

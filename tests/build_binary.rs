@@ -198,10 +198,10 @@ fn direct_process_runtime_links_without_generated_design_c() {
                let sum: integer = 0;
                let byte_sum: unsigned<8> = 0;
                let packet: Packet = { .valid = '0', .inner = { .byte = 3 } };
-               let bytes: unsigned<8>[3] = [1, 2, 3];
-               let descending: Bit[3..1];
-               let ascending: Bit[0..2];
-               let pattern: Bit[3..0] = "1010";
+               let bytes: [unsigned<8>; 3] = [1, 2, 3];
+               let descending: [Bit; 3..1];
+               let ascending: [Bit; 0..2];
+               let pattern: [Bit; 3..0] = "1010";
                let source: unsigned<8> = 200;
                let widened: unsigned<16>;
                let signed_source: signed<8> = 240;
@@ -805,7 +805,7 @@ fn native_runtime_diagnostics_are_reproducible_across_builds() {
            use std::bits::unsigned;
            entity Lookup { index: integer in, value: unsigned<8> out }
            impl Lookup {
-               let values: unsigned<8>[4..2] = [10, 20, 30];
+               let values: [unsigned<8>; 4..2] = [10, 20, 30];
                value = values[index];
            }
            #[test] entity Warnings {}
@@ -2466,7 +2466,7 @@ fn extreme_layouts_fail_cleanly_instead_of_panicking() {
         &source,
         "module extreme_range;
          entity E {
-             y: Logic[-9223372036854775807..9223372036854775807] out,
+             y: [Logic; -9223372036854775807..9223372036854775807] out,
          }
          impl E {}",
     )
@@ -2605,8 +2605,8 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
              struct WidePair {{ pub value: unsigned<128>, pub character: Char }}
              struct NestedBox {{
                  pub character: CharacterBox,
-                 pub values: unsigned<8>[2],
-                 pub word: Char[3]
+                 pub values: [unsigned<8>; 2],
+                 pub word: [Char; 3]
              }}
              impl RealBox {{
                  pub fn half() -> real {{ return self.value / 2.0; }}
@@ -2617,7 +2617,7 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
              impl T {{
                  let wide: unsigned<128> = {wide};
                  let character: Char = 'λ';
-                 let text: Char[3] = \"hé🙂\";
+                 let text: [Char; 3] = \"hé🙂\";
                  let copied_text: String = text;
                  let empty: String = \"\";
                  let other_empty: String = \"\";
@@ -2633,15 +2633,15 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  let math_result: real = sqrt(9.0);
                  let wide_box: WideBox = {{ .value = {wide} }};
                  let narrow_wide_box: NarrowWideBox = {{ .value = 1208925819614629174706175 }};
-                 let wide_values: unsigned<128>[2] = [{wide}, 1];
-                 let copied_values: unsigned<128>[2] = wide_values;
-                 let matrix: unsigned<128>[2][2] = [[1, 2], [3, {wide}]];
-                 let copied_matrix: unsigned<128>[2][2] = matrix;
-                 let pairs: WidePair[2] = [
+                 let wide_values: [unsigned<128>; 2] = [{wide}, 1];
+                 let copied_values: [unsigned<128>; 2] = wide_values;
+                 let matrix: [[unsigned<128>; 2]; 2] = [[1, 2], [3, {wide}]];
+                 let copied_matrix: [[unsigned<128>; 2]; 2] = matrix;
+                 let pairs: [WidePair; 2] = [
                      {{ .value = 5, .character = 'λ' }},
                      {{ .value = {wide}, .character = 'β' }}
                  ];
-                 let words: Char[3][2] = [\"abc\", \"def\"];
+                 let words: [[Char; 3]; 2] = [\"abc\", \"def\"];
                  let nested_box: NestedBox = {{
                      .character = CharacterBox {{ .value = 'λ' }},
                      .values = [7, 8],
@@ -2649,8 +2649,8 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  }};
                  let copied_nested_box: NestedBox = nested_box;
                  let ranged_wide: unsigned<127..0> = {wide};
-                 let descending_bits: Bit[3..0] = \"1010\";
-                 let named_bits: Bit[BYTE_RANGE] = \"11001010\";
+                 let descending_bits: [Bit; 3..0] = \"1010\";
+                 let named_bits: [Bit; BYTE_RANGE] = \"11001010\";
                  let one_count: unsigned<4> = 0;
                  mutable_text = copied_text;
                  print!(\"wide {{}} char {{}}\", wide, character);
@@ -2816,7 +2816,7 @@ fn native_string_reassignment_rejects_storage_length_mismatch() {
         "module string_shape;
          #[test] entity T {}
          impl T {
-             let text: Char[3] = \"abc\";
+             let text: [Char; 3] = \"abc\";
              text = \"x\";
          }",
     )
@@ -2838,7 +2838,7 @@ fn native_string_reassignment_rejects_storage_length_mismatch() {
         "mismatched string storage was accepted"
     );
     assert!(
-        stderr.contains("error[E-P003]: cannot assign Char[1] to Char[3]"),
+        stderr.contains("error[E-P003]: cannot assign [Char; 1] to [Char; 3]"),
         "{stderr}"
     );
     assert!(
@@ -3017,7 +3017,7 @@ fn hardware_block_locals_are_scoped_immediate_values() {
                  let pair: Pair = Pair { .first = a, .second = b };
                  pair.first = pair.second + 1;
                  aggregate = pair.first;
-                 let table: unsigned<8>[2] = [a, b];
+                 let table: [unsigned<8>; 2] = [a, b];
                  table[0] = table[1] + 2;
                  let dynamic_index: unsigned<1> = unsigned<1>(select);
                  indexed = table[dynamic_index];

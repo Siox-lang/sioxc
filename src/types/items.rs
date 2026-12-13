@@ -538,16 +538,16 @@ impl<'a> Checker<'a> {
     /// array in a position that needs a width.
     /// A trait is implemented for a named type, a vector family
     /// (`unsigned`, even written `unsigned<8>`), or every array (`impl<T> ..
-    /// for T[]`). A tuple or one concrete array (`(unsigned<8>, unsigned<8>)`,
-    /// `integer[2]`) has no key to hold the impl: the tuple's registered
+    /// for [T]`). A tuple or one concrete array (`(unsigned<8>, unsigned<8>)`,
+    /// `[integer; 2]`) has no key to hold the impl: the tuple's registered
     /// nowhere and the array's as one for all of `integer`, so its operator
     /// was rejected at the use (#150, #162). Say so at the impl.
     fn check_trait_impl_target(&mut self, implementation: &ImplDecl) {
         let target = &implementation.target;
         let supported = match target {
             Type::Tuple { .. } => false,
-            // `impl Into<unsigned> for Logic[]`: an implicit conversion is
-            // filed under `Logic[]`, apart from `Logic` (conversions proposal).
+            // `impl Into<unsigned> for [Logic]`: an implicit conversion is
+            // filed under `[Logic]`, apart from `Logic` (conversions proposal).
             Type::Indexed { index: None, .. }
                 if implementation
                     .trait_
@@ -703,7 +703,7 @@ impl<'a> Checker<'a> {
                         codes::TYPE_MISMATCH,
                         crate::syntax::ast::type_span(ty),
                         "a `String` grows at run time, so it has no hardware form".to_string(),
-                        "use it in a `#[test]` entity, or fixed text: `Char[N]`".to_string(),
+                        "use it in a `#[test]` entity, or fixed text: `[Char; N]`".to_string(),
                     );
                     return;
                 }
@@ -717,7 +717,7 @@ impl<'a> Checker<'a> {
                             crate::syntax::ast::type_span(ty),
                             "a `Vec` grows at run time, so it has no hardware form".to_string(),
                             "use it in a `#[test]` entity, or give the array a fixed length \
-                             (`T[N]`)"
+                             (`[T; N]`)"
                                 .to_string(),
                         );
                     }
@@ -735,7 +735,7 @@ impl<'a> Checker<'a> {
                             format!("a `{what}` grows at run time, so it has no hardware form"),
                             format!(
                                 "`{through}` holds one; use it in a `#[test]` entity, or \
-                                 fixed-length storage (`T[N]`, `Char[N]`)"
+                                 fixed-length storage (`[T; N]`, `[Char; N]`)"
                             ),
                         );
                         return;
@@ -759,8 +759,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a field is an array with no length (`unsigned<8>[]`). A
-    /// string (`Char[]`, an array of them) is a testbench runtime value.
+    /// Whether a field is an array with no length (`[unsigned<8>]`). A
+    /// string (`[Char]`, an array of them) is a testbench runtime value.
     fn unsized_field(ty: &Type) -> bool {
         matches!(ty, Type::Indexed { index: None, base, .. }
             if !matches!(base.as_ref(), Type::Path(path)
@@ -790,7 +790,9 @@ impl<'a> Checker<'a> {
     pub(super) fn check_type_layout(&mut self, ty: &Type) {
         match ty {
             Type::Path(_) => {}
-            Type::Indexed { base, index, span } => {
+            Type::Indexed {
+                base, index, span, ..
+            } => {
                 self.check_type_layout(base);
                 let Some(index) = index.as_deref() else {
                     return;
@@ -1108,7 +1110,7 @@ impl<'a> Checker<'a> {
                     // `struct Box<T>(T)` derives from a type it does not know:
                     // no representation to share, `?` widths and a test that
                     // did not lower (#220). A value parameter sizing a known
-                    // base (`float<W, M>(Logic[..])`) is fine.
+                    // base (`float<W, M>([Logic; ..])`) is fine.
                     let type_params: Vec<&str> = structure
                         .params
                         .params
@@ -1141,9 +1143,9 @@ impl<'a> Checker<'a> {
                     }
                     // A newtype over an array is a packed vector family: one
                     // index over single-bit (enum) elements, or over another
-                    // family (`struct Byte(unsigned<8>)`). Over `Point[]` or
-                    // `unsigned<8>[4]` its elements read as single bits: a
-                    // 4-bit `PointList[4]` (#206, #176).
+                    // family (`struct Byte(unsigned<8>)`). Over `[Point]` or
+                    // `[unsigned<8>; 4]` its elements read as single bits: a
+                    // 4-bit `[PointList; 4]` (#206, #176).
                     if let (true, Type::Indexed { base: inner, .. }) =
                         (structure.fields.is_empty(), base)
                     {
@@ -1196,7 +1198,7 @@ impl<'a> Checker<'a> {
                 }
                 for field in &structure.fields {
                     self.check_type_layout(&field.ty);
-                    // `data: unsigned<8>[]` sizes no field: the struct had
+                    // `data: [unsigned<8>]` sizes no field: the struct had
                     // no layout, and its signals were dropped (#212).
                     if Self::unsized_field(&field.ty) {
                         self.error_with_help(
@@ -1208,7 +1210,7 @@ impl<'a> Checker<'a> {
                                 crate::syntax::pretty::type_str(&field.ty)
                             ),
                             "give the array a length, or make the struct generic over it \
-                             (`struct S<N: integer> { pub data: T[N] }`)"
+                             (`struct S<N: integer> { pub data: [T; N] }`)"
                                 .to_string(),
                         );
                     }

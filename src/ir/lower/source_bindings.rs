@@ -306,7 +306,7 @@ impl Lowering<'_> {
             .or(Some(declared))
     }
 
-    /// The shape a function with an unsized result (`-> Logic[]`) returns,
+    /// The shape a function with an unsized result (`-> [Logic]`) returns,
     /// read from its body (see [`returned_shapes`]): a returned `let`'s
     /// declared type, or a returned parameter's argument (`parameter`).
     pub(super) fn body_result_layout(
@@ -314,7 +314,7 @@ impl Lowering<'_> {
         function: &ast::FnDecl,
         parameter: impl Fn(&str) -> Option<SourceLayout>,
     ) -> Option<SourceLayout> {
-        // A returned local sized from a parameter (`let r: Logic[v::length]`)
+        // A returned local sized from a parameter (`let r: [Logic; v::length]`)
         // reads that parameter's attributes from its argument's shape.
         let mut env = self.cur_env.clone();
         for name in function.params.iter().map(|parameter| {
@@ -614,7 +614,7 @@ impl Lowering<'_> {
                         return Some(substituted);
                     }
                 }
-                // `-> Logic[]`: the size is the body's.
+                // `-> [Logic]`: the size is the body's.
                 let parameters = function
                     .params
                     .iter()
@@ -1135,7 +1135,7 @@ impl Lowering<'_> {
 }
 
 /// What a function's body returns by name, with the type a returned `let`
-/// declares: where an unsized result (`-> Logic[]`) gets its size. A name
+/// declares: where an unsized result (`-> [Logic]`) gets its size. A name
 /// without a type is a parameter (or an untyped local, which says nothing).
 pub(super) fn returned_shapes(function: &ast::FnDecl) -> Vec<(&str, Option<&ast::Type>)> {
     fn returned<'s>(statements: &'s [ast::Stmt], out: &mut Vec<&'s ast::Expr>) {

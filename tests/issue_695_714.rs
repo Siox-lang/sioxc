@@ -66,7 +66,7 @@ entity Hw {
 }
 
 impl Hw {
-    let arr: integer[8] = [10, 11, 12, 13, 14, 15, 16, 17];
+    let arr: [integer; 8] = [10, 11, 12, 13, 14, 15, 16, 17];
     outp = arr[LO..HI][1];
 }
 
@@ -81,7 +81,7 @@ impl Tb {
         await 1ns;
         let v2: unsigned<8> = 4;
         let sub: unsigned<4> = v2[5..2];
-        let arr: integer[10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+        let arr: [integer; 10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
         let i: integer = 1;
         print!("{} {} {} {} {} {}\n", outp, sub[0], v2[5..2][0], v2[5..2][TWO], arr[3..1][0], arr[3..1][i]);
         assert!(outp == 12 and sub[0] == v2[5..2][0] and arr[3..1][0] == 30 and arr[3..1][i] == 20);
@@ -101,7 +101,7 @@ entity TopNamedConstSlice {
     outp: integer out,
 }
 impl TopNamedConstSlice {
-    let arr: integer[8] = [10, 11, 12, 13, 14, 15, 16, 17];
+    let arr: [integer; 8] = [10, 11, 12, 13, 14, 15, 16, 17];
     outp = arr[LO..HI][1];
 }
 
@@ -109,7 +109,7 @@ impl TopNamedConstSlice {
 entity TbOobBypass {}
 impl TbOobBypass {
     process {
-        let arr: integer[10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+        let arr: [integer; 10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
         // 1. Named constant index OOB_IDX = 5 on 3-element slice arr[1..3]:
         // Bypassed and rewrites to arr[1 + 5] = arr[6] = 60!
         let x: integer = arr[1..3][OOB_IDX];

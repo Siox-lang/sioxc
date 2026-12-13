@@ -1,6 +1,6 @@
 //! Regression for sioxc #453: a type width or range bound given as a named
 //! constant or constant expression (`unsigned<ZERO>`, `unsigned<2 - 5>`,
-//! `integer[NEG]`) is checked as a literal is.
+//! `[integer; NEG]`) is checked as a literal is.
 
 use std::process::Command;
 
@@ -68,7 +68,7 @@ entity Tb {}
 impl Tb {
     let a: unsigned<ZERO> = 1;
     let b: unsigned<2 - 5> = 1;
-    let c: integer[NEG];
+    let c: [integer; NEG];
     let ok: unsigned<FOUR> = 9;
 }
 "#;
@@ -83,7 +83,7 @@ const FOUR: integer = 4;
 entity Tb {}
 impl Tb {
     let ok: unsigned<FOUR> = 9;
-    let r: integer[FOUR - 4..FOUR - 3] = [1, 2];
+    let r: [integer; FOUR - 4..FOUR - 3] = [1, 2];
     check: process {
         assert!(ok == 9 and r[1] == 2, "ok={} r={}", ok, r[1]);
     }

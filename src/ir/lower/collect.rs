@@ -373,7 +373,7 @@ impl<'a> Lowering<'a> {
     /// and a test did not lower (#174, #636). Say so at the constant, once,
     /// whatever its type, wherever the call sits in its value, and for an
     /// impl's constant too (#715). Folded means any table holds it or a leaf
-    /// of it (`K.a`, `M[0]`).
+    /// of it (`K.a`, `[M; 0]`).
     pub(super) fn report_unfolded_constant(&mut self, key: &str, constant: &ast::ConstDecl) {
         if self.has_const_leaves(key) || !self.calls_a_function(&constant.value) {
             return;
@@ -550,7 +550,7 @@ impl<'a> Lowering<'a> {
         > = HashMap::new();
         for im in &impls {
             for item in &im.items {
-                // `let stage: Cell[N];` in a testbench: N unconnected DUTs,
+                // `let stage: [Cell; N];` in a testbench: N unconnected DUTs,
                 // driven by later port writes (#290).
                 if let ast::ImplItem::Let(l) = item {
                     let slots =
@@ -969,7 +969,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Whether a constant is already folded, whole or as leaves (`K.a`,
-    /// `M[0][1]`).
+    /// `[[M; 0]; 1]`).
     pub(super) fn has_const_leaves(&self, name: &str) -> bool {
         let member = |key: &String| {
             key.strip_prefix(name).is_some_and(|rest| {
@@ -988,8 +988,8 @@ impl<'a> Lowering<'a> {
     /// Any other constant of an aggregate type: an alias (`P2 = P1`), a call
     /// that returns one, a nested table or a table of structs (#284, #286,
     /// #287). It is lowered as a value and kept when no leaf reads a signal.
-    /// Each leaf goes where a read looks it up: `K.a` and `M[0][1]` in the
-    /// value table, and every run of scalar elements (`A`, `M[0]`) also as a
+    /// Each leaf goes where a read looks it up: `K.a` and `[[M; 0]; 1]` in the
+    /// value table, and every run of scalar elements (`A`, `[M; 0]`) also as a
     /// table, which a runtime index selects from.
     fn fold_aggregate_const(
         &mut self,
@@ -1044,7 +1044,7 @@ impl<'a> Lowering<'a> {
                     .push((label, value.clone()));
             }
             // A leaf bound through its layout is canonical, not a bare
-            // `Const`, and was left out: `M[0][1] + 1` named nothing (#701).
+            // `Const`, and was left out: `[[M; 0]; 1] + 1` named nothing (#701).
             if let Some(narrow) = self.constant_expr(&value) {
                 self.consts.insert(key.clone(), narrow);
             }
@@ -1200,7 +1200,7 @@ impl<'a> Lowering<'a> {
                 self.const_arrays.insert(name.to_string(), values);
                 return true;
             }
-            // A table of structs (`const SA: S[2] = [S { .a = 1 }, ..]`):
+            // A table of structs (`const SA: [S; 2] = [S { .a = 1 }, ..]`):
             // one value per element field, keyed as `SA[0].a` reads it.
             // Nothing folded it, and the read had no hardware form (#229).
             // All or nothing: leaves kept from a table that then failed
@@ -1242,7 +1242,7 @@ impl<'a> Lowering<'a> {
         } else if let (ast::Expr::StrLit { text, .. }, ast::Type::Indexed { base, .. }) =
             (&constant.value, &constant.ty)
         {
-            // `const S: Char[5] = "hello"`: a table of its characters (#243).
+            // `const S: [Char; 5] = "hello"`: a table of its characters (#243).
             if type_head_name(base) == Some("Char") {
                 self.const_arrays.insert(
                     name.to_string(),
@@ -1310,7 +1310,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             if let Some(source) = self.free_fns.constant_path_key(path) {
-                // `const COPY: T[4] = TABLE`: the same table (#261).
+                // `const COPY: [T; 4] = TABLE`: the same table (#261).
                 if let Some(values) = self.const_arrays.get(&source).cloned() {
                     self.const_arrays.insert(name.to_string(), values);
                     return true;
@@ -1324,7 +1324,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         } else if let Some(folded) = self.const_table_index(&constant.value, scope) {
-            // `const SUB: T[2] = TABLE[1..2]` / `const X: T = TABLE[1]`: part
+            // `const SUB: [T; 2] = TABLE[1..2]` / `const X: T = TABLE[1]`: part
             // of a table, which was no constant at all (#261).
             match folded {
                 Ok(values) => {

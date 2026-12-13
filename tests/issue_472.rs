@@ -1,4 +1,4 @@
-//! Regression for sioxc #472: a method call on a string (`Char[]`) is
+//! Regression for sioxc #472: a method call on a string (`[Char]`) is
 //! checked as one on any array is. Runtime strings skipped the check, so
 //! any name passed and did not lower.
 
@@ -28,7 +28,7 @@ const SOURCE: &str = r#"module test_string_methods;
 
 fn foo() {
     let s: String;
-    let c: Char[];
+    let c: [Char];
     s.any_arbitrary_method_call("foo", 123);
     c.completely_fake_method(true);
 }

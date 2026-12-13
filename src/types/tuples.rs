@@ -330,6 +330,7 @@ impl Lower<'_> {
                 Expr::Index { base, index, span } => Some(Type::Indexed {
                     base: Box::new(as_type(base)?),
                     index: Some(index.clone()),
+                    vector: true,
                     span: *span,
                 }),
                 Expr::Tuple { elems, span } => Some(Type::Tuple {

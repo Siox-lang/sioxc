@@ -81,12 +81,12 @@ const MATRIX: &str = r#"module p634;
 
 entity Top {
     clk: Bit in,
-    row: integer[4] in,
-    out_row: integer[4] out,
+    row: [integer; 4] in,
+    out_row: [integer; 4] out,
 }
 
 impl Top {
-    let matrix: integer[4][4];
+    let matrix: [[integer; 4]; 4];
 
     if clk.rising() {
         matrix[0] = row;
@@ -98,8 +98,8 @@ impl Top {
 entity TB {}
 impl TB {
     let clk: Bit;
-    let row: integer[4] = [1, 2, 3, 4];
-    let out_row: integer[4];
+    let row: [integer; 4] = [1, 2, 3, 4];
+    let out_row: [integer; 4];
     let dut: Top = { .clk = clk, .row = row, .out_row = out_row };
     run: process {
         clk = '0'; await 1ns; clk = '1'; await 1ns;

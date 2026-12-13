@@ -160,7 +160,7 @@ pub(super) fn is_self_value(expression: &Expr) -> bool {
 }
 
 /// Whether an impl is a blanket one over any array, as in
-/// `impl<T: Op> Op for T[]`.
+/// `impl<T: Op> Op for [T]`.
 pub(super) fn is_blanket_array_impl(im: &ImplDecl) -> bool {
     let Type::Indexed {
         base, index: None, ..
@@ -175,8 +175,8 @@ pub(super) fn is_blanket_array_impl(im: &ImplDecl) -> bool {
 }
 
 /// Keys whose element-wise array forwarding lowering can perform. std may
-/// declare a blanket `for T[]` impl only for these; the list had `and`/`or`/
-/// `not` and not the rest of the logic family, so `Logic[3] xor Logic[3]` had
+/// declare a blanket `for [T]` impl only for these; the list had `and`/`or`/
+/// `not` and not the rest of the logic family, so `[Logic; 3] xor [Logic; 3]` had
 /// no implementation at all while `and` on the same operands worked.
 pub(super) fn is_liftable_array_key(key: &str) -> bool {
     matches!(
@@ -188,9 +188,9 @@ pub(super) fn is_liftable_array_key(key: &str) -> bool {
 /// Width of a bracketed type index when it is a literal (`unsigned<8>` -> 8);
 /// otherwise `0`, meaning "parametric / not yet known".
 pub(super) fn width_of(index: &Expr) -> u32 {
-    // A declared range states a length too: `Bit[3..0]` is four elements, in
+    // A declared range states a length too: `[Bit; 3..0]` is four elements, in
     // either direction. Without this it measured 0, so a range-declared array
-    // rejected an array-literal initializer as `Bit[0]` — while the same type
+    // rejected an array-literal initializer as `[Bit; 0]` — while the same type
     // took a *string* literal, which is sized from the literal instead.
     if let Expr::Range { lo, hi, .. } = index {
         if let (Some(lo), Some(hi)) = (signed_lit(lo), signed_lit(hi)) {
@@ -219,7 +219,7 @@ pub(super) fn is_comparison(op: &BinOp) -> bool {
 }
 
 // std's `Vec` (the `vec` lang item) for the check under way: a `Vec<T>`
-// and a runtime `T[]` still assign to one another while `T[]` is retired
+// and a runtime `[T]` still assign to one another while `[T]` is retired
 // (vec phases 2 and 5).
 thread_local! {
     pub(super) static VEC: std::cell::Cell<Option<crate::resolve::DefId>> =
@@ -234,7 +234,7 @@ pub(super) fn vec_element(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// A `Vec<T>` as the runtime array `T[]` it is stored as; anything else as
+/// A `Vec<T>` as the runtime array `[T]` it is stored as; anything else as
 /// it is.
 pub(super) fn runtime_view(ty: &Ty) -> Ty {
     match vec_element(ty) {
@@ -258,7 +258,7 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
     }
     if vec_element(lhs).is_some() != vec_element(rhs).is_some() {
         // A `Vec<T>` copies to and from a plain array of `T`, fixed or
-        // not; a copy into a `T[N]` checks the length when it runs (#457).
+        // not; a copy into a `[T; N]` checks the length when it runs (#457).
         let (lhs, rhs) = (runtime_view(lhs), runtime_view(rhs));
         if matches!(lhs, Array { family: None, .. }) && matches!(rhs, Array { family: None, .. }) {
             return compatible(&lhs, &rhs);
@@ -370,11 +370,10 @@ pub(super) fn ty_name(t: &Ty) -> String {
             family: Some(name),
             len,
             ..
-        } => match name.rsplit("::").next().unwrap_or(name) {
+        } => {
             // A vector family's width is written `unsigned<8>`.
-            leaf @ ("unsigned" | "signed") => format!("{leaf}<{len}>"),
-            _ => format!("{name}[{len}]"),
-        },
+            format!("{}<{len}>", name.rsplit("::").next().unwrap_or(name))
+        }
         Ty::Array { .. } => "an array".to_string(),
         Ty::Tuple(elems) => format!(
             "({})",

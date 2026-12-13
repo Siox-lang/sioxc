@@ -798,7 +798,7 @@ impl<'a> Lowering<'a> {
     /// element: `not "0000X100"` came back all `'X'` rather than `1111X011`.
     ///
     /// std cannot express the fix itself. A packed vector has no per-element
-    /// signals, so the per-element blanket impls over `T[]` do not lower for
+    /// signals, so the per-element blanket impls over `[T]` do not lower for
     /// one, and a complement needs `not` of a compound value -- which is the
     /// boolean form, not a bitwise one. That is the same reason `and` and `or`
     /// are core operators rather than library ones.
@@ -868,7 +868,7 @@ impl<'a> Lowering<'a> {
         )
     }
 
-    /// `a == b` and `a != b` on arrays (`Logic[3..0]` is one signal per
+    /// `a == b` and `a != b` on arrays (`[Logic; 3..0]` is one signal per
     /// element in hardware): element by element, identity on each element as
     /// VHDL's predefined `=` on `std_logic_vector`. A string literal beside an
     /// enum-element array is its symbols (`a == "10XZ"`).
@@ -894,7 +894,7 @@ impl<'a> Lowering<'a> {
             let Val::Fields(fields) = self.lower_val_env(expression, env) else {
                 return None;
             };
-            // Composite elements (`M[0][1]`, `P[0].x`) compare leaf by leaf;
+            // Composite elements (`[[M; 0]; 1]`, `[P; 0].x`) compare leaf by leaf;
             // both operands have the checked type's leaves, so name order
             // pairs them (#283).
             if matches!(
@@ -1405,7 +1405,7 @@ impl<'a> Lowering<'a> {
         Some((to_storage(a)?, to_storage(b)?))
     }
 
-    /// `m[r][c]` on a newtype over an array (`struct Matrix<T, R, C>(T[C][R])`)
+    /// `m[r][c]` on a newtype over an array (`struct Matrix<T, R, C>([[T; C]; R])`)
     /// whose `index` is its array's (`return self.0[index];`): `m.0[r][c]`,
     /// which indexes as the array does, whatever the element.
     pub(super) fn newtype_index_projection(&self, expression: &ast::Expr) -> Option<ast::Expr> {

@@ -52,7 +52,7 @@ impl Cell {
 // A constant index: element 1 is loaded and read.
 entity Fixed { clk: Bit in, o: unsigned<8> out }
 impl Fixed {
-    let cells: Cell[3];
+    let cells: [Cell; 3];
     for i in 0..2 { cells[i] = { .clk = clk }; }
     cells[1].load(7);
     o = cells[1].get();
@@ -60,7 +60,7 @@ impl Fixed {
 // A runtime index, in a process under a condition and at the root.
 entity Picked { clk: Bit in, sel: integer<0..2> in, o: unsigned<8> out, q0: unsigned<8> out, q2: unsigned<8> out }
 impl Picked {
-    let cells: Cell[3];
+    let cells: [Cell; 3];
     for i in 0..2 { cells[i] = { .clk = clk }; }
     go: process {
         if sel > 0 { cells[sel].load(40); }

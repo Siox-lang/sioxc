@@ -50,12 +50,12 @@ struct Point {
 }
 
 struct Result {
-    pub arr: integer[2],
+    pub arr: [integer; 2],
 }
 
 // Case 1: Array-of-struct field mutation
 fn test_array_of_struct_field() -> integer {
-    let pts: Point[2] = [Point { .x = 10 }, Point { .x = 20 }];
+    let pts: [Point; 2] = [Point { .x = 10 }, Point { .x = 20 }];
     pts[0].x = 99;
     return pts[0].x;
 }
@@ -69,21 +69,21 @@ fn test_struct_array_element() -> integer {
 
 // Case 3: 2D array element mutation
 fn test_2d_array_element() -> integer {
-    let m: integer[2][2] = [[10, 20], [30, 40]];
+    let m: [[integer; 2]; 2] = [[10, 20], [30, 40]];
     m[0][1] = 99;
     return m[0][1];
 }
 
 // Case 4: Whole struct array element assignment
 fn test_array_whole_struct() -> integer {
-    let pts: Point[2] = [Point { .x = 10 }, Point { .x = 20 }];
+    let pts: [Point; 2] = [Point { .x = 10 }, Point { .x = 20 }];
     pts[0] = Point { .x = 99 };
     return pts[0].x;
 }
 
 // Case 5: Dynamic array indexing in function
 fn test_dyn_index(idx: integer) -> integer {
-    let arr: integer[2] = [10, 20];
+    let arr: [integer; 2] = [10, 20];
     arr[idx] = 99;
     return arr[0];
 }
@@ -122,11 +122,11 @@ struct Point {
 }
 
 struct Result {
-    pub arr: integer[2],
+    pub arr: [integer; 2],
 }
 
 fn array_of_struct_field() -> integer {
-    let pts: Point[2] = [Point { .x = 10 }, Point { .x = 20 }];
+    let pts: [Point; 2] = [Point { .x = 10 }, Point { .x = 20 }];
     pts[0].x = 99;
     return pts[0].x + pts[1].x;
 }
@@ -138,19 +138,19 @@ fn struct_array_element() -> integer {
 }
 
 fn grid_element() -> integer {
-    let m: integer[2][2] = [[10, 20], [30, 40]];
+    let m: [[integer; 2]; 2] = [[10, 20], [30, 40]];
     m[0][1] = 99;
     return m[0][1] + m[1][0];
 }
 
 fn whole_element() -> integer {
-    let pts: Point[2] = [Point { .x = 10 }, Point { .x = 20 }];
+    let pts: [Point; 2] = [Point { .x = 10 }, Point { .x = 20 }];
     pts[0] = Point { .x = 99 };
     return pts[0].x + pts[1].x;
 }
 
 fn runtime_index(idx: integer) -> integer {
-    let arr: integer[2] = [10, 20];
+    let arr: [integer; 2] = [10, 20];
     arr[idx] = 99;
     return arr[0] * 1000 + arr[1];
 }

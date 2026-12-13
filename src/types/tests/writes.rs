@@ -34,7 +34,7 @@ fn an_array_of_views_checks_each_elements_leaves() {
     let bus = "module m;\n\
              struct S { valid: Bit, ready: Bit, }\n\
              view Source for S { valid out, ready in }\n\
-             entity P { bus: S[2] Source }\n";
+             entity P { bus: [S; 2] Source }\n";
     let bad = check_src(&format!(
         "{bus}impl P {{ bus[0].valid = '1'; bus[1].valid = '0'; bus[0].ready = '1'; }}\n"
     ));

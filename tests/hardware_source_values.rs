@@ -72,12 +72,12 @@ fn aggregate_history_reads_old_leaves_with_current_selectors() {
 use std::bits::unsigned;
 pub struct Packet { pub mark: Logic, pub data: unsigned<128> }
 entity Dut {
-    packets: Packet[3..2] in, index: integer in, tick: Bit in,
-    previous: Packet out, history: Packet[-1..0] out
+    packets: [Packet; 3..2] in, index: integer in, tick: Bit in,
+    previous: Packet out, history: [Packet; -1..0] out
 }
 impl Dut {
     let saved: Packet;
-    let all: Packet[-1..0];
+    let all: [Packet; -1..0];
     process {
         if tick::event {
             saved = packets[index]::old;
@@ -353,9 +353,9 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
     let source = "module operator_sharing;\n\
         use std::bits::unsigned;\n\
         extern \"C\" { fn labs(value: integer) -> integer; }\n\
-        fn supply(a: integer) -> unsigned<64>[-1..0] {\n\
+        fn supply(a: integer) -> [unsigned<64>; -1..0] {\n\
           let value: unsigned<64> = unsigned<64>(labs(a)); return [value, value]; }\n\
-        entity E { a: integer in, b: unsigned<64>[7..6] in, y: unsigned<64>[2..3] out }\n\
+        entity E { a: integer in, b: [unsigned<64>; 7..6] in, y: [unsigned<64>; 2..3] out }\n\
         impl E { y = supply(a) and b; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -386,11 +386,11 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
 #[test]
 fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering() {
     let source = "module connected_planes;\nuse std::bits::unsigned;\n\
-        entity Dut { a: unsigned<4>[2] in, b: Bit in, y: unsigned<4>[2] out }\n\
+        entity Dut { a: [unsigned<4>; 2] in, b: Bit in, y: [unsigned<4>; 2] out }\n\
         impl Dut { y = not a; }\n\
         impl Dut { y = [\"ZZZZ\", \"ZZZZ\"]; }\n\
         #[test] entity Test {}\n\
-        impl Test { let a: unsigned<4>[2] = [0, 0]; let b: Bit = '0';\n\
+        impl Test { let a: [unsigned<4>; 2] = [0, 0]; let b: Bit = '0';\n\
           let dut: Dut = { .a = a, .b = b }; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -461,7 +461,7 @@ fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
     let source = "module literal_planes;\nuse std::bits::unsigned;\n\
         struct Record { pub bits: unsigned<4> }\n\
         entity E { y: unsigned<4> out }\n\
-        impl E { let a: unsigned<4>[-1..0] = [\"1XZ0\", \"0ZX1\"];\n\
+        impl E { let a: [unsigned<4>; -1..0] = [\"1XZ0\", \"0ZX1\"];\n\
           let r: Record = Record { .bits = \"1XZ0\" }; y = a[-1]; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
@@ -546,7 +546,7 @@ fn procedure_arguments_share_foreign_values_without_caller_name_capture() {
 #[test]
 fn complete_aggregate_stores_cover_all_leaves_without_hiding_partial_latches() {
     for (alternative, expected_latch) in [("else { y = [3, 4]; }", false), ("", true)] {
-        let source = format!("module aggregate_coverage;\nuse std::bits::unsigned;\nentity E {{ c: Bool in, y: unsigned<8>[2] out }}\nimpl E {{ if c {{ y = [1, 2]; }} {alternative} }}\n");
+        let source = format!("module aggregate_coverage;\nuse std::bits::unsigned;\nentity E {{ c: Bool in, y: [unsigned<8>; 2] out }}\nimpl E {{ if c {{ y = [1, 2]; }} {alternative} }}\n");
         let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
             CompileRequest::new(
                 SourceInput::memory("/virtual/aggregate_coverage.siox", source),
@@ -688,7 +688,7 @@ fn nested_calls_share_repeated_arguments_without_intermediate_lets() {
 #[cfg(feature = "llvm")]
 #[test]
 fn repeated_static_array_parameter_reads_do_not_duplicate_foreign_argument_calls() {
-    let source = "module shared_array;\nextern \"C\" { fn labs(x: integer) -> integer; }\nfn twice(v: integer[2]) -> integer { return v[0] + v[0]; }\nentity E { a: integer in, s: integer out }\nimpl E { s = twice([labs(a), 0]); }\n";
+    let source = "module shared_array;\nextern \"C\" { fn labs(x: integer) -> integer; }\nfn twice(v: [integer; 2]) -> integer { return v[0] + v[0]; }\nentity E { a: integer in, s: integer out }\nimpl E { s = twice([labs(a), 0]); }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/shared_array.siox", source),

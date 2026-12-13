@@ -126,7 +126,7 @@ fn struct_literal_fields_are_checked_in_every_value_context() {
 fn array_aliases_preserve_declared_index_bounds() {
     let errors = check_src(
         "module m;\n\
-             type Window = Logic[15..8];\n\
+             type Window = [Logic; 15..8];\n\
              entity E { y: Logic out }\n\
              impl E { let data: Window; y = data[0]; }\n",
     );
@@ -214,7 +214,7 @@ fn a_struct_containing_itself_is_rejected() {
         ));
     // Through an array element, which is just as infinite.
     assert!(bad(
-            "module m;\nstruct A { f: A[2] }\nentity E { y: Bit out, }\nimpl E { let v: A; y = '0'; }\n"
+            "module m;\nstruct A { f: [A; 2] }\nentity E { y: Bit out, }\nimpl E { let v: A; y = '0'; }\n"
         ));
     // Ordinary nesting, and the same struct used twice, stay legal.
     assert!(!bad(
@@ -229,8 +229,8 @@ fn nominal_array_newtype_preserves_its_declared_element_type() {
     let errors = check_src(
         "module m;\n\
              enum Cell { Off, On }\n\
-             struct Cells(Cell[]);\n\
-             entity E { a: Cells[4] in, y: Cell out }\n\
+             struct Cells([Cell]);\n\
+             entity E { a: Cells<4> in, y: Cell out }\n\
              impl E { y = a[0]; }\n",
     );
     assert_eq!(errors, 0);
@@ -331,7 +331,7 @@ fn self_in_index_contracts_is_the_impl_target() {
 /// where the failure would be harder to explain.
 fn unrepresentable_type_layouts_are_rejected_before_lowering() {
     let range = "module m;\n\
-            entity E { y: Logic[-9223372036854775807..9223372036854775807] out }\n\
+            entity E { y: [Logic; -9223372036854775807..9223372036854775807] out }\n\
             impl E {}\n";
     assert_eq!(check_src(range), 1, "the range length exceeds u32");
 
@@ -617,7 +617,7 @@ fn process_is_only_valid_on_an_inherent_entity_impl() {
 fn struct_newtype_and_composition_are_the_two_shapes() {
     let newtype = check_src("module m;\nstruct A { x: Bit }\nstruct B(A);\n");
     assert_eq!(newtype, 0, "a newtype over another struct");
-    let over_array = check_src("module m;\nstruct Word(Bit[]);\n");
+    let over_array = check_src("module m;\nstruct Word([Bit]);\n");
     assert_eq!(over_array, 0, "a newtype over an array");
     let composed = check_src("module m;\nstruct A { x: Bit }\nstruct B { a: A, y: Bit }\n");
     assert_eq!(composed, 0, "composition builds the bigger type");
@@ -638,17 +638,17 @@ fn enum_newtype_base_must_be_an_enum() {
 
 #[test]
 /// A family's lowest index is part of its type when it places a binary
-/// point: `Q[3..-4]` into `Q[5..-2]` (a fixed format's fraction moved) is a
+/// point: `Q<3..-4>` into `Q<5..-2>` (a fixed format's fraction moved) is a
 /// mismatch, while label-only ranges of equal length still assign.
 fn a_binary_point_is_part_of_a_family_type() {
-    let base = "module m;\nstruct Q(Logic[]);\nentity E { y: Bit out, }\nimpl E {\n  DECLS\n}\n";
-    let mismatch = check_src(&base.replace("DECLS", "let a: Q[3..-4];\n  let b: Q[5..-2] = a;"));
+    let base = "module m;\nstruct Q([Logic]);\nentity E { y: Bit out, }\nimpl E {\n  DECLS\n}\n";
+    let mismatch = check_src(&base.replace("DECLS", "let a: Q<3..-4>;\n  let b: Q<5..-2> = a;"));
     assert_eq!(mismatch, 1);
-    let same_point = check_src(&base.replace("DECLS", "let a: Q[3..-4];\n  let b: Q[3..-4] = a;"));
+    let same_point = check_src(&base.replace("DECLS", "let a: Q<3..-4>;\n  let b: Q<3..-4> = a;"));
     assert_eq!(same_point, 0);
     let labels = check_src(&base.replace(
         "DECLS",
-        "let a: unsigned<15..8>;\n  let b: unsigned<8> = a;\n  let c: Logic[7..0];\n  let d: Logic[8..1] = c;",
+        "let a: unsigned<15..8>;\n  let b: unsigned<8> = a;\n  let c: [Logic; 7..0];\n  let d: [Logic; 8..1] = c;",
     ));
     assert_eq!(labels, 0);
 }

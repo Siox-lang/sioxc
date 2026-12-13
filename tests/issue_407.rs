@@ -61,7 +61,7 @@ entity Tb {}
 
 impl Tb {
     process {
-        let arr: unsigned<8>[2] = [10, 20];
+        let arr: [unsigned<8>; 2] = [10, 20];
         let total: unsigned<32> = 0;
         let sum: unsigned<32> = total + arr[0];
         print!("sum = {}\n", sum);

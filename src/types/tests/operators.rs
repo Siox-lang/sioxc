@@ -10,7 +10,7 @@ fn numeric_separators_and_based_type_indices_are_checked_at_full_width() {
         "module m;\n\
              entity E {\n\
                a: unsigned<1_28> in,\n\
-               b: Logic[0x3..0b0] in,\n\
+               b: [Logic; 0x3..0b0] in,\n\
                y: Logic out,\n\
              }\n\
              impl E { y = a[0x7f] and b[0b11]; }\n",
@@ -72,7 +72,7 @@ fn comparisons_and_value_branches_need_compatible_types() {
     let tb = |body: &str| format!("module m;\n#[test] entity T {{}}\nimpl T {{ {body} }}\n");
     assert_eq!(
         check_src(&tb(
-            "let r: real = 1.5; let text: Char[1] = \"x\"; let bad: Bool = r == text;"
+            "let r: real = 1.5; let text: [Char; 1] = \"x\"; let bad: Bool = r == text;"
         )),
         1,
         "comparison domains"
@@ -123,7 +123,7 @@ fn comparisons_and_value_branches_need_compatible_types() {
     );
     assert_eq!(
         check_src(&tb(
-            "let short: Char[4] = \"siox\"; let different: Bool = short != \"sioxc\";"
+            "let short: [Char; 4] = \"siox\"; let different: Bool = short != \"sioxc\";"
         )),
         0,
         "array comparison does not require assignment-compatible lengths"
@@ -138,7 +138,7 @@ fn intrinsic_arithmetic_requires_numeric_operands() {
              #[test] entity T {}\n\
              impl T {\n\
                let r: real = 1.5;\n\
-               let text: Char[1] = \"x\";\n\
+               let text: [Char; 1] = \"x\";\n\
                let bad_add: real = r + text;\n\
                let bad_sub: Char = 'a' - 'b';\n\
                let bad_shift: integer = 1 << r;\n\
@@ -224,11 +224,11 @@ fn integer_and_logic_literals_are_polymorphic() {
 fn nominal_array_newtype_forwards_matching_blanket_array_operator() {
     let errors = check_src(
         "module m;\n\
-             impl<T: And<T, T>> And<T, T> for T[] {\n\
-               fn and(rhs: T[]) -> T[] { return self and rhs; }\n\
+             impl<T: And<T, T>> And<T, T> for [T] {\n\
+               fn and(rhs: [T]) -> [T] { return self and rhs; }\n\
              }\n\
-             struct Flags(Bit[]);\n\
-             entity E { a: Flags[4] in, b: Flags[4] in, y: Flags[4] out }\n\
+             struct Flags([Bit]);\n\
+             entity E { a: Flags<4> in, b: Flags<4> in, y: Flags<4> out }\n\
              impl E { y = a and b; }\n",
     );
     assert_eq!(errors, 0);
@@ -240,11 +240,11 @@ fn nominal_array_newtype_does_not_forward_unsatisfied_array_operator() {
     let errors = check_src(
         "module m;\n\
              enum Cell { Off, On }\n\
-             impl<T: And<T, T>> And<T, T> for T[] {\n\
-               fn and(rhs: T[]) -> T[] { return self and rhs; }\n\
+             impl<T: And<T, T>> And<T, T> for [T] {\n\
+               fn and(rhs: [T]) -> [T] { return self and rhs; }\n\
              }\n\
-             struct Cells(Cell[]);\n\
-             entity E { a: Cells[4] in, b: Cells[4] in, y: Cells[4] out }\n\
+             struct Cells([Cell]);\n\
+             entity E { a: Cells<4> in, b: Cells<4> in, y: Cells<4> out }\n\
              impl E { y = a and b; }\n",
     );
     assert_eq!(errors, 1);
@@ -257,9 +257,9 @@ fn unsupported_blanket_array_operator_is_rejected_until_it_can_lower() {
     let blanket = |op: &str| {
         format!(
             "module m;\n\
-                 impl<T: BinaryOperator<\"{op}\", T, T>> BinaryOperator<\"{op}\", T, T> for T[] {{\n\
+                 impl<T: BinaryOperator<\"{op}\", T, T>> BinaryOperator<\"{op}\", T, T> for [T] {{\n\
                    attr precedence = 35;\n\
-                   fn apply(rhs: T[]) -> T[] {{ return self; }}\n\
+                   fn apply(rhs: [T]) -> [T] {{ return self; }}\n\
                  }}\n"
         )
     };
@@ -272,8 +272,8 @@ fn unsupported_blanket_array_operator_is_rejected_until_it_can_lower() {
     assert_eq!(
         check_src(
             "module m;\n\
-             impl<T: Add<T, T>> Add<T, T> for T[] {\n\
-               fn add(rhs: T[]) -> T[] { return self; }\n\
+             impl<T: Add<T, T>> Add<T, T> for [T] {\n\
+               fn add(rhs: [T]) -> [T] { return self; }\n\
              }\n"
         ),
         1

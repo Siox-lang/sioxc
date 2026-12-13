@@ -95,7 +95,7 @@ fn a_bound_value_must_match_the_declared_type() {
     };
     const DECL: &str = "module m;\n\
             pub attr speed: integer for Pll;\n\
-            pub attr vendor: Char[] for Pll;\n\
+            pub attr vendor: [Char] for Pll;\n\
             pub attr flag: Bool for Pll;\n\
             entity Pll { clk: Bit in, locked: Bit out }\nimpl Pll { locked = clk; }\n";
 
@@ -157,7 +157,7 @@ fn attributes_with_no_effect_are_flagged() {
 /// must be a shape fact, may not take a system or metadata attribute's
 /// name, and a private one is read only inside its type's implementation.
 fn type_attributes_are_shape_facts() {
-    let base = "module m;\nstruct Q(Logic[7..0]);\n\
+    let base = "module m;\nstruct Q([Logic; 7..0]);\n\
                 impl Q {\n  pub attr ints: integer = self::high + 1;\n  ATTR\n  \
                 pub static fn get(v: Q) -> integer { return Self::ints + v::ints; }\n}\n\
                 entity E { q: Q in, y: integer out, }\nimpl E {\n  y = READ;\n}\n";

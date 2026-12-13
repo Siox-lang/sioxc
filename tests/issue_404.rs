@@ -51,7 +51,7 @@ use std::sim::*;
 
 struct Packet<N: integer> {
     pub id: unsigned<8>,
-    pub payload: unsigned<8>[N],
+    pub payload: [unsigned<8>; N],
 }
 
 #[test]

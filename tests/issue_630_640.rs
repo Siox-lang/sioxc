@@ -1,7 +1,7 @@
 //! Regression for sioxc #630 and #640: an `Index`/`IndexAssign` contract
 //! keeps its value type's width and element array. Its signature kept a
 //! family name only, so `unsigned<8>` read or took any width (#630), and an
-//! element array (`integer[4]`) none at all: a read was `Ty::Error`, which
+//! element array (`[integer; 4]`) none at all: a read was `Ty::Error`, which
 //! no later check saw through, and a write took any value (#640).
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
@@ -31,11 +31,11 @@ fn a_contract_reads_and_writes_its_width() {
 fn an_element_array_contract_is_typed() {
     let text = diagnostics("array", ELEMENT_ARRAY);
     assert!(
-        text.contains("`integer[4]` has no method `non_existent_method`"),
+        text.contains("`[integer; 4]` has no method `non_existent_method`"),
         "{text}"
     );
     assert!(
-        text.contains("cannot initialize Bool with integer[4]"),
+        text.contains("cannot initialize Bool with [integer; 4]"),
         "{text}"
     );
 }
@@ -94,17 +94,17 @@ impl T {
 const ELEMENT_ARRAY: &str = r#"module test_idx_arr;
 
 struct Container {
-    pub data0: integer[4],
+    pub data0: [integer; 4],
 }
 
-impl Index<integer, integer[4]> for Container {
-    fn index(index: integer) -> integer[4] {
+impl Index<integer, [integer; 4]> for Container {
+    fn index(index: integer) -> [integer; 4] {
         return self.data0;
     }
 }
 
-impl IndexAssign<integer, integer[4]> for Container {
-    fn index_assign(index: integer, value: integer[4]) {
+impl IndexAssign<integer, [integer; 4]> for Container {
+    fn index_assign(index: integer, value: [integer; 4]) {
         self.data0 = value;
     }
 }

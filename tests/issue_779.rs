@@ -151,9 +151,9 @@ impl Tb {
     };
 
     process {
-        // Bug 1: Source<integer> converts to Target<Char[3]> via Into<Target<integer>>!
+        // Bug 1: Source<integer> converts to Target<[Char; 3]> via Into<Target<integer>>!
         let s: Source<integer> = Source<integer> { .val = 42 };
-        let t_str: Target<Char[3]> = s;
+        let t_str: Target<[Char; 3]> = s;
 
         // Bug 2: Valid Swapped<real, integer> = Pair<integer, real> is rejected!
         let p: Pair<integer, real> = Pair<integer, real> { .a = 1, .b = 2.5 };

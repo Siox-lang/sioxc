@@ -1,5 +1,5 @@
 //! Regressions for sioxc #405: `#[derive(Eq)]` on a newtype over a plain
-//! array (`struct Byte(Bit[8])`) compares element by element instead of
+//! array (`struct Byte([Bit; 8])`) compares element by element instead of
 //! calling the array type as a conversion, and an array of bit characters
 //! builds the newtype as the bit string it spells.
 
@@ -50,7 +50,7 @@ fn an_array_of_bit_characters_builds_the_newtype() {
 const EQ: &str = r#"module t405_ord;
 
 #[derive(Eq)]
-pub struct Byte(Bit[8]);
+pub struct Byte([Bit; 8]);
 
 #[test]
 entity Tb {}
@@ -69,7 +69,7 @@ impl Tb {
 const LITERAL: &str = r#"module test_byte_array_literal;
 use std::sim::*;
 
-pub struct Byte(Bit[8]);
+pub struct Byte([Bit; 8]);
 
 #[test]
 entity Tb {}

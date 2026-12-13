@@ -1,6 +1,6 @@
 //! Regression for sioxc #708: an `impl Default` reaches every place its type
 //! is declared without a value. A hardware newtype signal (`let sc: Score;`)
-//! powered on at 0; a defaulted struct inside an array (`Pt[2]`) or an outer
+//! powered on at 0; a defaulted struct inside an array (`[Pt; 2]`) or an outer
 //! struct (`let o: Outer;`, `Outer()`) was zeroed in hardware and testbench;
 //! and a struct signal left at its default was not reported as undriven.
 
@@ -182,7 +182,7 @@ entity Hw {
 }
 
 impl Hw {
-    let ps: Pt[2];
+    let ps: [Pt; 2];
     let o: Outer;
     let sc: Score;
 
@@ -207,7 +207,7 @@ impl Tb {
 
     process {
         await 1ns;
-        let tb_ps: Pt[2];
+        let tb_ps: [Pt; 2];
         let tb_o: Outer;
         let tb_o2: Outer = Outer();
         let tb_sc: Score;

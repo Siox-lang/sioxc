@@ -33,7 +33,7 @@ fn a_value_generic_body_and_its_result_width_are_checked() {
     let (ok, text, _) = compile("bad", BAD);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("cannot initialize Bit with Char[25]"),
+        text.contains("cannot initialize Bit with [Char; 25]"),
         "{text}"
     );
     assert!(
