@@ -9418,7 +9418,14 @@ fn push_local(
                 .value
                 .as_ref()
                 .and_then(|value| context.typed.expr_type(ast::expr_span(value)))
-                .filter(|ty| !matches!(ty, crate::types::Ty::Error))
+                // `Vec::default()` knows no element: the declaration does.
+                .filter(|ty| match ty {
+                    crate::types::Ty::Error => false,
+                    crate::types::Ty::Array { elem, .. } => {
+                        !matches!(**elem, crate::types::Ty::Error)
+                    }
+                    _ => true,
+                })
                 .cloned()
         })
         .or(declared);
@@ -11157,6 +11164,18 @@ fn lower_process_default(
     })?;
     if matches!(target, crate::types::Ty::Error) {
         return None;
+    }
+    // `Vec::default()`: the empty runtime array, handle zero.
+    if matches!(
+        target,
+        crate::types::Ty::Array {
+            len: 0,
+            family: None,
+            ..
+        }
+    ) {
+        let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![0]));
+        return Some(push_value(*span, Some(target), Some(64), kind, context));
     }
     let kind = ProcessValueKind::Default;
     let width = source_value_width(&kind, Some(&target), process, context);

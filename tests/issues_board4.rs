@@ -1,4 +1,4 @@
-//! Regression tests for #887, #889 and #918.
+//! Regression tests for #887, #889, #918 and `Vec::default()`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -109,4 +109,28 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<4 40 3 30 2 20>"), "{out}");
+}
+
+/// `Vec::default()`, which W-P020 suggests for `Vec::new()`, is the empty
+/// vector: it was rejected as "cannot initialize Vec with Vec".
+#[test]
+fn vec_default_is_the_empty_vector() {
+    let out = run(
+        "vec_default",
+        r#"module vec_default;
+struct Item { pub a: integer, pub b: integer }
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let v: Vec<integer> = Vec::default();
+        let w: Vec<Item> = Vec::default();
+        v.push(4);
+        w.push(Item { .a = 1, .b = 2 });
+        print!("<{} {} {}>\n", v.len(), w.len(), w[0].b);
+    }
+}
+"#,
+    );
+    assert!(out.contains("<1 1 2>"), "{out}");
 }
