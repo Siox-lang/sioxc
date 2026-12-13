@@ -1,4 +1,4 @@
-//! Regression tests for #887, #889, #894, #918, #919, #920 and `Vec::default()`.
+//! Regression tests for #887, #889, #894, #914, #918, #919, #920 and `Vec::default()`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -18,6 +18,21 @@ fn run(name: &str, source: &str) -> String {
     assert!(compilation.succeeded(), "{}", compilation.render_diagnostics());
     let output = Command::new(&binary).output().unwrap();
     String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+/// Compile `source` as a test executable: whether it built, and its
+/// rendered diagnostics.
+fn diagnose(name: &str, source: &str) -> (bool, String) {
+    let dir = std::env::temp_dir().join(format!("siox_issues_board4_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join(format!("{name}.siox")), source.to_string()),
+            Emit::TestExecutable,
+        )
+        .with_output(dir.join(name)),
+    );
+    (compilation.succeeded(), compilation.render_diagnostics())
 }
 
 /// A reassigned local of a type parameter bound to a float format keeps the
@@ -255,4 +270,24 @@ impl Tb {{
     );
     let right = compile(source(8));
     assert!(right.succeeded(), "{}", right.render_diagnostics());
+}
+
+/// A labelled block's member may not shadow a port of its entity: it did
+/// so in silence (#914).
+#[test]
+fn issue_914_a_block_member_does_not_shadow_a_port() {
+    let (built, rendered) = diagnose(
+        "block_shadow",
+        r#"module block_shadow;
+entity Worker { clk: Bit in, y: Bit out }
+impl Worker {
+    blk: {
+        let clk: Bit = '1';
+        y = clk;
+    }
+}
+"#,
+    );
+    assert!(!built, "{rendered}");
+    assert!(rendered.contains("`clk` is already visible from an enclosing scope"), "{rendered}");
 }
