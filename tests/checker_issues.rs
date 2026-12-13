@@ -75,8 +75,13 @@ fn issue_147_llvm_ir_rejects_unresolved_widths() {
         &["--emit", "llvm-ir"],
         false,
     );
-    assert!(out.contains("has an unresolved width"), "{out}");
-    assert!(!out.contains("ProcessValueId"), "{out}");
+    // A generic entity is no root (#898): nothing is elaborated for it, as
+    // rustc emits no code for an uninstantiated generic.
+    assert!(out.contains("ModuleID = 'design'"), "{out}");
+    assert!(
+        !out.contains("unresolved width") && !out.contains("ProcessValueId"),
+        "{out}"
+    );
 }
 
 #[test]
