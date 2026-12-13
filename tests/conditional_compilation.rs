@@ -88,11 +88,12 @@ fn cfg_macro_is_the_predicate_as_bool_and_host_facts_are_set() {
         other => panic!("{other:?}"),
     };
     assert!(
-        expanded(&[]).contains("false or false"),
+        expanded(&[]).contains("core::primitive::Bool::false or core::primitive::Bool::false"),
         "{}",
         expanded(&[])
     );
-    assert!(expanded(&["feature=\"fast\""]).contains("true or false"));
+    assert!(expanded(&["feature=\"fast\""])
+        .contains("core::primitive::Bool::true or core::primitive::Bool::false"));
 }
 
 #[test]
@@ -141,4 +142,28 @@ fn test_is_set_only_when_building_tests() {
     let source = "module app; #[cfg(test)] fn helper() -> integer { return nowhere(); }";
     assert!(compile(source, Emit::Metadata, &[]).succeeded());
     assert!(!compile(source, Emit::TestPlan, &[]).succeeded());
+}
+
+#[test]
+fn false_cfg_covers_grouped_lets_associated_types_stacks_and_shadowed_bool() {
+    // #892: every binding of a grouped `let`, an associated type, stacked
+    // false attributes, and `cfg!` despite a local `Bool`.
+    let source = [
+        "module m;",
+        "enum Bool { nope }",
+        "trait HasOut { type Out; }",
+        "struct S {}",
+        "impl HasOut for S {",
+        "    #[cfg(test)] type Out = integer;",
+        "    #[cfg(not(test))] type Out = Bool;",
+        "}",
+        "#[test] entity T {}",
+        "impl T {",
+        "    #[cfg(never_enabled)] let a, b: NonexistentType;",
+        "    #[cfg(never_enabled)] #[cfg(also_never)] let c: NonexistentType;",
+        "    process { assert!(cfg!(test), \"test\"); }",
+        "}",
+    ]
+    .join("\n");
+    assert_eq!(plan(&source, &[]), "m::T\n");
 }

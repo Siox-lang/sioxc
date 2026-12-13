@@ -541,8 +541,10 @@ impl<'a> Parser<'a> {
     /// Whether the attribute list read at `begin` held a false `#[cfg]`,
     /// forgetting it.
     fn cfg_removed(&mut self, begin: usize) -> bool {
-        let found = self.cfg_off.iter().position(|&at| at == begin);
-        found.map(|index| self.cfg_off.swap_remove(index)).is_some()
+        // Stacked false `#[cfg(a)] #[cfg(b)]` record `begin` once each (#892).
+        let before = self.cfg_off.len();
+        self.cfg_off.retain(|&at| at != begin);
+        self.cfg_off.len() != before
     }
 
     /// The value of a whole token stream read as one cfg predicate: a
@@ -1890,12 +1892,17 @@ impl<'a> Parser<'a> {
         let begin = self.pos;
         let item = self.parse_impl_item_unfiltered();
         if self.cfg_removed(begin) {
+            // `let a, b: T;` removes `b`, waiting in `grouped_lets`, too (#892).
+            self.grouped_lets.clear();
             return None;
         }
         item
     }
 
     fn parse_impl_item_unfiltered(&mut self) -> Option<ImplItem> {
+        // `#[external_clock] let p: Pll = { .. };` — per-instance attributes;
+        // `#[cfg(..)]` applies to an associated type too (#892).
+        let attrs = self.parse_attrs();
         // `type Item = integer;`: a trait's associated type, named here.
         if self.at(TokenKind::Type) {
             let start = self.span();
@@ -1910,8 +1917,6 @@ impl<'a> Parser<'a> {
                 span: self.cover_span(start, self.prev_span()),
             });
         }
-        // `#[external_clock] let p: Pll = { .. };` — per-instance attributes.
-        let attrs = self.parse_attrs();
         let at_fn = self.at(TokenKind::Fn)
             || self.at(TokenKind::Static) && matches!(self.kind_at(self.pos + 1), TokenKind::Fn)
             || self.at(TokenKind::Pub)
