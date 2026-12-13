@@ -178,6 +178,18 @@ impl<'a> Checker<'a> {
                         Some((left, right)) => (left.min(right), left.max(right), "element"),
                         None => return,
                     },
+                    // `get_arr()[3]` of `fn get_arr() -> [integer; 3..5]` (#894).
+                    Expr::Call { callee, .. } => match callee.as_ref() {
+                        Expr::Path(path) => match self
+                            .function_id(path)
+                            .and_then(|id| self.fn_return_types.get(&id)?.as_ref())
+                            .and_then(|ty| self.declared_index_bounds(ty))
+                        {
+                            Some((left, right)) => (left.min(right), left.max(right), "element"),
+                            None => return,
+                        },
+                        _ => return,
+                    },
                     _ => return,
                 },
             },

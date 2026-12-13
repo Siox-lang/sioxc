@@ -1,4 +1,4 @@
-//! Regression tests for #887, #889, #918, #920 and `Vec::default()`.
+//! Regression tests for #887, #889, #894, #918, #920 and `Vec::default()`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -172,4 +172,30 @@ impl Tb {
     assert!(out.contains("<3.5 3.5 -3.5>"), "{out}");
     assert!(out.contains("<-inf -inf inf>"), "{out}");
     assert!(out.contains("<-9223372036854776000>"), "{out}");
+}
+
+/// A call to a function returning `[integer; 3..5]` is labelled `3..5`: in
+/// the checker's bound check and in its attributes and indexing (#894).
+#[test]
+fn issue_894_a_returned_array_keeps_its_declared_range() {
+    let out = run(
+        "returned_range",
+        r#"module returned_range;
+fn get_arr() -> [integer; 3..5] {
+    return [10, 20, 30];
+}
+fn down() -> [integer; 5..3] {
+    return [10, 20, 30];
+}
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let i: integer = 4;
+        print!("<{} {} {} {} {} {}>\n", get_arr()::left, get_arr()::right, get_arr()[3], get_arr()[5], get_arr()[i], down()::left);
+    }
+}
+"#,
+    );
+    assert!(out.contains("<3 5 10 30 20 5>"), "{out}");
 }

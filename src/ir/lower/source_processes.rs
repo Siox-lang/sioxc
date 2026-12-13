@@ -13439,6 +13439,24 @@ fn expand_process_function(
             context.process_ir.value_layouts[result.0 as usize] = Some(applied.clone());
         }
     }
+    // `-> [integer; 3..5]` returning `[10, 20, 30]`: the call's labels are
+    // the declared ones, not the literal's `0..2` (#894).
+    if let (Some(laid), Some(declared @ ast::Type::Indexed { .. })) =
+        (&mut layout, function.ret.as_ref())
+    {
+        let mut relabeled = laid.clone();
+        if apply_process_declared_ranges(
+            &mut relabeled,
+            declared,
+            context,
+            &mut std::collections::HashSet::new(),
+        )
+        .is_some()
+            && relabeled.packed_width() == laid.packed_width()
+        {
+            *laid = relabeled;
+        }
+    }
     if let Some(laid) = &layout {
         give_field_layouts(result, laid, context);
     }
