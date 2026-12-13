@@ -2417,10 +2417,21 @@ fn foreign_call_value<'ctx>(
                     crate::llvm::foreign::c_aggregate_store(context, builder, &aggregate, packed)?;
                 parameter_types.push(context.ptr_type(inkwell::AddressSpace::default()).into());
                 argument_values.push(buffer.into());
-                // A process-local variable receives what C writes.
+                // The variable passed receives what C writes: a local whole,
+                // or a field or element of a local or storage (#918).
+                let width = layout.packed_width()?;
                 if let Some((process, local)) = local {
-                    let width = layout.packed_width()?;
-                    write_backs.push((buffer, aggregate, local_state_name(process, local), width));
+                    let name = local_state_name(process, local);
+                    write_backs.push((buffer, aggregate, Err(name), width));
+                } else if let Some(place) = static_place(design, *argument).filter(|place| {
+                    place.width == width
+                        && matches!(
+                            place.root,
+                            StaticPlaceRoot::Local(..) | StaticPlaceRoot::Storage(_)
+                        )
+                }) {
+                    let span = design.process_ir.values.get(argument.0 as usize)?.span;
+                    write_backs.push((buffer, aggregate, Ok((place, span)), width));
                 }
                 continue;
             }
@@ -2521,11 +2532,24 @@ fn foreign_call_value<'ctx>(
         });
         // What C wrote through a pointer reaches the variable passed.
         let write_back = |builder: &Builder<'ctx>| -> Option<()> {
-            for (buffer, aggregate, name, width) in &write_backs {
+            for (buffer, aggregate, target, width) in &write_backs {
                 let packed = crate::llvm::foreign::c_aggregate_load(
                     context, builder, aggregate, *buffer, *width,
                 )?;
-                store_state(module, builder, name, *width, packed)?;
+                match target {
+                    Err(name) => store_state(module, builder, name, *width, packed)?,
+                    Ok((place, span)) => write_static_place(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *place,
+                        packed,
+                        None,
+                        *span,
+                        &HashMap::new(),
+                    )?,
+                }
             }
             Some(())
         };

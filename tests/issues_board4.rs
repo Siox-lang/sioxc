@@ -1,4 +1,4 @@
-//! Regression tests for #887.
+//! Regression tests for #887 and #918.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -48,4 +48,34 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<3 9 6.25 6>"), "{out}");
+}
+
+/// What C writes through an aggregate argument reaches a field or a fixed
+/// element passed, not only a whole local (#918).
+#[test]
+fn issue_918_c_writes_reach_a_field_or_element() {
+    let out = run(
+        "ffi_writeback",
+        r#"module ffi_writeback;
+use std::ffi::{c_int, c_long};
+pub struct Timespec { pub tv_sec: c_long, pub tv_nsec: c_long }
+pub struct Holder { pub ts: Timespec }
+extern "C" {
+    fn clock_gettime(clk_id: c_int, tp: Timespec) -> c_int;
+}
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let h: Holder = Holder { .ts = Timespec { .tv_sec = -1, .tv_nsec = -1 } };
+        let rc1: c_int = clock_gettime(0, h.ts);
+        let unset: Timespec = Timespec { .tv_sec = -1, .tv_nsec = -1 };
+        let arr: [Timespec; 2] = [unset, unset];
+        let rc2: c_int = clock_gettime(0, arr[1]);
+        print!("<{} {} {}>\n", h.ts.tv_sec > 1000000, arr[1].tv_sec > 1000000, arr[0].tv_sec);
+    }
+}
+"#,
+    );
+    assert!(out.contains("<true true -1>"), "{out}");
 }
