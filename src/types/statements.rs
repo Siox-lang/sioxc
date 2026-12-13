@@ -357,7 +357,7 @@ impl<'a> Checker<'a> {
                 continue;
             };
             // Every unconstrained level takes its value's length:
-            // `integer[][] = [[1, 2], [3, 4]]` is an `integer[2][2]` (#423).
+            // `[[integer]] = [[1, 2], [3, 4]]` is an `[[integer; 2]; 2]` (#423).
             let mut sized = declared.clone();
             if self.fill_lengths(&mut sized, value, &names) {
                 names.insert(declaration.name.text.clone(), sized);
@@ -424,7 +424,7 @@ impl<'a> Checker<'a> {
                         self.check_storable(ty);
                     }
                 }
-                // `let xs: integer[];` has no value to take a length from:
+                // `let xs: [integer];` has no value to take a length from:
                 // growth belongs to `Vec<T>` (vec phase 5).
                 if let (
                     None,
@@ -439,12 +439,12 @@ impl<'a> Checker<'a> {
                             codes::TYPE_MISMATCH,
                             l.name.span,
                             format!(
-                                "`{}[]` takes its length from its value, and `{}` has none",
+                                "`[{}]` takes its length from its value, and `{}` has none",
                                 self.ty_display(&element),
                                 l.name.text
                             ),
                             format!(
-                                "give it a value (`= [..]`), a length (`{}[N]`), or declare it `Vec<{}>` to grow it",
+                                "give it a value (`= [..]`), a length (`[{}; N]`), or declare it `Vec<{}>` to grow it",
                                 self.ty_display(&element),
                                 self.ty_display(&element)
                             ),
@@ -994,7 +994,7 @@ impl Checker<'_> {
         if !matches!(written, crate::syntax::ast::Type::Path(_)) {
             return;
         }
-        // A family itself (`unsigned`, over `Logic[]`), or an alias of one,
+        // A family itself (`unsigned`, over `[Logic]`), or an alias of one,
         // has no width; a newtype of a sized one (`struct Outer(Inner)`)
         // has its base's, which its checked type carries (#604, #711).
         let ty = &self.ast_ty(written);
@@ -1094,7 +1094,7 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
-    /// Gives each unconstrained (`T[]`) level of `ty` the length of `value`
+    /// Gives each unconstrained (`[T]`) level of `ty` the length of `value`
     /// at that level, from a literal or the value's own type. Whether
     /// anything was filled.
     fn fill_lengths(&mut self, ty: &mut Ty, value: &Expr, names: &HashMap<String, Ty>) -> bool {

@@ -201,7 +201,7 @@ impl TB {
         let s: String = "say \"hi\"";
         assert!(q == '\'' and b == '\\', "escapes");
         assert!(s::length == 8, "string {}", s::length);
-        let u: Arrow[2] = "←→";
+        let u: [Arrow; 2] = "←→";
         print!("u: {} q: {}\n", u, q);
         print!("done\n");
     }

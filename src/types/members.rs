@@ -251,7 +251,7 @@ impl<'a> Checker<'a> {
                 .borrow_mut()
                 .insert(field.span, renamed.clone());
         }
-        // Growth belongs to `Vec<T>`; a `T[]` takes its length from its
+        // Growth belongs to `Vec<T>`; a `[T]` takes its length from its
         // value (vec phase 5).
         if field.text == "push" {
             if let Ty::Array {
@@ -264,9 +264,9 @@ impl<'a> Checker<'a> {
                 self.error_with_help(
                     codes::INVALID_METHOD_CALL,
                     *span,
-                    format!("`{}[]` cannot grow", self.ty_display(elem)),
+                    format!("`[{}]` cannot grow", self.ty_display(elem)),
                     format!(
-                        "declare it `Vec<{}>`: a `Vec` grows by `push`, a `T[]` takes its length from its value",
+                        "declare it `Vec<{}>`: a `Vec` grows by `push`, a `[T]` takes its length from its value",
                         self.ty_display(elem)
                     ),
                 );
@@ -308,7 +308,7 @@ impl<'a> Checker<'a> {
         {
             self.vec_char_unsupported(field.span, &format!("`Vec<Char>::{}`", field.text));
         }
-        // A runtime array (`T[]`) grows by `push`, as a Rust `Vec` does.
+        // A runtime array (`[T]`) grows by `push`, as a Rust `Vec` does.
         if let Ty::Array {
             elem,
             len: 0,
@@ -343,7 +343,7 @@ impl<'a> Checker<'a> {
         }
         // A fixed array has only its blanket methods, and a tuple none:
         // `xs.push(4)` and `p.foo()` passed and did not lower (#205). A
-        // string (`Char[]`) is one too: any method passed (#472).
+        // string (`[Char]`) is one too: any method passed (#472).
         let fixed_array = matches!(recv, Ty::Array { family: None, .. });
         if (fixed_array && !vec_method && !self.array_methods.contains(&field.text))
             || matches!(recv, Ty::Tuple(_))
@@ -355,7 +355,7 @@ impl<'a> Checker<'a> {
                 format!(
                     "`{}` has no method `{}`",
                     if string {
-                        "Char[]".to_string()
+                        "[Char]".to_string()
                     } else {
                         self.ty_display(&recv)
                     },

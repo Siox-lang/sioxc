@@ -346,7 +346,7 @@ impl<'a> Checker<'a> {
         self.check_trait_contract(im);
         // The supported constrained array implementations are lowered by the
         // element-wise vector machinery. Still validate their metadata here;
-        // abstract `T[]` has no standalone runtime representation for the
+        // abstract `[T]` has no standalone runtime representation for the
         // ordinary body checker.
         if is_blanket_array_impl(im) {
             let sym = HashMap::new();

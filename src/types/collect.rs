@@ -297,7 +297,7 @@ impl<'a> Checker<'a> {
     pub(super) fn collect(&mut self, modules: &[Module]) {
         // Two passes: gather type declarations (structs, enums, aliases,
         // attrs, impls) first, so entity-port typing below can already see
-        // e.g. `struct unsigned : Logic[]` regardless of module/item order.
+        // e.g. `struct unsigned : [Logic]` regardless of module/item order.
         for m in modules {
             for item in &m.items {
                 if matches!(item, Item::Entity(_)) {
@@ -428,7 +428,7 @@ impl<'a> Checker<'a> {
                 self.attr_targets.insert(a.name.text.clone(), targets);
                 let kind = match type_head_name(&a.ty) {
                     Some("Bool") => AttrValueTy::Bool,
-                    // Fixed text, `Char[]`.
+                    // Fixed text, `[Char]`.
                     Some("Char") if matches!(a.ty, Type::Indexed { index: None, .. }) => {
                         AttrValueTy::Str
                     }
@@ -724,7 +724,7 @@ impl<'a> Checker<'a> {
                             "implement `Into<T>` on the source type instead".to_string(),
                         );
                     }
-                    // `impl Into<..> for T[N]` has no head of its own.
+                    // `impl Into<..> for [T; N]` has no head of its own.
                     let target = self.type_key(&im.target).or_else(|| {
                         generic_array_source(&im.target, im).then(|| "*[]".to_string())
                     });
@@ -759,7 +759,7 @@ impl<'a> Checker<'a> {
                                 target.as_ref().and_then(|t| self.conversion_key(t))
                             };
                             // An array of the impl's own type parameter (`impl<T,
-                            // N: integer> Into<Vector<T, N>> for T[N]`) takes
+                            // N: integer> Into<Vector<T, N>> for [T; N]`) takes
                             // any array, keyed `*[]`.
                             let source_key = if generic_array_source(&im.target, im) {
                                 Some("*[]".to_string())
@@ -1027,11 +1027,16 @@ impl<'a> Checker<'a> {
                                         match base.as_ref() {
                                             // Marked `[]` until families are
                                             // known: an element array
-                                            // (`integer[2]`) records none.
+                                            // (`[integer; 2]`) records none.
                                             Expr::Path(p) => self.path_key(p).map(|k| k + "[]"),
                                             _ => None,
                                         }
                                     }
+                                    // An element array, `[integer; 2]`, records none.
+                                    GenericArg::PositionalType(Type::Indexed {
+                                        vector: false,
+                                        ..
+                                    }) => None,
                                     GenericArg::PositionalType(ty) => self.type_key(ty),
                                     _ => None,
                                 })
@@ -1561,7 +1566,7 @@ impl<'a> Checker<'a> {
         self.array_families.contains(name)
     }
 
-    /// Fixpoint: a newtype directly over `T[]`, or over an already-known array
+    /// Fixpoint: a newtype directly over `[T]`, or over an already-known array
     /// family, is itself an array family. `struct Byte(unsigned<8>)` therefore
     /// inherits unsigned's representation without a marker trait.
     pub(super) fn resolve_array_families(&mut self) {
@@ -1738,7 +1743,7 @@ impl Checker<'_> {
 }
 
 /// Whether `ty` is an array, at any depth, of one of `im`'s type parameters:
-/// `T[N]`, `T[C][R]`.
+/// `[T; N]`, `[[T; C]; R]`.
 pub(super) fn generic_array_source(ty: &Type, im: &crate::syntax::ast::ImplDecl) -> bool {
     let mut ty = ty;
     let mut array = false;

@@ -65,7 +65,7 @@ impl<'a> Lowering<'a> {
             .free_fns
             .get_into(&conversion.target_key, &conversion.source_key)
             .and_then(|function| {
-                // A plain array target (`Logic[8]`) is sized by the site,
+                // A plain array target (`[Logic; 8]`) is sized by the site,
                 // the `into` that builds it by its receiver.
                 let result = match (&conversion.target, conversion.target_key.strip_suffix("[]")) {
                     (crate::types::Ty::Array { len, .. }, Some(element)) if *len > 0 => {
@@ -158,7 +158,7 @@ impl<'a> Lowering<'a> {
                 return value;
             }
             // A composite part of a constant read whole: a table's row
-            // (`M[0]`) or struct element (`P[0]`), a struct field of a struct.
+            // (`[M; 0]`) or struct element (`[P; 0]`), a struct field of a struct.
             if let Some(key) = self.free_fns.constant_expr_key(e) {
                 if let Some(values) = self.const_arrays.get(&key) {
                     return Val::Fields(
@@ -644,8 +644,8 @@ impl<'a> Lowering<'a> {
     }
 
     /// The declared index range `(left, right)` in written order of a vector or
-    /// array type — `Logic[7..0]` -> `(7, 0)`, a named `range` const keeps its
-    /// direction, a width-only `Bit[4]` -> `(0, 3)` (ascending). `None` for a
+    /// array type — `[Logic; 7..0]` -> `(7, 0)`, a named `range` const keeps its
+    /// direction, a width-only `[Bit; 4]` -> `(0, 3)` (ascending). `None` for a
     /// non-indexed type.
     pub(super) fn declared_range(
         &self,
@@ -677,7 +677,7 @@ impl<'a> Lowering<'a> {
                     Some((0, (n - 1).max(0)))
                 }
             }
-            // A width-only index (`Bit[4]`, `unsigned<8>`) is ascending `0..N-1`.
+            // A width-only index (`[Bit; 4]`, `unsigned<8>`) is ascending `0..N-1`.
             _ => {
                 let n = self.eval_const(idx, env)?;
                 Some((0, (n - 1).max(0)))

@@ -16,14 +16,14 @@ fn element_loops_agree() {
     use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
     let source = r#"module g;
 use std::bits::unsigned;
-fn sum(xs: unsigned<4>[3]) -> unsigned<8> { let acc: unsigned<8> = 0; for x in xs { acc = acc + resize(x, 8); } return acc; }
-fn first_big(xs: unsigned<4>[3]) -> unsigned<4> { for x in xs { if x > 9 { return x; } } return 0; }
+fn sum(xs: [unsigned<4>; 3]) -> unsigned<8> { let acc: unsigned<8> = 0; for x in xs { acc = acc + resize(x, 8); } return acc; }
+fn first_big(xs: [unsigned<4>; 3]) -> unsigned<4> { for x in xs { if x > 9 { return x; } } return 0; }
 fn unknowns(v: unsigned<6>) -> unsigned<4> { let n: unsigned<4> = 0; for b in v { if b == 'X' or b == 'Z' { n = n + 1; } } return n; }
-entity E { xs: unsigned<4>[3] in, v: unsigned<6> in, s: unsigned<8> out, f: unsigned<4> out, u: unsigned<4> out }
+entity E { xs: [unsigned<4>; 3] in, v: unsigned<6> in, s: unsigned<8> out, f: unsigned<4> out, u: unsigned<4> out }
 impl E { s = sum(xs); f = first_big(xs); u = unknowns(v); }
 #[test] entity T {}
 impl T {
-    let xs: unsigned<4>[3] = [5, 12, 15]; let v: unsigned<6> = "1XZ0X1";
+    let xs: [unsigned<4>; 3] = [5, 12, 15]; let v: unsigned<6> = "1XZ0X1";
     let dut: E = { .xs = xs, .v = v };
     check: process {
         await 1ns;

@@ -1441,7 +1441,7 @@ fn writes_local(
     })
 }
 
-/// `fn sum<N: integer>(arr: integer[N])` called with an `integer[3]`: `N`
+/// `fn sum<N: integer>(arr: [integer; N])` called with an `[integer; 3]`: `N`
 /// is 3. Unbound, `0..N - 1` read the parameter's definition and the call
 /// did not lower (#225, #392).
 pub(super) fn length_generics(

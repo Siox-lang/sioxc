@@ -444,7 +444,7 @@ struct Lowering<'a> {
     /// Exact literal values for module constants, including values wider than
     /// the signed width/parameter evaluator can represent.
     const_values: HashMap<String, Expr>,
-    /// Constant lookup tables (`const TAB: unsigned<8>[4] = [..]`), whose
+    /// Constant lookup tables (`const TAB: [unsigned<8>; 4] = [..]`), whose
     /// elements are folded individually. `const_values` holds one scalar
     /// per name and has no room for a sequence, so an indexed read of a
     /// const array used to find nothing and lower to `Unknown`.
@@ -522,7 +522,7 @@ struct Lowering<'a> {
     /// left an `Unknown`, which surfaced at the very end as "contains an
     /// Unknown (unlowered) expression" with no code and no span.
     bad_conversions: std::cell::RefCell<Vec<(String, Option<String>, crate::diag::Span)>>,
-    /// Locals whose element type is an entity (`let stage: Inc[3]`), so an
+    /// Locals whose element type is an entity (`let stage: [Inc; 3]`), so an
     /// out-of-range element can be named an instance the way the `types` check
     /// names it rather than being called an array element.
     instance_arrays: HashSet<String>,
@@ -550,7 +550,7 @@ struct Lowering<'a> {
     ctx_span: HashMap<u32, crate::diag::Span>,
     /// Signal -> declared type name (enum / unsigned / signed), for Resolve lookup.
     sig_type: HashMap<u32, String>,
-    /// Nominal array families (`struct F(Logic[])`). Unsigned and signed are
+    /// Nominal array families (`struct F([Logic])`). Unsigned and signed are
     /// just the first two; the family set is read from declarations.
     array_families: std::collections::HashSet<String>,
     /// Numeric-vector locals -> the family name, for operator-impl dispatch

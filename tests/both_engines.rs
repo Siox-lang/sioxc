@@ -1,7 +1,7 @@
 //! Programs computed both as a DUT output and as a testbench local, which
 //! must agree:
 //!
-//! - `{ v[3..0], v[7..4] }` into a `Bit[8]` was rejected; it fills from
+//! - `{ v[3..0], v[7..4] }` into a `[Bit; 8]` was rejected; it fills from
 //!   `'left`, as VHDL's `&` does.
 //! - `l and '0'` on a `Logic` was rejected: the char did not read through
 //!   the other operand's enum, as it does in `l == '0'`.
@@ -18,8 +18,8 @@
 //! - An element of a computed vector lost its metavalue in hardware
 //!   (`id(u)[2]` read `'0'` for an `'X'`), and failed to lower in the
 //!   testbench (`(not u)[2]`).
-//! - A conversion from `Logic[N]` to another width (`unsigned<8>(a)` of a
-//!   `Logic[4]`) did not lower in the testbench; it resizes the converted
+//! - A conversion from `[Logic; N]` to another width (`unsigned<8>(a)` of a
+//!   `[Logic; 4]`) did not lower in the testbench; it resizes the converted
 //!   vector.
 //! - A struct's own `Index` contract (`regs[2]`, `regs[1..3]`) did not lower
 //!   in the testbench; it now selects the impl by the index's type, as
@@ -46,7 +46,7 @@
 //!   generation.
 //! - A runtime index into a call's aggregate result (`split3(x)[i]`) had no
 //!   hardware form either, at entity level or inside a function.
-//! - A slice of an element-wise array (`a[0..3]` of a `Bit[8]`) assigned
+//! - A slice of an element-wise array (`a[0..3]` of a `[Bit; 8]`) assigned
 //!   whole had no hardware form, and as a testbench value (a `let`, a
 //!   `print!` argument, a call argument) did not lower; inside a
 //!   concatenation it already worked.
@@ -86,15 +86,15 @@ fn concatenation_loops_and_ranged_ports_agree() {
         r#"module g;
 use std::bits::unsigned;
 use std::logic::{Bit, Logic};
-fn first_set(v: Bit[8]) -> unsigned<8> { for k in 0..7 { if v[k] == '1' { return k; } } return 255; }
-fn chain(v: Bit[8], i: unsigned<3>) -> unsigned<8> {
+fn first_set(v: [Bit; 8]) -> unsigned<8> { for k in 0..7 { if v[k] == '1' { return k; } } return 255; }
+fn chain(v: [Bit; 8], i: unsigned<3>) -> unsigned<8> {
     let r: unsigned<8> = 255;
     for k in 0..7 { if v[k] == '1' { if r == 255 { r = k; } } if v[i] == '1' { r = r + 1; } }
     return r;
 }
 entity E {
-    v: Bit[8] in, i: unsigned<3> in, l: Logic in, k: integer<0..15> in, n: integer<-8..7> in,
-    c: Bit[8] out, d: Bit[4] out, a: Logic out, f: unsigned<8> out, h: unsigned<8> out,
+    v: [Bit; 8] in, i: unsigned<3> in, l: Logic in, k: integer<0..15> in, n: integer<-8..7> in,
+    c: [Bit; 8] out, d: [Bit; 4] out, a: Logic out, f: unsigned<8> out, h: unsigned<8> out,
     ko: integer<0..15> out, no: integer<-8..7> out,
 }
 impl E {
@@ -103,11 +103,11 @@ impl E {
 }
 #[test] entity T {}
 impl T {
-    let v: Bit[8] = "00010100"; let i: unsigned<3> = 3; let l: Logic = 'X';
+    let v: [Bit; 8] = "00010100"; let i: unsigned<3> = 3; let l: Logic = 'X';
     let k: integer<0..15> = 13; let n: integer<-8..7> = -5;
     let e: E = { .v = v, .i = i, .l = l, .k = k, .n = n };
     check: process {
-        let c: Bit[8] = { v[3..0], v[7..4] }; let d: Bit[4] = { v[0], '1', v[7], '0' };
+        let c: [Bit; 8] = { v[3..0], v[7..4] }; let d: [Bit; 4] = { v[0], '1', v[7], '0' };
         let a: Logic = l and '0'; let f: unsigned<8> = first_set(v); let h: unsigned<8> = chain(v, i);
         let ko: integer<0..15> = k; let no: integer<-8..7> = n;
         await 1ns;
@@ -197,11 +197,11 @@ fn logic_vector_conversions_change_width() {
         r#"module g;
 use std::bits::unsigned;
 use std::logic::Logic;
-entity E { a: Logic[4] in, w: unsigned<8> out, n: unsigned<2> out, x: Logic out }
+entity E { a: [Logic; 4] in, w: unsigned<8> out, n: unsigned<2> out, x: Logic out }
 impl E { w = unsigned<8>(a); n = unsigned<2>(a); x = unsigned<8>(a)[2]; }
 #[test] entity T {}
 impl T {
-    let a: Logic[4] = "1X01";
+    let a: [Logic; 4] = "1X01";
     let e: E = { .a = a };
     check: process {
         let w: unsigned<8> = unsigned<8>(a); let n: unsigned<2> = unsigned<2>(a);
@@ -228,7 +228,7 @@ fn custom_index_contracts_agree() {
         r#"module g;
 use std::bits::unsigned;
 use std::ops::{Index, Range};
-struct Regs { pub r: unsigned<8>[4] }
+struct Regs { pub r: [unsigned<8>; 4] }
 impl Index<integer, unsigned<8>> for Regs { fn index(i: integer) -> unsigned<8> { return self.r[i]; } }
 impl Index<Range, unsigned<8>> for Regs { fn index(r: Range) -> unsigned<8> { return self.r[r.left] + self.r[r.right]; } }
 entity E { g: Regs in, a: unsigned<8> out, b: unsigned<8> out, c: unsigned<8> out }
@@ -260,7 +260,7 @@ fn index_assign_contracts_agree() {
         r#"module g;
 use std::bits::unsigned;
 use std::ops::{Index, IndexAssign};
-struct Regs { pub r: unsigned<8>[4] }
+struct Regs { pub r: [unsigned<8>; 4] }
 impl Index<integer, unsigned<8>> for Regs { fn index(i: integer) -> unsigned<8> { return self.r[i]; } }
 impl IndexAssign<integer, unsigned<8>> for Regs { fn index_assign(i: integer, v: unsigned<8>) { self.r[i] = v; } }
 entity E { a: unsigned<8> in, o: Regs out }
@@ -303,20 +303,20 @@ fn step(s: unsigned<16>) -> unsigned<16> {
 }
 fn len(b: unsigned<8>) -> integer { return b::length; }
 fn sn(b: signed<8>) -> signed<8> { return b xor 1; }
-entity E { d: unsigned<8>[9] in, s: unsigned<16> in, c9: unsigned<8> out, c1: unsigned<8> out, l5: unsigned<16> out, n: integer out, m: signed<8> out }
+entity E { d: [unsigned<8>; 9] in, s: unsigned<16> in, c9: unsigned<8> out, c1: unsigned<8> out, l5: unsigned<16> out, n: integer out, m: signed<8> out }
 impl E {
-    let acc: unsigned<8>[10];
+    let acc: [unsigned<8>; 10];
     acc[0] = 0;
     bytes: for i in 0..8 { acc[i + 1] = crc_byte(acc[i], d[i]); }
     c9 = acc[9]; c1 = crc_byte(0, 165);
-    let st: unsigned<16>[6];
+    let st: [unsigned<16>; 6];
     st[0] = s;
     steps: for i in 0..4 { st[i + 1] = step(st[i]); }
     l5 = st[5]; n = len(7); m = sn(0 - 3);
 }
 #[test] entity T {}
 impl T {
-    let d: unsigned<8>[9] = [49, 50, 51, 52, 53, 54, 55, 56, 57];
+    let d: [unsigned<8>; 9] = [49, 50, 51, 52, 53, 54, 55, 56, 57];
     let s: unsigned<16> = 44257;
     let e: E = { .d = d, .s = s };
     check: process {
@@ -459,8 +459,8 @@ fn elements_of_call_results() {
         "call_elements",
         r#"module g;
 use std::bits::unsigned;
-struct Q { pub tag: unsigned<2>, pub v: unsigned<3>[3] }
-fn split3(x: unsigned<8>) -> unsigned<3>[3] { return [x[2..0], x[5..3], 5]; }
+struct Q { pub tag: unsigned<2>, pub v: [unsigned<3>; 3] }
+fn split3(x: unsigned<8>) -> [unsigned<3>; 3] { return [x[2..0], x[5..3], 5]; }
 fn mk(x: unsigned<8>) -> Q { return { .tag = x[1..0], .v = split3(x) }; }
 fn top(x: unsigned) -> Logic { return x[x::high]; }
 entity E { x: unsigned<8> in, a: unsigned<3> out, b: unsigned<3> out, t: Logic out }
@@ -523,8 +523,8 @@ fn runtime_elements_of_call_results() {
         "call_runtime_elements",
         r#"module g;
 use std::bits::unsigned;
-struct Q { pub tag: unsigned<2>, pub v: unsigned<3>[3] }
-fn split3(x: unsigned<8>) -> unsigned<3>[3] { return [x[2..0], x[5..3], 5]; }
+struct Q { pub tag: unsigned<2>, pub v: [unsigned<3>; 3] }
+fn split3(x: unsigned<8>) -> [unsigned<3>; 3] { return [x[2..0], x[5..3], 5]; }
 fn mk(x: unsigned<8>) -> Q { return { .tag = x[1..0], .v = split3(x) }; }
 fn pick(x: unsigned<8>, k: unsigned<2>) -> unsigned<3> { return split3(x)[k]; }
 entity E { x: unsigned<8> in, i: unsigned<2> in, a: unsigned<3> out, b: unsigned<3> out, c: unsigned<3> out }
@@ -556,23 +556,23 @@ fn slices_of_element_arrays() {
         "array_slices",
         r#"module g;
 use std::logic::Bit;
-fn ones(x: Bit[4]) -> integer { let n: integer = 0; for k in 0..3 { if x[k] == '1' { n = n + 1; } } return n; }
-entity E { a: Bit[8] in, x: Bit[4] out, y: Bit[4] out }
+fn ones(x: [Bit; 4]) -> integer { let n: integer = 0; for k in 0..3 { if x[k] == '1' { n = n + 1; } } return n; }
+entity E { a: [Bit; 8] in, x: [Bit; 4] out, y: [Bit; 4] out }
 impl E { x = a[0..3]; y = a[3..0]; }
 #[test] entity T {}
 impl T {
-    let a: Bit[8] = "11010010";
+    let a: [Bit; 8] = "11010010";
     let dut: E = { .a = a };
     check: process {
         await 1ns;
-        let x: Bit[4] = a[0..3]; let y: Bit[4] = a[3..0];
+        let x: [Bit; 4] = a[0..3]; let y: [Bit; 4] = a[3..0];
         print!("|TB {:?} {:?} {:?} {}", x, y, a[4..7], ones(a[4..7]));
         print!("|HW {:?} {:?}", dut.x, dut.y);
     }
 }
 "#,
     );
-    // `Bit[8]` is ascending and a string fills it from 'left: a[0] = '1'.
+    // `[Bit; 8]` is ascending and a string fills it from 'left: a[0] = '1'.
     assert!(report.contains("|TB 1101 1011 0010 1\n"), "{report}");
     assert!(report.contains("|HW 1101 1011\n"), "{report}");
 }

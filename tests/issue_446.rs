@@ -40,7 +40,7 @@ const SOURCE: &str = r#"module test_unpacked_slice_param;
 
 use std::mem::swap;
 
-fn reverse_two(slice: integer[2]) {
+fn reverse_two(slice: [integer; 2]) {
     let tmp: integer = slice[0];
     slice[0] = slice[1];
     slice[1] = tmp;
@@ -50,7 +50,7 @@ fn reverse_two(slice: integer[2]) {
 entity Top {}
 impl Top {
     check: process {
-        let arr: integer[4] = [10, 20, 30, 40];
+        let arr: [integer; 4] = [10, 20, 30, 40];
 
         // Case 1: std::mem::swap on array slices
         swap(arr[0..1], arr[2..3]);

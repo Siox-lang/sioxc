@@ -5,46 +5,61 @@
 
 use crate::syntax::ast::*;
 
+/// What a walk calls back: every expression (descending while it says so)
+/// and, before its parts, every type. A closure over expressions is one.
+pub trait Visit {
+    /// Visit an expression; `false` skips its subexpressions.
+    fn expr(&mut self, e: &mut Expr) -> bool;
+    /// Visit a type, before the expressions and types inside it.
+    fn ty(&mut self, _ty: &mut Type) {}
+}
+
+impl<F: FnMut(&mut Expr) -> bool> Visit for F {
+    fn expr(&mut self, e: &mut Expr) -> bool {
+        self(e)
+    }
+}
+
 /// Visit every expression of an item, types' width expressions included.
-pub fn walk_item(item: &mut Item, f: &mut impl FnMut(&mut Expr) -> bool) {
+pub fn visit_item(item: &mut Item, f: &mut impl Visit) {
     match item {
         Item::Const(constant) => {
-            walk_type(&mut constant.ty, f);
-            walk_expr(&mut constant.value, f);
+            visit_type(&mut constant.ty, f);
+            visit_expr(&mut constant.value, f);
         }
-        Item::Fn(function) => walk_fn(function, f),
+        Item::Fn(function) => visit_fn(function, f),
         Item::ExternBlock { fns, .. } => {
             for function in fns {
-                walk_fn(function, f);
+                visit_fn(function, f);
             }
         }
         Item::Struct(structure) => {
-            walk_params(&mut structure.params, f);
+            visit_params(&mut structure.params, f);
             if let Some(base) = &mut structure.base {
-                walk_type(base, f);
+                visit_type(base, f);
             }
             for field in &mut structure.fields {
-                walk_type(&mut field.ty, f);
+                visit_type(&mut field.ty, f);
             }
         }
         Item::Enum(enumeration) => {
-            walk_params(&mut enumeration.params, f);
+            visit_params(&mut enumeration.params, f);
             if let Some(repr) = &mut enumeration.repr {
-                walk_type(repr, f);
+                visit_type(repr, f);
             }
             for variant in &mut enumeration.variants {
                 if let Some(value) = &mut variant.value {
-                    walk_expr(value, f);
+                    visit_expr(value, f);
                 }
                 match &mut variant.payload {
                     Some(VariantPayload::Tuple(types)) => {
                         for ty in types {
-                            walk_type(ty, f);
+                            visit_type(ty, f);
                         }
                     }
                     Some(VariantPayload::Struct(fields)) => {
                         for (_, ty) in fields {
-                            walk_type(ty, f);
+                            visit_type(ty, f);
                         }
                     }
                     None => {}
@@ -55,212 +70,213 @@ pub fn walk_item(item: &mut Item, f: &mut impl FnMut(&mut Expr) -> bool) {
             kind: UsingKind::Alias { params, ty, .. },
             ..
         }) => {
-            walk_params(params, f);
-            walk_type(ty, f);
+            visit_params(params, f);
+            visit_type(ty, f);
         }
         Item::View(view) => {
-            walk_params(&mut view.params, f);
-            walk_type(&mut view.target, f);
+            visit_params(&mut view.params, f);
+            visit_type(&mut view.target, f);
         }
-        Item::AttrDecl(attribute) => walk_attribute(attribute, f),
-        Item::AttrBinding(binding) => walk_expr(&mut binding.value, f),
+        Item::AttrDecl(attribute) => visit_attribute(attribute, f),
+        Item::AttrBinding(binding) => visit_expr(&mut binding.value, f),
         Item::Entity(entity) => {
-            walk_params(&mut entity.params, f);
-            walk_attrs(&mut entity.attrs, f);
+            visit_params(&mut entity.params, f);
+            visit_attrs(&mut entity.attrs, f);
             for port in &mut entity.ports {
-                walk_type(&mut port.ty, f);
-                walk_attrs(&mut port.attrs, f);
+                visit_type(&mut port.ty, f);
+                visit_attrs(&mut port.attrs, f);
             }
         }
         Item::Impl(implementation) => {
-            walk_params(&mut implementation.params, f);
-            walk_type(&mut implementation.target, f);
+            visit_params(&mut implementation.params, f);
+            visit_type(&mut implementation.target, f);
             for argument in &mut implementation.trait_args {
-                walk_generic_arg(argument, f);
+                visit_generic_arg(argument, f);
             }
             for member in &mut implementation.items {
-                walk_impl_item(member, f);
+                visit_impl_item(member, f);
             }
         }
         Item::Trait(declaration) => {
-            walk_params(&mut declaration.params, f);
+            visit_params(&mut declaration.params, f);
             for function in &mut declaration.items {
-                walk_fn(function, f);
+                visit_fn(function, f);
             }
         }
         _ => {}
     }
 }
 
-fn walk_params(params: &mut Params, f: &mut impl FnMut(&mut Expr) -> bool) {
+fn visit_params(params: &mut Params, f: &mut impl Visit) {
     for parameter in &mut params.params {
         if let Some(bound) = &mut parameter.bound {
-            walk_type(bound, f);
+            visit_type(bound, f);
         }
     }
 }
 
-fn walk_attrs(attrs: &mut [Attr], f: &mut impl FnMut(&mut Expr) -> bool) {
+fn visit_attrs(attrs: &mut [Attr], f: &mut impl Visit) {
     for attribute in attrs {
         if let Some(value) = &mut attribute.value {
-            walk_expr(value, f);
+            visit_expr(value, f);
         }
     }
 }
 
 /// Visit an implementation member's expressions, a scoped block's members
 /// included.
-pub fn walk_impl_item(member: &mut ImplItem, f: &mut impl FnMut(&mut Expr) -> bool) {
+pub fn visit_impl_item(member: &mut ImplItem, f: &mut impl Visit) {
     match member {
-        ImplItem::Type { ty, .. } => walk_type(ty, f),
+        ImplItem::Type { ty, .. } => visit_type(ty, f),
         ImplItem::Const(constant) => {
-            walk_type(&mut constant.ty, f);
-            walk_expr(&mut constant.value, f);
+            visit_type(&mut constant.ty, f);
+            visit_expr(&mut constant.value, f);
         }
-        ImplItem::Let(declaration) => walk_let(declaration, f),
-        ImplItem::Fn(function) => walk_fn(function, f),
-        ImplItem::Process(process) => walk_block(&mut process.body, f),
-        ImplItem::Stmt(statement) => walk_stmt(statement, f),
-        ImplItem::AttrBinding(binding) => walk_expr(&mut binding.value, f),
+        ImplItem::Let(declaration) => visit_let(declaration, f),
+        ImplItem::Fn(function) => visit_fn(function, f),
+        ImplItem::Process(process) => visit_block(&mut process.body, f),
+        ImplItem::Stmt(statement) => visit_stmt(statement, f),
+        ImplItem::AttrBinding(binding) => visit_expr(&mut binding.value, f),
         ImplItem::Block(block) => {
             for item in &mut block.items {
-                walk_impl_item(item, f);
+                visit_impl_item(item, f);
             }
         }
-        ImplItem::Attr(attribute) => walk_attribute(attribute, f),
+        ImplItem::Attr(attribute) => visit_attribute(attribute, f),
         ImplItem::ModeField { .. } => {}
     }
 }
 
-fn walk_attribute(attribute: &mut AttrDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
-    walk_type(&mut attribute.ty, f);
+fn visit_attribute(attribute: &mut AttrDecl, f: &mut impl Visit) {
+    visit_type(&mut attribute.ty, f);
     if let Some(value) = &mut attribute.default {
-        walk_expr(value, f);
+        visit_expr(value, f);
     }
 }
 
 /// Visit a function's parameter and return types and its body.
-pub fn walk_fn(function: &mut FnDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
-    walk_params(&mut function.generics, f);
+pub fn visit_fn(function: &mut FnDecl, f: &mut impl Visit) {
+    visit_params(&mut function.generics, f);
     for parameter in &mut function.params {
         if let Some(ty) = &mut parameter.ty {
-            walk_type(ty, f);
+            visit_type(ty, f);
         }
     }
     if let Some(ty) = &mut function.ret {
-        walk_type(ty, f);
+        visit_type(ty, f);
     }
     if let Some(body) = &mut function.body {
-        walk_block(body, f);
+        visit_block(body, f);
     }
 }
 
 /// Visit a `let`'s type and initializer.
-pub fn walk_let(declaration: &mut LetDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
-    walk_attrs(&mut declaration.attrs, f);
+pub fn visit_let(declaration: &mut LetDecl, f: &mut impl Visit) {
+    visit_attrs(&mut declaration.attrs, f);
     if let Some(ty) = &mut declaration.ty {
-        walk_type(ty, f);
+        visit_type(ty, f);
     }
     if let Some(value) = &mut declaration.value {
-        walk_expr(value, f);
+        visit_expr(value, f);
     }
 }
 
 /// Visit every statement of a block.
-pub fn walk_block(block: &mut Block, f: &mut impl FnMut(&mut Expr) -> bool) {
+pub fn visit_block(block: &mut Block, f: &mut impl Visit) {
     for statement in &mut block.stmts {
-        walk_stmt(statement, f);
+        visit_stmt(statement, f);
     }
 }
 
 /// Visit an `if` chain's conditions and branches.
-pub fn walk_if(statement: &mut IfStmt, f: &mut impl FnMut(&mut Expr) -> bool) {
-    walk_expr(&mut statement.cond, f);
-    walk_block(&mut statement.then, f);
+pub fn visit_if(statement: &mut IfStmt, f: &mut impl Visit) {
+    visit_expr(&mut statement.cond, f);
+    visit_block(&mut statement.then, f);
     match statement.else_.as_deref_mut() {
-        Some(ElseBranch::Block(block)) => walk_block(block, f),
-        Some(ElseBranch::If(nested)) => walk_if(nested, f),
+        Some(ElseBranch::Block(block)) => visit_block(block, f),
+        Some(ElseBranch::If(nested)) => visit_if(nested, f),
         None => {}
     }
 }
 
 /// Visit a statement's expressions, nested blocks included.
-pub fn walk_stmt(statement: &mut Stmt, f: &mut impl FnMut(&mut Expr) -> bool) {
+pub fn visit_stmt(statement: &mut Stmt, f: &mut impl Visit) {
     match statement {
-        Stmt::Let(declaration) => walk_let(declaration, f),
+        Stmt::Let(declaration) => visit_let(declaration, f),
         Stmt::Use(_) => {}
-        Stmt::Process(process) => walk_block(&mut process.body, f),
+        Stmt::Process(process) => visit_block(&mut process.body, f),
         Stmt::Assign {
             target,
             value,
             after,
             ..
         } => {
-            walk_expr(target, f);
-            walk_expr(value, f);
+            visit_expr(target, f);
+            visit_expr(value, f);
             if let Some(after) = after {
-                walk_expr(after, f);
+                visit_expr(after, f);
             }
         }
-        Stmt::If(nested) => walk_if(nested, f),
+        Stmt::If(nested) => visit_if(nested, f),
         Stmt::Match(nested) => {
-            walk_expr(&mut nested.scrutinee, f);
+            visit_expr(&mut nested.scrutinee, f);
             for arm in &mut nested.arms {
-                walk_block(&mut arm.body, f);
+                visit_block(&mut arm.body, f);
             }
         }
         Stmt::For {
             range: cond, body, ..
         }
         | Stmt::While { cond, body, .. } => {
-            walk_expr(cond, f);
-            walk_block(body, f);
+            visit_expr(cond, f);
+            visit_block(body, f);
         }
-        Stmt::Expr(e) => walk_expr(e, f),
+        Stmt::Expr(e) => visit_expr(e, f),
         Stmt::Return { value, .. } => {
             if let Some(value) = value {
-                walk_expr(value, f);
+                visit_expr(value, f);
             }
         }
     }
 }
 
 /// Visit the expressions inside a type (widths, generic values).
-pub fn walk_type(ty: &mut Type, f: &mut impl FnMut(&mut Expr) -> bool) {
+pub fn visit_type(ty: &mut Type, f: &mut impl Visit) {
+    f.ty(ty);
     match ty {
         Type::Path(_) => {}
         Type::Indexed { base, index, .. } => {
-            walk_type(base, f);
+            visit_type(base, f);
             if let Some(index) = index {
-                walk_expr(index, f);
+                visit_expr(index, f);
             }
         }
         Type::Generic { base, args, .. } => {
-            walk_type(base, f);
+            visit_type(base, f);
             for argument in args {
-                walk_generic_arg(argument, f);
+                visit_generic_arg(argument, f);
             }
         }
-        Type::View { target, .. } => walk_type(target, f),
+        Type::View { target, .. } => visit_type(target, f),
         Type::Tuple { elems, .. } => {
             for elem in elems {
-                walk_type(elem, f);
+                visit_type(elem, f);
             }
         }
     }
 }
 
 /// Visit a generic argument's expression or type.
-pub fn walk_generic_arg(argument: &mut GenericArg, f: &mut impl FnMut(&mut Expr) -> bool) {
+pub fn visit_generic_arg(argument: &mut GenericArg, f: &mut impl Visit) {
     match argument {
-        GenericArg::Positional(e) | GenericArg::Named { value: e, .. } => walk_expr(e, f),
-        GenericArg::PositionalType(ty) | GenericArg::NamedType { ty, .. } => walk_type(ty, f),
+        GenericArg::Positional(e) | GenericArg::Named { value: e, .. } => visit_expr(e, f),
+        GenericArg::PositionalType(ty) | GenericArg::NamedType { ty, .. } => visit_type(ty, f),
     }
 }
 
 /// Visit `e` and, while `f` says so, its subexpressions, before-order.
-pub fn walk_expr(e: &mut Expr, f: &mut impl FnMut(&mut Expr) -> bool) {
-    if !f(e) {
+pub fn visit_expr(e: &mut Expr, f: &mut impl Visit) {
+    if !f.expr(e) {
         return;
     }
     match e {
@@ -270,38 +286,38 @@ pub fn walk_expr(e: &mut Expr, f: &mut impl FnMut(&mut Expr) -> bool) {
         | Expr::CharLit { .. }
         | Expr::StrLit { .. }
         | Expr::Path(_) => {}
-        Expr::Field { base, .. } | Expr::SysAttr { base, .. } => walk_expr(base, f),
+        Expr::Field { base, .. } | Expr::SysAttr { base, .. } => visit_expr(base, f),
         Expr::Index { base, index, .. } => {
-            walk_expr(base, f);
-            walk_expr(index, f);
+            visit_expr(base, f);
+            visit_expr(index, f);
         }
         Expr::Range { lo, hi, .. } => {
-            walk_expr(lo, f);
-            walk_expr(hi, f);
+            visit_expr(lo, f);
+            visit_expr(hi, f);
         }
         Expr::PartialRange { lo, hi, .. } => {
             for bound in [lo, hi].into_iter().flatten() {
-                walk_expr(bound, f);
+                visit_expr(bound, f);
             }
         }
-        Expr::Unary { rhs, .. } => walk_expr(rhs, f),
+        Expr::Unary { rhs, .. } => visit_expr(rhs, f),
         Expr::Binary { lhs, rhs, .. } => {
-            walk_expr(lhs, f);
-            walk_expr(rhs, f);
+            visit_expr(lhs, f);
+            visit_expr(rhs, f);
         }
         Expr::IfExpr {
             cond, then, els, ..
         } => {
-            walk_expr(cond, f);
-            walk_expr(then, f);
-            walk_expr(els, f);
+            visit_expr(cond, f);
+            visit_expr(then, f);
+            visit_expr(els, f);
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            walk_expr(scrutinee, f);
+            visit_expr(scrutinee, f);
             for arm in arms {
-                walk_block(&mut arm.body, f);
+                visit_block(&mut arm.body, f);
             }
         }
         Expr::Call {
@@ -311,38 +327,88 @@ pub fn walk_expr(e: &mut Expr, f: &mut impl FnMut(&mut Expr) -> bool) {
             args,
             ..
         } => {
-            walk_expr(callee, f);
+            visit_expr(callee, f);
             for argument in type_args {
-                walk_generic_arg(argument, f);
+                visit_generic_arg(argument, f);
             }
             if let Some(qualifier) = qualifier {
-                walk_type(qualifier, f);
+                visit_type(qualifier, f);
             }
             for argument in args {
-                walk_expr(argument, f);
+                visit_expr(argument, f);
             }
         }
         Expr::Construct {
             ty, args, spread, ..
         } => {
             if let Some(ty) = ty {
-                walk_type(ty, f);
+                visit_type(ty, f);
             }
             for argument in args {
                 if let Some(value) = &mut argument.value {
-                    walk_expr(value, f);
+                    visit_expr(value, f);
                 }
             }
             if let Some(spread) = spread {
-                walk_expr(spread, f);
+                visit_expr(spread, f);
             }
         }
         Expr::Concat { parts: items, .. }
         | Expr::Array { elems: items, .. }
         | Expr::Tuple { elems: items, .. } => {
             for item in items {
-                walk_expr(item, f);
+                visit_expr(item, f);
             }
         }
     }
+}
+
+/// [`visit_item`] with a closure over expressions.
+pub fn walk_item(item: &mut Item, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_item(item, f);
+}
+
+/// [`visit_impl_item`] with a closure over expressions.
+pub fn walk_impl_item(member: &mut ImplItem, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_impl_item(member, f);
+}
+
+/// [`visit_fn`] with a closure over expressions.
+pub fn walk_fn(function: &mut FnDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_fn(function, f);
+}
+
+/// [`visit_let`] with a closure over expressions.
+pub fn walk_let(declaration: &mut LetDecl, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_let(declaration, f);
+}
+
+/// [`visit_block`] with a closure over expressions.
+pub fn walk_block(block: &mut Block, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_block(block, f);
+}
+
+/// [`visit_if`] with a closure over expressions.
+pub fn walk_if(statement: &mut IfStmt, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_if(statement, f);
+}
+
+/// [`visit_stmt`] with a closure over expressions.
+pub fn walk_stmt(statement: &mut Stmt, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_stmt(statement, f);
+}
+
+/// [`visit_type`] with a closure over expressions.
+pub fn walk_type(ty: &mut Type, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_type(ty, f);
+}
+
+/// [`visit_generic_arg`] with a closure over expressions.
+pub fn walk_generic_arg(argument: &mut GenericArg, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_generic_arg(argument, f);
+}
+
+/// [`visit_expr`] with a closure over expressions.
+pub fn walk_expr(e: &mut Expr, f: &mut impl FnMut(&mut Expr) -> bool) {
+    visit_expr(e, f);
 }

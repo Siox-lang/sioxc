@@ -1136,7 +1136,7 @@ fn generic_arg(a: &GenericArg) -> String {
 pub fn type_str(t: &Type) -> String {
     match t {
         Type::Path(p) => path(p),
-        // An array of applied views prints as written: `Bus[4] Source`.
+        // An array of applied views prints as written: `[Bus; 4] Source`.
         Type::Indexed { .. } if indexed_view(t).is_some() => {
             let (array, view) = indexed_view(t).unwrap_or_default();
             format!("{array} {view}")
@@ -1145,11 +1145,12 @@ pub fn type_str(t: &Type) -> String {
         Type::Indexed {
             base,
             index: Some(i),
+            vector: true,
             ..
-        } if is_vector_family_type(base) => format!("{}<{}>", type_str(base), expr(i)),
+        } => format!("{}<{}>", type_str(base), expr(i)),
         Type::Indexed { base, index, .. } => match index {
-            Some(i) => format!("{}[{}]", type_str(base), expr(i)),
-            None => format!("{}[]", type_str(base)),
+            Some(i) => format!("[{}; {}]", type_str(base), expr(i)),
+            None => format!("[{}]", type_str(base)),
         },
         Type::Generic { base, args, .. } => {
             let inner = args.iter().map(generic_arg).collect::<Vec<_>>().join(", ");
@@ -1167,14 +1168,19 @@ pub fn type_str(t: &Type) -> String {
 }
 
 /// An array whose elements carry a view, split into the array of backing
-/// types and the view: `Bus[4] Source` is `("Bus[4]", "Source")`.
+/// types and the view: `[Bus; 4] Source` is `("[Bus; 4]", "Source")`.
 fn indexed_view(t: &Type) -> Option<(String, String)> {
     match t {
         Type::View { view, target, .. } => Some((type_str(target), path(view))),
         Type::Indexed { base, index, .. } => {
             let (array, view) = indexed_view(base)?;
-            let index = index.as_ref().map(|i| expr(i)).unwrap_or_default();
-            Some((format!("{array}[{index}]"), view))
+            Some((
+                match index {
+                    Some(i) => format!("[{array}; {}]", expr(i)),
+                    None => format!("[{array}]"),
+                },
+                view,
+            ))
         }
         _ => None,
     }
@@ -1458,10 +1464,6 @@ fn is_vector_family_path(p: &Path) -> bool {
         .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
 }
 
-fn is_vector_family_type(t: &Type) -> bool {
-    matches!(t, Type::Path(p) if is_vector_family_path(p))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1559,7 +1561,7 @@ mod tests {
              enum State { Idle = 0, Run = 1 }\n\
              struct Header { valid: Bit }\n\
              struct Packet { header: Header, data: unsigned<8> }\n\
-             struct Word(Bit[]);\n",
+             struct Word([Bit]);\n",
         );
     }
 
@@ -1583,7 +1585,7 @@ mod tests {
     /// Explicit construction type arguments survive (`read<unsigned<16>>`).
     fn roundtrips_typed_construct_calls() {
         roundtrip(
-            "module m;\nimpl E {\n    let bytes: unsigned<16>[2] = read<unsigned<16>>(\"rom.bin\");\n    let text: String = read<String>(\"banner.txt\");\n}\n",
+            "module m;\nimpl E {\n    let bytes: [unsigned<16>; 2] = read<unsigned<16>>(\"rom.bin\");\n    let text: String = read<String>(\"banner.txt\");\n}\n",
         );
     }
 
@@ -1600,9 +1602,9 @@ mod tests {
     fn roundtrips_unconstrained_arrays_and_char() {
         roundtrip(
             "module std::text;\n\
-             pub type string = Char[];\n\
+             pub type string = [Char];\n\
              entity E {\n\
-               s: string[5] in,\n\
+               s: [string; 5] in,\n\
                c: Char in,\n\
              }\n",
         );

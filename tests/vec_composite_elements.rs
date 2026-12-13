@@ -81,7 +81,7 @@ impl Tb {
         ts.push((1, 2));
         let t: (integer, integer) = ts[0];
         let a: integer = ts[0].1;
-        let arr: Vec<integer[2]>;
+        let arr: Vec<[integer; 2]>;
         arr.push([7, 8]);
         let e: integer = arr[0][1];
         print!("t={} {} a={} e={}\n", t.0, t.1, a, e);

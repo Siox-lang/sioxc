@@ -1459,7 +1459,7 @@ pub fn derive(
 ) {
     // An enum is never a packed family, so an array of one derives
     // element-wise (#548), wherever the enum is declared: one imported or
-    // named by path (`std::numeric::Overflow[4]`) kept the conversion, which
+    // named by path (`std::numeric::[Overflow; 4]`) kept the conversion, which
     // a plain array does not have (#613).
     let enums: std::collections::HashSet<String> = modules
         .iter()
@@ -1470,7 +1470,7 @@ pub fn derive(
         })
         .collect();
     // What an array bound or element may name: a module constant
-    // (`Bit[N]`), an alias (`MyBit[4]` of `type MyBit = Bit`) (#771).
+    // (`[Bit; N]`), an alias (`[MyBit; 4]` of `type MyBit = Bit`) (#771).
     let mut names = Names {
         enums,
         consts: HashMap::new(),
@@ -1556,7 +1556,7 @@ impl Names {
     }
 
     /// A compile-time array bound: a decimal or radix literal, a negation,
-    /// `+ - *`, or a module constant (`Bit[N]`, `Bit[0x4]`, `Bit[-1..1]`).
+    /// `+ - *`, or a module constant (`[Bit; N]`, `[Bit; 0x4]`, `[Bit; -1..1]`).
     fn bound(&self, e: &crate::syntax::ast::Expr, depth: u8) -> Option<i64> {
         use crate::syntax::ast::{BinOp, Expr, UnOp};
         if depth > 16 {
@@ -1642,7 +1642,7 @@ fn derive_text(
             let last = &path.segments.last()?.text;
             matches!(last.as_str(), "Bit" | "Logic" | "ULogic" | "Bool").then(|| last.clone())
         };
-        // A tuple or a plain array (`integer[2]`) has no `<` of its own: a
+        // A tuple or a plain array (`[integer; 2]`) has no `<` of its own: a
         // field of one, or a position of one in a newtype's tuple, wrote a
         // comparison the generated impl could not check or lower (#644,
         // #771). A newtype over a tuple derives by position (#383).
@@ -1710,7 +1710,7 @@ fn derive_text(
         Some(crate::syntax::ast::Type::Tuple { elems, .. }) => (0..elems.len())
             .map(|position| (format!("self.{position}"), format!("rhs.{position}")))
             .collect(),
-        // A newtype over a plain array (`struct Byte(Bit[8])`) has no
+        // A newtype over a plain array (`struct Byte([Bit; 8])`) has no
         // conversion to its base: a plain array is no family. It compares
         // element by element in declared order, read on the newtype itself
         // (#405).
@@ -1784,7 +1784,7 @@ fn derive_text(
 }
 
 /// The indices of a plain array of a kernel or logic element with a literal
-/// size (`Bit[8]`, `Logic[3..0]`), in declared order; `None` for anything
+/// size (`[Bit; 8]`, `[Logic; 3..0]`), in declared order; `None` for anything
 /// else, a vector family (`unsigned<8>`) among them.
 fn plain_array_positions(base: &crate::syntax::ast::Type, names: &Names) -> Option<Vec<i64>> {
     use crate::syntax::ast::{Expr, Type};
@@ -1808,8 +1808,8 @@ fn plain_array_positions(base: &crate::syntax::ast::Type, names: &Names) -> Opti
     })
 }
 
-/// Whether a type is a plain array of a kernel or enum element (`Bit[8]`,
-/// `MyBit[4]` of an alias of `Bit`), which no family wraps.
+/// Whether a type is a plain array of a kernel or enum element (`[Bit; 8]`,
+/// `[MyBit; 4]` of an alias of `Bit`), which no family wraps.
 fn plain_array_element(ty: &crate::syntax::ast::Type, names: &Names) -> bool {
     let crate::syntax::ast::Type::Indexed { base: element, .. } = names.resolve(ty) else {
         return false;

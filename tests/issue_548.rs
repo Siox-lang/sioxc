@@ -1,6 +1,6 @@
 //! Regression for sioxc #548: `#[derive(Eq)]` on a newtype over an array
 //! derives element by element when the element is named through a path
-//! (`std::logic::Bit[8]`) or is an enum of the module (`State[4]`); both
+//! (`std::logic::Bit[8]`) or is an enum of the module (`[State; 4]`); both
 //! were taken for packed families and the derive did not check.
 
 use std::process::Command;
@@ -50,10 +50,10 @@ const QUALIFIED: &str = r#"module p548a;
 enum State { Idle, Run, Done }
 
 #[derive(Eq)]
-struct MyVec(std::logic::Bit[4]);
+struct MyVec([std::logic::Bit; 4]);
 
 #[derive(Eq)]
-struct States(State[2]);
+struct States([State; 2]);
 
 #[test]
 entity Tb {}
@@ -73,7 +73,7 @@ const ENUM: &str = r#"module test_enum_array;
 enum State { Idle, Busy }
 
 #[derive(Eq)]
-struct StateArray(State[4]);
+struct StateArray([State; 4]);
 
 #[test]
 entity Tb {}

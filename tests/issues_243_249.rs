@@ -38,11 +38,11 @@ fn constants_and_vectors_lower() {
             r#"module m;
 use std::logic::Logic;
 enum Color { Red, Green, Blue }
-const S: Char[3] = ['a', 'b', 'c'];
-const T: Char[5] = "hello";
-const B: Bool[2] = [true, false];
-const C: Color[2] = [Color::Blue, Color::Red];
-const L: Logic[2] = ['1', 'Z'];
+const S: [Char; 3] = ['a', 'b', 'c'];
+const T: [Char; 5] = "hello";
+const B: [Bool; 2] = [true, false];
+const C: [Color; 2] = [Color::Blue, Color::Red];
+const L: [Logic; 2] = ['1', 'Z'];
 entity Top { s: integer out, t: integer out, b: Bool out, c: Color out, l: Logic out, }
 impl Top { s = integer(S[1]); t = integer(T[4]); b = B[0]; c = C[0]; l = L[1]; }
 #[test] entity X {}
@@ -103,11 +103,11 @@ impl T {
             r#"module m;
 use std::logic::Logic;
 use std::bits::unsigned;
-entity Top { c: Logic[2] in, d: unsigned<2> in, x: Logic out, y: Logic out, p: Logic out, q: Logic out, }
+entity Top { c: [Logic; 2] in, d: unsigned<2> in, x: Logic out, y: Logic out, p: Logic out, q: Logic out, }
 impl Top { process { {x, y} = c; {p, q} = d; } }
 #[test] entity T {}
 impl T {
-    let c: Logic[2]; let d: unsigned<2>; let x: Logic; let y: Logic; let p: Logic; let q: Logic;
+    let c: [Logic; 2]; let d: unsigned<2>; let x: Logic; let y: Logic; let p: Logic; let q: Logic;
     let dut: Top = { .c = c, .d = d, .x = x, .y = y, .p = p, .q = q };
     process {
         c = "10"; d = 2;
@@ -139,14 +139,14 @@ fn widths_and_histories_are_checked() {
             r#"module test_repro_word_width;
 use std::logic::Logic;
 
-pub struct Word(Logic[15..8]); // 8-bit vector
+pub struct Word([Logic; 15..8]); // 8-bit vector
 
 fn takes_word(w: Word) -> Logic {
     return w[10];
 }
 
 entity Top {
-    inp: Logic[32] in,
+    inp: [Logic; 32] in,
     out_sig: Logic out,
 }
 
@@ -156,14 +156,14 @@ impl Top {
     }
 }
 "#,
-            &[r#"cannot pass Logic[32] to a Word[8] parameter"#],
+            &[r#"cannot pass [Logic; 32] to a Word<8> parameter"#],
         ),
         (
             "244_init",
             r#"module test_tb_word_width;
 use std::logic::Logic;
 
-pub struct Word(Logic[15..8]);
+pub struct Word([Logic; 15..8]);
 
 #[test]
 entity Top {}
@@ -171,18 +171,18 @@ entity Top {}
 impl Top {
     p: process {
         let b: Word;
-        let out_sig: Logic[32] = b; // 8-bit assigned to 32-bit!
+        let out_sig: [Logic; 32] = b; // 8-bit assigned to 32-bit!
     }
 }
 "#,
-            &[r#"cannot initialize Logic[32] with Word[8]"#],
+            &[r#"cannot initialize [Logic; 32] with Word<8>"#],
         ),
         (
             "244_index",
             r#"module test_repro_word_bounds;
 use std::logic::Logic;
 
-pub struct Word(Logic[15..8]);
+pub struct Word([Logic; 15..8]);
 
 #[test]
 entity Top {}

@@ -2,7 +2,7 @@
 //! over `Bit`, is its array everywhere: hardware initializers and
 //! assignments, testbench expressions (comparisons, arguments, struct
 //! fields, a function's `return`), negative ranges and indexed unsized
-//! families (`Loose[3]([..])`).
+//! families (`Loose<3>([..])`).
 
 #![cfg(feature = "llvm")]
 
@@ -68,9 +68,9 @@ fn a_bit_family_literal_initializes_hardware() {
 
 const ISSUE: &str = r#"module i774b;
 enum State { Idle, Run, Done }
-struct StatesNeg(State[-2..-1]);
+struct StatesNeg([State; -2..-1]);
 #[derive(Eq)]
-struct States(State[3]);
+struct States([State; 3]);
 entity Hw { o_init: State out, o_assign: State out }
 impl Hw {
     let s1: States = States([State::Idle, State::Run, State::Done]);
@@ -96,9 +96,9 @@ impl Tb {
 
 const STATEMENTS: &str = r#"module i774d;
 enum State { Idle, Run, Done }
-struct StatesNeg(State[-2..-1]);
-struct States(State[3]);
-struct Loose(State[]);
+struct StatesNeg([State; -2..-1]);
+struct States([State; 3]);
+struct Loose([State]);
 entity Hw { o_init: State out, o_assign: State out, n_assign: State out }
 impl Hw {
     let s1: States = States([State::Idle, State::Run, State::Done]);
@@ -117,7 +117,7 @@ impl Tb {
     process {
         let sn: StatesNeg;
         sn = StatesNeg([State::Run, State::Done]);
-        let l: Loose[3] = Loose[3]([State::Done, State::Idle, State::Run]);
+        let l: Loose<3> = Loose<3>([State::Done, State::Idle, State::Run]);
         await 1ns;
         print!("init={} assign={} n={} sn={} {} l={}\n", o_init == State::Done, o_assign == State::Done, n_assign == State::Done, sn[-2] == State::Run, sn[-1] == State::Done, l[0] == State::Done);
     }
@@ -127,8 +127,8 @@ impl Tb {
 const EXPRESSIONS: &str = r#"module i774e;
 enum State { Idle, Run, Done }
 #[derive(Eq)]
-struct States(State[3]);
-struct Bits(Bit[3]);
+struct States([State; 3]);
+struct Bits([Bit; 3]);
 struct Holder { pub s: States }
 fn mid(s: States) -> State { return s[1]; }
 fn make() -> States { return States([State::Run, State::Run, State::Done]); }
@@ -149,7 +149,7 @@ impl Tb {
 "#;
 
 const BITS: &str = r#"module i774a;
-struct Bits(Bit[3]);
+struct Bits([Bit; 3]);
 entity Hw { o_init: Bit out, o_assign: Bit out }
 impl Hw {
     let s1: Bits = Bits(['1', '0', '1']);

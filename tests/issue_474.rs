@@ -74,7 +74,7 @@ entity Top {}
 impl Top {
     check: process {
         let pkt: Pkt = { .a = 1, .b = 2 };
-        let pkts: Pkt[1] = [pkt];
+        let pkts: [Pkt; 1] = [pkt];
 
         // 1. Bare variable is caught as expected:
         // let bad: unsigned<8> = unsigned<8>(pkt); // E-P003
@@ -102,7 +102,7 @@ entity Top {
 impl Top {
     p: process {
         let pkt: Pkt = { .a = 1, .b = 2 };
-        let pkts: Pkt[1] = [pkt];
+        let pkts: [Pkt; 1] = [pkt];
         res = integer(pkts[0]);
     }
 }
@@ -120,8 +120,8 @@ entity Top {}
 impl Top {
     check: process {
         let pkt: Pkt = { .a = 1, .b = 2 };
-        let pkts: Pkt[1] = [pkt];
-        let words: unsigned<8>[2] = [3, 4];
+        let pkts: [Pkt; 1] = [pkt];
+        let words: [unsigned<8>; 2] = [3, 4];
         let w: unsigned<8> = unsigned<8>(words[1]);
         let a: integer = integer(pkts[0].a);
         assert!(w == 4 and a == 1, "conversions");

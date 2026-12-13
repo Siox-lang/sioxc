@@ -2,7 +2,7 @@
 //!
 //! - An entity instantiated inside a `process` was accepted and never
 //!   elaborated (a `match` arm and a function already were E-P020).
-//! - `[1, 20]` into `unsigned<4>[2]` stored 4: an array literal's elements
+//! - `[1, 20]` into `[unsigned<4>; 2]` stored 4: an array literal's elements
 //!   skipped the constant-fit check a single value gets.
 //! - `p = { .x = 3 }` warned that `y` keeps its default (W-P016), then failed
 //!   with E-P017; the missing field now takes its default.
@@ -49,7 +49,7 @@ fn an_entity_cannot_be_instantiated_in_a_process() {
 fn array_literal_elements_must_fit() {
     let program = |values: &str| {
         format!(
-            "module m;\nuse std::bits::unsigned;\nentity E {{ y: unsigned<4>[2] out }}\n\
+            "module m;\nuse std::bits::unsigned;\nentity E {{ y: [unsigned<4>; 2] out }}\n\
              impl E {{ y = [{values}]; }}\n"
         )
     };

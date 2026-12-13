@@ -4,7 +4,7 @@ use super::*;
 
 impl<'a> Lowering<'a> {
     /// The `impl From<source> for target` body: the impl's declared source,
-    /// else its parameter's written type (`Logic[]` kept whole for an
+    /// else its parameter's written type (`[Logic]` kept whole for an
     /// anonymous array's key); a type-parameter source (`impl<T> From<T>`,
     /// keyed `*`) after every exact one (#608). The one rule six copies
     /// spelled out.
@@ -72,7 +72,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// `T(v)` from an anonymous array's elements (`unsigned(v)` with `v:
-    /// Logic[4]`): `impl From<Logic[]> for T`, as an ordinary call.
+    /// [Logic; 4]`): `impl From<[Logic]> for T`, as an ordinary call.
     pub(super) fn lower_from_elements(
         &self,
         target: &str,
@@ -102,7 +102,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// An anonymous array argument's conversion key, its element's with `[]`,
-    /// as `From<Logic[]>` registers it.
+    /// as `From<[Logic]>` registers it.
     pub(super) fn anonymous_array_key(&self, arg: &ast::Expr) -> Option<String> {
         match self.expr_types.get(&ast::expr_span(arg)) {
             Some(crate::types::Ty::Array {
@@ -625,7 +625,7 @@ impl<'a> Lowering<'a> {
         self.inline_source_function(f, ast::expr_span(arg), &mut fenv, Some(&inspection))
     }
 
-    /// `T()` / `T[N]()` — the nullary constructor: the structural `new()`
+    /// `T()` / `[T; N]()` — the nullary constructor: the structural `new()`
     /// default of a named type, the explicit spelling of the value an
     /// uninitialized signal already powers on to (§3.29), and the zero-argument
     /// member of the same `T(...)` family whose one-argument form `T(x)` is the
@@ -633,7 +633,7 @@ impl<'a> Lowering<'a> {
     /// first variant (`T'LEFT`), as a signal of it starts (#703); a numeric /
     /// vector / `Char` / `real` / kernel `integer` yields `0`; a struct
     /// yields its fields defaulted the same way.
-    /// (An array `T[N]()` of a composite defaults through its per-element signal
+    /// (An array `[T; N]()` of a composite defaults through its per-element signal
     /// inits, not an expression value.)
     pub(super) fn lower_new(&self, callee: &ast::Expr, args: &[ast::Expr]) -> Option<Val> {
         if !args.is_empty() {
@@ -643,7 +643,7 @@ impl<'a> Lowering<'a> {
         if matches!(callee, ast::Expr::Path(_)) && self.free_fns.get(callee).is_some() {
             return None;
         }
-        // The head type name — a bare `T` or the family of a sized `T[N]` (the
+        // The head type name — a bare `T` or the family of a sized `[T; N]` (the
         // width is irrelevant to a zero default).
         let name = match callee {
             ast::Expr::Path(p) => self
@@ -670,7 +670,7 @@ impl<'a> Lowering<'a> {
     /// A struct's derived default as flattened `(leaf-dotted-name, expr)` pairs
     /// (the shape `Val::Fields` assignment consumes), each field defaulted
     /// structurally and nested structs recursed. `None` for a non-aggregate (a
-    /// scalar newtype like `struct unsigned : Logic[]`, which has no fields).
+    /// scalar newtype like `struct unsigned : [Logic]`, which has no fields).
     pub(super) fn struct_default_leaves(
         &self,
         sname: &str,
@@ -1431,7 +1431,7 @@ impl<'a> Lowering<'a> {
             ));
         }
         // The caller may know the result's shape when the declaration does
-        // not (`fn into(self) -> Logic[]` stored into a `Logic[8]`).
+        // not (`fn into(self) -> [Logic]` stored into a `[Logic; 8]`).
         let return_layout = result.or_else(|| self.source_function_return_layout(f, &shapes));
         let _shapes = self.source_shape_scope(shapes, return_layout);
         // Marked only now: the receiver and arguments above are the caller's
@@ -1501,7 +1501,7 @@ impl<'a> Lowering<'a> {
         if let Some(value) = self.lower_family_from(callee, args, env) {
             return Some(value);
         }
-        // A widening `resize(x, n)` is `F[n](x)` for `x`'s family `F`:
+        // A widening `resize(x, n)` is `[F; n](x)` for `x`'s family `F`:
         // `From<signed> for signed` sign-extends, where the raw resize
         // zero-extended (-3 into 16 bits read 253). Narrowing keeps the low
         // bits either way, and std's bodies use `resize(self, self::length)`.
@@ -1815,7 +1815,7 @@ impl<'a> Lowering<'a> {
                 .suffix_impls
                 .get(&suffix.text)
                 .map(|(ty, _)| ty.clone()),
-            // A conversion expression `F[N](x)` / `F(x)` reads as its target
+            // A conversion expression `[F; N](x)` / `F(x)` reads as its target
             // family, so operators on it dispatch correctly (`signed<32>(a) < ..`
             // uses signed's signed Ord).
             ast::Expr::Call { callee, args, .. } => {
@@ -2120,7 +2120,7 @@ impl<'a> Lowering<'a> {
             }
             match stmt {
                 ast::Stmt::Use(_) => {}
-                // `let r: Logic[8];` takes its type's default, element by
+                // `let r: [Logic; 8];` takes its type's default, element by
                 // element, before the body writes it (`r[k] = ..`). Without
                 // one the whole call had no value form.
                 ast::Stmt::Let(l) if l.value.is_none() => {
@@ -2856,7 +2856,7 @@ impl<'a> Lowering<'a> {
     /// The integer a lowered expression always has: constants and arithmetic
     /// over them, through the value arena.
     /// `f` with each generic integer it can infer written in: the length of
-    /// the argument of a parameter `T[W]`. `None` when it binds none.
+    /// the argument of a parameter `[T; W]`. `None` when it binds none.
     /// The checked type of the call whose callee is `callee`: the smallest
     /// expression starting at the callee and reaching past it.
     fn call_type(&self, callee: &ast::Expr) -> Option<&crate::types::Ty> {
@@ -3178,7 +3178,7 @@ impl<'a> Lowering<'a> {
         let mut scoped = std::borrow::Cow::Borrowed(env);
         loop {
             while let [ast::Stmt::Let(l), rest @ ..] = stmts {
-                // `let r: Logic[8];`: its type's default, written next.
+                // `let r: [Logic; 8];`: its type's default, written next.
                 if l.value.is_none() {
                     let layout =
                         self.source_layout(l.ty.as_ref()?, &self.attribute_env(scoped.as_ref()));

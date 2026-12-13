@@ -132,7 +132,7 @@ fn bump_and_return(x: integer) -> integer {
     return x;
 }
 
-fn clear_array<N: integer>(arr: integer[N]) {
+fn clear_array<N: integer>(arr: [integer; N]) {
     for i in 0..N - 1 {
         arr[i] = 99;
     }
@@ -154,7 +154,7 @@ entity TbGenericProc {}
 
 impl TbGenericProc {
     process {
-        let arr: integer[3] = [1, 2, 3];
+        let arr: [integer; 3] = [1, 2, 3];
         clear_array(arr);
         assert!(arr[0] == 99 and arr[2] == 99, "expected cleared array");
     }

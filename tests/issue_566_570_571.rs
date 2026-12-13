@@ -162,7 +162,7 @@ impl TB {
 const ATTRS: &str = r#"module p571;
 use std::bits::unsigned;
 struct Point { pub x: integer, pub y: integer }
-struct Byte(Bit[8]);
+struct Byte([Bit; 8]);
 #[test] entity TB {}
 impl TB {
     run: process {

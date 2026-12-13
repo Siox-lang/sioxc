@@ -62,7 +62,7 @@ fn tuple_newtype_positions_are_typed() {
     let (ok, text, _) = compile("positions", POSITIONS, true);
     assert!(!ok, "{text}");
     for expected in [
-        "cannot assign Char[5] to integer",
+        "cannot assign [Char; 5] to integer",
         "`integer` has no method `non_existent_method`",
         "cannot initialize Other with integer",
     ] {

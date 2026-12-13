@@ -10,7 +10,7 @@ fn loop_variables_shadow_outer_types_with_element_types() {
              #[test] entity T {}\n\
              impl T {\n\
                let item: real = 3.5;\n\
-               let bits: Bit[2] = \"10\";\n\
+               let bits: [Bit; 2] = \"10\";\n\
                for item in 0..1 {\n\
                  assert!(item >= 0, \"integer range item\");\n\
                  for item in bits {\n\
@@ -29,11 +29,11 @@ fn loop_variables_shadow_outer_types_with_element_types() {
 fn data_array_index_is_bound_checked() {
     let oob = |src: &str| diag_codes(src).iter().any(|c| c.contains("E-P003"));
     // A plain count is 0-based: `v[9]` used to read `v[3]` in silence.
-    let plain = "module m;\nentity E { y: Bit out, }\nimpl E {\n  let v: Logic[4];\n  y = if v[IX] == '0' { '1' } else { '0' };\n}\n";
+    let plain = "module m;\nentity E { y: Bit out, }\nimpl E {\n  let v: [Logic; 4];\n  y = if v[IX] == '0' { '1' } else { '0' };\n}\n";
     assert!(oob(&plain.replace("IX", "9")));
     assert!(!oob(&plain.replace("IX", "3")));
     // A declared range is indexed by that range, not by `0..len-1`.
-    let ranged = "module m;\nentity E { y: Bit out, }\nimpl E {\n  let v: Logic[15..8];\n  y = if v[IX] == '0' { '1' } else { '0' };\n}\n";
+    let ranged = "module m;\nentity E { y: Bit out, }\nimpl E {\n  let v: [Logic; 15..8];\n  y = if v[IX] == '0' { '1' } else { '0' };\n}\n";
     assert!(!oob(&ranged.replace("IX", "15")));
     assert!(!oob(&ranged.replace("IX", "8")));
     assert!(oob(&ranged.replace("IX", "7")));
@@ -96,7 +96,7 @@ fn an_entity_cannot_be_instantiated_outside_a_generate() {
 
     let generate = count(&format!(
         "{CELL}entity E {{ y: unsigned<8> out }}\n\
-             impl E {{ let s: Cell[2]; for i in 0..1 {{ s[i] = Cell {{ .i = i }}; }}\n\
+             impl E {{ let s: [Cell; 2]; for i in 0..1 {{ s[i] = Cell {{ .i = i }}; }}\n\
              if 1 == 1 {{ let g: Cell = {{ .i = 3 }}; y = g.o; }} else {{ y = 0; }} }}\n"
     ));
     assert_eq!(generate, 0, "a generate `for` and a generate `if`");
@@ -241,10 +241,10 @@ fn out_of_bounds_constant_index_is_rejected() {
     let inst = |i: u32| {
         format!(
                 "module m;\nentity Sub {{ a: unsigned<8> in, y: unsigned<8> out, }}\nimpl Sub {{ y = a; }}\n\
-                 entity E {{ a: unsigned<8> in, y: unsigned<8> out, }}\nimpl E {{ let s: Sub[4]; y = s[{i}].y; }}\n"
+                 entity E {{ a: unsigned<8> in, y: unsigned<8> out, }}\nimpl E {{ let s: [Sub; 4]; y = s[{i}].y; }}\n"
             )
     };
-    assert_eq!(check_src(&inst(9)), 1, "instance 9 of a Sub[4]");
+    assert_eq!(check_src(&inst(9)), 1, "instance 9 of a [Sub; 4]");
     assert_eq!(check_src(&inst(3)), 0, "the last instance is in range");
 }
 

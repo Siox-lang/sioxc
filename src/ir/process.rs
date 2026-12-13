@@ -481,11 +481,11 @@ pub enum ProcessHostValueOp {
     Uniform,
     /// Decode one UTF-8 file into a runtime-owned string and return its handle.
     ReadUtf8,
-    /// Read a binary file into a runtime-owned array (`T[]`) and return its
+    /// Read a binary file into a runtime-owned array (`[T]`) and return its
     /// handle. Arguments: the path, and the bytes one element consumes.
     /// Length and indexing use the string services, which serve both.
     ReadArray,
-    /// Decode UTF-8 directly into a fixed `Char[N]` Process value.
+    /// Decode UTF-8 directly into a fixed `[Char; N]` Process value.
     ReadUtf8Fixed,
     /// Read raw bytes into the exact-width Process value supplied by context.
     ReadBinary,
@@ -513,16 +513,16 @@ pub enum ProcessHostValueOp {
     /// Write one element of a runtime array in place: the handle, the index
     /// and the element value. Its result is zero.
     ArrayStore,
-    /// A runtime string made from a fixed `Char[N]` value.
+    /// A runtime string made from a fixed `[Char; N]` value.
     StringFrom,
     /// A runtime array made from a fixed array value: the value, its element
     /// count and the element width in bits (element 0 in the low bits).
     ArrayFrom,
     /// A runtime array's own copy, for assignment: arrays are values. The
-    /// handle, and how many levels of runtime arrays it holds (`integer[][]`
+    /// handle, and how many levels of runtime arrays it holds (`[[integer]]`
     /// is one), which are copied too.
     ArrayCopy,
-    /// Read a text file of a character enum's symbols (`read<Logic[]>`) into
+    /// Read a text file of a character enum's symbols (`read<[Logic]>`) into
     /// a runtime array of codes: the path, and the symbols in code order.
     /// Whitespace is skipped.
     ReadSymbols,

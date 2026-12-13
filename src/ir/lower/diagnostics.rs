@@ -577,7 +577,7 @@ impl<'a> Lowering<'a> {
     /// Check one folded index or slice bound against `path`'s declared bounds.
     ///
     /// An element array carries its own index list, so a declared descending
-    /// range (`Bit[7..0]` -> 7, 6, .., 0) needs no special case. Anything else
+    /// range (`[Bit; 7..0]` -> 7, 6, .., 0) needs no special case. Anything else
     /// falls back to the declared range, which covers packed vectors indexed
     /// by bit.
     #[allow(clippy::type_complexity)]

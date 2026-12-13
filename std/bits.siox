@@ -13,8 +13,8 @@ use std::logic::Logic;
 // `signed`'s `Ord` is a signed compare, its `>>` an arithmetic shift, its `/`
 // a signed divide — and the compiler just dispatches to whichever impls a
 // type declares. A type named neither would behave the same as its impls say.
-pub struct unsigned(Logic[]);
-pub struct signed(Logic[]);
+pub struct unsigned([Logic]);
+pub struct signed([Logic]);
 
 //   unsigned<N>  N bits, wrapping on overflow           (VHDL `unsigned`)
 //   signed<N>    N bits, two's complement               (VHDL `signed`)
@@ -77,8 +77,8 @@ impl Ord<unsigned> for unsigned {
 // string operations land, so each impl inherits the empty default body. A
 // plain string of logic values (`"1X10"`) needs no prefix: it reads as a Logic
 // array by context.
-impl Prefix<"x", Char[]> for unsigned {}
-impl Prefix<"o", Char[]> for unsigned {}
+impl Prefix<"x", [Char]> for unsigned {}
+impl Prefix<"o", [Char]> for unsigned {}
 
 // Core `and`/`or`/`not` are boolean-per-bit. The remaining familiar logic
 // words are ordinary custom operators declared here for numeric vectors,
@@ -617,8 +617,8 @@ impl signed {
 
 // `unsigned(v)` / `signed(v)` for a `Logic[]` (VHDL's `unsigned(slv)`): the
 // elements in order, the leftmost most significant, metavalues kept.
-impl From<Logic[]> for unsigned {
-    static fn from(value: Logic[]) -> unsigned {
+impl From<[Logic]> for unsigned {
+    static fn from(value: [Logic]) -> unsigned {
         let r: unsigned<value::length> = 0;
         // One write per element: a branch around each would select between
         // two versions of `r` at every step.
@@ -630,8 +630,8 @@ impl From<Logic[]> for unsigned {
     }
 }
 
-impl From<Logic[]> for signed {
-    static fn from(value: Logic[]) -> signed {
+impl From<[Logic]> for signed {
+    static fn from(value: [Logic]) -> signed {
         let r: signed<value::length> = 0;
         // One write per element: a branch around each would select between
         // two versions of `r` at every step.
@@ -647,33 +647,33 @@ impl From<Logic[]> for signed {
 // same elements, so storing one where the other is expected converts
 // implicitly (conversions proposal): the elements in order, the leftmost the
 // most significant, metavalues kept.
-impl Into<unsigned> for Logic[] {
+impl Into<unsigned> for [Logic] {
     fn into() -> unsigned {
         return unsigned(self);
     }
 }
 
-impl Into<signed> for Logic[] {
+impl Into<signed> for [Logic] {
     fn into() -> signed {
         return signed(self);
     }
 }
 
-impl Into<Logic[]> for unsigned {
-    fn into() -> Logic[] {
+impl Into<[Logic]> for unsigned {
+    fn into() -> [Logic] {
         return elements(self);
     }
 }
 
-impl Into<Logic[]> for signed {
-    fn into() -> Logic[] {
+impl Into<[Logic]> for signed {
+    fn into() -> [Logic] {
         return elements(self);
     }
 }
 
 // A vector's elements as a `Logic[]`, the most significant first.
-fn elements<T>(value: T) -> Logic[] {
-    let r: Logic[value::length];
+fn elements<T>(value: T) -> [Logic] {
+    let r: [Logic; value::length];
     for k in 0..value::length - 1 {
         r[k] = value[value::length - 1 - k];
     }

@@ -47,7 +47,7 @@ const PAIR: &str = r#"module test_tuple_generic_struct;
 use std::sim::*;
 
 struct Node<T, N: integer> {
-    pub data: T[N],
+    pub data: [T; N],
 }
 
 #[test]
@@ -66,7 +66,7 @@ impl Tb {
 
 const MIXED: &str = r#"module v408e;
 struct Node<T, N: integer> {
-    pub data: T[N],
+    pub data: [T; N],
 }
 #[test]
 entity Tb {}

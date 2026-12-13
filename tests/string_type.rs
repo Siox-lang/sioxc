@@ -1,5 +1,5 @@
 //! `std::string::String`, growable text (`docs/proposals/alloc.md`, step 1):
-//! a `Char[N]` assigns into it, never the reverse, and it has no hardware
+//! a `[Char; N]` assigns into it, never the reverse, and it has no hardware
 //! form.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
@@ -62,7 +62,7 @@ fn diagnostics(name: &str, source: &str) -> String {
 fn a_string_never_becomes_fixed_text() {
     let text = diagnostics("siox_string_type_back.siox", BACK);
     assert!(
-        text.contains("cannot initialize Char[3] with String"),
+        text.contains("cannot initialize [Char; 3] with String"),
         "{text}"
     );
 }
@@ -86,14 +86,14 @@ fn overwrite(s: String) -> String {
     return s;
 }
 // Fixed text read at compile time, baked into hardware.
-entity Rom { o: Char[2] out }
+entity Rom { o: [Char; 2] out }
 impl Rom {
-    let text: Char[2] = read<Char[2]>("x.txt");
+    let text: [Char; 2] = read<[Char; 2]>("x.txt");
     o = text;
 }
 #[test] entity Tb {}
 impl Tb {
-    let rom: Char[2];
+    let rom: [Char; 2];
     let r: Rom = { .o = rom };
     process {
         await 1ns;
@@ -112,7 +112,7 @@ impl Tb {
         print!("t={} len={}\n", t, t.len());
         let e: String;
         print!("e=[{}] empty={}\n", e, e.is_empty());
-        let fixed: Char[3] = "abc";
+        let fixed: [Char; 3] = "abc";
         let g: String = fixed;
         print!("g={}\n", g);
         let h: String = "hello";
@@ -126,7 +126,7 @@ const BACK: &str = r#"module s3;
 impl Tb {
     process {
         let s: String = "abc";
-        let c: Char[3] = s;
+        let c: [Char; 3] = s;
     }
 }
 "#;
@@ -147,7 +147,7 @@ fn the_retired_string_names_its_replacements() {
     );
     assert!(text.contains("unknown type `string`"), "{text}");
     assert!(
-        text.contains("fixed text is `Char[N]`") && text.contains("`String`"),
+        text.contains("fixed text is `[Char; N]`") && text.contains("`String`"),
         "{text}"
     );
 }

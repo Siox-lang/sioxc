@@ -1,6 +1,6 @@
 //! Regression for sioxc #729: a `string` bound in a `Display::fmt` body
 //! from an `if` choosing between literals (`if .. { "pos" } else { "neg" }`)
-//! is the `Char[3]` the checker binds it to. As a runtime string its
+//! is the `[Char; 3]` the checker binds it to. As a runtime string its
 //! conversion had no block to run in there, and it printed empty.
 
 use std::process::Command;

@@ -23,10 +23,10 @@ impl T {
     let wide: Low<2> = { .v = v, .y = two };
     process {
         await 1ns;
-        let arr: integer[3] = [7, 8, 9];
-        let first: integer[1] = arr[0..0];
-        let rows: integer[2][2] = [[1, 2], [3, 4]];
-        let row: integer[2][1] = rows[1..1];
+        let arr: [integer; 3] = [7, 8, 9];
+        let first: [integer; 1] = arr[0..0];
+        let rows: [[integer; 2]; 2] = [[1, 2], [3, 4]];
+        let row: [[integer; 2]; 1] = rows[1..1];
         let bit: unsigned<1> = v[2..2];
         print!("{} {} {} {} {} {}\n", one, two, first[0], row[0][1], bit, v[2]);
     }

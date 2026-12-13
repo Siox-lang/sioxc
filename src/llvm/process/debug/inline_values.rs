@@ -779,7 +779,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
     width: u32,
     root: Option<u32>,
 ) -> Option<SourceReturn<'ctx>> {
-    // Unbounded strings use the existing borrowed view. A declared Char[N]
+    // Unbounded strings use the existing borrowed view. A declared [Char; N]
     // result remains its array type, not a retagged dynamic string.
     if cfg!(all(target_arch = "x86_64", not(target_os = "windows")))
         && source

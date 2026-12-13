@@ -3,7 +3,7 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
-    /// Declare `name` as a `Char[n]` array (string-literal inference).
+    /// Declare `name` as a `[Char; n]` array (string-literal inference).
     pub(super) fn add_char_array(
         &mut self,
         entity: &str,

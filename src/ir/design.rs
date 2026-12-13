@@ -106,7 +106,7 @@ pub struct Design {
     /// on, which the testbench reads in place of any one output.
     pub testbench_nets: HashMap<String, SignalId>,
     /// Packed-array signal -> enum used by each element. This is declaration
-    /// metadata (`struct F(E[])`), not a std type-name
+    /// metadata (`struct F([E])`), not a std type-name
     /// convention. Consumers use it to render metavalue companions.
     pub array_element_enums: HashMap<u32, String>,
     /// Concrete source value -> its complete recursive type layout. Keys use

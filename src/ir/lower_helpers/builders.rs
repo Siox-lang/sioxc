@@ -160,7 +160,7 @@ pub(in crate::ir) fn type_width_at(
             Some("integer") | Some("natural") | Some("real") => 64, // native kernel word / f64 bits
             Some("Char") => 32, // symbol storage (implementation detail)
             // A derived type inherits its base array's size/range: `struct Byte
-            // : Logic[8]` is 8 bits, `struct Word : unsigned<16>` is 16 (spec:
+            // : [Logic; 8]` is 8 bits, `struct Word : unsigned<16>` is 16 (spec:
             // nominal derivation reuses the base representation).
             Some(name) => {
                 if !seen.insert(name.to_string()) {
@@ -176,8 +176,8 @@ pub(in crate::ir) fn type_width_at(
             }
             None => 0,
         },
-        // For `unsigned<8>` the index is the width; for `Logic[31..0]` it is the
-        // span; unconstrained `T[]` stays width 0 ("set at use").
+        // For `unsigned<8>` the index is the width; for `[Logic; 31..0]` it is the
+        // span; unconstrained `[T]` stays width 0 ("set at use").
         ast::Type::Indexed { index: None, .. } => 0,
         ast::Type::Indexed {
             index: Some(index), ..
@@ -217,7 +217,7 @@ pub(in crate::ir) fn type_width_at(
                 .map(|v| v.max(0) as u32)
                 .unwrap_or(0),
         },
-        // `uf<8>` for `struct uf<N: integer>(Logic[N])`: the struct's base is
+        // `uf<8>` for `struct uf<N: integer>([Logic; N])`: the struct's base is
         // sized by its own parameters, so bind them to the arguments first.
         ast::Type::Generic { base, args, .. } => {
             let name = fns.type_head_key(base);

@@ -1,5 +1,5 @@
 //! Regressions for sioxc #613 and #635: derives over arrays. A newtype over
-//! an array of an imported or path-named enum (`Overflow[4]`) derives `Eq`
+//! an array of an imported or path-named enum (`[Overflow; 4]`) derives `Eq`
 //! element by element, as a local enum's does; it fell back to a
 //! conversion a plain array lacks (#613). A long array derives too: no
 //! 256-element cap with that same fallback for `Eq`, and `Ord` past 32
@@ -59,7 +59,7 @@ const IMPORTED: &str = r#"module test_derive_hw;
 use std::numeric::Overflow;
 
 #[derive(Eq)]
-struct Flags(Overflow[4]);
+struct Flags([Overflow; 4]);
 
 entity Top {
     a: Flags in,
@@ -82,7 +82,7 @@ impl Ord<Level> for Level {
 }
 
 #[derive(Eq, Ord)]
-struct Ranks(Level[70]);
+struct Ranks([Level; 70]);
 
 #[test]
 entity TB {}
@@ -101,10 +101,10 @@ impl TB {
 const LONG: &str = r#"module p635;
 
 #[derive(Eq)]
-struct Big(Bit[257]);
+struct Big([Bit; 257]);
 
 #[derive(Eq)]
-struct Wide(Logic[40]);
+struct Wide([Logic; 40]);
 
 #[test]
 entity TB {}

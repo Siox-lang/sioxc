@@ -12,7 +12,7 @@ text keys `BTreeSet`/`BTreeMap`, fills a `BinaryHeap` and `sort`s (#838).
 Remaining: store primitives with `Vec` written in std (order of work, step
 1: compiler foundations). It widens the `Vec` proposal (implemented, removed): `Vec<T>` is
 one part of a small allocation layer for testbenches, and `String` is a
-dynamic string, with fixed text as `Char[N]`.
+dynamic string, with fixed text as `[Char; N]`.
 
 ## Rust's `alloc` crate
 
@@ -147,8 +147,8 @@ types the target, not only the listed methods.
    `Display`. Messages are built today only by `print!`/`write!` into a
    formatter.
 5. **Conversions between fixed and growable**: `Vec::from([1, 2])` and
-   `String` from `Char[N]`. For vectors the other way, a length-checked conversion to
-   `T[N]` that stops the test on a mismatch (#457); `read<String>` and
+   `String` from `[Char; N]`. For vectors the other way, a length-checked conversion to
+   `[T; N]` that stops the test on a mismatch (#457); `read<String>` and
    `read<Vec<T>>` from files.
 
 ### Beneficial
@@ -182,57 +182,57 @@ types the target, not only the listed methods.
 - **`Allocator`, `GlobalAlloc`, `Layout`**: the simulator owns memory; there
   is no allocator to choose.
 
-## Strings: `Char[N]` static, `String` dynamic
+## Strings: `[Char; N]` static, `String` dynamic
 
-**Adopted** (2026-11-23): fixed text is `Char[N]`, and `String` (Rust's
+**Adopted** (2026-11-23): fixed text is `[Char; N]`, and `String` (Rust's
 name, beside `Vec`; not the lowercase `string`) is a growable string. A
-`Char[N]` can be assigned to a `String`, never the reverse.
+`[Char; N]` can be assigned to a `String`, never the reverse.
 This mirrors Rust's string literals and `[char; N]` against `String`,
 VHDL's `string` against `line`, and SystemVerilog's `string`.
 
-- **`Char[N]`** is fixed text. A literal `"abc"` is a `Char[3]`. It is
+- **`[Char; N]`** is fixed text. A literal `"abc"` is a `[Char; 3]`. It is
   hardware-capable (a constant ROM of characters, a fixed message buffer),
   and its length is part of its type.
 - **`String`** grows: `push(c)`, `push_str(s)`, `+`, `format!`, `len()`,
   indexing, comparison, `{}`, `read<String>(path)`. Like `Vec`, it is
   testbench storage with no hardware form (`E-P003` outside a `#[test]`
   entity).
-- **Conversions.** A `Char[N]` converts into a `String` where a `String` is
+- **Conversions.** A `[Char; N]` converts into a `String` where a `String` is
   expected (`let s: String = "abc";`, a `String` parameter given a literal),
   as std's numeric ladder converts upward. A `String` never converts into a
-  `Char[N]` by assignment.
+  `[Char; N]` by assignment.
 - **Representation.** The runtime already has dynamic strings
   (`sx_runtime_string_*`: UTF-8 text by handle, with length, indexing and
   equality). `String` is std's type over them, as `Vec` is over the store,
   so `String` is to `Char` what `Vec<T>` is to `T`.
 
 **Relation to the 2026-11-13 ruling.** That ruling said `string` is a
-fixed `Char[N]` everywhere, and #762 and #764 implemented it: a `string`
-local with a literal initializer is a `Char[N]`. This reverses that:
+fixed `[Char; N]` everywhere, and #762 and #764 implemented it: a `string`
+local with a literal initializer is a `[Char; N]`. This reverses that:
 
-- The lowercase `string` (core's `type string = Char[]`) goes away. Fixed
-  text is written `Char[N]` (or `Char[]` where its length comes from
+- The lowercase `string` (core's `type string = [Char]`) goes away. Fixed
+  text is written `[Char; N]` (or `[Char]` where its length comes from
   context, as for compile-time text: attribute values, `CustomOperator<op:
-  Char[], ..>`); growable text is `String`.
+  [Char], ..>`); growable text is `String`.
 - `let s: String = "hello"` is a dynamic string, initialized from the
   literal.
 - `fn f(s: String)` takes a dynamic string (a literal argument converts);
-  `fn f<N: integer>(s: Char[N])` takes fixed text of any length.
+  `fn f<N: integer>(s: [Char; N])` takes fixed text of any length.
 - #737's cases keep working (`echo("hello")`, a callee writing its
   parameter), now through the dynamic store.
-- `String` in hardware is an error pointing at `Char[N]`.
+- `String` in hardware is an error pointing at `[Char; N]`.
 
 Steps, each its own PR:
 
 1. `std::string::String` (in the prelude) beside the existing `string`:
-   a lang type over the runtime string store, `Char[N]` assignable into it,
+   a lang type over the runtime string store, `[Char; N]` assignable into it,
    `len`/`is_empty`/indexing/`==`/`{}`, rejected in hardware. Nothing
    existing changes. **Landed** (`std::alloc::string`,
    `tests/string_type.rs`).
-2. core and std move to `String` or `Char[..]`, with the compiler's own
+2. core and std move to `String` or `[Char; ..]`, with the compiler's own
    references to `string`. **Landed** (#789). **Landed**: attribute text and the operator
-   traits' text parameters are `Char[]`; `read<String>` (test) and
-   `read<Char[N]>` (baked hardware) replace `read<string>`; a `String`
+   traits' text parameters are `[Char]`; `read<String>` (test) and
+   `read<[Char; N]>` (baked hardware) replace `read<string>`; a `String`
    parameter can be written (copy-out), and a `String` can be initialized
    from an `if` over texts.
 3. The tests and the corpus (siox-tests) move, then `string` is removed.
@@ -242,19 +242,19 @@ Steps, each its own PR:
 
 1. Store primitives as intrinsics, and `Vec<T>` rewritten in std over them
    (replaces `vec.md` phase 2).
-2. `String` over the runtime string store, with the `Char[N]` conversion;
+2. `String` over the runtime string store, with the `[Char; N]` conversion;
    hardware `String` reported (the three steps above).
 3. `format!` and `to_string()`, returning `String`.
 4. Element layouts, equality and formatting for the containers (#423, #424,
    #426, #439, #440, #470, #471, #646).
 5. `VecDeque<T>`, then `BTreeMap<K, V>`/`BTreeSet<K>`.
-6. Fixed/growable conversions and retiring runtime `T[]` (#457, #542);
+6. Fixed/growable conversions and retiring runtime `[T]` (#457, #542);
    algorithms and `BinaryHeap` after.
 
 ## Decisions
 
 1. **The string switch:** adopted (2026-11-23).
-2. **Conversion:** a `Char[N]` assigns into a `String`; never the reverse.
+2. **Conversion:** a `[Char; N]` assigns into a `String`; never the reverse.
 3. **Naming:** `String`, not `string`.
 4. **Map choice:** `BTreeMap` only (ordered and reproducible), unless a
    later need for hashing shows up.

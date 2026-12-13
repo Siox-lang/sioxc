@@ -1,6 +1,6 @@
 //! Regressions for sioxc #619 and #657: constants keep their declared
 //! shape. A constant table with nonzero or descending labels
-//! (`unsigned<8>[1..4]`, `[3..0]`) is indexed by its labels, statically and
+//! (`[unsigned<8>; 1..4]`, `[3..0]`) is indexed by its labels, statically and
 //! at run time, in hardware and in a testbench; it was read as `0..len`,
 //! off by its low label or reversed (#619). And an impl's own `const` is a
 //! constant to the width check: `let k: unsigned<4> = LIMIT` with `LIMIT =
@@ -94,8 +94,8 @@ const TABLES: &str = r#"module p619;
 
 use std::bits::unsigned;
 
-const UP: unsigned<8>[1..4] = [10, 20, 30, 40];
-const DOWN: unsigned<8>[3..0] = [10, 20, 30, 40];
+const UP: [unsigned<8>; 1..4] = [10, 20, 30, 40];
+const DOWN: [unsigned<8>; 3..0] = [10, 20, 30, 40];
 
 entity Top {
     sel: integer in,

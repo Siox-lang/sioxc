@@ -504,7 +504,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // Each element of an array literal, too: `[1, 20]` into
-            // `unsigned<4>[2]` stored 4 in silence.
+            // `[unsigned<4>; 2]` stored 4 in silence.
             (
                 Ty::Array {
                     elem, family: None, ..
@@ -679,7 +679,7 @@ impl<'a> Checker<'a> {
                 .find(|argument| !Self::is_contextual_literal(argument))
                 .or_else(|| occurrences.first().copied());
             let mut inferred = inferred_expr.map(|argument| self.type_of(argument, sym));
-            // `T` inside an argument (`p: (T, T)`, `xs: T[4]`): each position
+            // `T` inside an argument (`p: (T, T)`, `xs: [T; 4]`): each position
             // it takes, with its argument (#386).
             let mut nested: Vec<(Ty, &Expr, Option<&Expr>)> = Vec::new();
             for (declared, argument) in params.iter().zip(args) {

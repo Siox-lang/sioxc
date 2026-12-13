@@ -37,7 +37,7 @@ fn slices_pass_to_unsized_parameters() {
             "237_loop",
             r#"module test_slice_for;
 
-fn sum_slice(arr: integer[]) -> integer {
+fn sum_slice(arr: [integer]) -> integer {
     let s: integer = 0;
     for x in arr {
         s = s + x;
@@ -50,7 +50,7 @@ entity Top {}
 
 impl Top {
     p: process {
-        let data: integer[3] = [10, 20, 30];
+        let data: [integer; 3] = [10, 20, 30];
         // Passing slice directly crashes during IR validation:
         let total: integer = sum_slice(data[1..2]); print!("total = {}\n", total);
     }
@@ -62,7 +62,7 @@ impl Top {
             "237_index",
             r#"module test_slice_index;
 
-fn first(arr: integer[]) -> integer {
+fn first(arr: [integer]) -> integer {
     return arr[0];
 }
 
@@ -71,7 +71,7 @@ entity Top {}
 
 impl Top {
     p: process {
-        let data: integer[3] = [10, 20, 30];
+        let data: [integer; 3] = [10, 20, 30];
         // Compiles, but testbench simulation aborts:
         let x: integer = first(data[1..2]); print!("x = {}\n", x);
     }

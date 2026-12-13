@@ -84,7 +84,7 @@ fn a_non_constant_initializer_is_reported() {
     assert_eq!(
         count(
             "module m;\nentity E { src: unsigned<8> in, y: unsigned<8> out }\n\
-                 impl E { let arr: unsigned<8>[2] = [9, src + 2]; y = arr[1]; }\n"
+                 impl E { let arr: [unsigned<8>; 2] = [9, src + 2]; y = arr[1]; }\n"
         ),
         1,
         "an array-element initializer reading a signal"
@@ -96,7 +96,7 @@ fn a_non_constant_initializer_is_reported() {
                  struct P { x: unsigned<8>, y: unsigned<8> }\n\
                  entity E { y: unsigned<8> out }\n\
                  impl E { let p: P = { .x = K + 2, .y = 3 };\n\
-                 let arr: unsigned<8>[2] = [1, 3 * 4]; y = p.x + arr[1]; }\n"
+                 let arr: [unsigned<8>; 2] = [1, 3 * 4]; y = p.x + arr[1]; }\n"
         ),
         0,
         "a constant struct literal and array literal still seed"
@@ -159,7 +159,7 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
 /// Lower `src` with the minimal library types the tests need.
 fn lower_src(src: &str) -> Design {
     // unsigned/signed are library types (attribute-marked vectors), not seeded.
-    let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n{CLK_PRELUDE}");
+    let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
     let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
@@ -207,7 +207,7 @@ fn expand_fixture_expressions(design: &mut Design) {
 
 /// Lower `src` and return the diagnostics it produced.
 fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
-    let src = format!("{src}\nstruct unsigned(Logic[]);\nstruct signed(Logic[]);\n{CLK_PRELUDE}");
+    let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
     let mut sink = DiagnosticSink::new();
     let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
     let modules = std::slice::from_mut(&mut module);

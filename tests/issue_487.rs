@@ -31,7 +31,7 @@ fn a_constant_of_another_type_is_reported() {
     let (ok, text, _) = compile("mismatch", MISMATCH);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("cannot initialize integer with Char[5]"),
+        text.contains("cannot initialize integer with [Char; 5]"),
         "{text}"
     );
     let (ok, text, _) = compile("mixed", MIXED);
@@ -111,7 +111,7 @@ const W: integer = 8;
 const K: unsigned<8> = 200;
 const R: real = 1.5;
 const T: (integer, integer) = (3, 4);
-const NAME: Char[3] = "abc";
+const NAME: [Char; 3] = "abc";
 
 #[test]
 entity Top {}

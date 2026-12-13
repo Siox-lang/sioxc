@@ -31,15 +31,15 @@ const VEC: &str = "\n\
         impl And<Logic, Logic> for Logic { fn and(rhs: Logic) -> Logic { return self; } }\n\
         impl Or<Logic, Logic> for Logic { fn or(rhs: Logic) -> Logic { return self; } }\n\
         impl Not<Logic> for Logic { fn not() -> Logic { return self; } }\n\
-        impl<T: And<T, T>> And<T, T> for T[] { fn and(rhs: T[]) -> T[] { return self; } }\n\
-        impl<T: Or<T, T>> Or<T, T> for T[] { fn or(rhs: T[]) -> T[] { return self; } }\n\
-        impl<T: Not<T>> Not<T> for T[] { fn not() -> T[] { return self; } }\n\
-        struct unsigned(Logic[]);\n\
+        impl<T: And<T, T>> And<T, T> for [T] { fn and(rhs: [T]) -> [T] { return self; } }\n\
+        impl<T: Or<T, T>> Or<T, T> for [T] { fn or(rhs: [T]) -> [T] { return self; } }\n\
+        impl<T: Not<T>> Not<T> for [T] { fn not() -> [T] { return self; } }\n\
+        struct unsigned([Logic]);\n\
         impl Add<unsigned, unsigned> for unsigned { fn add(rhs: unsigned) -> unsigned { return self; } }\n\
         impl Div<unsigned, unsigned> for unsigned { fn div(rhs: unsigned) -> unsigned { return self; } }\n\
         impl Eq<unsigned> for unsigned { fn eq(rhs: unsigned) -> Bool { return true; } }\n\
         impl Ord<unsigned> for unsigned { fn lt(rhs: unsigned) -> Bool { return false; } fn le(rhs: unsigned) -> Bool { return true; } }\n\
-        struct signed(Logic[]);\n";
+        struct signed([Logic]);\n";
 
 /// Type-check `src` with the vector prelude appended and return its error
 /// count.

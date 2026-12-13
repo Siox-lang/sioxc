@@ -310,7 +310,7 @@ pub(super) fn process_string(design: &Design, id: ProcessValueId) -> Option<&str
     }
 }
 
-/// A fixed `Char[N]` value can use the formatting ABI directly without a
+/// A fixed `[Char; N]` value can use the formatting ABI directly without a
 /// runtime-owned dynamic string object. Return its element/count only when the
 /// recursive layout proves every packed slice is one character.
 pub(super) fn process_fixed_string_layout(layout: &SourceLayout) -> Option<(&SourceLayout, u32)> {

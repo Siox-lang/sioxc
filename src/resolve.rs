@@ -366,6 +366,8 @@ pub fn resolve_with_module_crates(
     crate_identity: &CrateIdentity,
     module_crates: &HashMap<String, CrateIdentity>,
 ) -> Resolved {
+    // `Word<8>` of a user vector family: its bounds, before names resolve.
+    crate::syntax::families::normalize(modules, sink);
     let resolved = resolve_names(modules, sink, crate_identity, module_crates);
     rewrite_attribute_accesses(modules, &resolved);
     resolved
@@ -2766,8 +2768,8 @@ impl<'a> Resolver<'a> {
                         `BinaryOperator<\"sym\", Rhs, Out>`"
                         .to_string(),
                     // The retired text type (alloc proposal).
-                    _ if name == "string" => "`string` was split: fixed text is `Char[N]` \
-                        (a literal `\"abc\"` is a `Char[3]`), and growable testbench text \
+                    _ if name == "string" => "`string` was split: fixed text is `[Char; N]` \
+                        (a literal `\"abc\"` is a `[Char; 3]`), and growable testbench text \
                         is `String`"
                         .to_string(),
                     _ if name == "CustomOperator" => "`CustomOperator` was renamed \
@@ -4001,9 +4003,9 @@ mod tests {
             FileId(0),
             "module shapes; const seed: integer = 4;
              trait Shape<T> {}
-             struct Buffer<T: Shape<integer[seed::high]>> { data: T }
-             impl Shape<integer[seed::high]> for integer[seed::high] {}
-             fn check<T: Shape<integer[seed::high]>>() {}",
+             struct Buffer<T: Shape<[integer; seed::high]>> { data: T }
+             impl Shape<[integer; seed::high]> for [integer; seed::high] {}
+             fn check<T: Shape<[integer; seed::high]>>() {}",
             &mut sink,
         )];
         let resolved = resolve(&mut modules, &mut sink);
@@ -5093,7 +5095,7 @@ mod tests {
     fn counter_resolves_clean() {
         let (_, errors) = resolve_src(
             "module m;\n\
-             struct unsigned(Logic[]);\n\
+             struct unsigned([Logic]);\n\
              entity Counter<W: integer> {\n\
                clk: Bit in,\n\
                rst: Logic in,\n\
@@ -5121,7 +5123,7 @@ mod tests {
     /// The obsolete `Vector` marker is not a compiler trait: array families are
     /// recognized structurally instead.
     fn obsolete_vector_marker_is_not_a_compiler_trait() {
-        let (_, errors) = resolve_src("module m;\nstruct Word(Bit[]);\nimpl Vector for Word {}\n");
+        let (_, errors) = resolve_src("module m;\nstruct Word([Bit]);\nimpl Vector for Word {}\n");
         assert_eq!(errors, 1, "array representation follows the base type");
     }
 

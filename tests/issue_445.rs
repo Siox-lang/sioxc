@@ -65,14 +65,14 @@ struct RegFile {
     pub r1: integer,
 }
 
-impl Index<Range, integer[2]> for RegFile {
-    fn index(index: Range) -> integer[2] {
+impl Index<Range, [integer; 2]> for RegFile {
+    fn index(index: Range) -> [integer; 2] {
         return [self.r0, self.r1];
     }
 }
 
-impl IndexAssign<Range, integer[2]> for RegFile {
-    fn index_assign(index: Range, value: integer[2]) {
+impl IndexAssign<Range, [integer; 2]> for RegFile {
+    fn index_assign(index: Range, value: [integer; 2]) {
         self.r0 = value[0];
         self.r1 = value[1];
     }

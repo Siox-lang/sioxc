@@ -811,7 +811,7 @@ pub fn type_instance_slots(modules: &mut [Module], resolved: &Resolved) {
                         value: None,
                         ..
                     }) => {
-                        // `Cell[R][C]`: the element under every level (#300).
+                        // `[[Cell; R]; C]`: the element under every level (#300).
                         let mut base = ty;
                         let mut levels = 0;
                         while let Type::Indexed { base: inner, .. } = base {

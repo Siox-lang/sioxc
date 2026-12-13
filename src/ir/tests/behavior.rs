@@ -263,7 +263,7 @@ fn chained_runtime_indices_lower_to_muxes_and_gated_writes() {
                y: unsigned<8> out
              }
              impl E {
-               let mm: unsigned<8>[2][2];
+               let mm: [[unsigned<8>; 2]; 2];
                mm[row][col] = a;
                y = mm[row][col];
              }";
@@ -316,7 +316,7 @@ fn runtime_index_then_struct_field_reaches_the_scalar_leaf() {
                a: unsigned<8> in, slot: integer in, y: unsigned<8> out
              }
              impl E {
-               let packets: Packet[2];
+               let packets: [Packet; 2];
                packets[slot].data = a;
                y = packets[slot].data;
              }";
@@ -1091,8 +1091,8 @@ fn processes_carry_sensitivity_and_write_sets() {
 fn resolved_process_keeps_every_contributing_label() {
     let d = lower_src(
         "module m;\n\
-             impl<T: Resolve> Resolve for T[] {\n\
-               fn resolve(rhs: T[]) -> T[] { return self; }\n\
+             impl<T: Resolve> Resolve for [T] {\n\
+               fn resolve(rhs: [T]) -> [T] { return self; }\n\
              }\n\
              impl Resolve for Logic {\n\
                fn resolve(rhs: Logic) -> Logic {\n\
@@ -1133,10 +1133,10 @@ fn composite_and_enum_signals_flatten_with_widths() {
             "module m;\n\
              enum S { A, B, C }\n\
              struct P { flag: Bit, val: unsigned<8> }\n\
-             entity E { p: P in, a: Bit[3] in, s: S out }\n\
+             entity E { p: P in, a: [Bit; 3] in, s: S out }\n\
              impl E {}\n\
              entity H {}\n\
-             impl H { let p: P; let a: Bit[3]; let s: S; let dut: E = { .p = p, .a = a, .s = s }; }\n",
+             impl H { let p: P; let a: [Bit; 3]; let s: S; let dut: E = { .p = p, .a = a, .s = s }; }\n",
         );
     let width = |path: &str| d.signals.iter().find(|x| x.path == path).map(|x| x.width);
     assert_eq!(width("H.dut.p.flag"), Some(1)); // struct field
@@ -1180,8 +1180,8 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
     // two produced about 500 KiB of IR and the third exhausted the host.
     let d = lower_src(
         "module m;\n\
-             impl<T: Resolve> Resolve for T[] {\n\
-               fn resolve(rhs: T[]) -> T[] { return self; }\n\
+             impl<T: Resolve> Resolve for [T] {\n\
+               fn resolve(rhs: [T]) -> [T] { return self; }\n\
              }\n\
              impl Resolve for Logic {\n\
                fn resolve(rhs: Logic) -> Logic {\n\

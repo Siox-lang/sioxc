@@ -34,7 +34,10 @@ fn generic_struct_methods_are_checked_per_instantiation() {
     assert!(text.contains("cannot assign real to integer"), "{text}");
     let (ok, text, _) = compile("qualified", QUALIFIED);
     assert!(!ok, "{text}");
-    assert!(text.contains("cannot assign Char[13] to integer"), "{text}");
+    assert!(
+        text.contains("cannot assign [Char; 13] to integer"),
+        "{text}"
+    );
 }
 
 #[cfg(feature = "llvm")]

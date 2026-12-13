@@ -47,9 +47,9 @@ impl S { pub static fn new(x: integer) -> S { return S { .v = x }; } }
 struct Inner { pub a: integer, pub b: integer, }
 struct Outer { pub inner: Inner, pub c: integer, }
 const O: Outer = Outer { .inner = Inner { .a = 10, .b = 20 }, .c = 30, };
-struct Pkt { pub len: integer, pub payload: integer[3], }
+struct Pkt { pub len: integer, pub payload: [integer; 3], }
 const PKT: Pkt = Pkt { .len = 3, .payload = [7, 8, 9] };
-entity Top { y: integer out, a: integer out, c: integer out, l: integer out, p: integer out, inn: Inner out, pl: integer[3] out, }
+entity Top { y: integer out, a: integer out, c: integer out, l: integer out, p: integer out, inn: Inner out, pl: [integer; 3] out, }
 impl Top {
     let s: S = S::new(42);
     y = s.v;
@@ -58,7 +58,7 @@ impl Top {
 }
 #[test] entity T {}
 impl T {
-    let y: integer; let a: integer; let c: integer; let l: integer; let p: integer; let inn: Inner; let pl: integer[3];
+    let y: integer; let a: integer; let c: integer; let l: integer; let p: integer; let inn: Inner; let pl: [integer; 3];
     let t: Top = { .y = y, .a = a, .c = c, .l = l, .p = p, .inn = inn, .pl = pl };
     process {
         let s2: S = S::new(5);
@@ -83,7 +83,7 @@ entity Top {
     x: unsigned<8> in, i: integer in,
     y: unsigned<x::length> out, h: integer out,
     d: integer out, s1: integer out, s2: integer out, b1: integer out,
-    tail: unsigned<8>[2] out, head: unsigned<8>[2] out, rows: integer[2][2] out,
+    tail: [unsigned<8>; 2] out, head: [unsigned<8>; 2] out, rows: [[integer; 2]; 2] out,
 }
 impl Top {
     pub static fn double(v: integer) -> integer { return v * 2; }
@@ -95,11 +95,11 @@ impl Top {
     let s: S; s = S::make(i); s1 = s.val;
     let c: S; c = S::create(i); s2 = c.val;
     let b: Box<integer>; b = Box<integer>::make(i); b1 = b.val;
-    let arr: unsigned<8>[4];
+    let arr: [unsigned<8>; 4];
     for k in 0..3 { arr[k] = x + k; }
     tail = arr[2..];
     head = arr[..1];
-    let grid: integer[2][3];
+    let grid: [[integer; 2]; 3];
     grid[0] = [1, 2]; grid[1] = [3, 4]; grid[2] = [5, 6];
     rows = grid[1..];
 }
@@ -108,7 +108,7 @@ impl T {
     pub static fn triple(v: integer) -> integer { return v * 3; }
     let x: unsigned<8> = 10; let i: integer = 7;
     let y: unsigned<8>; let h: integer; let d: integer; let s1: integer; let s2: integer; let b1: integer;
-    let tail: unsigned<8>[2]; let head: unsigned<8>[2]; let rows: integer[2][2];
+    let tail: [unsigned<8>; 2]; let head: [unsigned<8>; 2]; let rows: [[integer; 2]; 2];
     let t: Top = { .x = x, .i = i, .y = y, .h = h, .d = d, .s1 = s1, .s2 = s2, .b1 = b1, .tail = tail, .head = head, .rows = rows };
     let z: integer = triple(14);
     process {
@@ -223,7 +223,7 @@ entity Top {
 }
 
 impl Top {
-    let grid: unsigned<8>[3][2];
+    let grid: [[unsigned<8>; 3]; 2];
     grid[0][0] = x;
     grid[0][1] = x + 1;
     grid[0][2] = x + 2;
@@ -231,7 +231,7 @@ impl Top {
     grid[1][1] = x + 4;
     grid[1][2] = x + 5;
 
-    let sub_grid: unsigned<8>[3][1];
+    let sub_grid: [[unsigned<8>; 3]; 1];
     sub_grid = grid[1..];
     y = sub_grid[0][2];
 }

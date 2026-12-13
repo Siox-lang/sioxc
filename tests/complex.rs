@@ -2,7 +2,7 @@
 //! ran: `z + 2` bound `2` as a `Complex` (codegen rejected it), and `5i`
 //! stayed an unlowered suffix. `-z` was accepted with no `Neg` impl, and
 //! `2 - z` also reported a mistyped initializer. A DUT's aggregate port
-//! printed directly (`print!("{}", dut.z)`) failed to lower, and a `Logic[4]`
+//! printed directly (`print!("{}", dut.z)`) failed to lower, and a `[Logic; 4]`
 //! one printed its raw word.
 
 #[cfg(feature = "llvm")]
@@ -30,13 +30,13 @@ fn complex_arithmetic_agrees_in_both_engines() {
         r#"module g;
 use std::math::Complex;
 use std::logic::Logic;
-entity E { a: Complex in, b: Complex in, s: Complex out, i: Complex out, c: Complex out, l: Logic[4] in, o: Logic[4] out }
+entity E { a: Complex in, b: Complex in, s: Complex out, i: Complex out, c: Complex out, l: [Logic; 4] in, o: [Logic; 4] out }
 impl E { s = a + 2; i = 10 + 5i; c = (a + b) - (b + b) + 1; o = l; }
 #[test] entity T {}
 impl T {
     let a: Complex = { .re = 3.0, .im = 4.0 };
     let b: Complex = { .re = 1.0, .im = 0.0 - 2.0 };
-    let l: Logic[4] = "01XZ";
+    let l: [Logic; 4] = "01XZ";
     let e: E = { .a = a, .b = b, .l = l };
     check: process {
         let s: Complex = a + 2; let i: Complex = 10 + 5i; let c: Complex = (a + b) - (b + b) + 1;

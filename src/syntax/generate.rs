@@ -13,7 +13,7 @@
 //!   `stages[0].r` in the IR and waveforms, as an instance there is
 //!   `stages[0].s`. Labelled generates nest: `rows[i].cols[j].cell`.
 //! - an unlabelled loop opens no scope, so its index goes on the signal:
-//!   `let r: T` becomes `r: T[range]`, read as `r[k]`;
+//!   `let r: T` becomes `r: [T; range]`, read as `r[k]`;
 //! - an unlabelled generate `if` declares its signal as is.
 //!
 //! A signal that is itself an array keeps its own index after the scope's:
@@ -458,6 +458,7 @@ impl Hoist<'_> {
             ty = Type::Indexed {
                 base: Box::new(ty),
                 index: Some(Box::new(range)),
+                vector: false,
                 span: self.spans.after(file),
             };
         }
@@ -538,8 +539,8 @@ impl Hoist<'_> {
         }
     }
 
-    /// `ty` with one dimension per unlabelled loop, outermost last (`T[2][3]`
-    /// is 3 of `T[2]`, read `x[i][j]`). Every element shares the type, so it
+    /// `ty` with one dimension per unlabelled loop, outermost last (`[[T; 2]; 3]`
+    /// is 3 of `[T; 2]`, read `x[i][j]`). Every element shares the type, so it
     /// may not name a loop variable.
     fn wrap(
         &mut self,
@@ -552,6 +553,7 @@ impl Hoist<'_> {
             ty = Type::Indexed {
                 base: Box::new(ty),
                 index: Some(Box::new(range.clone())),
+                vector: false,
                 span: at,
             };
         }

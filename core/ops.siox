@@ -31,7 +31,7 @@ pub trait Neg<Out> { fn neg() -> Out; }                  // -a
 // A user infix operator, `a op b`: any symbol or word the grammar does not
 // reserve, such as `xor`. It binds its precedence inside its impl with
 // `attr precedence = N;`.
-pub trait BinaryOperator<op: Char[], Rhs, Out> {
+pub trait BinaryOperator<op: [Char], Rhs, Out> {
     fn apply(rhs: Rhs) -> Out;
 }
 
@@ -39,7 +39,7 @@ pub trait BinaryOperator<op: Char[], Rhs, Out> {
 // grammar does not reserve. It binds `attr precedence = N;` too: the operand
 // takes every operator binding tighter. A word operator is reserved wherever
 // it is visible; `"op"(a)` calls it by name, as VHDL's `"not"(a)`.
-pub trait UnaryOperator<op: Char[], Out> {
+pub trait UnaryOperator<op: [Char], Out> {
     fn apply() -> Out;
 }
 
@@ -50,11 +50,11 @@ pub trait UnaryOperator<op: Char[], Out> {
 // The impl's target type is what the literal produces; prefix evaluation is a
 // compiler intrinsic (radix expansion) until const string operations land, so
 // prefix impls inherit the empty default body.
-pub trait Prefix<char: Char[], T> {
+pub trait Prefix<char: [Char], T> {
     static fn prefix(data: T) {}
 }
 
-pub trait Suffix<char: Char[], T> {
+pub trait Suffix<char: [Char], T> {
     static fn suffix(data: T) {}
 }
 
@@ -208,69 +208,69 @@ pub trait Resolve {
 // Array behavior is lifted from the element contract. Nominal newtypes over
 // arrays forward these implementations from their base without becoming
 // interchangeable with that base.
-impl<T: Resolve> Resolve for T[] {
-    fn resolve(rhs: T[]) -> T[] {
-        let result: T[] = self;
+impl<T: Resolve> Resolve for [T] {
+    fn resolve(rhs: [T]) -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = self[i].resolve(rhs[i]); }
         return result;
     }
 }
 
-impl<T: And<T, T>> And<T, T> for T[] {
-    fn and(rhs: T[]) -> T[] {
-        let result: T[] = self;
+impl<T: And<T, T>> And<T, T> for [T] {
+    fn and(rhs: [T]) -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = self[i] and rhs[i]; }
         return result;
     }
 }
 
-impl<T: Or<T, T>> Or<T, T> for T[] {
-    fn or(rhs: T[]) -> T[] {
-        let result: T[] = self;
+impl<T: Or<T, T>> Or<T, T> for [T] {
+    fn or(rhs: [T]) -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = self[i] or rhs[i]; }
         return result;
     }
 }
 
-impl<T: BinaryOperator<"xor", T, T>> BinaryOperator<"xor", T, T> for T[] {
+impl<T: BinaryOperator<"xor", T, T>> BinaryOperator<"xor", T, T> for [T] {
     attr precedence = 35;
-    fn apply(rhs: T[]) -> T[] {
-        let result: T[] = self;
+    fn apply(rhs: [T]) -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = self[i] xor rhs[i]; }
         return result;
     }
 }
 
-impl<T: BinaryOperator<"nand", T, T>> BinaryOperator<"nand", T, T> for T[] {
+impl<T: BinaryOperator<"nand", T, T>> BinaryOperator<"nand", T, T> for [T] {
     attr precedence = 40;
-    fn apply(rhs: T[]) -> T[] {
-        let result: T[] = self;
+    fn apply(rhs: [T]) -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = self[i] nand rhs[i]; }
         return result;
     }
 }
 
-impl<T: BinaryOperator<"nor", T, T>> BinaryOperator<"nor", T, T> for T[] {
+impl<T: BinaryOperator<"nor", T, T>> BinaryOperator<"nor", T, T> for [T] {
     attr precedence = 30;
-    fn apply(rhs: T[]) -> T[] {
-        let result: T[] = self;
+    fn apply(rhs: [T]) -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = self[i] nor rhs[i]; }
         return result;
     }
 }
 
-impl<T: BinaryOperator<"xnor", T, T>> BinaryOperator<"xnor", T, T> for T[] {
+impl<T: BinaryOperator<"xnor", T, T>> BinaryOperator<"xnor", T, T> for [T] {
     attr precedence = 35;
-    fn apply(rhs: T[]) -> T[] {
-        let result: T[] = self;
+    fn apply(rhs: [T]) -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = self[i] xnor rhs[i]; }
         return result;
     }
 }
 
-impl<T: Not<T>> Not<T> for T[] {
-    fn not() -> T[] {
-        let result: T[] = self;
+impl<T: Not<T>> Not<T> for [T] {
+    fn not() -> [T] {
+        let result: [T] = self;
         for i in self::range { result[i] = not self[i]; }
         return result;
     }

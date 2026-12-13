@@ -248,7 +248,7 @@ impl T {
     }
 }
 
-/// A function returning `Logic[]` returns a vector of the size its body sets:
+/// A function returning `[Logic]` returns a vector of the size its body sets:
 /// a returned sized `let`, or a returned argument. Hardware and testbenches
 /// agree, including a slice written into the local.
 #[cfg(feature = "llvm")]
@@ -258,18 +258,18 @@ fn logic_vector_results_take_their_size_from_the_body() {
         "vector_results",
         r#"
 module vector_results;
-fn same(v: Logic[]) -> Logic[] { return v; }
-fn make() -> Logic[] { let r: Logic[3..0] = "10XZ"; return r; }
-fn widen(v: Logic[]) -> Logic[] { let r: Logic[5..0] = "000000"; r[3..0] = v; return r; }
-entity Dut { a: Logic[3..0] in, x: Logic[3..0] out, y: Logic[3..0] out, z: Logic[5..0] out }
+fn same(v: [Logic]) -> [Logic] { return v; }
+fn make() -> [Logic] { let r: [Logic; 3..0] = "10XZ"; return r; }
+fn widen(v: [Logic]) -> [Logic] { let r: [Logic; 5..0] = "000000"; r[3..0] = v; return r; }
+entity Dut { a: [Logic; 3..0] in, x: [Logic; 3..0] out, y: [Logic; 3..0] out, z: [Logic; 5..0] out }
 impl Dut { x = same(a); y = make(); z = widen(a); }
 #[test] entity T {}
 impl T {
-    let a: Logic[3..0] = "1010"; let x: Logic[3..0]; let y: Logic[3..0]; let z: Logic[5..0];
+    let a: [Logic; 3..0] = "1010"; let x: [Logic; 3..0]; let y: [Logic; 3..0]; let z: [Logic; 5..0];
     let d: Dut = { .a = a, .x = x, .y = y, .z = z };
     check: process {
         await 1ns;
-        let b: Logic[3..0] = "1010";
+        let b: [Logic; 3..0] = "1010";
         print!("hw {} {} {}", x, y, z);
         print!("tb {} {} {}", same(b), make(), widen(b));
     }
@@ -295,16 +295,16 @@ fn logic_vectors_compare_with_literals_and_vectors() {
         "vector_compare",
         r#"
 module vector_compare;
-entity Pass { a: Logic[3..0] in, b: Logic[3..0] in, e: Bool out, n: Bool out, s: Bool out }
+entity Pass { a: [Logic; 3..0] in, b: [Logic; 3..0] in, e: Bool out, n: Bool out, s: Bool out }
 impl Pass { e = a == "1010"; n = a != b; s = a == b; }
 #[test] entity T {}
 impl T {
-    let a: Logic[3..0] = "1010"; let b: Logic[3..0] = "10X0";
+    let a: [Logic; 3..0] = "1010"; let b: [Logic; 3..0] = "10X0";
     let e: Bool; let n: Bool; let s: Bool;
     let d: Pass = { .a = a, .b = b, .e = e, .n = n, .s = s };
     check: process {
         await 1ns;
-        let q: Logic[3..0] = "10XZ";
+        let q: [Logic; 3..0] = "10XZ";
         let text: String = "1010";
         print!("hw {} {} {}", e, n, s);
         print!("tb {} {} {} {} {}", q == "10XZ", "10XZ" == q, q != "10XZ", q == "1010", text == "1010");
@@ -343,24 +343,24 @@ fn copies(v: unsigned) -> unsigned {
     r[v::low] = v[v::high]; r[v::low + 1] = v[v::high - 1];
     return r;
 }
-fn states(v: State[]) -> State[] { let r: State[3..0] = v; r[0] = State::Done; r[3] = State::Run; return r; }
-fn logics(v: Logic[]) -> Logic[] { let r: Logic[3..0] = v; r[2] = 'W'; r[0] = '-'; return r; }
-entity Dut { a: unsigned<8> in, z: unsigned<8> in, st: State[3..0] in, lg: Logic[3..0] in,
-    m: unsigned<8> out, c: unsigned<8> out, so: State[3..0] out, lo: Logic[3..0] out }
+fn states(v: [State]) -> [State] { let r: [State; 3..0] = v; r[0] = State::Done; r[3] = State::Run; return r; }
+fn logics(v: [Logic]) -> [Logic] { let r: [Logic; 3..0] = v; r[2] = 'W'; r[0] = '-'; return r; }
+entity Dut { a: unsigned<8> in, z: unsigned<8> in, st: [State; 3..0] in, lg: [Logic; 3..0] in,
+    m: unsigned<8> out, c: unsigned<8> out, so: [State; 3..0] out, lo: [Logic; 3..0] out }
 impl Dut { m = marks(a); c = copies(z); so = states(st); lo = logics(lg); }
 #[test] entity T {}
 impl T {
     let a: unsigned<8> = 0; let z: unsigned<8> = "ZH000000";
-    let st: State[3..0] = [State::Idle, State::Idle, State::Idle, State::Idle];
-    let lg: Logic[3..0] = "1010";
-    let m: unsigned<8>; let c: unsigned<8>; let so: State[3..0]; let lo: Logic[3..0];
+    let st: [State; 3..0] = [State::Idle, State::Idle, State::Idle, State::Idle];
+    let lg: [Logic; 3..0] = "1010";
+    let m: unsigned<8>; let c: unsigned<8>; let so: [State; 3..0]; let lo: [Logic; 3..0];
     let d: Dut = { .a = a, .z = z, .st = st, .lg = lg, .m = m, .c = c, .so = so, .lo = lo };
     check: process {
         await 1ns;
         print!("hw {}{}{}{} {}{} {} {}", m[3], m[2], m[1], m[0], c[1], c[0], so, lo);
         let x: unsigned<8> = 0; let y: unsigned<8> = "ZH000000";
-        let s: State[3..0] = [State::Idle, State::Idle, State::Idle, State::Idle];
-        let g: Logic[3..0] = "1010";
+        let s: [State; 3..0] = [State::Idle, State::Idle, State::Idle, State::Idle];
+        let g: [Logic; 3..0] = "1010";
         let mm: unsigned<8> = marks(x); let cc: unsigned<8> = copies(y);
         print!("tb {}{}{}{} {}{} {} {}", mm[3], mm[2], mm[1], mm[0], cc[1], cc[0], states(s), logics(g));
         let e: Logic = mm[0];
@@ -545,7 +545,7 @@ module type_attrs;
 use std::fixed::{ufixed, sfixed};
 use std::float::float;
 
-struct Q<W: integer, F: integer>(Logic[W - F - 1 .. 0 - F]);
+struct Q<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
 impl Q {
     pub attr ints: integer = self::high + 1;
     attr double: integer = self::ints * 2;
@@ -667,7 +667,7 @@ fn loops_in_functions_called_from_operator_bodies() {
         "loops_in_operators",
         r#"
 module loops_in_operators;
-struct G<W: integer, M: integer>(Logic[W - M - 1 .. 0 - M]);
+struct G<W: integer, M: integer>([Logic; W - M - 1 .. 0 - M]);
 
 // Restoring division with a bound read off a negative `'low`.
 fn loopdiv<T>(a: integer, b: integer, format: T) -> integer {
@@ -727,8 +727,8 @@ fn newtype_testbench_locals_take_the_wrapped_range() {
         "newtype_locals",
         r#"
 module newtype_locals;
-struct W(Logic[7..0]);
-struct H(Logic[8]);
+struct W([Logic; 7..0]);
+struct H([Logic; 8]);
 struct Word(unsigned<16>);
 fn top(v: W) -> Logic { return v[7]; }
 entity Dut { a: W in, y: W out }
@@ -1085,10 +1085,10 @@ fn a_generic_entity_checks_clean_without_its_parameters() {
     let dir = std::env::temp_dir().join(format!("siox_parametric_{}", std::process::id()));
     let source = "module parametric;\n\
         pub entity Pick<N: integer, SHIFT: integer> {\n\
-            sel: unsigned<8> in, xs: unsigned<8>[N] in, y: unsigned<8> out, clk: Bit in\n\
+            sel: unsigned<8> in, xs: [unsigned<8>; N] in, y: unsigned<8> out, clk: Bit in\n\
         }\n\
         impl<N: integer, SHIFT: integer> Pick<N, SHIFT> {\n\
-            let held: unsigned<8>[N];\n\
+            let held: [unsigned<8>; N];\n\
             let index: unsigned<8>;\n\
             index = sel >> SHIFT;\n\
             for i in 0..N - 1 { if clk.rising() { held[i] = xs[i]; } }\n\

@@ -106,7 +106,7 @@ enum State { Idle, Run, Stop }
 struct Score(unsigned<8>);
 
 entity SubArr {
-    arr: unsigned<16>[4] in,
+    arr: [unsigned<16>; 4] in,
     y: unsigned<8> out,
 }
 impl SubArr {
@@ -138,7 +138,7 @@ entity Hw {
 }
 
 impl Hw {
-    // 1. `unsigned<4>` wired to `unsigned<16>[4]` port (both have outer `len == Some(4)`)
+    // 1. `unsigned<4>` wired to `[unsigned<16>; 4]` port (both have outer `len == Some(4)`)
     let v4: unsigned<4> = 9;
     let u1: SubArr = { .arr = v4, .y = o1 };
 
@@ -153,7 +153,7 @@ impl Hw {
     let u5: SubPt = { .p = sc, .q = o5 };
 
     // 4. Struct array element `pts2[0]` (`Other`) wired to `Pt` port
-    let pts2: Other[2];
+    let pts2: [Other; 2];
     let u6: SubPt = { .p = pts2[0], .q = o6 };
 }
 "#;
@@ -170,8 +170,8 @@ entity Hw {
     p: unsigned<8> out,
 }
 impl Hw {
-    let mat: unsigned<16>[2][2];
-    let ok: unsigned<8>[2][2];
+    let mat: [[unsigned<16>; 2]; 2];
+    let ok: [[unsigned<8>; 2]; 2];
     let u: Sub = { .x = mat[0][1], .y = o };
     let v: Sub = { .x = ok[1][0], .y = p };
 }

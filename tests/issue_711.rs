@@ -21,7 +21,7 @@ fn diagnostics(name: &str, source: &str) -> String {
 fn chained_newtypes_are_sized() {
     let text = diagnostics("short", SHORT);
     assert!(
-        text.contains("cannot initialize Outer[8] with Char[3]"),
+        text.contains("cannot initialize Outer<8> with [Char; 3]"),
         "{text}"
     );
     let text = diagnostics("index", INDEX);
@@ -69,7 +69,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word(Logic[15..8]);
+struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;
@@ -92,7 +92,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word(Logic[15..8]);
+struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;
@@ -116,7 +116,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word(Logic[15..8]);
+struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;
@@ -139,7 +139,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word(Logic[15..8]);
+struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;

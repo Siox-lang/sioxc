@@ -202,7 +202,7 @@ impl Default for Pt {
 }
 
 struct WithPtArr {
-    pub pts: Pt[2],
+    pub pts: [Pt; 2],
 }
 
 #[test]
@@ -211,7 +211,7 @@ impl Tb {
     process {
         let r: Reg<8>;
         let p: Pt;
-        let parr: Pt[2];
+        let parr: [Pt; 2];
         let w: WithPtArr;
         assert!(r.data == 42);
         assert!(p.x == 77);

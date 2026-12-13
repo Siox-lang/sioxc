@@ -115,7 +115,7 @@ impl Tb {
             tiny = tiny * 0.001;
             huge = huge * 1000.0;
         }
-        let xs: real[6] = [3.141592653589793, 0.0 - tiny, huge, 0.1, 0.0 - 123456.789, 0.0];
+        let xs: [real; 6] = [3.141592653589793, 0.0 - tiny, huge, 0.1, 0.0 - 123456.789, 0.0];
         for i in 0..5 {
             let x: real = xs[i];
             let a: float<80, 64> = float<80, 64>(x);
@@ -141,7 +141,7 @@ impl Tb {
             tiny = tiny * 0.001;
             huge = huge * 1000.0;
         }
-        let xs: real[6] = [3.141592653589793, 0.0 - tiny, huge, 0.1, 0.0 - 123456.789, 0.0];
+        let xs: [real; 6] = [3.141592653589793, 0.0 - tiny, huge, 0.1, 0.0 - 123456.789, 0.0];
         for i in 0..5 {
             let x: real = xs[i];
             let a: float<64, 52> = float<64, 52>(x);

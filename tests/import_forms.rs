@@ -67,12 +67,12 @@ fn receiver_attributes_do_not_become_module_paths() {
         const width: integer = 2;
         fn helper() -> integer { return 1; }
         fn relative() -> integer { return self::LIMIT + self::width; }
-        struct Samples(Bit[4]);
+        struct Samples([Bit; 4]);
         impl Samples {
             pub attr width: integer = self::length;
             pub fn size() -> integer { return self::length + self::width + main::LIMIT + self::helper(); }
         }
-        fn length(geometry: integer[4]) -> integer {
+        fn length(geometry: [integer; 4]) -> integer {
             return geometry::length;
         }
         "#,
@@ -224,11 +224,11 @@ fn explicit_names_conflict_and_locals_beat_globs() {
 
 #[test]
 /// A struct whose parameters shape its base's index range is that family
-/// over the range: `F<8, 4>` is `F[3..-4]`, in a type, a constructor and
+/// over the range: `F<8, 4>` is `[F; 3..-4]`, in a type, a constructor and
 /// through an alias; the range written by hand is an error naming the
 /// parameter form.
 fn a_format_struct_is_its_family_over_the_range() {
-    let format = "struct F<W: integer, R: integer>(Logic[W - R - 1 .. 0 - R]);\n";
+    let format = "struct F<W: integer, R: integer>([Logic; W - R - 1 .. 0 - R]);\n";
     let (rendered, ok) = compile(
         "format_struct",
         &format!(
@@ -241,7 +241,7 @@ fn a_format_struct_is_its_family_over_the_range() {
     assert!(ok, "{rendered}");
     let (rendered, ok) = compile(
         "format_struct_range",
-        &format!("module main;\n{format}entity E {{ a: F[3..-4] in }}\nimpl E {{}}\n"),
+        &format!("module main;\n{format}entity E {{ a: [F; 3..-4] in }}\nimpl E {{}}\n"),
     );
     assert!(
         !ok && rendered.contains("`F` takes its format as parameters"),

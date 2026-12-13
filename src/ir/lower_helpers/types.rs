@@ -5,7 +5,7 @@ use super::*;
 /// Build `enum name -> variant name -> discriminant`. Explicit `= n` values are
 /// honoured; unspecified variants continue from the previous discriminant + 1.
 /// Index every enum declaration by name (for base-chain resolution).
-/// Every derived type's inherited width: `struct Byte : Logic[8]` -> 8,
+/// Every derived type's inherited width: `struct Byte : [Logic; 8]` -> 8,
 /// `struct Word : Byte` -> 8 (following the base chain). A derived type reuses
 /// its base array's size/range (spec: nominal derivation). Testbench evaluators
 /// consult this so a local of a derived vector type masks to the right width.
@@ -39,7 +39,7 @@ pub fn array_families(
     modules: &[Module],
     fns: &FunctionIndex<'_>,
 ) -> std::collections::HashSet<String> {
-    // A nominal newtype directly over `T[]` is an array family. Compute
+    // A nominal newtype directly over `[T]` is an array family. Compute
     // inheritance to a fixpoint so `struct Byte(unsigned<8>)` joins it too,
     // without a representation marker trait.
     let structs: Vec<&ast::StructDecl> = modules
@@ -67,7 +67,7 @@ pub fn array_families(
     out
 }
 
-/// A nominal newtype directly over `T[]`, or deriving from an already-known
+/// A nominal newtype directly over `[T]`, or deriving from an already-known
 /// nominal array family, inherits the base array representation.
 pub(in crate::ir) fn is_array_family_struct(
     st: &ast::StructDecl,

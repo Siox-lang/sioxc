@@ -59,7 +59,7 @@ entity TestBench {}
 
 impl TestBench {
     process {
-        let arr: unsigned<8>[2] = [10, 20];
+        let arr: [unsigned<8>; 2] = [10, 20];
         let i: unsigned<2> = 0;
         let j: unsigned<2> = 1;
         swap(arr[i], arr[j]);

@@ -44,7 +44,7 @@ struct Inner {
 
 struct Outer {
     pub inner: Inner,
-    pub data: unsigned<8>[2],
+    pub data: [unsigned<8>; 2],
     pub ack: unsigned<8>,
 }
 

@@ -111,16 +111,16 @@ pub struct Outer {
 }
 
 const BASE: Pair = { .a = 10, .b = 20 };
-const MIXED_ARR: Pair[2] = [{ .a = 1, .b = 2 }, BASE];
-const NESTED_ARR: Outer[1] = [{ .tag = 5, .inner = { .a = 7, .b = 8 } }];
+const MIXED_ARR: [Pair; 2] = [{ .a = 1, .b = 2 }, BASE];
+const NESTED_ARR: [Outer; 1] = [{ .tag = 5, .inner = { .a = 7, .b = 8 } }];
 
 entity Top {
     out_mix_b: unsigned<8> out,
     out_nest_a: unsigned<8> out,
 }
 impl Top {
-    let m_arr: Pair[2] = MIXED_ARR;
-    let n_arr: Outer[1] = NESTED_ARR;
+    let m_arr: [Pair; 2] = MIXED_ARR;
+    let n_arr: [Outer; 1] = NESTED_ARR;
     out_mix_b = m_arr[1].b;
     out_nest_a = n_arr[0].inner.a;
 }
@@ -146,13 +146,13 @@ pub struct Pair {
     pub b: unsigned<8>,
 }
 
-fn make_arr() -> unsigned<8>[2] {
+fn make_arr() -> [unsigned<8>; 2] {
     return [11, 22];
 }
 
-const ARR_FN: unsigned<8>[2] = make_arr();
-const M: unsigned<8>[2][2] = [[10, 20], [30, 40]];
-const ROW1: unsigned<8>[2] = M[1];
+const ARR_FN: [unsigned<8>; 2] = make_arr();
+const M: [[unsigned<8>; 2]; 2] = [[10, 20], [30, 40]];
+const ROW1: [unsigned<8>; 2] = M[1];
 
 entity Top {
     o0: unsigned<8> out,
@@ -161,8 +161,8 @@ entity Top {
     r1: unsigned<8> out,
 }
 impl Top {
-    let s: unsigned<8>[2] = ARR_FN;
-    let r: unsigned<8>[2] = ROW1;
+    let s: [unsigned<8>; 2] = ARR_FN;
+    let r: [unsigned<8>; 2] = ROW1;
     o0 = s[0];
     o1 = s[1];
     r0 = r[0];

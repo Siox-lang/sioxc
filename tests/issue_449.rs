@@ -1,6 +1,6 @@
 //! Regression for sioxc #449: an array or vector field of a generic struct
 //! keeps its declared labels once its parameters are substituted
-//! (`data: integer[5..N]`, a `T = unsigned<7..4>` field), so a valid label
+//! (`data: [integer; 5..N]`, a `T = unsigned<7..4>` field), so a valid label
 //! reads and one outside them is reported.
 
 use std::process::Command;
@@ -60,7 +60,7 @@ fn a_label_outside_the_field_is_reported() {
 const ARRAY: &str = r#"module test_generic_struct_bounds;
 
 struct Buffer<N: integer> {
-    pub data: integer[5..N],
+    pub data: [integer; 5..N],
 }
 
 #[test]
@@ -95,7 +95,7 @@ impl Top {
 const OUTSIDE: &str = r#"module test_generic_struct_bounds;
 
 struct Buffer<N: integer> {
-    pub data: integer[5..N],
+    pub data: [integer; 5..N],
 }
 
 #[test]

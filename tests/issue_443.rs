@@ -51,7 +51,7 @@ fn a_cyclic_move_is_reported() {
 const OVERLAP: &str = r#"module p443;
 
 struct Container {
-    pub arr: integer[4],
+    pub arr: [integer; 4],
 }
 
 #[test]
@@ -61,9 +61,9 @@ impl Tb {
     check: process {
         let c: Container = Container { .arr = [1, 2, 3, 4] };
         c.arr[1..2] = c.arr[0..1];
-        let desc: integer[3..0] = [10, 20, 30, 40];
+        let desc: [integer; 3..0] = [10, 20, 30, 40];
         desc[1..0] = desc[2..1];
-        let back: integer[4] = [10, 20, 30, 40];
+        let back: [integer; 4] = [10, 20, 30, 40];
         back[0..1] = back[1..2];
         assert!(c.arr[0] == 1 and c.arr[1] == 1 and c.arr[2] == 2 and c.arr[3] == 4, "field {} {} {} {}", c.arr[0], c.arr[1], c.arr[2], c.arr[3]);
         assert!(desc[3] == 10 and desc[2] == 20 and desc[1] == 20 and desc[0] == 30, "desc {} {} {} {}", desc[3], desc[2], desc[1], desc[0]);
@@ -79,7 +79,7 @@ entity Tb {}
 
 impl Tb {
     check: process {
-        let rev: integer[4] = [10, 20, 30, 40];
+        let rev: [integer; 4] = [10, 20, 30, 40];
         rev[1..2] = rev[2..1];
     }
 }

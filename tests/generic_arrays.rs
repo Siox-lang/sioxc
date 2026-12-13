@@ -1,4 +1,4 @@
-//! `unsigned<W>[4]` inside an entity generic over `W` was typed as
+//! `[unsigned<W>; 4]` inside an entity generic over `W` was typed as
 //! `unsigned<4>`: the width `W` was not yet known (length 0, "set at use"),
 //! so the second index was read as the family's width and `t[0]` was a
 //! `Logic`. An indexed base is now always a sized element.
@@ -17,7 +17,7 @@ entity Add1<W: integer> { a: unsigned<W> in, y: unsigned<W> out }
 impl<W: integer> Add1<W> { y = a + 1; }
 entity Chain<W: integer, N: integer> { a: unsigned<W> in, y: unsigned<W> out }
 impl<W: integer, N: integer> Chain<W, N> {
-    let t: unsigned<W>[N + 1];
+    let t: [unsigned<W>; N + 1];
     t[0] = a;
     stages: for k in 0..N - 1 {
         let s: Add1<W> = { .a = t[k], .y = t[k + 1] };
@@ -70,7 +70,7 @@ entity Dbl { a: unsigned<4> in, y: unsigned<4> out }
 impl Dbl { y = a + a; }
 entity Grid<R: integer, C: integer, MODE: integer> { z: unsigned<4> out }
 impl<R: integer, C: integer, MODE: integer> Grid<R, C, MODE> {
-    let acc: unsigned<4>[R * C + 1];
+    let acc: [unsigned<4>; R * C + 1];
     acc[0] = 0;
     rows: for r in 0..R - 1 {
         cols: for c in 0..C - 1 {

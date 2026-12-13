@@ -39,15 +39,15 @@ fn tristate_drivers_on_a_testbench_name_resolve() {
         "tristate",
         r#"module g;
 use std::logic::{Bit, Logic};
-entity Drv { oe: Bit in, d: Logic[4] in, bus: Logic[4] out }
+entity Drv { oe: Bit in, d: [Logic; 4] in, bus: [Logic; 4] out }
 impl Drv { bus = if oe == '1' { d } else { "ZZZZ" }; }
 entity Drv1 { oe: Bit in, d: Logic in, line: Logic out }
 impl Drv1 { line = if oe == '1' { d } else { 'Z' }; }
 #[test] entity T {}
 impl T {
     let oe1: Bit = '1'; let oe2: Bit = '0';
-    let d1: Logic[4] = "1010"; let d2: Logic[4] = "0110";
-    let bus: Logic[4];
+    let d1: [Logic; 4] = "1010"; let d2: [Logic; 4] = "0110";
+    let bus: [Logic; 4];
     let a: Drv = { .oe = oe1, .d = d1, .bus = bus };
     let b: Drv = { .oe = oe2, .d = d2, .bus = bus };
     let l1: Logic = '1'; let l2: Logic = 'H'; let line: Logic;

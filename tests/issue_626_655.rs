@@ -64,7 +64,7 @@ const INDEX: &str = r#"module test_slice_oob;
 #[test] entity T {}
 impl T {
     process {
-        let arr: integer[10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+        let arr: [integer; 10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
         // arr[1..3] contains: arr[1]=10, arr[2]=20, arr[3]=30 (len 3).
         // Index 5 is out-of-bounds, but rewrites to arr[6], printing 60:
         let x: integer = arr[1..3][5];
@@ -84,10 +84,10 @@ const RANGE: &str = r#"module test_slice_expansion;
 #[test] entity T {}
 impl T {
     process {
-        let arr: integer[10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+        let arr: [integer; 10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
         // arr[1..3] has 3 elements.
         // arr[1..3][0..5] asks for 6 elements from a 3-element slice:
-        let sub: integer[6] = arr[1..3][0..5];
+        let sub: [integer; 6] = arr[1..3][0..5];
         print!("sub[5] = {}\n", sub[5]);
         assert!(sub[5] == 60);
     }
@@ -101,7 +101,7 @@ entity Top {
 }
 
 impl Top {
-    let arr: integer[8] = [10, 11, 12, 13, 14, 15, 16, 17];
+    let arr: [integer; 8] = [10, 11, 12, 13, 14, 15, 16, 17];
     outp = arr[0..7][1..5][2];
 }
 
@@ -112,7 +112,7 @@ impl TB {
     let dut: Top = { .outp = outp };
     run: process {
         await 1ns;
-        let arr: integer[8] = [10, 11, 12, 13, 14, 15, 16, 17];
+        let arr: [integer; 8] = [10, 11, 12, 13, 14, 15, 16, 17];
         let x: integer = arr[0..7][1..5][2];
         let y: integer = arr[1..3][2];
         assert!(outp == 13 and x == 13 and y == 13, "outp {} x {} y {}", outp, x, y);

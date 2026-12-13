@@ -14,8 +14,8 @@ fn plain_array_comparisons_are_checked() {
         ))
         .render_diagnostics();
     for message in [
-        "integer[2] has no `<`: a plain array has no ordering",
-        "Bit[4] has no `<`: a plain array has no ordering",
+        "[integer; 2] has no `<`: a plain array has no ordering",
+        "[Bit; 4] has no `<`: a plain array has no ordering",
     ] {
         assert_eq!(text.matches(message).count(), 1, "`{message}`:\n{text}");
     }
@@ -69,16 +69,16 @@ entity Hw {
 }
 
 impl Hw {
-    let ai: integer[2] = [1, 2];
-    let bi: integer[2] = [1, 3];
+    let ai: [integer; 2] = [1, 2];
+    let bi: [integer; 2] = [1, 3];
     lt_int = (ai < bi);
 
-    let ab: Bit[4];
-    let bb: Bit[4];
+    let ab: [Bit; 4];
+    let bb: [Bit; 4];
     lt_bit = (ab < bb);
 
-    let an: NoEq[2];
-    let bn: NoEq[2];
+    let an: [NoEq; 2];
+    let bn: [NoEq; 2];
     eq_noeq = (an == bn);
 
     let tn1: (natural, integer) = (1, 2);
@@ -93,15 +93,15 @@ struct WithEq { pub x: integer }
 #[test] entity Tb {}
 impl Tb {
     process {
-        let a: integer[2] = [1, 2];
-        let b: integer[2] = [1, 2];
-        let c: Bit[4] = ['1', '0', '1', '0'];
-        let d: Bit[4] = ['1', '0', '1', '1'];
+        let a: [integer; 2] = [1, 2];
+        let b: [integer; 2] = [1, 2];
+        let c: [Bit; 4] = ['1', '0', '1', '0'];
+        let d: [Bit; 4] = ['1', '0', '1', '1'];
         let tn1: (natural, integer) = (1, 2);
         let tn2: (natural, integer) = (1, 2);
-        let t3: (Bit[2], integer) = (['1', '0'], 2);
-        let t4: (Bit[2], integer) = (['1', '0'], 2);
-        let w1: WithEq[2]; let w2: WithEq[2];
+        let t3: ([Bit; 2], integer) = (['1', '0'], 2);
+        let t4: ([Bit; 2], integer) = (['1', '0'], 2);
+        let w1: [WithEq; 2]; let w2: [WithEq; 2];
         print!("a={} c={} tn={} t={} w={}\n", a == b, c == d, tn1 == tn2, t3 == t4, w1 == w2);
     }
 }

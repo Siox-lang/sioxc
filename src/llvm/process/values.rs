@@ -1471,7 +1471,7 @@ pub(super) fn process_value<'ctx>(
                     // A struct, tuple or fixed array element is its layout's
                     // bits, in as many words as it takes (#424, #470). An
                     // element that is itself a runtime array (`rows.push([7])`
-                    // of `integer[][]`) is a handle, made from the literal.
+                    // of `[[integer]]`) is a handle, made from the literal.
                     let handle_element = matches!(
                         &value.ty,
                         Some(siox::types::Ty::Array { elem, .. })

@@ -12,7 +12,7 @@ fn warnings(name: &str, body: &str) -> String {
         "module m;\nuse std::bits::unsigned;\n\
          entity Inc {{ a: unsigned<4> in, y: unsigned<4> out }}\nimpl Inc {{ y = a + 1; }}\n\
          entity Top {{ x: unsigned<4> in, w: unsigned<4> out }}\n\
-         impl Top {{ let cells: Inc[3]; make: for k in 0..2 {{ cells[k] = Inc {{}}; }} {body} w = cells[2].y; }}\n"
+         impl Top {{ let cells: [Inc; 3]; make: for k in 0..2 {{ cells[k] = Inc {{}}; }} {body} w = cells[2].y; }}\n"
     );
     std::fs::write(&file, source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_sioxc"))
@@ -58,7 +58,7 @@ entity Inc { a: unsigned<8> in, y: unsigned<8> out }
 impl Inc { y = a + 1; }
 entity Chain<N: integer> { x: unsigned<8> in, y0: unsigned<8> out, y1: unsigned<8> out }
 impl<N: integer> Chain<N> {
-    let stage: Inc[2];
+    let stage: [Inc; 2];
     for i in 0..1 {
         if i < N { stage[i] = { .a = x }; }
     }

@@ -271,8 +271,8 @@ fn resolved_metavalue_companion_is_terminal() {
     // propagation fixed point infer a companion for the companion itself.
     let d = lower_src(
         "module m;\n\
-             impl<T: Resolve> Resolve for T[] {\n\
-                 fn resolve(rhs: T[]) -> T[] { return self; }\n\
+             impl<T: Resolve> Resolve for [T] {\n\
+                 fn resolve(rhs: [T]) -> [T] { return self; }\n\
              }\n\
              impl Resolve for Logic {\n\
                  fn resolve(rhs: Logic) -> Logic {\n\
@@ -628,10 +628,10 @@ fn chained_aliases_retain_terminal_signal_representation() {
         "module m;\n\
              type Small = integer<-16..15>;\n\
              type Alias = Small;\n\
-             type Chars = Char[];\n\
+             type Chars = [Char];\n\
              type Text = Chars;\n\
              entity E { x: Alias in, y: Alias out, }\n\
-             impl E { let text: Text[3] = \"abc\"; y = x; }\n",
+             impl E { let text: Text = \"abc\"; y = x; }\n",
     );
     for suffix in [".x", ".y"] {
         let signal = design
@@ -848,7 +848,7 @@ fn nested_runtime_access_on_a_block_local_stays_storage_free() {
              }\n\
              impl E {\n\
                  if enable == '1' {\n\
-                     let matrix: unsigned<8>[2][2] = [[1, 2], [3, 4]];\n\
+                     let matrix: [[unsigned<8>; 2]; 2] = [[1, 2], [3, 4]];\n\
                      matrix[row][col] = a;\n\
                      y = matrix[row][col];\n\
                  } else { y = 0; }\n\
@@ -955,7 +955,7 @@ fn design_persists_recursive_concrete_source_layouts() {
              struct Header { flag: Bit, code: unsigned<7..0> }\n\
              struct Packet<T> { header: Header, payload: T }\n\
              entity E {\n\
-                 packets: Packet<unsigned<16>>[3..1] in,\n\
+                 packets: [Packet<unsigned<16>>; 3..1] in,\n\
                  count: integer<-3..4> in,\n\
              }\n\
              impl E {}\n",
@@ -1030,7 +1030,7 @@ fn testbench_locals_persist_layouts_without_becoming_hardware_signals() {
              struct Pair<T> { left: T, right: T }\n\
              #[test] entity T {}\n\
              impl T {\n\
-                 let pairs: Pair<unsigned<8>>[2..1] = [\n\
+                 let pairs: [Pair<unsigned<8>>; 2..1] = [\n\
                      { .left = 1, .right = 2 },\n\
                      { .left = 3, .right = 4 },\n\
                  ];\n\

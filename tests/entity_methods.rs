@@ -74,7 +74,7 @@ const GOOD: &str = r#"module probe;
 entity Fifo { clk: Bit in }
 
 impl Fifo {
-    let buf: unsigned<8>[4];
+    let buf: [unsigned<8>; 4];
     let wp: unsigned<2>;
     let rp: unsigned<2>;
     let count: unsigned<3>;
@@ -168,7 +168,7 @@ const BAD: &str = r#"module probe;
 entity Fifo { clk: Bit in }
 
 impl Fifo {
-    let buf: unsigned<8>[4];
+    let buf: [unsigned<8>; 4];
     let wp: unsigned<2>;
     let rp: unsigned<2>;
     let count: unsigned<3>;
@@ -222,10 +222,10 @@ extern entity XpmFifoSync<
     FIFO_WRITE_DEPTH: integer, WRITE_DATA_WIDTH: integer, READ_DATA_WIDTH: integer,
     FIFO_READ_LATENCY: integer,
 > {
-    dout: Logic[READ_DATA_WIDTH] out,
+    dout: [Logic; READ_DATA_WIDTH] out,
     empty: Logic out,
     full: Logic out,
-    din: Logic[WRITE_DATA_WIDTH] in,
+    din: [Logic; WRITE_DATA_WIDTH] in,
     rd_en: Logic in,
     rst: Logic in,
     sleep: Logic in,
@@ -239,9 +239,9 @@ pub entity Fifo<W: integer, DEPTH: integer> { clk: Logic in, rst: Logic in }
 
 impl<W: integer, DEPTH: integer> Fifo<W, DEPTH> {
     let wr_en: Logic;
-    let din: Logic[W];
+    let din: [Logic; W];
     let rd_en: Logic;
-    let dout: Logic[W];
+    let dout: [Logic; W];
     let full: Logic;
     let empty: Logic;
     let ip: XpmFifoSync<FIFO_WRITE_DEPTH = DEPTH, WRITE_DATA_WIDTH = W, READ_DATA_WIDTH = W,
@@ -252,11 +252,11 @@ impl<W: integer, DEPTH: integer> Fifo<W, DEPTH> {
     };
 
     pub fn is_full() -> Logic { return full; }
-    pub fn push(v: Logic[W]) { wr_en = '1'; din = v; }
-    pub fn pop() -> Logic[W] { rd_en = '1'; return dout; }
+    pub fn push(v: [Logic; W]) { wr_en = '1'; din = v; }
+    pub fn pop() -> [Logic; W] { rd_en = '1'; return dout; }
 }
 
-pub entity Producer { clk: Logic in, rst: Logic in, valid: Bit in, data: Logic[8] in, q: Logic[8] out }
+pub entity Producer { clk: Logic in, rst: Logic in, valid: Bit in, data: [Logic; 8] in, q: [Logic; 8] out }
 impl Producer {
     let fifo: Fifo<W = 8, DEPTH = 32> = { .clk = clk, .rst = rst };
     feed: process { if valid == '1' and fifo.is_full() == '0' { fifo.push(data); } }

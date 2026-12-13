@@ -123,7 +123,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The trait a blanket array impl requires of its element type, as in
-    /// `impl<T: Resolve> Resolve for T[]`.
+    /// `impl<T: Resolve> Resolve for [T]`.
     pub(super) fn blanket_requirement(&self, im: &ImplDecl) -> Option<String> {
         let Type::Indexed { base, .. } = &im.target else {
             return None;
@@ -170,7 +170,7 @@ impl<'a> Checker<'a> {
             .unwrap_or_else(|| name.to_string())
     }
 
-    /// The element type head of a *plain* array operand (`Logic[3]` ->
+    /// The element type head of a *plain* array operand (`[Logic; 3]` ->
     /// `Logic`). A nominal array family has its own head and is handled by
     /// the ordinary lookup.
     pub(super) fn array_operand_element(&self, t: &Ty) -> Option<String> {
@@ -193,7 +193,7 @@ impl<'a> Checker<'a> {
             })
     }
 
-    /// The key an `impl Into` is filed under: a type's head, or `Logic[]` for
+    /// The key an `impl Into` is filed under: a type's head, or `[Logic]` for
     /// a plain array of `Logic` — a different type from the vector families
     /// over it. A family keeps only its last segment, as declared and as
     /// carried by checked types alike.
@@ -252,7 +252,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn method_head(&self, t: &Ty) -> Option<String> {
-        // A runtime store of elements (`Vec<T>`, `T[]`) takes `Vec`'s methods,
+        // A runtime store of elements (`Vec<T>`, `[T]`) takes `Vec`'s methods,
         // `Vec<Char>` too: a `String` is its own type while checking (#773).
         if matches!(
             t,

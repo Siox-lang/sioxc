@@ -58,7 +58,7 @@ const WRITE: &str = r#"module test_index_assign_bypass;
 use std::ops::IndexAssign;
 
 struct MyMem {
-    pub data: unsigned<8>[4],
+    pub data: [unsigned<8>; 4],
 }
 
 impl IndexAssign<integer, unsigned<8>> for MyMem {
@@ -86,7 +86,7 @@ const READ: &str = r#"module test_index_read_bypass;
 use std::ops::Index;
 
 struct MyMem {
-    pub data: unsigned<8>[4],
+    pub data: [unsigned<8>; 4],
 }
 
 impl Index<integer, unsigned<8>> for MyMem {
@@ -112,7 +112,7 @@ use std::ops::Index;
 use std::ops::IndexAssign;
 
 struct MyMem {
-    pub data: unsigned<8>[4],
+    pub data: [unsigned<8>; 4],
 }
 
 impl Index<integer, unsigned<8>> for MyMem {

@@ -42,7 +42,7 @@ pub struct FunctionIndex<'a> {
     /// overload selection; the function body remains ordinary Siox source and
     /// is inlined by the IR consumer that selected it.
     operators: OperatorImpls<'a>,
-    /// Source-declared operator implementations over unconstrained `T[]`.
+    /// Source-declared operator implementations over unconstrained `[T]`.
     /// Their loop-shaped bodies are expanded by Process lowering, while each
     /// element still dispatches through its concrete source implementation.
     blanket_array_operators: HashMap<String, &'a ast::FnDecl>,
@@ -88,7 +88,7 @@ impl<'a> FunctionIndex<'a> {
             return;
         };
         // `impl<T> From<T> for Box<T>` converts any source (#608), and
-        // `From<T[N]>` any array.
+        // `From<[T; N]>` any array.
         let array_source = implementation
             .trait_args
             .first()
@@ -125,7 +125,7 @@ impl<'a> FunctionIndex<'a> {
     }
 
     /// Register `impl Into<T> for S` under the checker's keys: a head's last
-    /// segment, or `Logic[]` for a plain array.
+    /// segment, or `[Logic]` for a plain array.
     fn insert_into_impl(&mut self, implementation: &'a ast::ImplDecl) {
         let short = |key: String| key.rsplit("::").next().unwrap_or(&key).to_string();
         let key = |ty: &ast::Type| match ty {
@@ -134,8 +134,8 @@ impl<'a> FunctionIndex<'a> {
             } => Some(format!("{}[]", short(self.type_head_key(base)?))),
             other => self.type_head_key(other).map(short),
         };
-        // An array of the impl's own type parameter (`for T[N]`, `for
-        // T[C][R]`): any array, as the checker keys it.
+        // An array of the impl's own type parameter (`for [T; N]`, `for
+        // [[T; C]; R]`): any array, as the checker keys it.
         let source = if generic_array_type(&implementation.target, implementation) {
             Some("*[]".to_string())
         } else {
@@ -260,7 +260,7 @@ impl<'a> FunctionIndex<'a> {
 
     /// Register the executable body of one operator impl: a named trait's
     /// method (`Add::add`) or a `BinaryOperator`'s `apply`. Blanket
-    /// `T[]` declarations are indexed separately from concrete nominal owners;
+    /// `[T]` declarations are indexed separately from concrete nominal owners;
     /// Process lowering expands their loop shape before selecting element
     /// implementations.
     pub fn insert_operator_impl(&mut self, implementation: &'a ast::ImplDecl) {
@@ -974,7 +974,7 @@ impl<'a> FunctionIndex<'a> {
     }
 
     /// A trait argument's key: an unconstrained array keeps its `[]`, so
-    /// `From<Logic[]>` (a vector) is not `From<Logic>` (one element).
+    /// `From<[Logic]>` (a vector) is not `From<Logic>` (one element).
     pub fn trait_arg_key(&self, ty: &ast::Type) -> Option<String> {
         match ty {
             ast::Type::Indexed {
@@ -1003,7 +1003,7 @@ impl<'a> FunctionIndex<'a> {
 }
 
 /// Whether an implementation targets an unconstrained array of one of its
-/// own type parameters, as in `impl<T: And<T, T>> And<T, T> for T[]`.
+/// own type parameters, as in `impl<T: And<T, T>> And<T, T> for [T]`.
 fn is_blanket_array_impl(implementation: &ast::ImplDecl) -> bool {
     let ast::Type::Indexed {
         base, index: None, ..
@@ -1046,7 +1046,7 @@ fn split_associated_key(key: &str) -> (&str, &str) {
 /// (`T` of `impl<T> Add<T, Box<T>> for Box<T>`): an operator input keyed
 /// as `*`, matched after the exact ones, in both lowering paths (#608).
 /// Whether `ty` is an array, at any depth, of one of `implementation`'s type
-/// parameters (`T[N]`, `T[C][R]`): such an impl converts any array.
+/// parameters (`[T; N]`, `[[T; C]; R]`): such an impl converts any array.
 pub(crate) fn generic_array_type(ty: &ast::Type, implementation: &ast::ImplDecl) -> bool {
     let mut ty = ty;
     let mut array = false;

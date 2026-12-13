@@ -33,6 +33,37 @@ pub(crate) fn report_retired_attribute(sink: &mut DiagnosticSink, span: Span) {
     );
 }
 
+/// The retired postfix array type `T[2][3]`: Rust's `[[T; 2]; 3]`. The
+/// fix is offered where the source text is at hand (not in a macro body).
+#[cold]
+#[inline(never)]
+fn report_retired_array_suffix(
+    sink: &mut DiagnosticSink,
+    span: Span,
+    base: Option<&str>,
+    indices: &[Option<String>],
+) {
+    let replacement = base.map(|base| {
+        indices
+            .iter()
+            .fold(base.to_string(), |inner, index| match index {
+                Some(index) => format!("[{inner}; {index}]"),
+                None => format!("[{inner}]"),
+            })
+    });
+    let mut diagnostic = Diagnostic::error(match &replacement {
+        Some(replacement) => format!("array types are written `{replacement}`"),
+        None => "array types are written `[T; N]`".to_string(),
+    })
+    .with_code(crate::diag::codes::RETIRED_ARRAY_SUFFIX)
+    .at(span)
+    .help("an array type is `[T; N]`, `[T; lo..hi]` or unconstrained `[T]`, nested outside-in");
+    if let Some(replacement) = replacement {
+        diagnostic = diagnostic.suggest(span, replacement, Applicability::MachineApplicable);
+    }
+    sink.emit(diagnostic);
+}
+
 /// One position of a tuple `let` before it is declared.
 enum LetPattern {
     /// `name` or `name: T`; `_` binds nothing.
@@ -286,6 +317,11 @@ pub struct Parser<'a> {
     /// tuple `let (q: A, r: B) = e;`, waiting for the loop collecting items
     /// or statements to take them.
     grouped_lets: Vec<Stmt>,
+    /// This file's vector families, `struct Word([Logic]);`: their width goes
+    /// in angle brackets (`Word<8>`) as `unsigned`'s does.
+    /// ponytail: by name and per file; a family declared in another file (or
+    /// used in a macro body) needs this after name resolution instead.
+    families: std::collections::HashSet<String>,
     /// The set conditional-compilation options (`--cfg`, host facts).
     /// Shared, and kept small: nested macro expansions each hold a parser
     /// on the stack.
@@ -315,7 +351,7 @@ impl<'a> Parser<'a> {
             .into_iter()
             .filter(|t| !matches!(t.kind, TokenKind::Comment | TokenKind::Unknown))
             .collect();
-        Parser {
+        let mut parser = Parser {
             src,
             tokens,
             pos: 0,
@@ -333,9 +369,41 @@ impl<'a> Parser<'a> {
             last: 0,
             macro_args: HashMap::new(),
             grouped_lets: Vec::new(),
+            families: std::collections::HashSet::new(),
             cfg: Rc::default(),
             cfg_off: Vec::new(),
+        };
+        parser.scan_families();
+        parser
+    }
+
+    /// Record the file's vector families (see [`Parser::families`]).
+    fn scan_families(&mut self) {
+        let kinds: Vec<&TokenKind> = self.tokens.iter().map(|token| &token.kind).collect();
+        let mut names = Vec::new();
+        for at in 0..kinds.len().saturating_sub(4) {
+            if matches!(kinds[at], TokenKind::Struct)
+                && matches!(kinds[at + 1], TokenKind::Ident)
+                && matches!(kinds[at + 2], TokenKind::LParen)
+                && matches!(kinds[at + 3], TokenKind::LBracket)
+            {
+                let close = (at + 4..kinds.len())
+                    .take_while(|&i| !matches!(kinds[i], TokenKind::Semi | TokenKind::LBracket))
+                    .find(|&i| matches!(kinds[i], TokenKind::RBracket));
+                if close
+                    .is_some_and(|close| matches!(kinds.get(close + 1), Some(TokenKind::RParen)))
+                {
+                    let span = self.tokens[at + 1].span;
+                    names.extend(self.src.get(span.start as usize..span.end as usize));
+                }
+            }
         }
+        self.families = names.into_iter().map(str::to_string).collect();
+    }
+
+    fn is_family(&self, path: &Path) -> bool {
+        is_vector_family(path)
+            || path.segments.len() == 1 && self.families.contains(&path.segments[0].text)
     }
 
     /// A parser over a macro expansion's tokens. `sequential` says whether
@@ -1383,7 +1451,7 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::RParen, "to close a newtype base");
             self.expect(TokenKind::Semi, "after a newtype declaration");
             // An array of the struct's own type parameter (`struct
-            // Vector<T, N: integer>(T[N])`) is no packed vector: it holds the
+            // Vector<T, N: integer>([T; N])`) is no packed vector: it holds the
             // array as its position `.0`, as a tuple struct does.
             let mut element = &base;
             while let Type::Indexed { base, .. } = element {
@@ -1764,7 +1832,7 @@ impl<'a> Parser<'a> {
         self.bump(); // `impl`
 
         // Rust-style trait-impl parameters precede the trait:
-        // `impl<T: Resolve> Resolve for T[]`. Keep the older target-impl form
+        // `impl<T: Resolve> Resolve for [T]`. Keep the older target-impl form
         // `impl<W: integer> Counter<W> { ... }` below, where the parameters follow
         // the target name.
         let mut params = if self.at(TokenKind::Lt) {
@@ -3908,11 +3976,11 @@ impl<'a> Parser<'a> {
                         span: self.cover_span(start, self.prev_span()),
                     };
                 }
-                // `unsigned<8>(x)`, `unsigned<7..0>::left`, `(unsigned<8>[2])(..)`:
+                // `unsigned<8>(x)`, `unsigned<7..0>::left`, `([unsigned<8>; 2])(..)`:
                 // after a vector family `<` opens its bounds, never a
                 // comparison. It reads as the indexed form later stages know.
                 TokenKind::Lt
-                    if matches!(&e, Expr::Path(path) if is_vector_family(path))
+                    if matches!(&e, Expr::Path(path) if self.is_family(path))
                         && !self.matched_angle_end(self.pos).is_some_and(|end| {
                             self.kind_at(end) == &TokenKind::ColonColon
                                 && self.kind_at(end + 2) == &TokenKind::LParen
@@ -4313,21 +4381,7 @@ impl<'a> Parser<'a> {
             TokenKind::LBrace => self.parse_concat(start),
             // `[a, b, c]` is an array literal (spec 3.23), distinct from `{..}`
             // concatenation and from `t[i]` indexing.
-            TokenKind::LBracket => {
-                self.bump();
-                let mut elems = Vec::new();
-                while !self.at(TokenKind::RBracket) && !self.at(TokenKind::Eof) {
-                    elems.push(self.parse_expr(false));
-                    if !self.eat(TokenKind::Comma) {
-                        break;
-                    }
-                }
-                self.expect(TokenKind::RBracket, "to close an array literal");
-                Expr::Array {
-                    elems,
-                    span: self.cover_span(start, self.prev_span()),
-                }
-            }
+            TokenKind::LBracket => self.array_literal(start),
             _ => {
                 self.error_here("expected an expression");
                 // Synthesize a placeholder so callers can keep going.
@@ -4517,14 +4571,33 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RParen, "to close a parenthesized type");
                 first
             }
+        } else if self.eat(TokenKind::LBracket) {
+            // `[T; N]`, `[T; lo..hi]`, unconstrained `[T]` (Rust's form).
+            let element = self.parse_type();
+            let index = if self.eat(TokenKind::Semi) {
+                Some(Box::new(self.parse_expr(false)))
+            } else {
+                None
+            };
+            self.expect(TokenKind::RBracket, "to close an array type");
+            if index.is_some() && matches!(&element, Type::Path(path) if self.is_family(path)) {
+                self.error_here("an array of vectors needs their width: `[unsigned<8>; N]`");
+            }
+            return Type::Indexed {
+                base: Box::new(element),
+                index,
+                vector: false,
+                span: self.cover_span(start, self.prev_span()),
+            };
         } else {
             Type::Path(self.parse_path())
         };
-        if matches!(&ty, Type::Path(path) if is_vector_family(path)) && self.at(TokenKind::Lt) {
+        if matches!(&ty, Type::Path(path) if self.is_family(path)) && self.at(TokenKind::Lt) {
             let index = self.parse_vector_bound();
             ty = Type::Indexed {
                 base: Box::new(ty),
                 index: Some(Box::new(index)),
+                vector: true,
                 span: self.cover_span(start, self.prev_span()),
             };
         }
@@ -4536,42 +4609,37 @@ impl<'a> Parser<'a> {
                 span: self.cover_span(start, self.prev_span()),
             });
         }
+        let base_end = self.prev_span();
+        if matches!(&ty, Type::Path(path) if self.is_family(path)) && self.at(TokenKind::LBracket) {
+            ty = self.retired_vector_brackets(ty, start);
+        }
+        let mut indices = Vec::new();
         while self.at(TokenKind::LBracket) {
-            // `unsigned<8>`: a vector's bounds are written `unsigned<8>`;
-            // `[..]` is an array's.
-            if let Type::Path(path) = &ty {
-                if is_vector_family(path) && self.kind_at(self.pos + 1) != &TokenKind::RBracket {
-                    let family = path
-                        .segments
-                        .last()
-                        .map(|s| s.text.clone())
-                        .unwrap_or_default();
-                    self.sink.emit(
-                        Diagnostic::warning(format!(
-                            "`{family}[..]` is written `{family}<..>`: a vector's bounds go in angle brackets"
-                        ))
-                        .with_code(crate::diag::codes::DEPRECATED_SYNTAX)
-                        .at(self.span())
-                        .help(format!(
-                            "write `{family}<8>` for a width or `{family}<7..0>` for a range; \
-                             `[..]` after it makes an array of them"
-                        )),
-                    );
-                }
-            }
             self.bump();
-            // `Char[]` is an unconstrained array: the range is set at use.
             let index = if self.at(TokenKind::RBracket) {
                 None
             } else {
                 Some(Box::new(self.parse_expr(false)))
             };
             self.expect(TokenKind::RBracket, "to close a type index");
+            indices.push(index.as_ref().and_then(|index| {
+                self.source_text(crate::syntax::ast::expr_span(index))
+                    .map(str::to_string)
+            }));
             ty = Type::Indexed {
                 base: Box::new(ty),
                 index,
+                vector: false,
                 span: self.cover_span(start, self.prev_span()),
             };
+        }
+        if !indices.is_empty() {
+            let indexed = self.cover_span(start, self.prev_span());
+            // A macro body has no file text to rewrite: no fix there.
+            let base = self
+                .source_text(self.cover_span(start, base_end))
+                .map(str::to_string);
+            report_retired_array_suffix(self.sink, indexed, base.as_deref(), &indices);
         }
         ty
     }
@@ -4611,6 +4679,10 @@ impl<'a> Parser<'a> {
     /// immediately followed by its own `<...>` is unambiguously a nested type
     /// application in a surrounding generic argument list.
     fn generic_arg_starts_nested_type(&self) -> bool {
+        // `Vec<[integer; 4]>`: an array type.
+        if self.at(TokenKind::LBracket) {
+            return true;
+        }
         if !self.at(TokenKind::Ident) {
             return false;
         }
@@ -4620,8 +4692,11 @@ impl<'a> Parser<'a> {
         {
             position += 2;
         }
-        // `unsigned<16>[]`: an empty bracket pair is never a value index, so
-        // a run of index groups containing one is an unconstrained array type.
+        // `Foo<T[2]>`: the retired postfix array type, parsed as a type to
+        // report it with its fix. (A value argument is never an index.)
+        if self.kind_at(position) == &TokenKind::LBracket {
+            return true;
+        }
         let mut cursor = position;
         while self.kind_at(cursor) == &TokenKind::LBracket {
             if self.kind_at(cursor + 1) == &TokenKind::RBracket {
@@ -4944,11 +5019,16 @@ impl<'a> Parser<'a> {
     /// for nesting and for a `>>` that closes two levels at once. `None` when
     /// nothing closes it, which is how a `<` is told from a comparison. An
     /// angle list never spans a `;` or a brace, so the search stops there:
-    /// otherwise `return a < b;` paired its `<` with a `>` lines later.
+    /// otherwise `return a < b;` paired its `<` with a `>` lines later. A
+    /// `;` inside brackets is an array type's (`read<[Char; 4]>`).
     fn matched_angle_end(&self, mut i: usize) -> Option<usize> {
         let mut depth = 0u32;
+        let mut brackets = 0u32;
         loop {
             match self.kind_at(i) {
+                TokenKind::LBracket => brackets += 1,
+                TokenKind::RBracket => brackets = brackets.saturating_sub(1),
+                TokenKind::Semi if brackets > 0 => {}
                 TokenKind::Lt => depth += 1,
                 TokenKind::Shl => depth += 2,
                 TokenKind::Gt => {
@@ -5022,6 +5102,84 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `[a, b, c]`, or the array type `[T; N]` of a conversion. Out of line:
+    /// the primary expression frame stays small for deep macro recursion.
+    #[inline(never)]
+    fn array_literal(&mut self, start: Span) -> Expr {
+        self.bump();
+        let mut elems = Vec::new();
+        while !self.at(TokenKind::RBracket) && !self.at(TokenKind::Eof) {
+            elems.push(self.parse_expr(false));
+            // `[Bit; 4](din)`, `[Logic; 8]::length`: an array type.
+            if self.at(TokenKind::Semi) && elems.len() == 1 {
+                return self.array_type_expr(elems.swap_remove(0), start);
+            }
+            if !self.eat(TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBracket, "to close an array literal");
+        Expr::Array {
+            elems,
+            span: self.cover_span(start, self.prev_span()),
+        }
+    }
+
+    /// `[T; N]` in an expression, after its `T`: the array type a
+    /// conversion (`[Bit; 4](din)`) or attribute read (`[Logic; 8]::length`)
+    /// names, as the indexed form `T[N]` once was. Out of line: the primary
+    /// expression frame stays small.
+    #[inline(never)]
+    fn array_type_expr(&mut self, element: Expr, start: Span) -> Expr {
+        self.bump(); // `;`
+        if matches!(&element, Expr::Path(path) if self.is_family(path)) {
+            self.error_here("an array of vectors needs their width: `[unsigned<8>; N]`");
+        }
+        let index = self.parse_expr(false);
+        self.expect(TokenKind::RBracket, "to close an array type");
+        Expr::Index {
+            base: Box::new(element),
+            index: Box::new(index),
+            span: self.cover_span(start, self.prev_span()),
+        }
+    }
+
+    /// `unsigned[8]`, the retired spelling of `unsigned<8>`: an error with
+    /// its fix, read as the vector it meant.
+    #[inline(never)]
+    fn retired_vector_brackets(&mut self, family: Type, start: Span) -> Type {
+        self.bump();
+        let index = self.parse_expr(false);
+        self.expect(TokenKind::RBracket, "to close a vector's bounds");
+        let span = self.cover_span(start, self.prev_span());
+        let fixed = self
+            .source_text(crate::syntax::ast::expr_span(&index))
+            .map(|bounds| format!("{}<{bounds}>", crate::syntax::pretty::type_str(&family)));
+        let mut diagnostic =
+            Diagnostic::error("a vector's bounds go in angle brackets: `unsigned<8>`")
+                .with_code(crate::diag::codes::RETIRED_ARRAY_SUFFIX)
+                .at(span)
+                .help("write `unsigned<8>` for a width or `unsigned<7..0>` for a range");
+        if let Some(fixed) = fixed {
+            diagnostic = diagnostic.suggest(span, fixed, Applicability::MachineApplicable);
+        }
+        self.sink.emit(diagnostic);
+        Type::Indexed {
+            base: Box::new(family),
+            index: Some(Box::new(index)),
+            vector: true,
+            span,
+        }
+    }
+
+    /// The file text `span` covers, outside a macro body.
+    fn source_text(&self, span: Span) -> Option<&str> {
+        if self.texts.is_some() {
+            return None;
+        }
+        self.src.get(span.start as usize..span.end as usize)
+    }
+
     /// The source text `span` covers.
     fn text_of(&self, span: Span) -> &str {
         if let Some(texts) = &self.texts {
@@ -5080,7 +5238,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Warn that `unsigned[8]` in an expression is written `unsigned<8>`.
+    /// Report that `unsigned[8]` in an expression is written `unsigned<8>`.
     /// Out of line: the postfix loop's frame stays small, as deep macro
     /// recursion runs through it.
     #[inline(never)]
@@ -5097,10 +5255,10 @@ impl<'a> Parser<'a> {
             .map(|s| s.text.clone())
             .unwrap_or_default();
         self.sink.emit(
-            Diagnostic::warning(format!(
+            Diagnostic::error(format!(
                 "`{family}[..]` is written `{family}<..>`: a vector's bounds go in angle brackets"
             ))
-            .with_code(crate::diag::codes::DEPRECATED_SYNTAX)
+            .with_code(crate::diag::codes::RETIRED_ARRAY_SUFFIX)
             .at(self.span())
             .help(format!(
                 "write `{family}<8>(x)` for a width or `{family}<7..0>(x)` for a range"
@@ -5323,13 +5481,19 @@ fn path_text(path: &Path) -> &str {
 }
 
 /// Apply a view to a type. On an array the view applies to each element, as a
-/// port's direction does: `Bus[4] Source` is four `Bus Source` elements, so
+/// port's direction does: `[Bus; 4] Source` is four `Bus Source` elements, so
 /// indexing one yields the applied view.
 fn apply_view(ty: Type, view: Path, span: Span) -> Type {
     match ty {
-        Type::Indexed { base, index, span } => Type::Indexed {
+        Type::Indexed {
+            base,
+            index,
+            vector,
+            span,
+        } => Type::Indexed {
             base: Box::new(apply_view(*base, view, span)),
             index,
+            vector,
             span,
         },
         target => Type::View {
@@ -5372,6 +5536,7 @@ fn vector_bounds(ty: Type) -> Type {
         Some(index) => Type::Indexed {
             base: base.clone(),
             index: Some(Box::new(index)),
+            vector: true,
             span: *span,
         },
         None => ty,
@@ -5517,7 +5682,7 @@ mod tests {
     /// `(T)` and `(e)` stay grouping.
     #[test]
     fn tuples_round_trip() {
-        let src = "module m;\n\nfn f(p: (Bit, (unsigned<4>, Bit)), g: (Bit)) -> (Bit, Bit)[2] {\n    match (p.0, p.1.1) {\n        ('1', _) | (_, '0') => {\n            return [(p.0, (g)), (p.1.1, '0')];\n        }\n        _ => {\n            return [('0', '0'), ('1', '1')];\n        }\n    }\n}\n";
+        let src = "module m;\n\nfn f(p: (Bit, (unsigned<4>, Bit)), g: (Bit)) -> [(Bit, Bit); 2] {\n    match (p.0, p.1.1) {\n        ('1', _) | (_, '0') => {\n            return [(p.0, (g)), (p.1.1, '0')];\n        }\n        _ => {\n            return [('0', '0'), ('1', '1')];\n        }\n    }\n}\n";
         let m = parse_ok(src);
         let Item::Fn(f) = &m.items[0] else {
             panic!("expected fn")
@@ -5636,7 +5801,7 @@ mod tests {
             ),
             (
                 "array literal",
-                "entity E { y: Bit out }\nimpl E { let a: Bit[2] = ['0', @@@ '1']; y = a[0]; }",
+                "entity E { y: Bit out }\nimpl E { let a: [Bit; 2] = ['0', @@@ '1']; y = a[0]; }",
             ),
             (
                 "match arms",
@@ -6006,12 +6171,12 @@ mod tests {
 
     #[test]
     /// The generic binder precedes the trait, as in
-    /// `impl<T: Resolve> Resolve for T[]`.
+    /// `impl<T: Resolve> Resolve for [T]`.
     fn generic_trait_impl_parameters_precede_the_trait() {
         let m = parse_ok(
             "module m;\n\
-             impl<T: Resolve> Resolve for T[] {\n\
-               fn resolve(rhs: T[]) -> T[] { return self; }\n\
+             impl<T: Resolve> Resolve for [T] {\n\
+               fn resolve(rhs: [T]) -> [T] { return self; }\n\
              }\n",
         );
         let Item::Impl(im) = &m.items[0] else {
@@ -6143,7 +6308,7 @@ mod tests {
     /// A view after an array type applies to each element and prints back as
     /// written.
     fn a_view_on_an_array_applies_per_element() {
-        let m = parse_ok("module m;\nentity Hub {\n  down: Bus<8>[4] Source,\n}\n");
+        let m = parse_ok("module m;\nentity Hub {\n  down: [Bus<8>; 4] Source,\n}\n");
         let Item::Entity(e) = &m.items[0] else {
             panic!("expected entity")
         };
@@ -6153,7 +6318,7 @@ mod tests {
         assert!(matches!(base.as_ref(), Type::View { .. }));
         assert_eq!(
             crate::syntax::pretty::type_str(&e.ports[0].ty),
-            "Bus<8>[4] Source"
+            "[Bus<8>; 4] Source"
         );
     }
 
@@ -6239,7 +6404,7 @@ mod tests {
     /// An explicit construction type argument survives parsing.
     fn typed_construct_calls_keep_their_type_argument() {
         let module = parse_ok(
-            "module m;\nimpl E { let rom: unsigned<16>[2] = read<unsigned<16>>(\"rom.bin\"); }\n",
+            "module m;\nimpl E { let rom: [unsigned<16>; 2] = read<unsigned<16>>(\"rom.bin\"); }\n",
         );
         let Item::Impl(implementation) = &module.items[0] else {
             panic!("expected impl")

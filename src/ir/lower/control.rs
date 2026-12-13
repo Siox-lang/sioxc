@@ -69,7 +69,7 @@ impl<'a> Lowering<'a> {
         // s: Sub = { .. } }`) is lowered structurally by `gather_generate`, so
         // this walk must leave it alone. Only the *assignment* spelling was
         // skipped below, and a connection value with no scalar form -- an
-        // element of a struct array, `w[i]` where `w: Beat[N]` -- was then
+        // element of a struct array, `w[i]` where `w: [Beat; N]` -- was then
         // lowered as an ordinary expression and reported "`w[0]` has no
         // hardware form". The same instance written at the entity's root
         // worked, and so did a scalar connection in a loop, which merely

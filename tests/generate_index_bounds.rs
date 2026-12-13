@@ -52,7 +52,7 @@ fn a_generate_loop_that_runs_past_the_end_is_reported() {
     // Written past the end: the fifth assignment used to be dropped.
     let out = diagnostics(
         "write",
-        &design("    let v: unsigned<16>[4];\n    for k in 0..4 { v[k] = 1; }\n    y = v[0];"),
+        &design("    let v: [unsigned<16>; 4];\n    for k in 0..4 { v[k] = 1; }\n    y = v[0];"),
     );
     assert!(
         out.contains("element 4 is outside `0..3` of this 4-element array"),
@@ -71,8 +71,8 @@ fn a_read_past_the_end_is_reported_not_clamped() {
     let out = diagnostics(
         "read",
         &design(
-            "    let v: unsigned<16>[4];\n\
-             \x20   let s: unsigned<16>[6];\n\
+            "    let v: [unsigned<16>; 4];\n\
+             \x20   let s: [unsigned<16>; 6];\n\
              \x20   for k in 0..3 { v[k] = 2; }\n\
              \x20   for k in 0..5 { s[k] = v[k]; }\n\
              \x20   y = s[0];",
@@ -92,7 +92,7 @@ fn a_parameter_substituted_index_is_reported() {
                use std::bits::unsigned;\n\
                entity E<N: integer> { y: unsigned<16> out }\n\
                impl<N: integer> E<N> {\n\
-                   let v: unsigned<16>[4];\n\
+                   let v: [unsigned<16>; 4];\n\
                    for k in 0..3 { v[k] = 3; }\n\
                    y = v[N];\n\
                }\n\
@@ -114,7 +114,7 @@ fn a_descending_range_into_a_negative_index_is_reported() {
                use std::bits::unsigned;\n\
                entity E<N: integer> { y: unsigned<16> out }\n\
                impl<N: integer> E<N> {\n\
-                   let v: unsigned<16>[4];\n\
+                   let v: [unsigned<16>; 4];\n\
                    for k in 0..3 { v[k] = 0; }\n\
                    for i in 0..(N - 1) { v[i] = unsigned<16>(i + 1); }\n\
                    y = v[0];\n\
@@ -136,7 +136,7 @@ fn a_bit_index_past_a_packed_vector_is_reported_as_a_bit() {
         "packed",
         &design(
             "    let x: unsigned<8> = 255;\n\
-             \x20   let c: unsigned<16>[12];\n\
+             \x20   let c: [unsigned<16>; 12];\n\
              \x20   for k in 0..11 { c[k] = unsigned<16>(x[k]); }\n\
              \x20   y = c[0];",
         ),
@@ -160,7 +160,7 @@ fn a_clocked_block_inside_a_generate_loop_is_checked_too() {
                use std::logic::Bit;\n\
                entity E { clk: Bit in, y: unsigned<16> out }\n\
                impl E {\n\
-                   let v: unsigned<16>[4];\n\
+                   let v: [unsigned<16>; 4];\n\
                    if clk.rising() {\n\
                        for k in 0..5 { v[k] = v[k] + 1; }\n\
                    }\n\
@@ -175,7 +175,7 @@ fn a_clocked_block_inside_a_generate_loop_is_checked_too() {
 
 #[test]
 fn an_instance_array_that_over_runs_is_named_as_instances() {
-    // `let st: Inc[3]` with the loop running to 4 built and wired *five*
+    // `let st: [Inc; 3]` with the loop running to 4 built and wired *five*
     // instances, and the chain through them computed correctly, so the
     // declared size was simply ignored. The wording has to match the literal
     // case, which calls them instances rather than array elements.
@@ -185,8 +185,8 @@ fn an_instance_array_that_over_runs_is_named_as_instances() {
                impl Inc { y = a + 1; }\n\
                entity E { y: unsigned<16> out }\n\
                impl E {\n\
-                   let st: Inc[3];\n\
-                   let w: unsigned<16>[8];\n\
+                   let st: [Inc; 3];\n\
+                   let w: [unsigned<16>; 8];\n\
                    w[0] = 10;\n\
                    for i in 0..4 { st[i] = Inc { .a = w[i], .y = w[i+1] }; }\n\
                    y = w[5];\n\
@@ -208,7 +208,7 @@ fn reading_an_unwired_instance_array_slot_warns() {
                impl Inc { y = 1; }\n\
                entity Chain<N: integer> { y: unsigned<8> out }\n\
                impl<N: integer> Chain<N> {\n\
-                   let stage: Inc[2];\n\
+                   let stage: [Inc; 2];\n\
                    for i in 0..1 {\n\
                        if i < N { stage[i] = Inc {}; }\n\
                    }\n\
@@ -235,7 +235,7 @@ fn an_unreferenced_unbuilt_instance_array_slot_is_legal() {
                impl Inc { y = 1; }\n\
                entity Top { y: unsigned<8> out }\n\
                impl Top {\n\
-                   let stage: Inc[2];\n\
+                   let stage: [Inc; 2];\n\
                    for i in 0..1 {\n\
                        if i == 0 { stage[i] = Inc {}; }\n\
                    }\n\
@@ -256,7 +256,7 @@ fn a_port_write_wires_a_slot_no_construction_names() {
                impl Cell { y = a; }\n\
                entity Top { a: unsigned<8> in, y: unsigned<8> out }\n\
                impl Top {\n\
-                   let stage: Cell[2];\n\
+                   let stage: [Cell; 2];\n\
                    if 1 == 1 { stage[0] = Cell { .a = a }; }\n\
                    stage[1].a = a;\n\
                    y = stage[1].y;\n\
@@ -279,7 +279,7 @@ fn an_unbound_generic_instance_array_does_not_invent_a_missing_slot() {
                impl Cell { y = 1; }\n\
                entity LibraryChain<N: integer> { y: unsigned<8> out }\n\
                impl<N: integer> LibraryChain<N> {\n\
-                   let stage: Cell[N];\n\
+                   let stage: [Cell; N];\n\
                    for i in 0..(N - 1) { stage[i] = Cell {}; }\n\
                    y = stage[0].y;\n\
                }\n";
@@ -307,7 +307,7 @@ fn a_statically_dead_branch_is_not_bounds_checked() {
                use std::logic::Bit;\n\
                entity A { clk: Bit in, d: unsigned<8> in, q: unsigned<8> out }\n\
                impl A {\n\
-                   let s: unsigned<8>[3];\n\
+                   let s: [unsigned<8>; 3];\n\
                    for i in 0..2 {\n\
                        if clk.rising() {\n\
                            if i == 0 { s[0] = d; } else { s[i] = s[i-1]; }\n\
@@ -333,7 +333,7 @@ fn a_folded_slice_bound_past_the_top_is_reported() {
         "slicetop",
         &design(
             "    let x: unsigned<8> = 255;\n\
-             \x20   let v: unsigned<16>[2];\n\
+             \x20   let v: [unsigned<16>; 2];\n\
              \x20   for i in 0..1 { v[i] = unsigned<16>(x[i+8..i]); }\n\
              \x20   y = v[0] + v[1];",
         ),
@@ -355,7 +355,7 @@ fn a_folded_negative_slice_bound_is_reported_with_its_source() {
         "sliceneg",
         &design(
             "    let x: unsigned<8> = 255;\n\
-             \x20   let v: unsigned<16>[3];\n\
+             \x20   let v: [unsigned<16>; 3];\n\
              \x20   for i in 0..2 { v[i] = unsigned<16>(x[i+1..i-1]); }\n\
              \x20   y = v[0];",
         ),
@@ -378,8 +378,8 @@ fn an_in_range_folded_slice_is_left_alone() {
         "sliceok",
         &design(
             "    let x: unsigned<8> = 255;\n\
-             \x20   let v: unsigned<16>[2];\n\
-             \x20   let w: unsigned<16>[2];\n\
+             \x20   let v: [unsigned<16>; 2];\n\
+             \x20   let w: [unsigned<16>; 2];\n\
              \x20   for i in 0..1 { v[i] = unsigned<16>(x[i+3..i]); }\n\
              \x20   for i in 0..1 { w[i] = unsigned<16>(x[..i]); }\n\
              \x20   y = v[0] + v[1] + w[0] + w[1];",
@@ -400,7 +400,7 @@ fn a_runtime_index_is_deferred_to_simulation() {
                use std::bits::unsigned;\n\
                entity Mem { addr: unsigned<2> in, y: unsigned<16> out }\n\
                impl Mem {\n\
-                   let regs: unsigned<16>[4];\n\
+                   let regs: [unsigned<16>; 4];\n\
                    for k in 0..3 { regs[k] = unsigned<16>(k * 11); }\n\
                    y = regs[addr];\n\
                }\n\
@@ -422,8 +422,8 @@ fn an_in_range_generate_loop_is_left_alone() {
                use std::logic::Bit;\n\
                entity E { y: unsigned<16> out }\n\
                impl E {\n\
-                   let v: unsigned<16>[4];\n\
-                   let d: Bit[7..0];\n\
+                   let v: [unsigned<16>; 4];\n\
+                   let d: [Bit; 7..0];\n\
                    for k in 0..3 { v[k] = unsigned<16>(k); }\n\
                    for k in 0..7 { d[k] = '1'; }\n\
                    y = v[3];\n\

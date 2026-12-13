@@ -164,7 +164,7 @@ impl<'a> Lowering<'a> {
         // example depends on the entity's parameters, so one declaration is a
         // different number per instance. They go into the *env* as well as the
         // constant tables: array sizes and slice bounds resolve through the
-        // env, so a constant missing from it left `let regs: unsigned<8>[K]`
+        // env, so a constant missing from it left `let regs: [unsigned<8>; K]`
         // with no elements at all.
         let saved_consts = self.consts.clone();
         let saved_const_values = self.const_values.clone();
@@ -208,7 +208,7 @@ impl<'a> Lowering<'a> {
             // An applied-view port (`bus: Source Stream`) gives each leaf its
             // direction from the view (`out valid; in ready;`); a plain port
             // applies its single direction to every leaf.
-            // An array of views (`down: Bus[4] Source`) applies the view to
+            // An array of views (`down: [Bus; 4] Source`) applies the view to
             // each element, so `down[2].valid` takes `valid`'s direction.
             let mut element = &p.ty;
             while let ast::Type::Indexed { base, .. } = element {
@@ -280,10 +280,10 @@ impl<'a> Lowering<'a> {
                             continue;
                         }
                     }
-                    // `let stage: Cell[N];`: N instances, not signals, every
+                    // `let stage: [Cell; N];`: N instances, not signals, every
                     // one built; `stage[i] = Cell { .. }` and later port
                     // writes wire them (#290).
-                    // `Cell[R][C]` nests (#300).
+                    // `[[Cell; R]; C]` nests (#300).
                     let slots =
                         l.ty.as_ref()
                             .filter(|_| l.value.is_none())
@@ -338,7 +338,7 @@ impl<'a> Lowering<'a> {
                             self.add_char_array(path, &l.name.text, text.chars().count(), l.span);
                             continue;
                         }
-                        // `let s: Char[] = read<Char[]>("f.txt");` — the
+                        // `let s: [Char] = read<[Char]>("f.txt");` — the
                         // compiler reads UTF-8; its code-point length sets the
                         // otherwise unconstrained range.
                         if let Some((requested, fpath)) =
@@ -367,7 +367,7 @@ impl<'a> Lowering<'a> {
                                     }
                                     Err(e) => self.sink.emit(
                                         crate::diag::Diagnostic::error(format!(
-                                            "read<Char[N]>(\"{fpath}\"): {e}"
+                                            "read<[Char; N]>(\"{fpath}\"): {e}"
                                         ))
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),
@@ -383,7 +383,7 @@ impl<'a> Lowering<'a> {
                         self.add_signal(path, &l.name.text, 0, l.span);
                     }
                     // A string initializer on a flattened array
-                    // (`let arr: Color[3] = "rgb"`) seeds each element: a
+                    // (`let arr: [Color; 3] = "rgb"`) seeds each element: a
                     // char-enum variant, or a `Char` code point.
                     if let Some(ast::Expr::StrLit { text, .. }) = &l.value {
                         if let Some(indices) = self.local_array.get(&l.name.text).cloned() {
@@ -420,7 +420,7 @@ impl<'a> Lowering<'a> {
                         // nothing and every field powered on at zero, silently.
                         if let Some(value) = &l.value {
                             let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
-                            // A newtype over an array (`Matrix<T, R, C>(T[C][R])`)
+                            // A newtype over an array (`Matrix<T, R, C>([[T; C]; R])`)
                             // of an array literal, written as one or by its
                             // conversion: its position `.0` is that literal.
                             let newtype = head
@@ -482,7 +482,7 @@ impl<'a> Lowering<'a> {
                             }
                         }
                     }
-                    // An array-literal initializer (`let rom: unsigned<8>[4] =
+                    // An array-literal initializer (`let rom: [unsigned<8>; 4] =
                     // [1, 2, 3, 4]`) seeds each element, as the string and
                     // struct-literal forms above do. Without it a lookup table
                     // written this way powered on at 0 in every element and
@@ -509,7 +509,7 @@ impl<'a> Lowering<'a> {
                     // driven; record its leaves for the undriven check. Root
                     // Root entities are excluded: their wires are stimulus fed
                     // externally, so they are not forgotten internal drives.
-                    // An instance array (`let stage: Inc[N]`, Inc an entity) is
+                    // An instance array (`let stage: [Inc; N]`, Inc an entity) is
                     // built element-wise, not driven — never a signal to check.
                     let is_instance_array = l.ty.as_ref().is_some_and(|ty| {
                         type_def_id(ty, self.resolved)
@@ -573,7 +573,7 @@ impl<'a> Lowering<'a> {
                                         if chars.len() > indices.len() {
                                             self.sink.emit(
                                                 crate::diag::Diagnostic::error(format!(
-                                                    "read<Char[N]>(\"{fpath}\"): {} characters do not fit `{}` ({} elements)",
+                                                    "read<[Char; N]>(\"{fpath}\"): {} characters do not fit `{}` ({} elements)",
                                                     chars.len(),
                                                     l.name.text,
                                                     indices.len()
@@ -597,7 +597,7 @@ impl<'a> Lowering<'a> {
                                     }
                                     Err(error) => self.sink.emit(
                                         crate::diag::Diagnostic::error(format!(
-                                            "read<Char[N]>(\"{fpath}\"): {error}"
+                                            "read<[Char; N]>(\"{fpath}\"): {error}"
                                         ))
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),

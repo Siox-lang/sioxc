@@ -1,4 +1,4 @@
-//! Borrowed runtime string contents, not a fictitious inline Char[] layout.
+//! Borrowed runtime string contents (`String`), not a fictitious inline `[Char]` layout.
 
 use super::*;
 
@@ -77,7 +77,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         self.builder
             .create_struct_type(
                 scope,
-                "Char[]",
+                "String",
                 file,
                 line,
                 bits,

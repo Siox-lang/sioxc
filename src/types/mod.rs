@@ -197,7 +197,7 @@ pub struct Typed {
 pub struct Conversion {
     /// The type stored into, `T` at its declared width.
     pub target: Ty,
-    /// `T`'s key: a type's head, or `Logic[]` for a plain array.
+    /// `T`'s key: a type's head, or `[Logic]` for a plain array.
     pub target_key: String,
     /// The value's type `S`, keyed the same way.
     pub source_key: String,
@@ -529,7 +529,7 @@ struct Checker<'a> {
     literal_bindings: std::cell::RefCell<Vec<(String, HashMap<String, GenericArg>)>>,
     /// View name -> underlying struct type.
     views: HashMap<String, Type>,
-    /// Nominal newtypes whose representation is an array (`struct F(T[])`).
+    /// Nominal newtypes whose representation is an array (`struct F([T])`).
     array_families: HashSet<String>,
     /// Trait identity -> its required and defaulted method declarations,
     /// handed on in [`Typed`] for persistent metadata.
@@ -537,7 +537,7 @@ struct Checker<'a> {
     /// Nominal array family -> element type, following derived array bases.
     array_elements: HashMap<String, String>,
     /// Trait/operator keys implemented generically for an unconstrained array
-    /// target (`impl<T: Tr> Tr for T[]`). A nominal array family may forward
+    /// target (`impl<T: Tr> Tr for [T]`). A nominal array family may forward
     /// one of these only when its element type implements the same key.
     blanket_array_impls: HashMap<String, String>,
     /// Generic module fns: definition -> (type params with bounds, value params).
@@ -620,7 +620,7 @@ struct Checker<'a> {
     /// `(type head, method name)` -> the traits whose impls define it, so a
     /// method two traits share is ambiguous unqualified.
     method_traits: HashMap<(String, String), Vec<String>>,
-    /// Methods of blanket `impl .. for T[]` blocks, which every array has.
+    /// Methods of blanket `impl .. for [T]` blocks, which every array has.
     array_methods: HashSet<String>,
     /// `(type head, method name)` -> declared non-`self` parameter types.
     /// Method calls used to check only that a name existed, so wrong counts

@@ -152,12 +152,12 @@ fn generate_signals_are_private_and_unique() {
 const SOURCE: &str = r#"module rec;
 entity Leaf { a: unsigned<8> in, y: unsigned<8> out }
 impl Leaf { y = a; }
-entity Pipe<W: integer> { clk: Bit in, d: unsigned<W> in, q: unsigned<W>[2] out, z: unsigned<W>[2] out,
-    o: unsigned<W>[2][2] out, t: unsigned<W> out, u: unsigned<W>[2][2] out }
+entity Pipe<W: integer> { clk: Bit in, d: unsigned<W> in, q: [unsigned<W>; 2] out, z: [unsigned<W>; 2] out,
+    o: [[unsigned<W>; 2]; 2] out, t: unsigned<W> out, u: [[unsigned<W>; 2]; 2] out }
 impl<W: integer> Pipe<W> {
     stages: for k in 0..1 {
         let r: unsigned<W>;
-        let w: unsigned<W>[2];
+        let w: [unsigned<W>; 2];
         tick: process { if clk.rising() { r = d + k; w = [d, d]; } }
         let s: Leaf = { .a = r, .y = z[k] };
         q[k] = r + w[1] + w[0] - d - d;
@@ -189,7 +189,7 @@ impl<W: integer> Pipe<W> {
 #[test] entity Tb {}
 impl Tb {
     let clk: Bit = '0'; let d: unsigned<8> = 10;
-    let q: unsigned<8>[2]; let z: unsigned<8>[2]; let o: unsigned<8>[2][2]; let t: unsigned<8>; let u: unsigned<8>[2][2];
+    let q: [unsigned<8>; 2]; let z: [unsigned<8>; 2]; let o: [[unsigned<8>; 2]; 2]; let t: unsigned<8>; let u: [[unsigned<8>; 2]; 2];
     let p: Pipe<8> = { .clk = clk, .d = d, .q = q, .z = z, .o = o, .t = t, .u = u };
     clk = '1'; await 1ns; clk = '0'; await 1ns;
     print!("q={} {} z={} {} o={} {} {} {} t={} u={} {} {} {}\n", q[0], q[1], z[0], z[1], o[0][0], o[0][1], o[1][0], o[1][1], t, u[0][0], u[0][1], u[1][0], u[1][1]);
@@ -197,7 +197,7 @@ impl Tb {
 "#;
 
 const SHAPES: &str = r#"module dep;
-entity E { clk: Bit in, o: unsigned<8>[2] out }
+entity E { clk: Bit in, o: [unsigned<8>; 2] out }
 impl E {
     for k in 0..1 {
         let r: unsigned<k + 4>;
@@ -220,7 +220,7 @@ impl E {
 "#;
 
 const PRIVATE: &str = r#"module private;
-entity V { clk: Bit in, d: unsigned<8> in, q: unsigned<8>[2] out, x: unsigned<8> out,
+entity V { clk: Bit in, d: unsigned<8> in, q: [unsigned<8>; 2] out, x: unsigned<8> out,
            y: unsigned<8> out }
 impl V {
     stages: for k in 0..1 {
@@ -243,7 +243,7 @@ impl V {
 "#;
 
 const BLOCKS: &str = r#"module genb2;
-entity Pipe { clk: Bit in, d: unsigned<8> in, q: unsigned<8>[2] out, r: unsigned<8>[2] out }
+entity Pipe { clk: Bit in, d: unsigned<8> in, q: [unsigned<8>; 2] out, r: [unsigned<8>; 2] out }
 impl Pipe {
     stages: for k in 0..1 {
         acc: {
@@ -260,7 +260,7 @@ impl Pipe {
 }
 #[test] entity Tb {}
 impl Tb {
-    let clk: Bit = '0'; let d: unsigned<8> = 10; let q: unsigned<8>[2]; let r: unsigned<8>[2];
+    let clk: Bit = '0'; let d: unsigned<8> = 10; let q: [unsigned<8>; 2]; let r: [unsigned<8>; 2];
     let p: Pipe = { .clk = clk, .d = d, .q = q, .r = r };
     clk = '1'; await 1ns; clk = '0'; await 1ns;
     print!("q={} {} r={} {}\n", q[0], q[1], r[0], r[1]);

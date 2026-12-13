@@ -94,7 +94,7 @@ fn generic_locals_and_value_parameters() {
         "generics",
         r#"module m;
 fn mk<T>(x: T) -> T { let y: T; y = x; return y; }
-pub struct B<T, N: integer> { pub e: T[N] }
+pub struct B<T, N: integer> { pub e: [T; N] }
 impl<T, N: integer> B<T, N> {
     pub fn n() -> integer { return N; }
     pub fn copy() -> B<T, N> { let r: B<T, N>; r = self; return r; }
@@ -111,12 +111,12 @@ impl Tb { process {
 
 #[test]
 fn a_generic_structs_array_field_takes_a_whole_array() {
-    // `v.e: T[N]` is typed as declared; a literal stored into it took one
+    // `v.e: [T; N]` is typed as declared; a literal stored into it took one
     // element of three.
     let out = run(
         "field",
         r#"module m;
-pub struct V<T, N: integer> { pub e: T[N] }
+pub struct V<T, N: integer> { pub e: [T; N] }
 #[test] entity Tb {}
 impl Tb { process {
     let a: V<integer, 3>;
@@ -158,7 +158,7 @@ fn a_struct_operator_with_a_statement_body() {
     let out = run(
         "operator",
         r#"module m;
-pub struct M { pub m: integer[2][2] }
+pub struct M { pub m: [[integer; 2]; 2] }
 impl Mul<M, M> for M {
     fn mul(rhs: M) -> M {
         let r: M;
@@ -189,7 +189,7 @@ fn a_struct_method_storing_in_a_loop_in_hardware() {
         "hardware",
         r#"module m;
 use std::bits::unsigned;
-pub struct S { pub e: unsigned<8>[2] }
+pub struct S { pub e: [unsigned<8>; 2] }
 impl S {
     pub fn swap() -> S {
         let r: S;
@@ -325,12 +325,12 @@ fn specialized_impls_choose_by_type_arguments() {
     let out = run(
         "specialized",
         r#"module m;
-pub struct U<T, N: integer>(T[N]);
+pub struct U<T, N: integer>([T; N]);
 impl<T, N: integer> U<T, N> { pub fn n() -> integer { return N; } }
-impl<T, N: integer> From<T[N]> for U<T, N> {
-    static fn from(e: T[N]) -> U<T, N> { return U { e }; }
+impl<T, N: integer> From<[T; N]> for U<T, N> {
+    static fn from(e: [T; N]) -> U<T, N> { return U { e }; }
 }
-impl<T, N: integer> Into<U<T, N>> for T[N] {
+impl<T, N: integer> Into<U<T, N>> for [T; N] {
     fn into() -> U<T, N> { return U { self }; }
 }
 impl<T> U<T, 3> { pub fn which() -> integer { return 30 + self.n(); } }
@@ -424,7 +424,7 @@ fn a_specialized_member_may_not_repeat_a_general_one() {
             SourceInput::memory(
                 std::env::temp_dir().join("siox_linalg_overlap.siox"),
                 r#"module m;
-pub struct U<T, N: integer>(T[N]);
+pub struct U<T, N: integer>([T; N]);
 impl<T, N: integer> U<T, N> { pub fn n() -> integer { return N; } }
 impl<T> U<T, 3> { pub fn n() -> integer { return 3; } }
 "#

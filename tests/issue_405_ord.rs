@@ -57,7 +57,7 @@ fn eq_over_bits_still_runs() {
 const ORD: &str = r#"module i405_ord;
 
 #[derive(Eq, Ord)]
-struct Byte(Bit[8]);
+struct Byte([Bit; 8]);
 
 struct Flags { pub ready: Bit, pub count: integer }
 
@@ -68,7 +68,7 @@ struct Pair { pub a: integer, pub flag: Logic }
 const EQ: &str = r#"module p405;
 
 #[derive(Eq)]
-struct Byte(Bit[8]);
+struct Byte([Bit; 8]);
 
 #[test]
 entity TB {}

@@ -64,7 +64,7 @@ fn get_idx() -> integer {
 entity TestCompoundAssignMismatch {}
 impl TestCompoundAssignMismatch {
     check: process {
-        let arr: integer[4] = [10, 20, 30, 40];
+        let arr: [integer; 4] = [10, 20, 30, 40];
 
         // arr initially is [10, 20, 30, 40]
         arr[get_idx()] += 100;
@@ -84,7 +84,7 @@ fn next_idx(c: integer) -> integer {
 entity TestCompoundAssignCounter {}
 impl TestCompoundAssignCounter {
     check: process {
-        let arr: integer[4] = [10, 20, 30, 40];
+        let arr: [integer; 4] = [10, 20, 30, 40];
         arr[next_idx(1)] += 5;
     }
 }
@@ -100,7 +100,7 @@ fn next_idx(c: integer) -> integer {
 entity Top {}
 impl Top {
     check: process {
-        let arr: integer[4] = [10, 20, 30, 40];
+        let arr: [integer; 4] = [10, 20, 30, 40];
         let i: integer = next_idx(1);
         arr[i] += 5;
         arr[2] *= 2;

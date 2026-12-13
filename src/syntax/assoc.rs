@@ -218,6 +218,7 @@ fn statement_types(statement: &mut Stmt, named: &HashMap<String, Type>) {
                                 base,
                                 index: Some(index),
                                 span,
+                                ..
                             } => {
                                 if let Type::Path(p) = base.as_ref() {
                                     Some(Expr::Index {

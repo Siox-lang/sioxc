@@ -159,7 +159,7 @@ fn native_tests_own_and_read_the_current_runtime_files() {
          type Text = String;\n\
          entity Rom { data: unsigned<8> out, wide: unsigned<128> out }\n\
          impl Rom {\n\
-           let image: unsigned<8>[1] = read<unsigned<8>>(\"hardware.bin\");\n\
+           let image: [unsigned<8>; 1] = read<unsigned<8>>(\"hardware.bin\");\n\
            let wide_image: unsigned<128> = read<unsigned<128>>(\"hardware-wide.bin\");\n\
            data = image[0];\n\
            wide = wide_image;\n\
@@ -169,15 +169,15 @@ fn native_tests_own_and_read_the_current_runtime_files() {
            let baked: unsigned<8>;\n\
            let baked_wide: unsigned<128>;\n\
            let rom: Rom = { .data = baked, .wide = baked_wide };\n\
-           let words: unsigned<16>[2] = read<unsigned<16>>(\"bytes.bin\");\n\
-           let wide: unsigned<128>[1] = read<unsigned<128>>(\"wide.bin\");\n\
-           let short: unsigned<8>[4..2] = read<unsigned<8>>(\"short.bin\");\n\
+           let words: [unsigned<16>; 2] = read<unsigned<16>>(\"bytes.bin\");\n\
+           let wide: [unsigned<128>; 1] = read<unsigned<128>>(\"wide.bin\");\n\
+           let short: [unsigned<8>; 4..2] = read<unsigned<8>>(\"short.bin\");\n\
            let scalar: unsigned<16> = read<unsigned<16>>(\"scalar.bin\");\n\
            let raw: integer = read<integer>(\"integer.bin\");\n\
            let message: String = read<String>(\"message.txt\");\n\
            let again: String = read<String>(\"message.txt\");\n\
            let alias: Text = read<Text>(\"message.txt\");\n\
-           let fixed: Char[4] = read<Char[4]>(\"fixed.txt\");\n\
+           let fixed: [Char; 4] = read<[Char; 4]>(\"fixed.txt\");\n\
            let total: integer = 0;\n\
            for character in message { total = total + unicode(character); }\n\
            await 1ns;\n\
@@ -357,9 +357,9 @@ impl T {
     check: process {
         let name: String = "word.bin";
         assert!(exists(name), "a string local names a fixture");
-        let missing: Char[8] = "gone.bin";
+        let missing: [Char; 8] = "gone.bin";
         assert!(exists(missing) == false, "a missing computed path is not found");
-        let names: Char[8][2] = ["word.bin", "wore.bin"];
+        let names: [[Char; 8]; 2] = ["word.bin", "wore.bin"];
         let total: integer = 0;
         for fixture in names { total = total + read<integer>(fixture); }
         let listed: String = read<String>("list.txt");
@@ -392,7 +392,7 @@ impl T {
 
 /// `read<Vec<T>>` loads a whole binary file into a runtime-sized array: as many
 /// elements as the file holds, with `'length`, checked indexing, iteration
-/// (also across `await`), `T[]` parameters and element writes.
+/// (also across `await`), `[T]` parameters and element writes.
 #[cfg(feature = "llvm")]
 #[test]
 fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
@@ -414,7 +414,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
         let binary = dir.join(name);
         let source = format!(
             "module {name};\nuse std::bits::{{unsigned, signed}};\n\
-             fn total(xs: unsigned<16>[]) -> integer {{\n\
+             fn total(xs: [unsigned<16>]) -> integer {{\n\
                  let sum: integer = 0;\n\
                  for x in xs {{ sum = sum + integer(x); }}\n\
                  return sum;\n\
@@ -505,9 +505,9 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     // Writing part of one updates the element; a copy of it stays separate.
     let report = compile(
         "nested",
-        "let ns: Vec<unsigned<8>[2]> = read<Vec<unsigned<8>[2]>>(\"words.bin\");\n\
+        "let ns: Vec<[unsigned<8>; 2]> = read<Vec<[unsigned<8>; 2]>>(\"words.bin\");\n\
          ns[1][0] = 7;\n\
-         let row: unsigned<8>[2] = ns[2];\n\
+         let row: [unsigned<8>; 2] = ns[2];\n\
          row[1] = 9;\n\
          ns[3] = row;\n\
          print!(\"e4={} {} e1={} {} e2={} {} e3={} {}\\n\", ns[4][0], ns[4][1], \
@@ -551,9 +551,9 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
         "{report}"
     );
     assert!(!report.contains("unreachable"), "{report}");
-    // `[]` on an unconstrained array nests: `integer[][]` holds runtime
+    // `[]` on an unconstrained array nests: `[[integer]]` holds runtime
     // arrays, `string[]` strings. Assigning or pushing copies every level;
-    // `rows[i]` is written and grown in place. `Char[5]` still fills.
+    // `rows[i]` is written and grown in place. `[Char; 5]` still fills.
     let report = compile(
         "nested",
         "let rows: Vec<Vec<integer>>;\n\
@@ -575,7 +575,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
          let s: String = \"abc\";\n\
          names.push(s);\n\
          names.push(\"de\");\n\
-         let five: Char[5] = \"hello\";\n\
+         let five: [Char; 5] = \"hello\";\n\
          let unset: String;\n\
          print!(\"names={} [{}] [{}] {} five={} unset=[{}] {}\\n\", names::length, names[0], \
              names[1], names[1]::length, five, unset, unset::length);",
@@ -620,7 +620,7 @@ fn runtime_sized_arrays_read_index_iterate_and_check_bounds() {
     assert!(!report.contains("unreachable"), "{report}");
 }
 
-/// Elements wider than a word (`unsigned<128>[]`, `unsigned<72>[]`) come
+/// Elements wider than a word (`[unsigned<128>]`, `[unsigned<72>]`) come
 /// through a word buffer: indexing, iteration and bounds behave as for narrow
 /// elements.
 #[cfg(feature = "llvm")]

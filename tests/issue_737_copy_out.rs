@@ -1,6 +1,6 @@
 //! Regression for sioxc #737: a `string` local with a fixed initializer is
-//! the `Char[N]` the checker binds it to; a callee writing its `string`
-//! parameter writes that argument as a `Char[N]` (copy-in/copy-out: `orig`
+//! the `[Char; N]` the checker binds it to; a callee writing its `string`
+//! parameter writes that argument as a `[Char; N]` (copy-in/copy-out: `orig`
 //! reads `world` after `modify_str(orig)`); and the `string` result carries
 //! the shape its body returned, converted when stored (`o` reads `world`).
 //! Both read empty.

@@ -512,7 +512,7 @@ pub fn struct_defaults(modules: &mut [Module]) {
                     span: *span,
                 })
             }
-            // `let ps: Pt[2];` or `pts: Pt[2]`: each element its default.
+            // `let ps: [Pt; 2];` or `pts: [Pt; 2]`: each element its default.
             Type::Indexed {
                 base,
                 index: Some(index),
@@ -1519,7 +1519,7 @@ struct Instance {
     args: HashMap<String, GenericArg>,
 }
 
-/// An instance array, `let cells: Cell[2];`: its element entity and that
+/// An instance array, `let cells: [Cell; 2];`: its element entity and that
 /// entity's generic arguments, and its length or range as written.
 struct ArrayInstance {
     entity: String,
@@ -1581,7 +1581,7 @@ fn rewrite_callers(
             continue;
         };
         if let Type::Indexed { base, index, .. } = ty {
-            // `Cell[2][2]` nests: its element entity is the innermost base.
+            // `[[Cell; 2]; 2]` nests: its element entity is the innermost base.
             let mut base = base.as_ref();
             while let Type::Indexed { base: inner, .. } = base {
                 base = inner;
@@ -1747,9 +1747,15 @@ fn substitute(ty: &Type, args: &HashMap<String, GenericArg>) -> Type {
         }
     }
     let mut ty = match ty {
-        Type::Indexed { base, index, span } => Type::Indexed {
+        Type::Indexed {
+            base,
+            index,
+            vector,
+            span,
+        } => Type::Indexed {
             base: Box::new(substitute(base, args)),
             index: index.clone(),
+            vector: *vector,
             span: *span,
         },
         Type::Generic {
@@ -1793,7 +1799,7 @@ fn substitute(ty: &Type, args: &HashMap<String, GenericArg>) -> Type {
 
 struct Callers<'a, 'b> {
     instances: &'a HashMap<String, Instance>,
-    /// Instance arrays (`let cells: Cell[2];`) by name.
+    /// Instance arrays (`let cells: [Cell; 2];`) by name.
     arrays: &'a HashMap<String, ArrayInstance>,
     methods: &'a HashMap<String, Vec<Method>>,
     testbench: bool,
@@ -2373,7 +2379,7 @@ impl Callers<'_, '_> {
             return body;
         }
         // Every element: `for k in 0..LEN-1 { .. }`, or over the declared
-        // range (`Cell[1..4]`).
+        // range (`[Cell; 1..4]`).
         let range = match &length {
             Expr::Range { .. } => length.clone(),
             _ => {

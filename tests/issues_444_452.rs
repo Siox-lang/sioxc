@@ -58,17 +58,17 @@ const LABELS: &str = r#"module p452;
 entity Tb {}
 
 impl Tb {
-    let src: integer[-2..0] = [100, 200, 300];
-    let dst: integer[0..2] = [0, 0, 0];
-    let low: integer[-5..-1] = [10, 20, 30, 40, 50];
-    let pair: integer[0..1] = [0, 0];
-    let arr: integer[-3..0] = [10, 20, 30, 40];
+    let src: [integer; -2..0] = [100, 200, 300];
+    let dst: [integer; 0..2] = [0, 0, 0];
+    let low: [integer; -5..-1] = [10, 20, 30, 40, 50];
+    let pair: [integer; 0..1] = [0, 0];
+    let arr: [integer; -3..0] = [10, 20, 30, 40];
     dst[0..1] = src[-2..-1];
     pair[0..1] = low[-5..-4];
     arr[-3..-2] = [98, 99];
 
     check: process {
-        let p: integer[-3..0] = [1, 2, 3, 4];
+        let p: [integer; -3..0] = [1, 2, 3, 4];
         p[-2..-1] = p[-3..-2];
         await 1ns;
         assert!(dst[0] == 100 and dst[1] == 200, "dst {} {}", dst[0], dst[1]);
@@ -84,8 +84,8 @@ const READ: &str = r#"module test_rhs_neg_slice;
 #[test]
 entity TestRhsNegSlice {}
 impl TestRhsNegSlice {
-    let src: integer[-2..0] = [100, 200, 300];
-    let dst: integer[0..2] = [0, 0, 0];
+    let src: [integer; -2..0] = [100, 200, 300];
+    let dst: [integer; 0..2] = [0, 0, 0];
     dst[0..1] = src[-2..-1];
     print!("dst[0]={} dst[1]={} dst[2]={}", dst[0], dst[1], dst[2]);
     assert!(dst[0] == 100, "dst[0] == 100");
@@ -99,9 +99,9 @@ entity Top {}
 impl Top {
     check: process {
         // Bug 1: Slicing negative source indices silently evaluates to element index 0
-        let other: integer[-3..0] = [10, 20, 30, 40];
+        let other: [integer; -3..0] = [10, 20, 30, 40];
         // other[-3] = 10, other[-2] = 20, other[-1] = 30, other[0] = 40
-        let dest: integer[2] = [0, 0];
+        let dest: [integer; 2] = [0, 0];
         dest[0..1] = other[-2..-1];
         print!("dest: [{}, {}]\n", dest[0], dest[1]);
         // Expected: dest[0] == 20, dest[1] == 30
@@ -110,7 +110,7 @@ impl Top {
         assert!(dest[1] == 30, "dest[1] should be 30, got 40");
 
         // Bug 2: Slicing negative target indices fails code generation
-        let target_arr: integer[-3..0] = [1, 2, 3, 4];
+        let target_arr: [integer; -3..0] = [1, 2, 3, 4];
         target_arr[-2..-1] = [88, 99];
     }
 }

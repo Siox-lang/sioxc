@@ -684,6 +684,9 @@ pub mod codes {
     pub const NON_EXHAUSTIVE_MATCH_VALUE: &str = "E-P039";
     /// The retired apostrophe attribute accessor; attributes now use `::`.
     pub const RETIRED_ATTRIBUTE_ACCESS: &str = "E-P041";
+    /// The retired postfix array type `T[N]`; arrays are `[T; N]`, and a
+    /// vector's bounds go in angle brackets (`unsigned<8>`, not `unsigned[8]`).
+    pub const RETIRED_ARRAY_SUFFIX: &str = "E-P042";
 
     // Warnings
     // W-P001 retired: parallel drivers are legal when their type implements
@@ -744,8 +747,8 @@ pub mod codes {
     /// construction and no port write reaches: it is built, and simulates on
     /// its default inputs.
     pub const UNWIRED_INSTANCE: &str = "W-P021";
-    /// A retired spelling that still means what it did: `unsigned<8>` for
-    /// `unsigned<8>`.
+    /// Retired: `unsigned[8]` for `unsigned<8>` is now [`RETIRED_ARRAY_SUFFIX`].
+    /// Kept so the `deprecated_syntax` lint name still parses.
     pub const DEPRECATED_SYNTAX: &str = "W-P022";
     }
 }

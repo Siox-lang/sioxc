@@ -41,11 +41,11 @@ fn route(m: BTreeMap<integer, integer>, a: integer) -> Option<integer> {
     let hop: integer = m.get(a)?;
     return Some(m.get(hop)? + 100);
 }
-fn digit(c: Char) -> Result<integer, Char[5]> {
+fn digit(c: Char) -> Result<integer, [Char; 5]> {
     if c >= '0' and c <= '9' { return Ok(std::text::unicode(c) - 48); }
     return Err("digit");
 }
-fn number(a: Char, b: Char) -> Result<integer, Char[5]> {
+fn number(a: Char, b: Char) -> Result<integer, [Char; 5]> {
     return Ok(digit(a)? * 10 + digit(b)?);
 }
 fn take2(q: VecDeque<integer>) -> Option<integer> {
