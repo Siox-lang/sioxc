@@ -1,4 +1,4 @@
-//! Regression tests for #887, #889, #894, #914, #918, #919, #920 and `Vec::default()`.
+//! Regression tests for #887, #889, #894, #900, #914, #918, #919, #920 and `Vec::default()`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -297,4 +297,29 @@ impl Worker {
         rendered.contains("`clk` is already visible from an enclosing scope"),
         "{rendered}"
     );
+}
+
+/// An `if` or `match` initializing a `String` or `Vec` takes arms of any
+/// length: each is checked against the declared type, not the others, and
+/// each becomes a runtime value (#900).
+#[test]
+fn issue_900_growable_arms_of_different_lengths() {
+    let out = run(
+        "growable_arms",
+        r#"module growable_arms;
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let k: integer = 2;
+        let a: String = if k == 1 { "one" } else { "twenty-two" };
+        let b: String = match k { 1 => "one", 2 => "twenty-two", _ => "" };
+        let c: Vec<integer> = match k { 1 => vec![1], _ => vec![10, 20, 30] };
+        let d: Vec<integer> = if k == 1 { vec![1] } else { vec![10, 20, 30] };
+        print!("<{} {} {} {}>\n", a, b, c.len(), d.len());
+    }
+}
+"#,
+    );
+    assert!(out.contains("<twenty-two twenty-two 3 3>"), "{out}");
 }

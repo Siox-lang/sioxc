@@ -454,7 +454,27 @@ impl<'a> Checker<'a> {
                 self.check_struct_literal_fields(l, sym);
                 if let Some(v) = &l.value {
                     self.check_init(l.ty.as_ref(), v, sym);
+                    // `let s: String = match k { 1 => "one", _ => "two!" }`:
+                    // each arm is a `String`, whatever its length (#900).
+                    let growable = l.ty.as_ref().is_some_and(|ty| {
+                        self.growable_in(ty, &mut std::collections::HashSet::new())
+                            .is_some()
+                    });
+                    let arms: Vec<&Expr> = match v {
+                        Expr::IfExpr { then, els, .. } if growable => vec![then, els],
+                        Expr::Match { arms, .. } if growable => {
+                            arms.iter().filter_map(MatchArm::value_expr).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    for arm in &arms {
+                        self.check_init(l.ty.as_ref(), arm, sym);
+                    }
+                    let saved = self
+                        .growable_arms
+                        .replace((!arms.is_empty()).then(|| expr_span(v)));
                     self.check_expr(v, sym);
+                    self.growable_arms.set(saved);
                 }
             }
             // `(q, r) = e;` writes each named position; `_` writes nothing.

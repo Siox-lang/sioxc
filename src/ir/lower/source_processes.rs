@@ -11961,7 +11961,15 @@ fn runtime_array_copy(
     // `let s: String = if c { "pos" } else { "neg" };`: each arm becomes a
     // runtime string, and the selection picks a handle. Selecting the fixed
     // texts first was as wide as the text, not a handle, and did not lower.
-    if runtime_string {
+    // A `Vec` of arms of different lengths, too (#900).
+    if matches!(
+        ty,
+        Some(crate::types::Ty::Array {
+            len: 0,
+            family: None,
+            ..
+        })
+    ) {
         // Also through an inlined call (`o.unwrap_or("fallback")` of an
         // `Option<String>`, #870); the inline record is inspection-only.
         let mut selected = value;
@@ -11997,6 +12005,34 @@ fn runtime_array_copy(
                 context.process_ir.value_layouts[select.0 as usize] =
                     ty.and_then(|ty| process_layout_for_type(ty, span, context));
                 return select;
+            }
+        }
+        // A value `match`: each arm, as each branch of an `if` (#900).
+        if let ProcessValueKind::Match { scrutinee, arms } =
+            context.process_ir.values[selected.0 as usize].kind.clone()
+        {
+            let arms: Vec<ProcessValueMatchArm> = arms
+                .into_iter()
+                .map(|arm| ProcessValueMatchArm {
+                    value: runtime_array_copy(arm.value, ty, context),
+                    ..arm
+                })
+                .collect();
+            if arms
+                .iter()
+                .all(|arm| context.process_ir.values[arm.value.0 as usize].bit_width == Some(64))
+            {
+                let span = context.process_ir.values[value.0 as usize].span;
+                let matched = push_value(
+                    span,
+                    ty.cloned(),
+                    Some(64),
+                    ProcessValueKind::Match { scrutinee, arms },
+                    context,
+                );
+                context.process_ir.value_layouts[matched.0 as usize] =
+                    ty.and_then(|ty| process_layout_for_type(ty, span, context));
+                return matched;
             }
         }
     }
