@@ -452,20 +452,30 @@ impl float {
     pub attr mantissa: integer = 0 - self::low;
     pub attr bias: integer = (1 << (self::exponent - 1)) - 1;
 
+    // A word past 64 bits is read over `unsigned<256>`: `integer(self)`
+    // kept its low 64 bits, and `float<128, 112>(1.0).is_zero()` (#920).
     pub fn is_nan() -> Bool {
         let e: integer = self::high;
         let f: integer = 0 - self::low;
+        if e + f + 1 > 64 { return wis_nan(unsigned<256>(self), e, f); }
         return low_bits(integer(self) >> f, e) == (1 << e) - 1 and low_bits(integer(self), f) != 0;
     }
 
     pub fn is_infinite() -> Bool {
         let e: integer = self::high;
         let f: integer = 0 - self::low;
+        if e + f + 1 > 64 {
+            let a: unsigned<256> = unsigned<256>(self);
+            return integer(wbits(a, f, e)) == (1 << e) - 1 and wbits(a, 0, f) == 0;
+        }
         return low_bits(integer(self) >> f, e) == (1 << e) - 1 and low_bits(integer(self), f) == 0;
     }
 
     // Zero, of either sign (a subnormal is not zero).
     pub fn is_zero() -> Bool {
+        if self::high - self::low + 1 > 64 {
+            return wbits(unsigned<256>(self), 0, self::high - self::low) == 0;
+        }
         return low_bits(integer(self), self::high - self::low) == 0;
     }
 }
@@ -617,6 +627,11 @@ impl From<signed> for float {
 // beyond the range and zero below it.
 impl From<float> for float {
     static fn from(value: float) -> float {
+        if value::high - value::low + 1 > 64 or Self::high - Self::low + 1 > 64 {
+            return unsigned<Self::length>(
+                wrefloat(unsigned<256>(value), value::high, 0 - value::low, Self::high, 0 - Self::low, 0)
+            );
+        }
         return refloat(integer(value), value::high, 0 - value::low, Self::high, 0 - Self::low, 0);
     }
 }
@@ -627,6 +642,12 @@ impl From<float> for float {
 // it rounds away from zero, else the largest finite number.
 impl float {
     pub static fn resize(value: float, rounding: Rounding) -> float {
+        if value::high - value::low + 1 > 64 or Self::high - Self::low + 1 > 64 {
+            return unsigned<Self::length>(wrefloat(
+                unsigned<256>(value), value::high, 0 - value::low, Self::high, 0 - Self::low,
+                rounding_mode(rounding)
+            ));
+        }
         return refloat(
             integer(value), value::high, 0 - value::low, Self::high, 0 - Self::low,
             rounding_mode(rounding)
@@ -669,6 +690,11 @@ impl From<sfixed> for float {
 // zero; an infinity saturates.
 impl From<float> for ufixed {
     static fn from(value: float) -> ufixed {
+        if value::high - value::low + 1 > 64 {
+            return wfloat_to_fixed(
+                unsigned<256>(value), value::high, 0 - value::low, Self::high, Self::low, false
+            );
+        }
         return float_to_fixed(
             integer(value), value::high, 0 - value::low, Self::high, Self::low, false
         );
@@ -677,6 +703,11 @@ impl From<float> for ufixed {
 
 impl From<float> for sfixed {
     static fn from(value: float) -> sfixed {
+        if value::high - value::low + 1 > 64 {
+            return wfloat_to_fixed(
+                unsigned<256>(value), value::high, 0 - value::low, Self::high, Self::low, true
+            );
+        }
         return float_to_fixed(
             integer(value), value::high, 0 - value::low, Self::high, Self::low, true
         );
@@ -693,9 +724,13 @@ fn fixed_word<T>(value: T, is_signed: Bool) -> integer {
 // The number `n / 2^fraction` with `e` exponent and `f` fraction bits.
 fn fixed_to_float(n: integer, fraction: integer, e: integer, f: integer) -> integer {
     let sign: integer = if n < 0 { 1 } else { 0 };
+    let bias: integer = (1 << (e - 1)) - 1;
+    // -2^63 has no positive integer: it is 2^62 one point lower (#920).
+    if n < 0 and n + 1 == 0 - 9223372036854775807 {
+        return encode(1, bias, 1 << 62, fraction - 1, e, f);
+    }
     let magnitude: integer = if n < 0 { 0 - n } else { n };
     if magnitude == 0 { return pack(0, 0, 0, e, f); }
-    let bias: integer = (1 << (e - 1)) - 1;
     return encode(sign, bias, magnitude, fraction, e, f);
 }
 
@@ -733,12 +768,51 @@ fn float_to_fixed(
     return signed_steps;
 }
 
+// `float_to_fixed` of a word past 64 bits, held in `unsigned<256>` (#920).
+fn wfloat_to_fixed(
+    a: unsigned<256>, ea: integer, fa: integer, left: integer, right: integer, is_signed: Bool
+) -> integer {
+    let negative: Bool = wbits(a, ea + fa, 1) == 1;
+    let exponent: integer = integer(wbits(a, fa, ea));
+    let fraction: unsigned<256> = wbits(a, 0, fa);
+    let top: integer = if is_signed { (1 << (left - right)) - 1 } else { (1 << (left - right + 1)) - 1 };
+    let bottom: integer = if is_signed { 0 - (1 << (left - right)) } else { 0 };
+    if exponent == (1 << ea) - 1 {
+        if fraction != 0 { return 0; }
+        return if negative { bottom } else { top };
+    }
+    let m: unsigned<256> = wsignificand(exponent, fraction, fa);
+    if m == 0 { return 0; }
+    let shift: integer = exponent_of(exponent) - ((1 << (ea - 1)) - 1) - fa - right;
+    let magnitude_bits: integer = if is_signed { left - right } else { left - right + 1 };
+    if shift >= 0 and fa + shift >= magnitude_bits {
+        return if negative { bottom } else { top };
+    }
+    // Ties away from zero, as the narrow one; the steps stay wide until
+    // they are known to fit.
+    let steps: unsigned<256> = if shift >= 0 {
+        m << shift
+    } else if 0 - shift > 255 {
+        0
+    } else {
+        (m + (unsigned<256>(1) << (0 - shift - 1))) >> (0 - shift)
+    };
+    if steps >= (unsigned<256>(1) << magnitude_bits) {
+        return if negative { bottom } else { top };
+    }
+    let signed_steps: integer = if negative { 0 - integer(steps) } else { integer(steps) };
+    if signed_steps > top { return top; }
+    if signed_steps < bottom { return bottom; }
+    return signed_steps;
+}
+
 // `float_word` for a format past the kernel's 64 bits, which holds every
 // binary64 exactly (at least 11 exponent and 52 fraction bits): the
 // fraction moves up, the exponent is rebiased (#538).
 fn wide_float_word(value: real, e: integer, f: integer) -> unsigned<128> {
-    let sign: unsigned<128> = if 0.0 > value { 1 } else { 0 };
-    let magnitude: real = if 0.0 > value { 0.0 - value } else { value };
+    // The sign bit, which `0.0 > value` misses for `-0.0` (#920).
+    let sign: unsigned<128> = unsigned<128>(integer(intrinsics::to_bits(value) >> 63));
+    let magnitude: real = if sign == 1 { 0.0 - value } else { value };
     let full: unsigned<128> = (unsigned<128>(1) << e) - 1;
     if magnitude != magnitude {
         return (full << f) + (unsigned<128>(1) << (f - 1));
@@ -789,8 +863,9 @@ fn wide_float_real(a: unsigned<128>, e: integer, f: integer) -> real {
 
 // The word of `value` with `e` exponent and `f` fraction bits.
 fn float_word(value: real, e: integer, f: integer) -> integer {
-    let sign: integer = if 0.0 > value { 1 } else { 0 };
-    let magnitude: real = if 0.0 > value { 0.0 - value } else { value };
+    // The sign bit, which `0.0 > value` misses for `-0.0` (#920).
+    let sign: integer = integer(intrinsics::to_bits(value) >> 63);
+    let magnitude: real = if sign == 1 { 0.0 - value } else { value };
     if magnitude != magnitude { return nan_word(e, f); }
     // The f64 bits of a non-negative real: exponent 62..52, fraction 51..0.
     let bits: integer = integer(intrinsics::to_bits(magnitude));
@@ -831,10 +906,27 @@ fn wmsb(x: unsigned<256>) -> integer {
 }
 
 fn wround_shift(m: unsigned<256>, shift: integer) -> unsigned<256> {
+    return wround_mode(m, shift, 0, 0);
+}
+
+// `round_mode` over a wide significand.
+fn wround_mode(m: unsigned<256>, shift: integer, sign: integer, mode: integer) -> unsigned<256> {
     let q: unsigned<256> = m >> shift;
     let rest: unsigned<256> = m - (q << shift);
+    if rest == 0 { return q; }
     let half: unsigned<256> = unsigned<256>(1) << (shift - 1);
-    return if rest > half or (rest == half and wbits(q, 0, 1) == 1) { q + 1 } else { q };
+    let up: Bool = if mode == 0 {
+        rest > half or (rest == half and wbits(q, 0, 1) == 1)
+    } else if mode == 4 {
+        rest >= half
+    } else if mode == 2 {
+        sign == 0
+    } else if mode == 3 {
+        sign == 1
+    } else {
+        false
+    };
+    return if up { q + 1 } else { q };
 }
 
 fn wpack(sign: integer, exponent: integer, fraction: unsigned<256>, e: integer, f: integer) -> unsigned<128> {
@@ -862,6 +954,14 @@ fn wnan(e: integer, f: integer) -> unsigned<128> {
 
 // `encode` over a wide significand.
 fn wencode(sign: integer, exponent: integer, m: unsigned<256>, point: integer, e: integer, f: integer) -> unsigned<128> {
+    return wencode_styled(sign, exponent, m, point, e, f, 0);
+}
+
+// `encode_styled` over a wide significand.
+fn wencode_styled(
+    sign: integer, exponent: integer, m: unsigned<256>, point: integer, e: integer, f: integer,
+    mode: integer
+) -> unsigned<128> {
     if m == 0 { return wpack(sign, 0, 0, e, f); }
     let top: integer = wmsb(m);
     // Subnormal below the smallest normal, as `encode_styled`.
@@ -870,18 +970,39 @@ fn wencode(sign: integer, exponent: integer, m: unsigned<256>, point: integer, e
         let field: unsigned<256> = if 0 >= shift {
             m << (0 - shift)
         } else if shift > top + 1 {
-            0
+            if (mode == 2 and sign == 0) or (mode == 3 and sign == 1) { 1 } else { 0 }
         } else {
-            wround_shift(m, shift)
+            wround_mode(m, shift, sign, mode)
         };
         return wpack(sign, 0, field, e, f);
     }
-    let scaled: unsigned<256> = if top <= f { m << (f - top) } else { wround_shift(m, top - f) };
+    let scaled: unsigned<256> = if top <= f { m << (f - top) } else { wround_mode(m, top - f, sign, mode) };
     let carry: integer = integer(scaled >> (f + 1));
     let significand: unsigned<256> = scaled >> carry;
     let biased: integer = exponent + (top - point) + carry;
-    if biased >= (1 << e) - 1 { return winfinity(sign, e, f); }
+    if biased >= (1 << e) - 1 {
+        let away: Bool = mode == 0 or mode == 4 or (mode == 2 and sign == 0) or (mode == 3 and sign == 1);
+        if away { return winfinity(sign, e, f); }
+        return wpack(sign, (1 << e) - 2, (unsigned<256>(1) << f) - 1, e, f);
+    }
     return wpack(sign, biased, significand - (unsigned<256>(1) << f), e, f);
+}
+
+// `refloat` where either format is past 64 bits: the word `a` with `ea`
+// exponent and `fa` fraction bits, in the format with `e` and `f` (#920).
+fn wrefloat(a: unsigned<256>, ea: integer, fa: integer, e: integer, f: integer, mode: integer) -> unsigned<128> {
+    let sign: integer = integer(wbits(a, ea + fa, 1));
+    let exponent: integer = integer(wbits(a, fa, ea));
+    let fraction: unsigned<256> = wbits(a, 0, fa);
+    if exponent == (1 << ea) - 1 {
+        return if fraction == 0 { winfinity(sign, e, f) } else { wnan(e, f) };
+    }
+    let bias: integer = (1 << (e - 1)) - 1;
+    let bias_in: integer = (1 << (ea - 1)) - 1;
+    return wencode_styled(
+        sign, exponent_of(exponent) - bias_in + bias, wsignificand(exponent, fraction, fa), fa,
+        e, f, mode
+    );
 }
 
 fn wis_nan(a: unsigned<256>, e: integer, f: integer) -> Bool {

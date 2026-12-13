@@ -1,4 +1,4 @@
-//! Regression tests for #887, #889, #918 and `Vec::default()`.
+//! Regression tests for #887, #889, #918, #920 and `Vec::default()`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -133,4 +133,43 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<1 1 2>"), "{out}");
+}
+
+/// `float<128, 112>` predicates and conversions read the whole word, not
+/// its low 64 bits; `-0.0` keeps its sign; `i64::MIN` converts exactly; and
+/// a scalar early return (`1.0 / 0.0`) stays infinite (#920).
+#[test]
+fn issue_920_wide_floats_signed_zero_and_i64_min() {
+    let out = run(
+        "wide_float",
+        r#"module wide_float;
+use std::float::float;
+use std::fixed::sfixed;
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let one: float<128, 112> = float<128, 112>(1.0);
+        let zero: float<128, 112> = float<128, 112>(0.0);
+        let inf: float<128, 112> = one / zero;
+        let nan: float<128, 112> = zero / zero;
+        print!("<{} {} {} {} {} {}>\n", one.is_zero(), zero.is_zero(), inf.is_infinite(), one.is_infinite(), nan.is_nan(), one.is_nan());
+        let narrow: float<32, 23> = float<32, 23>(float<128, 112>(3.5));
+        let wide: float<128, 112> = float<128, 112>(float<32, 23>(3.5));
+        let fx: sfixed<16, 4> = sfixed<16, 4>(float<128, 112>(0.0 - 3.5));
+        print!("<{} {} {}>\n", real(narrow), real(wide), real(fx));
+        let nz: float<64, 52> = float<64, 52>(-1.0 * 0.0);
+        let nzw: float<128, 112> = float<128, 112>(-1.0 * 0.0);
+        let pz: float<64, 52> = float<64, 52>(0.0);
+        print!("<{} {} {}>\n", real(float<64, 52>(1.0) / nz), real(one / nzw), real(float<64, 52>(1.0) / pz));
+        let min_i64: integer = 0 - 9223372036854775807 - 1;
+        print!("<{}>\n", real(float<64, 52>(min_i64)));
+    }
+}
+"#,
+    );
+    assert!(out.contains("<false true true false true false>"), "{out}");
+    assert!(out.contains("<3.5 3.5 -3.5>"), "{out}");
+    assert!(out.contains("<-inf -inf inf>"), "{out}");
+    assert!(out.contains("<-9223372036854776000>"), "{out}");
 }
