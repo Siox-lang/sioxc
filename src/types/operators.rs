@@ -1102,8 +1102,10 @@ impl Checker<'_> {
                 return None;
             };
             let name = self.type_kind_name(argument)?;
-            let met = self.has_impl(bound, &name)
-                || (bound == "Eq" && self.enum_operand_name(argument).is_some());
+            // A `String`'s equality is built in, as an enum's (#899).
+            let builtin_eq = self.enum_operand_name(argument).is_some()
+                || matches!(argument, Ty::Named(def, _) if self.resolved.lang("String") == Some(*def));
+            let met = self.has_impl(bound, &name) || (bound == "Eq" && builtin_eq);
             (!met).then(|| (argument.clone(), bound.clone()))
         })
     }

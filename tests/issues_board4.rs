@@ -1,4 +1,4 @@
-//! Regression tests for #887, #889, #894, #900, #914, #918, #919, #920 and `Vec::default()`.
+//! Regression tests for #887, #889, #894, #899, #900, #914, #918, #919, #920 and `Vec::default()`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -322,4 +322,36 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<twenty-two twenty-two 3 3>"), "{out}");
+}
+
+/// A derived `Eq`/`Ord` generic struct takes a `String` argument, whose
+/// equality is built in, and linear algebra values compare (#899).
+#[test]
+fn issue_899_string_arguments_and_linalg_equality() {
+    let out = run(
+        "equality_gaps",
+        r#"module equality_gaps;
+use std::linalg::{Vector, Matrix};
+#[derive(Eq, Ord)]
+struct BoxPair<A, B> {
+    pub a: A,
+    pub b: B,
+}
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let s1: BoxPair<String, integer> = BoxPair { .a = "hi", .b = 1 };
+        let s2: BoxPair<String, integer> = BoxPair { .a = "hi", .b = 1 };
+        let s3: BoxPair<String, integer> = BoxPair { .a = "ho", .b = 1 };
+        let v1: Vector<integer, 3> = [1, 2, 3];
+        let v2: Vector<integer, 3> = [1, 2, 4];
+        let m1: Matrix<integer, 2, 2> = [[1, 2], [3, 4]];
+        let m2: Matrix<integer, 2, 2> = [[1, 2], [3, 5]];
+        print!("<{} {} {} {} {} {}>\n", s1 == s2, s1 == s3, s1 < s3, v1 == v1, v1 != v2, m1 == m2);
+    }
+}
+"#,
+    );
+    assert!(out.contains("<true false true true true false>"), "{out}");
 }
