@@ -1,4 +1,4 @@
-//! Regression tests for #887, #889, #894, #918, #920 and `Vec::default()`.
+//! Regression tests for #887, #889, #894, #918, #919, #920 and `Vec::default()`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -198,4 +198,61 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<3 5 10 30 20 5>"), "{out}");
+}
+
+/// A `Packet<Bit, 8>` wired to a `Packet<Bit, 16>` port is a mismatch: a
+/// type argument beside the value one hid it (#919).
+#[test]
+fn issue_919_mixed_generic_ports_are_width_checked() {
+    let source = |inner: u32| {
+        format!(
+            r#"module mixed_ports;
+pub struct Packet<T, W: integer> {{
+    pub tag: T,
+    pub data: [Bit; W],
+}}
+entity Sink<W: integer> {{
+    pkt: Packet<Bit, W> in,
+    y: Bit out,
+}}
+impl<W: integer> Sink<W> {{
+    y = pkt.data[W - 1];
+}}
+entity Mid<W1: integer, W2: integer> {{
+    y: Bit out,
+}}
+impl<W1: integer, W2: integer> Mid<W1, W2> {{
+    let p: Packet<Bit, W1>;
+    p.tag = '1';
+    let s: Sink<W2> = Sink<W2> {{ .pkt = p, .y = y }};
+}}
+#[test]
+entity Tb {{}}
+impl Tb {{
+    let y: Bit;
+    let m: Mid<8, {inner}> = Mid<8, {inner}> {{ .y = y }};
+}}
+"#
+        )
+    };
+    let compile = |text: String| {
+        let dir = std::env::temp_dir().join(format!("siox_issues_board4_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory(dir.join("mixed_ports.siox"), text),
+                Emit::TestExecutable,
+            )
+            .with_output(dir.join("mixed_ports")),
+        )
+    };
+    let wrong = compile(source(16));
+    let rendered = wrong.render_diagnostics();
+    assert!(!wrong.succeeded(), "{rendered}");
+    assert!(
+        rendered.contains("the port is `Packet<Bit, 16>` but `p` is `Packet<Bit, 8>`"),
+        "{rendered}"
+    );
+    let right = compile(source(8));
+    assert!(right.succeeded(), "{}", right.render_diagnostics());
 }
