@@ -785,7 +785,34 @@ impl Compiler {
             &mut result.diagnostics,
         );
         if request.emit == Emit::Expanded {
-            result.artifact = result.entry().map(pretty::print_module).map(Artifact::Text);
+            // A module's sum types are lowered into a generated second file
+            // of it (`<sum types of m>`): print its items with the entry's,
+            // or the expansion names types it never declares (#896).
+            result.artifact = result
+                .entry()
+                .map(|entry| {
+                    let name = |module: &Module| {
+                        module
+                            .path
+                            .segments
+                            .iter()
+                            .map(|segment| segment.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::")
+                    };
+                    let mut whole = entry.clone();
+                    for module in &result.modules[1..] {
+                        let generated = result
+                            .sources
+                            .get(module.span.file)
+                            .is_some_and(|file| file.name.starts_with("<sum types of "));
+                        if generated && name(module) == name(entry) {
+                            whole.items.extend(module.items.iter().cloned());
+                        }
+                    }
+                    pretty::print_module(&whole)
+                })
+                .map(Artifact::Text);
             return result;
         }
         // A dependency's lints are its own compilation's to report, and
