@@ -634,7 +634,13 @@ impl Lowering<'_> {
                 Some(self.source_layout(ty, &self.cur_env))
                     .filter(|layout| layout.bit_width().is_some())
             }
-            ast::Expr::Binary { lhs, .. } => self.source_operand_layout(lhs, env),
+            // A struct operator's result is its impl's return type, which
+            // need not be its left operand's: `R x K` times `K x C` (#888).
+            ast::Expr::Binary { lhs, .. } => self
+                .argument_written_type(expression)
+                .map(|ty| self.source_layout(&ty, &self.cur_env))
+                .filter(|layout| matches!(layout.kind, LayoutKind::Struct { .. }))
+                .or_else(|| self.source_operand_layout(lhs, env)),
             ast::Expr::Unary { rhs, .. } => self.source_operand_layout(rhs, env),
             ast::Expr::IfExpr { then, els, .. } => self
                 .source_operand_layout(then, env)

@@ -105,3 +105,45 @@ impl Tb {
         "{diagnostics}"
     );
 }
+
+/// `std::linalg` in hardware: a method on an operator's result, and a
+/// non-square matrix product, whose result is not its left operand's shape
+/// (#888).
+#[test]
+fn issue_888_linalg_chains_and_non_square_products_in_hardware() {
+    let out = run(
+        "linalg_hw",
+        r#"module bug_linalg_hw;
+use std::bits::unsigned;
+use std::linalg::{Vector, Matrix};
+entity Dut {
+    a: Vector<unsigned<8>, 2> in,
+    b: Vector<unsigned<8>, 2> in,
+    m: Matrix<unsigned<16>, 2, 3> in,
+    n: Matrix<unsigned<16>, 3, 2> in,
+    y: Vector<unsigned<8>, 2> out,
+    p: Matrix<unsigned<16>, 2, 2> out,
+}
+impl Dut {
+    y = (a + b).scale(2);
+    p = m * n;
+}
+#[test]
+entity Tb {}
+impl Tb {
+    let a: Vector<unsigned<8>, 2> = [1, 2];
+    let b: Vector<unsigned<8>, 2> = [3, 4];
+    let m: Matrix<unsigned<16>, 2, 3> = [[1, 2, 3], [4, 5, 6]];
+    let n: Matrix<unsigned<16>, 3, 2> = [[7, 8], [9, 10], [11, 12]];
+    let y: Vector<unsigned<8>, 2>;
+    let p: Matrix<unsigned<16>, 2, 2>;
+    let d: Dut = Dut { .a = a, .b = b, .m = m, .n = n, .y = y, .p = p };
+    process {
+        await 1ns;
+        print!("y={} {} p={} {} {} {}\n", y[0], y[1], p[0][0], p[0][1], p[1][0], p[1][1]);
+    }
+}
+"#,
+    );
+    assert!(out.contains("y=8 12 p=58 64 139 154"), "{out}");
+}
