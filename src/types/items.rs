@@ -996,7 +996,7 @@ impl<'a> Checker<'a> {
             }
         }
         for (owner, declaration, span) in reads {
-            self.check_type_attr_read(&owner, &declaration, span);
+            self.check_type_attr_read(&owner, &declaration, span, None);
         }
     }
 

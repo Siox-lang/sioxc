@@ -3993,6 +3993,20 @@ impl<'a> Parser<'a> {
                 {
                     e = self.vector_bound_expr(e, start);
                 }
+                // `ufixed<8, 4>::low`, `Box1<16>::w`: an attribute of an
+                // applied type, read on its default value, whose shape is the
+                // type's (#893).
+                TokenKind::Lt
+                    if matches!(e, Expr::Path(_))
+                        && self.matched_angle_end(self.pos).is_some_and(|end| {
+                            self.kind_at(end) == &TokenKind::ColonColon
+                                && self.kind_at(end + 1) == &TokenKind::Ident
+                                && self.kind_at(end + 2) != &TokenKind::LParen
+                                && self.kind_at(end + 2) != &TokenKind::ColonColon
+                        }) =>
+                {
+                    e = self.applied_type_value(e, start);
+                }
                 TokenKind::Lt if matches!(e, Expr::Path(_)) && self.angle_then_lparen(self.pos) => {
                     // A name-shaped argument (`string`, `unsigned<8>`) is a
                     // type here; a value (`32`) stays an expression.
@@ -5070,6 +5084,21 @@ impl<'a> Parser<'a> {
     }
 
     /// The kind of token `i`, clamped to the final `Eof`.
+    /// `Box1<16>` before `::attr`: the type's default value, `Box1<16>()`.
+    /// Out of line, so the recursive postfix parser's frame stays small.
+    #[inline(never)]
+    fn applied_type_value(&mut self, callee: Expr, start: Span) -> Expr {
+        let type_args = self.parse_generic_args();
+        Expr::Call {
+            callee: Box::new(callee),
+            type_args,
+            qualifier: None,
+            args: Vec::new(),
+            bang: false,
+            span: self.cover_span(start, self.prev_span()),
+        }
+    }
+
     fn kind_at(&self, i: usize) -> &TokenKind {
         &self.tokens[i.min(self.tokens.len() - 1)].kind
     }

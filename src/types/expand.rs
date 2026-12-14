@@ -43,7 +43,15 @@ impl Checker<'_> {
 
     /// Record a read of a type attribute for expansion, after checking that
     /// a private one is read inside its own type's implementation.
-    pub(super) fn check_type_attr_read(&mut self, owner: &str, declaration: &AttrDecl, span: Span) {
+    /// A read on an applied type (`Box1<16>::w`) has the type's value
+    /// parameters written in: `= W` reads 16 (#893).
+    pub(super) fn check_type_attr_read(
+        &mut self,
+        owner: &str,
+        declaration: &AttrDecl,
+        span: Span,
+        on: Option<&Ty>,
+    ) {
         if !declaration.is_pub && self.current_impl_owner.borrow().as_deref() != Some(owner) {
             self.error_with_help(
                 codes::PRIVATE_MEMBER,
@@ -57,7 +65,43 @@ impl Checker<'_> {
             );
         }
         if let Some(value) = &declaration.default {
-            self.type_attr_reads.insert(span, value.clone());
+            let mut value = value.clone();
+            if let (Some(Ty::Named(_, arguments)), Some(params)) =
+                (on, self.struct_params.get(owner))
+            {
+                let bound: HashMap<&str, i128> = params
+                    .iter()
+                    .zip(arguments)
+                    .filter_map(|(name, argument)| match argument {
+                        Ty::Value(v) => Some((name.as_str(), *v)),
+                        _ => None,
+                    })
+                    .collect();
+                crate::syntax::walk::walk_expr(&mut value, &mut |e| {
+                    if let Expr::Path(path) = e {
+                        if let [name] = path.segments.as_slice() {
+                            if let Some(v) = bound.get(name.text.as_str()) {
+                                let at = path.span;
+                                let magnitude = Expr::Int {
+                                    text: v.unsigned_abs().to_string(),
+                                    span: at,
+                                };
+                                *e = if *v < 0 {
+                                    Expr::Unary {
+                                        op: UnOp::Neg,
+                                        rhs: Box::new(magnitude),
+                                        span: at,
+                                    }
+                                } else {
+                                    magnitude
+                                };
+                            }
+                        }
+                    }
+                    true
+                });
+            }
+            self.type_attr_reads.insert(span, value);
         }
     }
 
@@ -133,11 +177,13 @@ impl Checker<'_> {
             | Expr::CharLit { .. }
             | Expr::StrLit { .. }
             | Expr::BitStrLit { .. } => None,
-            Expr::Path(path) => (self
-                .resolved
-                .resolved(path.span)
-                .and_then(|id| self.resolved.kind_of(id))
-                != Some(DefKind::Const))
+            // A constant or the type's own generic parameter (`= W`, #893).
+            Expr::Path(path) => (!matches!(
+                self.resolved
+                    .resolved(path.span)
+                    .and_then(|id| self.resolved.kind_of(id)),
+                Some(DefKind::Const | DefKind::Param)
+            ))
             .then_some(path.span),
             Expr::SysAttr { base, attr, span } => {
                 let on_self = matches!(base.as_ref(), Expr::Path(path)

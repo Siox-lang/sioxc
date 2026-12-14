@@ -147,3 +147,32 @@ impl Tb {
     );
     assert!(out.contains("y=8 12 p=58 64 139 154"), "{out}");
 }
+
+/// An attribute of an applied generic type, `Type<Args>::attr`: a format's
+/// bounds, and a type attribute over the type's own parameter (#893).
+#[test]
+fn issue_893_attributes_of_applied_generic_types() {
+    let out = run(
+        "generic_type_attrs",
+        r#"module generic_type_attrs;
+use std::fixed::{ufixed, sfixed};
+use std::float::float;
+struct Box1<W: integer> { pub raw: integer }
+impl<W: integer> Box1<W> {
+    pub attr w: integer = W;
+    pub attr bytes: integer = W / 8;
+}
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let a: integer = 3;
+        let b: integer = 5;
+        print!("got={} {} {} {} {} {} {}\n", ufixed<8, 4>::low, ufixed<8, 4>::high,
+            sfixed<6, 2>::length, float<32, 23>::length, Box1<16>::w, Box1<32>::bytes, a < b);
+    }
+}
+"#,
+    );
+    assert!(out.contains("got=-4 3 6 32 16 4 true"), "{out}");
+}
