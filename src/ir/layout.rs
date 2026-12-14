@@ -31,6 +31,15 @@ impl LayoutRange {
     pub fn ascending(self) -> bool {
         self.left <= self.right
     }
+
+    /// A packed label's bit position: the right index is the LSB and the
+    /// left the MSB, whichever way the range runs (VHDL; #853).
+    pub fn bit_position(self, label: i64) -> Option<u32> {
+        let (low, high) = (self.left.min(self.right), self.left.max(self.right));
+        (low..=high)
+            .contains(&label)
+            .then(|| u32::try_from(label.abs_diff(self.right)).ok())?
+    }
 }
 
 /// The representation semantics of one scalar storage leaf. Nominal identity

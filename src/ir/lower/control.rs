@@ -824,8 +824,15 @@ impl<'a> Lowering<'a> {
                             }
                             _ => scrutinee.clone(),
                         };
-                        let low = left.min(right);
                         let width = left.abs_diff(right) as u32 + 1;
+                        // Bit `position` counts from the right label (#853).
+                        let label_at = |position: u32| {
+                            if left <= right {
+                                right - i64::from(position)
+                            } else {
+                                right + i64::from(position)
+                            }
+                        };
                         let bit = |words: &[u64], index: u32| {
                             words
                                 .get(index as usize / 64)
@@ -839,7 +846,7 @@ impl<'a> Lowering<'a> {
                                     base: Box::new(ast::Expr::Index {
                                         base: Box::new(target_base.clone()),
                                         index: Box::new(ast::Expr::Int {
-                                            text: (low + i64::from(position)).to_string(),
+                                            text: label_at(position).to_string(),
                                             span: *span,
                                         }),
                                         span: *span,

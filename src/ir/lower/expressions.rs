@@ -1105,7 +1105,7 @@ impl<'a> Lowering<'a> {
             },
             // A constructor builds its written format: `sfixed[7..-8](x)`,
             // the expansion of `sfixed<16, 8>(x)`.
-            // A width-only one (`unsigned<8>(x)`) is ascending from 0, and a
+            // A width-only one (`unsigned<8>(x)`) is `7..0` (#853), and a
             // bare family (`unsigned(v)`) keeps its argument's range.
             ast::Expr::Call { callee, args, .. } => match callee.as_ref() {
                 ast::Expr::Index { index, .. } => match index.as_ref() {
@@ -1113,7 +1113,7 @@ impl<'a> Lowering<'a> {
                         self.eval_const(lo, &self.cur_env)?,
                         self.eval_const(hi, &self.cur_env)?,
                     )),
-                    width => Some((0, self.eval_const(width, &self.cur_env)? - 1)),
+                    width => Some((self.eval_const(width, &self.cur_env)? - 1, 0)),
                 },
                 ast::Expr::Path(path)
                     if args.len() == 1
@@ -1224,9 +1224,9 @@ impl<'a> Lowering<'a> {
     }
 
     /// Map a vector's declared index labels onto its zero-based storage bits.
-    /// A nonzero range keeps numeric significance: `unsigned<15..8>` stores
-    /// label 8 in bit 0 and label 15 in bit 7. Direction still controls slice
-    /// ordering, but does not waste storage below the declared low bound.
+    /// The right label is bit 0 and the left the MSB, whichever way the range
+    /// runs: `unsigned<15..8>` stores label 8 in bit 0, `unsigned<0..7>`
+    /// label 7 (VHDL; #853).
     pub(super) fn packed_positions(&self, path: &str) -> Option<Vec<(i64, u32)>> {
         if matches!(
             self.persisted_layout(path).map(|layout| &layout.kind),
@@ -1243,10 +1243,11 @@ impl<'a> Lowering<'a> {
         if span != i128::from(width) {
             return None;
         }
+        let range = crate::ir::LayoutRange { left, right };
         (low..=high)
             .map(|logical| {
-                u32::try_from(i128::from(logical) - i128::from(low))
-                    .ok()
+                range
+                    .bit_position(logical)
                     .map(|physical| (logical, physical))
             })
             .collect()
@@ -1262,10 +1263,11 @@ impl<'a> Lowering<'a> {
         if span != i128::from(width) {
             return None;
         }
+        let range = crate::ir::LayoutRange { left, right };
         (low..=high)
             .map(|logical| {
-                u32::try_from(i128::from(logical) - i128::from(low))
-                    .ok()
+                range
+                    .bit_position(logical)
                     .map(|physical| (logical, physical))
             })
             .collect()
@@ -1398,11 +1400,8 @@ impl<'a> Lowering<'a> {
         if a < low || a > high || b < low || b > high {
             return None;
         }
-        let to_storage = |label: i64| {
-            let offset = i128::from(label) - i128::from(low);
-            u32::try_from(offset).ok()
-        };
-        Some((to_storage(a)?, to_storage(b)?))
+        let range = crate::ir::LayoutRange { left, right };
+        Some((range.bit_position(a)?, range.bit_position(b)?))
     }
 
     /// `m[r][c]` on a newtype over an array (`struct Matrix<T, R, C>([[T; C]; R])`)

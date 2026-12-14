@@ -5459,7 +5459,9 @@ assert symbols(value('T::ascending'), [-2, -1, 0]) == '0X1'
 assert ''.join(str(value("'T::logic_probe::ascending[" + str(i) + "]'")).strip("'") for i in [-2, -1, 0]) == '0X1'
 for expr in ['T::logic_packet$logic', 'local_packet$logic']:
     packet = value(expr)
-    assert int(packet['tag'][2]) == 1
+    # `unsigned<3>` descends (`2..0`, #853): a descending vector inspects
+    # by label fields, as `symbols` reads either shape.
+    assert symbols(packet['tag'], [2]) == '1'
     assert float(packet['gain']) == 2.5
     assert symbols(packet['data'], range(3, -1, -1)) == '1XZ0'
 matrix = value('T::logic_matrix$logic')

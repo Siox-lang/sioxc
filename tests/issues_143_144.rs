@@ -118,8 +118,8 @@ impl NestedCustomOperatorsTest {
         assert!(short == 0, "custom output widths override the input width");
         assert!(packet == 183, "aggregate custom results retain their layout");
         assert!(summed == 215, "kernel custom results retain their full width");
-        assert!(measured == 302, "constrained result length and direction follow its declaration");
-        assert!(inherited == 807, "unconstrained results retain the operand direction");
+        assert!(measured == 320, "constrained result length and direction follow its declaration");
+        assert!(inherited == 870, "unconstrained results retain the operand direction");
         c = 0; await 1ns;
         assert!(chained == 166 and right == 166 and complemented == 89);
         assert!(changed_type == 3);

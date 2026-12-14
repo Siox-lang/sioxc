@@ -365,9 +365,10 @@ impl From<unsigned> for signed {
 
 // --- bit methods (Rust's integer methods) ------------------------------------
 
-// Bit `k` is `k` places above the LSB, `self::low + k`, whichever way the
-// range runs: `'high` is the MSB. Metavalues count as neither `'0'` nor
-// `'1'`: `count_ones` skips an `'X'`, and `leading_zeros` stops at one.
+// The left index is the MSB and the right the LSB, whichever way the range
+// runs (VHDL; #853): `left..right` walks from the MSB down. Metavalues count
+// as neither `'0'` nor `'1'`: `count_ones` skips an `'X'`, and
+// `leading_zeros` stops at one.
 
 impl unsigned {
     // The number of `'1'` bits (population count).
@@ -386,8 +387,8 @@ impl unsigned {
     pub fn leading_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self::length - 1..0 {
-            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::left..self::right {
+            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -396,8 +397,8 @@ impl unsigned {
     pub fn trailing_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self::length - 1 {
-            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::right..self::left {
+            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -406,8 +407,8 @@ impl unsigned {
     pub fn leading_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self::length - 1..0 {
-            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::left..self::right {
+            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -416,16 +417,16 @@ impl unsigned {
     pub fn trailing_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self::length - 1 {
-            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::right..self::left {
+            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
 
     // The bits in the opposite order: the MSB becomes the LSB. A slice's
-    // left index is its MSB, so `low..high` reads the bits reversed.
+    // left index is its MSB, so `right..left` reads the bits reversed.
     pub fn reverse_bits() -> unsigned {
-        return self[self::low..self::high];
+        return self[self::right..self::left];
     }
 
     // `self` multiplied by itself `exp` times, wrapping like `*`.
@@ -573,8 +574,8 @@ impl signed {
     pub fn leading_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self::length - 1..0 {
-            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::left..self::right {
+            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -583,8 +584,8 @@ impl signed {
     pub fn trailing_zeros() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self::length - 1 {
-            if self[self::low + k] == '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::right..self::left {
+            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -593,8 +594,8 @@ impl signed {
     pub fn leading_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in self::length - 1..0 {
-            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::left..self::right {
+            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
@@ -603,16 +604,16 @@ impl signed {
     pub fn trailing_ones() -> integer {
         let n: integer = 0;
         let done: Bool = false;
-        for k in 0..self::length - 1 {
-            if self[self::low + k] != '1' { done = true; } else if not done { n = n + 1; }
+        for i in self::right..self::left {
+            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
         }
         return n;
     }
 
     // The bits in the opposite order: the MSB becomes the LSB. A slice's
-    // left index is its MSB, so `low..high` reads the bits reversed.
+    // left index is its MSB, so `right..left` reads the bits reversed.
     pub fn reverse_bits() -> signed {
-        return self[self::low..self::high];
+        return self[self::right..self::left];
     }
 
     // `self` multiplied by itself `exp` times, wrapping like `*`.

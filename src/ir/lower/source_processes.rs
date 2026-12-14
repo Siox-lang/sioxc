@@ -958,16 +958,19 @@ fn process_layout_for_type(
                 .cloned();
             // A format's range is its type (`float<32, 23>` is `8..-23`):
             // a local of a type parameter bound to one is laid out from this
-            // type alone, and read `self::low` as 0 (#887).
-            let range = if *low != 0 {
+            // type alone, and read `self::low` as 0 (#887). It descends, as
+            // a width-only `unsigned<8>` does (#853); a newtype over a sized
+            // array (`struct States([State; 3])`) is that array, ascending.
+            let (first, last) = (*low, *low + i64::from(*len) - 1);
+            let range = if sized_array_family(family, context) {
                 crate::ir::LayoutRange {
-                    left: *low + i64::from(*len) - 1,
-                    right: *low,
+                    left: first,
+                    right: last,
                 }
             } else {
                 crate::ir::LayoutRange {
-                    left: 0,
-                    right: i64::from(*len) - 1,
+                    left: last,
+                    right: first,
                 }
             };
             LayoutKind::Packed {
@@ -5299,6 +5302,23 @@ fn write_family_elements(
     Some(())
 }
 
+/// Whether `family` is a newtype over a sized array (`struct
+/// States([State; 3]);`), which indexes as that array does, rather than a
+/// vector family whose width a use gives (`unsigned<8>`).
+fn sized_array_family(family: &str, context: &LoweringContext<'_>) -> bool {
+    let leaf = family.rsplit("::").next().unwrap_or(family);
+    context.modules.iter().any(|module| {
+        module.items.iter().any(|item| {
+            matches!(item, ast::Item::Struct(declaration)
+            if declaration.name.text == leaf
+                && matches!(
+                    declaration.base,
+                    Some(ast::Type::Indexed { index: Some(_), vector: false, .. })
+                ))
+        })
+    })
+}
+
 fn packed_enum_elements<'d>(
     value: &'d ast::Expr,
     context: &LoweringContext<'_>,
@@ -7743,13 +7763,17 @@ fn scrutinee_condition(
 }
 
 /// A packed vector's element layout, its element type's `Match::matches`
-/// (`std_match` for `Logic`), and its lowest label: what a bit pattern
-/// matches position by position.
+/// (`std_match` for `Logic`), and its range: what a bit pattern matches
+/// position by position.
 fn element_match<'a>(
     scrutinee: ProcessValueId,
     process: &ProcessCfg,
     context: &LoweringContext<'a>,
-) -> Option<(crate::ir::SourceLayout, &'a ast::FnDecl, i64)> {
+) -> Option<(
+    crate::ir::SourceLayout,
+    &'a ast::FnDecl,
+    crate::ir::LayoutRange,
+)> {
     let layout = operand_source_layout(scrutinee, process, context)?;
     let LayoutKind::Packed {
         range: Some(range),
@@ -7765,7 +7789,7 @@ fn element_match<'a>(
     // An element read is the element type's whole value (a `Logic`
     // discriminant), not the vector's one value bit.
     let element_layout = process_layout_for_type(&element_type, layout.span, context)?;
-    Some((element_layout, function, range.left.min(range.right)))
+    Some((element_layout, function, *range))
 }
 
 fn bool_value(
@@ -7942,7 +7966,7 @@ fn pattern_condition(
                 .values
                 .get(scrutinee.0 as usize)?
                 .bit_width?;
-            if let Some((element, function, low)) = element_match(scrutinee, process, context) {
+            if let Some((element, function, range)) = element_match(scrutinee, process, context) {
                 // Each position the pattern fixes, by the element type's
                 // `matches` (`std_match` for `Logic`): `scrutinee[k]
                 // .matches('1')`, all together. A `-` adds nothing.
@@ -7957,7 +7981,12 @@ fn pattern_condition(
                     let member = push_element(
                         span,
                         scrutinee,
-                        low + i64::from(position),
+                        // Bit `position` counts from the right label (#853).
+                        if range.ascending() {
+                            range.right - i64::from(position)
+                        } else {
+                            range.right + i64::from(position)
+                        },
                         &element,
                         process,
                         context,
@@ -8628,11 +8657,11 @@ fn lower_packed_for(
     };
     let elem = (**elem).clone();
     // An operator's result (`v and 15`) has no layout of its own: it runs
-    // up from its low label, as a vector declared with a count
-    // (`unsigned<8>`) does.
+    // from its MSB down, as a vector declared with a count (`unsigned<8>`,
+    // `7..0`) does (#853).
     let typed_range = crate::ir::LayoutRange {
-        left: *low,
-        right: low + i64::from(*len) - 1,
+        left: low + i64::from(*len) - 1,
+        right: *low,
     };
     let value = value_ref(iterable, process, context);
     let (mut block, value) = cfg_calls::lower_loop_iterable(value, block, process, context);
@@ -10033,6 +10062,27 @@ fn lower_process_named_conversion(
         return None;
     }
     let target = process_type_key(&target_type, context)?;
+    // Text into a packed family (`Byte("00000001")` of `struct
+    // Byte([Bit; 8])`) is that family's value: its first character the
+    // left label, the MSB (#853). Read as a plain array, it put the first
+    // character in bit 0.
+    if let (
+        ast::Expr::StrLit { .. },
+        crate::types::Ty::Array {
+            family: Some(_), ..
+        },
+    ) = (argument, &target_type)
+    {
+        let probe = context.process_ir.values.len();
+        let value = value_ref_with_type(argument, process, context, Some(&target_type));
+        if matches!(
+            context.process_ir.values[value.0 as usize].kind,
+            ProcessValueKind::BitString { .. }
+        ) {
+            return Some(value);
+        }
+        truncate_process_values(context, probe);
+    }
     // The checker types an unsized conversion's argument as its target
     // (`unsigned(v)`); an anonymous array argument is the array it is.
     let probe = context.process_ir.values.len();

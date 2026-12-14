@@ -767,15 +767,7 @@ impl Lowering<'_> {
             ),
             _ => return None,
         };
-        let low = range.left.min(range.right);
-        let high = range.left.max(range.right);
-        if left < low || left > high || right < low || right > high {
-            return None;
-        }
-        Some((
-            u32::try_from(i128::from(left) - i128::from(low)).ok()?,
-            u32::try_from(i128::from(right) - i128::from(low)).ok()?,
-        ))
+        Some((range.bit_position(left)?, range.bit_position(right)?))
     }
 
     pub(super) fn source_packed_result_layout(
@@ -829,11 +821,7 @@ impl Lowering<'_> {
         env: &HashMap<String, Val>,
     ) -> Option<u32> {
         let range = layout.index_range()?;
-        let low = range.left.min(range.right);
-        let label = self.constant_expr(&self.lower_scalar_env(index, env))?;
-        (low..=range.left.max(range.right))
-            .contains(&label)
-            .then(|| u32::try_from(label - low).ok())?
+        range.bit_position(self.constant_expr(&self.lower_scalar_env(index, env))?)
     }
 
     fn source_packed_access(
@@ -873,7 +861,6 @@ impl Lowering<'_> {
             self.source_slice(&value, bit, bit, span)
         } else {
             let range = layout.index_range()?;
-            let low = range.left.min(range.right);
             let labels = loop_range(range.left, range.right);
             let lowered = self.bind_source_expression(self.lower_scalar_env(index, env), span);
             let (&first, rest) = labels.split_first()?;
@@ -901,7 +888,7 @@ impl Lowering<'_> {
             );
             let mut result = Expr::Const(0);
             for label in labels.into_iter().rev() {
-                let physical = u32::try_from(i128::from(label) - i128::from(low)).ok()?;
+                let physical = range.bit_position(label)?;
                 let condition = self.source_binary(
                     BinOp::Eq,
                     &checked,

@@ -176,8 +176,13 @@ def check_profile(profile: str, changes: dict[str, list[tuple[int, str]]]) -> No
             (6_000_000, frame("x", "0", "z")),
             (8_000_000, frame("1", "1", "z")),
         ]
-        for signal in ("ascending", "descending", "a", "d"):
+        # An ascending vector's left label (-64) is its MSB (#853): it dumps
+        # the same labels mirrored.
+        mirrored = [(time, bits[::-1]) for time, bits in expected]
+        for signal in ("descending", "d"):
             assert changes[root + signal] == expected
+        for signal in ("ascending", "a"):
+            assert changes[root + signal] == mirrored
     elif profile == "runtime_vector_index_test":
         root = "RuntimeVectorIndexTest."
         assert changes[root + "dut.q"] == [

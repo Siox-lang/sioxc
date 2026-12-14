@@ -838,13 +838,15 @@ pub(super) fn dynamic_index_position<'ctx>(
         cache,
     )?;
     let ty = index.get_type();
-    let origin = if source_order && !range.ascending() {
-        range.left
+    // An array element counts from the left index; a packed bit from the
+    // right, the LSB (#853).
+    let (origin, down) = if source_order {
+        (range.left, !range.ascending())
     } else {
-        range.left.min(range.right)
+        (range.right, range.ascending())
     };
     let origin = ty.const_int(origin as u64, true);
-    let position = if source_order && !range.ascending() {
+    let position = if down {
         builder
             .build_int_sub(origin, index, "pv.index.position")
             .ok()?
