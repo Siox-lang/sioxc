@@ -802,11 +802,43 @@ impl<'a> Checker<'a> {
 impl Checker<'_> {
     /// The written type a base names, when it names one: `integer`,
     /// `Byte` (an alias), `[Logic; 8]`, `unsigned<7..0>`.
-    fn written_type_base(&self, base: &Expr) -> Option<Type> {
+    pub(super) fn written_type_base(&self, base: &Expr) -> Option<Type> {
         let root = match base {
             Expr::Path(path) => path,
             Expr::Index { base: inner, .. } => match inner.as_ref() {
                 Expr::Path(path) => path,
+                _ => return None,
+            },
+            // `ufixed<8, 4>()`, which `ufixed<8, 4>::low` reads (#893).
+            Expr::Call {
+                callee,
+                type_args,
+                qualifier: None,
+                args,
+                bang: false,
+                span,
+            } if args.is_empty() => match callee.as_ref() {
+                // A format family's arguments are its bounds by now:
+                // `ufixed[3..-4]()`.
+                Expr::Index { .. } if type_args.is_empty() => {
+                    return self.written_type_base(callee);
+                }
+                Expr::Path(path)
+                    if !type_args.is_empty()
+                        && self
+                            .resolved
+                            .resolved(path.span)
+                            .and_then(|id| self.resolved.kind_of(id))
+                            .is_some_and(|kind| {
+                                matches!(kind, DefKind::Struct | DefKind::TypeAlias)
+                            }) =>
+                {
+                    return Some(Type::Generic {
+                        base: Box::new(Type::Path(path.clone())),
+                        args: type_args.clone(),
+                        span: *span,
+                    });
+                }
                 _ => return None,
             },
             _ => return None,

@@ -65,7 +65,12 @@ impl<'a> Checker<'a> {
                         .map(|(owner, declaration)| (owner, declaration.clone()))
                 };
                 if let Some((owner, declaration)) = &type_attr {
-                    self.check_type_attr_read(owner, declaration, *span);
+                    // `Box1<16>::w` keeps its written arguments.
+                    let on = self
+                        .written_type_base(base)
+                        .map(|written| self.ast_ty(&written))
+                        .unwrap_or_else(|| self.type_of(base, sym));
+                    self.check_type_attr_read(owner, declaration, *span, Some(&on));
                 }
                 // Metadata reads were folded after resolution; one left here
                 // already failed with its reason.
