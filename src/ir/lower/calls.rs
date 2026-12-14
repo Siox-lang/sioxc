@@ -1119,6 +1119,13 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        // A port through a view (`rx: Stream Sink`) is typed `Sink@Stream`,
+        // while `impl Sink` is keyed by the view alone (#897).
+        if let Some((view, _)) = ty.split_once('@') {
+            if let Some(f) = self.find_method(view, name, input) {
+                return Some(f);
+            }
+        }
         if let Some(f) = self
             .op_impls
             .iter()
