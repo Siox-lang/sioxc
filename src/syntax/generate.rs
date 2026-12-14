@@ -800,22 +800,43 @@ fn rewrite_expr_scoped(
     shadowed: &HashSet<String>,
     spans: &mut Spans,
 ) {
-    crate::syntax::walk::walk_expr(expr, &mut |e| {
-        let Expr::Path(path) = e else {
-            return true;
-        };
-        let [only] = path.segments.as_slice() else {
-            return true;
-        };
-        if spans.generated(path.span) || shadowed.contains(&only.text) {
-            return true;
-        }
-        let Some(access) = renames.get(&only.text) else {
-            return true;
-        };
-        *e = spans.build(access, path.span.file);
-        false
-    });
+    crate::syntax::walk::walk_expr(expr, &mut |e| rewrite_member(e, renames, shadowed, spans));
+}
+
+/// A member's name as its access into the hoisted array, and `sig::event`,
+/// `arr::length`, still two-segment paths here, as the attribute of that
+/// access (#914).
+fn rewrite_member(
+    e: &mut Expr,
+    renames: &HashMap<String, Vec<Step>>,
+    shadowed: &HashSet<String>,
+    spans: &mut Spans,
+) -> bool {
+    let Expr::Path(path) = e else {
+        return true;
+    };
+    let (name, attr) = match path.segments.as_slice() {
+        [only] => (only, None),
+        [name, attr] => (name, Some(attr.clone())),
+        _ => return true,
+    };
+    if spans.generated(path.span) || shadowed.contains(&name.text) {
+        return true;
+    }
+    let Some(access) = renames.get(&name.text) else {
+        return true;
+    };
+    let span = path.span;
+    let access = spans.build(access, span.file);
+    *e = match attr {
+        Some(attr) => Expr::SysAttr {
+            base: Box::new(access),
+            attr,
+            span,
+        },
+        None => access,
+    };
+    false
 }
 
 fn rewrite_stmt_scoped(
@@ -869,20 +890,7 @@ fn rewrite_stmt_scoped(
         Stmt::Process(process) => rewrite_block_scoped(&mut process.body, renames, shadowed, spans),
         other => {
             crate::syntax::walk::walk_stmt(other, &mut |e| {
-                let Expr::Path(path) = e else {
-                    return true;
-                };
-                let [only] = path.segments.as_slice() else {
-                    return true;
-                };
-                if spans.generated(path.span) || shadowed.contains(&only.text) {
-                    return true;
-                }
-                let Some(access) = renames.get(&only.text) else {
-                    return true;
-                };
-                *e = spans.build(access, path.span.file);
-                false
+                rewrite_member(e, renames, shadowed, spans)
             });
         }
     }

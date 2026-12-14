@@ -465,6 +465,18 @@ impl Rewrite<'_> {
                 }
                 false
             }
+            // `sig::event`, `arr::length` on a member: attribute reads are
+            // still two-segment paths here, and a value binding shadows a
+            // module qualifier (#914).
+            Expr::Path(path) if path.segments.len() == 2 => {
+                let name = &path.segments[0].text;
+                if !locals.contains(name) && !self.generics.contains(name) {
+                    if let Some(flat) = self.renames.get(name) {
+                        path.segments[0].text = flat.clone();
+                    }
+                }
+                true
+            }
             Expr::Path(path) if path.segments.len() == 1 => {
                 let name = path.segments[0].text.clone();
                 let name = &name;
