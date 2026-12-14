@@ -185,6 +185,17 @@ pub(super) fn emit_process_format<'ctx>(
                 Some(Linkage::External),
             )
         });
+    let append_bytes = module
+        .get_function("sx_runtime_format_bytes")
+        .unwrap_or_else(|| {
+            module.add_function(
+                "sx_runtime_format_bytes",
+                context
+                    .void_type()
+                    .fn_type(&[pointer.into(), context.i64_type().into()], false),
+                Some(Linkage::External),
+            )
+        });
     let runtime = |name: &str, parameters: &[inkwell::types::BasicMetadataTypeEnum<'ctx>]| {
         module.get_function(name).unwrap_or_else(|| {
             module.add_function(
@@ -272,6 +283,7 @@ pub(super) fn emit_process_format<'ctx>(
             _ => None,
         };
         if let Some(text) = text {
+            let text_length = text.len();
             if let ProcessFormatPart::Value { value, .. } = part {
                 debug::literal_value(module, builder, design, *value, index_sites, cache)?;
             }
@@ -284,7 +296,11 @@ pub(super) fn emit_process_format<'ctx>(
                 ),
                 text,
             );
-            builder.build_call(append_text, &[text.into()], "").ok()?;
+            // By length: a `\0` in the text is a character (#908).
+            let length = context.i64_type().const_int(text_length as u64, false);
+            builder
+                .build_call(append_bytes, &[text.into(), length.into()], "")
+                .ok()?;
             continue;
         }
         let ProcessFormatPart::Value { value, kind, .. } = part else {
@@ -420,24 +436,9 @@ pub(super) fn emit_process_format<'ctx>(
                         index_sites,
                         cache,
                     )?;
-                    let utf8 = module
-                        .get_function("sx_runtime_string_utf8")
-                        .unwrap_or_else(|| {
-                            module.add_function(
-                                "sx_runtime_string_utf8",
-                                pointer.fn_type(&[context.i64_type().into()], false),
-                                Some(Linkage::External),
-                            )
-                        });
-                    let text = match builder
-                        .build_call(utf8, &[handle.into()], "process.format.runtime")
-                        .ok()?
-                        .try_as_basic_value()
-                    {
-                        inkwell::values::ValueKind::Basic(text) => text.into_pointer_value(),
-                        _ => return None,
-                    };
-                    builder.build_call(append_text, &[text.into()], "").ok()?;
+                    // All its bytes, NULs included (#908).
+                    let append = runtime("sx_runtime_format_string", &[context.i64_type().into()]);
+                    builder.build_call(append, &[handle.into()], "").ok()?;
                     continue;
                 }
                 if process_empty_string(design, *value) {

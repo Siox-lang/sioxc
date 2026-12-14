@@ -646,6 +646,50 @@ pub(super) fn stage_signal_masked<'ctx>(
     }
 }
 
+/// How many index and arithmetic latches have been emitted: an instruction
+/// that emitted one checks them before anything after it runs (#903).
+pub(super) static LATCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Leave the entry through `failed` when an index or arithmetic check of
+/// this activation has latched: a later write, print or loop test would run
+/// on the stand-in value, and a `while` over it never reached the scheduler
+/// that reports it (#903).
+pub(super) fn exit_on_latched_failure<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    failed: inkwell::basic_block::BasicBlock<'ctx>,
+) -> Option<()> {
+    let i32 = context.i32_type();
+    let mut any = None;
+    for name in ["index_error", "arith_error"] {
+        let Some(global) = module.get_global(name) else {
+            continue;
+        };
+        let value = builder
+            .build_load(i32, global.as_pointer_value(), "pv.latched")
+            .ok()?
+            .into_int_value();
+        let set = builder
+            .build_int_compare(IntPredicate::NE, value, i32.const_zero(), "pv.latched.set")
+            .ok()?;
+        any = Some(match any {
+            Some(any) => builder.build_or(any, set, "pv.latched.any").ok()?,
+            None => set,
+        });
+    }
+    let Some(any) = any else {
+        return Some(());
+    };
+    let function = builder.get_insert_block()?.get_parent()?;
+    let continuation = context.append_basic_block(function, "latched.clear");
+    builder
+        .build_conditional_branch(any, failed, continuation)
+        .ok()?;
+    builder.position_at_end(continuation);
+    Some(())
+}
+
 /// Record the first checked-index failure in the same globals used by the
 /// established hardware emitter. `active` preserves source control flow when
 /// LLVM eagerly computes both operands of a value-level `select`.
@@ -663,6 +707,7 @@ pub(super) fn latch_index_failure<'ctx>(
     if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
         return Some(());
     }
+    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
     let invalid = match active {
         Some(active) => builder.build_and(active, invalid, "pv.index.active").ok()?,
@@ -740,6 +785,7 @@ pub(super) fn latch_arithmetic_failure<'ctx>(
     let Some(site) = design.arithmetic_site(span) else {
         return Some(());
     };
+    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let failed = match active {
         Some(active) => builder.build_and(active, failed, "pv.arith.active").ok()?,
         None => failed,

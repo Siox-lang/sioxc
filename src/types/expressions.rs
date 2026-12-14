@@ -170,7 +170,9 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let values: Vec<&Expr> = arms.iter().filter_map(MatchArm::value_expr).collect();
-                let anchor = self.value_domain_anchor(&values, sym);
+                let anchor = self
+                    .value_domain_anchor(&values, sym)
+                    .filter(|_| self.growable_arms.get() != Some(*span));
                 if let Some(anchor) = anchor {
                     for value in values {
                         if !self.value_expressions_compatible(anchor, value, sym) {
@@ -321,14 +323,19 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::IfExpr {
-                cond, then, els, ..
+                cond,
+                then,
+                els,
+                span,
             } => {
                 // Same condition rule as statement `if` (must be Boolean).
                 self.check_condition(cond, sym);
                 self.check_expr(cond, sym);
                 self.check_expr(then, sym);
                 self.check_expr(els, sym);
-                if !self.value_expressions_compatible(then, els, sym) {
+                if self.growable_arms.get() != Some(*span)
+                    && !self.value_expressions_compatible(then, els, sym)
+                {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(els),

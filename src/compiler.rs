@@ -788,33 +788,42 @@ impl Compiler {
             result.artifact = result.entry().map(pretty::print_module).map(Artifact::Text);
             return result;
         }
+        // A dependency's lints are its own compilation's to report, and
+        // `core`/`std`'s are never the user's (#902), as rustc's never are.
+        // Nor are the compiler's own generated sources' (`<sum types of
+        // m>`), whose `#![allow]` met a command-line `-F` (#907).
+        let dependency_files: Vec<_> = result
+            .modules
+            .iter()
+            .filter(|module| {
+                let generated = result
+                    .sources
+                    .get(module.span.file)
+                    .is_some_and(|file| file.name.starts_with("<sum types of "));
+                generated
+                    || Some(module.span.file) != result.entry_file
+                        && (in_dependency(module, &request.module_sources)
+                            || matches!(
+                                module
+                                    .path
+                                    .segments
+                                    .first()
+                                    .map(|segment| segment.text.as_str()),
+                                Some("core" | "std")
+                            ))
+            })
+            .map(|module| module.span.file)
+            .collect();
+        // Their directives govern only lints that are dropped anyway.
         let directives = result
             .modules
             .iter()
+            .filter(|module| !dependency_files.contains(&module.span.file))
             .flat_map(|module| module.lints.iter().cloned())
             .collect();
         result
             .diagnostics
             .set_lint_levels(request.lints.clone(), directives);
-        // A dependency's lints are its own compilation's to report, and
-        // `core`/`std`'s are never the user's (#902), as rustc's never are.
-        let dependency_files: Vec<_> = result
-            .modules
-            .iter()
-            .filter(|module| {
-                Some(module.span.file) != result.entry_file
-                    && (in_dependency(module, &request.module_sources)
-                        || matches!(
-                            module
-                                .path
-                                .segments
-                                .first()
-                                .map(|segment| segment.text.as_str()),
-                            Some("core" | "std")
-                        ))
-            })
-            .map(|module| module.span.file)
-            .collect();
         result.diagnostics.cap_lints_in(dependency_files);
         for warning in macro_warnings {
             result.diagnostics.emit(warning);

@@ -290,7 +290,7 @@ fn native_tests_own_and_read_the_current_runtime_files() {
         "oversized fixed string passed:\n{fixed_oversized_text}"
     );
     assert!(
-        fixed_oversized_text.contains("8 characters do not fit Char[4]"),
+        fixed_oversized_text.contains("8 characters do not fit [Char; 4]"),
         "fixed-string capacity failure was not precise:\n{fixed_oversized_text}"
     );
 }

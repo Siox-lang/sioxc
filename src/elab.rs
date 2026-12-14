@@ -64,16 +64,29 @@ pub enum EType {
 
 /// Whether two instantiations of one generic type differ in their value
 /// arguments, folded: `SrcPkt<8>` wired to a `SrcPkt<16>` port connected
-/// (#779). Only when every argument is a number on both sides, so a type
-/// argument or an unfolded one never reads as a mismatch.
+/// (#779). A position where both are numbers and differ is a mismatch; a
+/// type argument is compared by its own value arguments
+/// (`Packet<Bit, 8>`, `Outer<Inner<2, 3>, 8>`, #919), and an unfolded one
+/// never reads as a mismatch.
 fn value_arguments_differ(port: &str, signal: &str) -> bool {
     let split = |rendered: &str| -> Option<(String, Vec<String>)> {
         let (base, rest) = rendered.split_once('<')?;
-        let arguments = rest.strip_suffix('>')?;
-        Some((
-            base.trim().to_string(),
-            arguments.split(',').map(|a| a.trim().to_string()).collect(),
-        ))
+        let arguments = rest.trim().strip_suffix('>')?;
+        // Commas at the top level only.
+        let (mut parts, mut depth, mut start) = (Vec::new(), 0usize, 0);
+        for (at, c) in arguments.char_indices() {
+            match c {
+                '<' | '(' | '[' => depth += 1,
+                '>' | ')' | ']' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    parts.push(arguments[start..at].trim().to_string());
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(arguments[start..].trim().to_string());
+        Some((base.trim().to_string(), parts))
     };
     let (Some((port_base, ports)), Some((signal_base, signals))) = (split(port), split(signal))
     else {
@@ -81,11 +94,12 @@ fn value_arguments_differ(port: &str, signal: &str) -> bool {
     };
     port_base == signal_base
         && ports.len() == signals.len()
-        && ports
-            .iter()
-            .chain(&signals)
-            .all(|argument| argument.parse::<i128>().is_ok())
-        && ports != signals
+        && ports.iter().zip(&signals).any(|(port, signal)| {
+            match (port.parse::<i128>(), signal.parse::<i128>()) {
+                (Ok(port), Ok(signal)) => port != signal,
+                _ => value_arguments_differ(port, signal),
+            }
+        })
 }
 
 /// Whether two array element types differ: in shape (nesting depth, or a

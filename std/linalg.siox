@@ -93,6 +93,14 @@ impl<T, N: integer> Into<Vector<T, N>> for [T; N] {
     fn into() -> Vector<T, N> { return Vector { self }; }
 }
 
+// `a == b`: element by element (#899).
+impl<T, N: integer> Eq<Vector<T, N>> for Vector<T, N> {
+    fn eq(rhs: Vector<T, N>) -> Bool {
+        for k in 0..N - 1 { if self.0[k] != rhs.0[k] { return false; } }
+        return true;
+    }
+}
+
 impl<T, N: integer> Add<Vector<T, N>, Vector<T, N>> for Vector<T, N> {
     fn add(rhs: Vector<T, N>) -> Vector<T, N> {
         let r: Vector<T, N> = self;
@@ -154,6 +162,15 @@ impl<T, R: integer, C: integer> From<[[T; C]; R]> for Matrix<T, R, C> {
 // `let m: Matrix<integer, 2, 2> = [[1, 2], [3, 4]];`: implicit too.
 impl<T, R: integer, C: integer> Into<Matrix<T, R, C>> for [[T; C]; R] {
     fn into() -> Matrix<T, R, C> { return Matrix { self }; }
+}
+
+impl<T, R: integer, C: integer> Eq<Matrix<T, R, C>> for Matrix<T, R, C> {
+    fn eq(rhs: Matrix<T, R, C>) -> Bool {
+        for i in 0..R - 1 {
+            for j in 0..C - 1 { if self.0[i][j] != rhs.0[i][j] { return false; } }
+        }
+        return true;
+    }
 }
 
 impl<T, R: integer, C: integer> Add<Matrix<T, R, C>, Matrix<T, R, C>> for Matrix<T, R, C> {
@@ -218,6 +235,19 @@ impl<T, P: integer, R: integer, C: integer> From<[[[T; C]; R]; P]> for Tensor<T,
 // `let t: Tensor<integer, 2, 2, 2> = [[[..], ..], ..];`: implicit too.
 impl<T, P: integer, R: integer, C: integer> Into<Tensor<T, P, R, C>> for [[[T; C]; R]; P] {
     fn into() -> Tensor<T, P, R, C> { return Tensor { self }; }
+}
+
+impl<T, P: integer, R: integer, C: integer> Eq<Tensor<T, P, R, C>> for Tensor<T, P, R, C> {
+    fn eq(rhs: Tensor<T, P, R, C>) -> Bool {
+        for p in 0..P - 1 {
+            for i in 0..R - 1 {
+                for j in 0..C - 1 {
+                    if self.0[p][i][j] != rhs.0[p][i][j] { return false; }
+                }
+            }
+        }
+        return true;
+    }
 }
 
 impl<T, P: integer, R: integer, C: integer> Add<Tensor<T, P, R, C>, Tensor<T, P, R, C>> for Tensor<T, P, R, C> {

@@ -66,6 +66,9 @@ void sx_runtime_note_location(uint32_t file, uint32_t offset);
  * Numeric words are little-endian and `width` is the exact logical width. */
 void sx_runtime_format_begin(void);
 void sx_runtime_format_text(const char *text);
+void sx_runtime_format_bytes(const char *text, uint64_t length);
+uint64_t sx_runtime_format_length(void);
+void sx_runtime_format_string(uint64_t handle);
 void sx_runtime_format_unsigned(const uint64_t *words, uint32_t word_count,
                                 uint32_t width);
 void sx_runtime_format_signed(const uint64_t *words, uint32_t word_count,
@@ -119,6 +122,7 @@ uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
                                uint64_t width);
 uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet);
 uint64_t sx_runtime_string_from_utf8(const char *text);
+uint64_t sx_runtime_string_from_bytes(const char *text, uint64_t length);
 uint64_t sx_runtime_array_push(uint64_t handle, const uint64_t *words,
                                uint32_t count);
 void sx_runtime_array_store(uint64_t handle, uint64_t index,

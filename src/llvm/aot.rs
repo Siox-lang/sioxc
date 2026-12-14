@@ -1717,10 +1717,10 @@ signed main(void) {
     if (sx_index_error() != 0 || sx_range_error() != 0) return 5;
 
     sx_reset();
-    if (sx_process_entries[1](sx_process_initial_blocks[1]) != 0) return 6;
+    /* The failed index stops the process (#903); the runtime reports it
+       rather than committing what the faulting write staged. */
+    if (sx_process_entries[1](sx_process_initial_blocks[1]) != 2) return 6;
     if (sx_index_error() != 1 || sx_index_value() != 7) return 7;
-    if (sx_process_commit() != 1 || sx_read(0) != 7) return 8;
-    if (sx_range_error() != 1 || sx_range_value() != 7 || sx_range_site() != 2) return 9;
     return 0;
 }
 "#,

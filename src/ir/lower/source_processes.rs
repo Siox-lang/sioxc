@@ -746,7 +746,8 @@ fn process_type_from_layout(
                 .and_then(|length| u32::try_from(length).ok())
                 .unwrap_or(*width),
             family: Some(family.clone()),
-            low: 0,
+            // `float<32, 23>` is `8..-23`, not `31..0` (#887).
+            low: range.map_or(0, |range| range.left.min(range.right)),
         }),
         LayoutKind::Array { range, element } => Some(crate::types::Ty::Array {
             elem: Box::new(process_type_from_layout(element, resolved)?),
@@ -942,7 +943,7 @@ fn process_layout_for_type(
             elem: _,
             len,
             family: Some(family),
-            ..
+            low,
         } => {
             let element_enum = context
                 .design
@@ -955,13 +956,24 @@ fn process_layout_for_type(
                         .and_then(|leaf| context.design.array_element_of_family.get(leaf))
                 })
                 .cloned();
+            // A format's range is its type (`float<32, 23>` is `8..-23`):
+            // a local of a type parameter bound to one is laid out from this
+            // type alone, and read `self::low` as 0 (#887).
+            let range = if *low != 0 {
+                crate::ir::LayoutRange {
+                    left: *low + i64::from(*len) - 1,
+                    right: *low,
+                }
+            } else {
+                crate::ir::LayoutRange {
+                    left: 0,
+                    right: i64::from(*len) - 1,
+                }
+            };
             LayoutKind::Packed {
                 width: *len,
                 family: family.clone(),
-                range: (*len != 0).then(|| crate::ir::LayoutRange {
-                    left: 0,
-                    right: i64::from(*len) - 1,
-                }),
+                range: (*len != 0).then_some(range),
                 element_enum,
             }
         }
@@ -6299,6 +6311,18 @@ fn process_value_source_layout(
             let else_layout = process_value_source_layout(*else_value, process_ir)?;
             process_layout_same_shape(then_layout, else_layout).then_some(then_layout)
         }
+        // An inlined call is its result: `front(d)` returning a generic
+        // `Option<T>` the checker leaves without its argument (#889).
+        // Only an aggregate of its width: a scalar result (an `integer`
+        // word a float returns) is converted where it is used, by its type.
+        ProcessValueKind::InlineCall { operand, source } => source
+            .result_layout
+            .as_ref()
+            .or_else(|| process_value_source_layout(*operand, process_ir))
+            .filter(|layout| {
+                matches!(layout.kind, LayoutKind::Struct { .. })
+                    && layout.packed_width() == value.bit_width
+            }),
         _ => None,
     }
 }
@@ -9400,7 +9424,14 @@ fn push_local(
                 .value
                 .as_ref()
                 .and_then(|value| context.typed.expr_type(ast::expr_span(value)))
-                .filter(|ty| !matches!(ty, crate::types::Ty::Error))
+                // `Vec::default()` knows no element: the declaration does.
+                .filter(|ty| match ty {
+                    crate::types::Ty::Error => false,
+                    crate::types::Ty::Array { elem, .. } => {
+                        !matches!(**elem, crate::types::Ty::Error)
+                    }
+                    _ => true,
+                })
                 .cloned()
         })
         .or(declared);
@@ -9841,7 +9872,7 @@ fn lower_process_kernel_conversion(
         .and_then(|ty| process_type_key(&ty, context))
         .and_then(|source| context.functions.get_conversion(&name, &source))
     {
-        return inline_process_function(
+        if let Some(value) = inline_process_function(
             function,
             ast::expr_span(expression),
             None,
@@ -9849,7 +9880,21 @@ fn lower_process_kernel_conversion(
             process,
             context,
             Some(&target),
-        );
+        ) {
+            return Some(value);
+        }
+        // A body that is not one value (a loop, a reassigned local) expands
+        // in the CFG, which finds it by the call's type: untyped, as a
+        // format argument is, it stayed an unlowerable call (#921).
+        let callee = value_ref(callee, process, context);
+        let kind = ProcessValueKind::Call {
+            callee,
+            type_arguments: Vec::new(),
+            arguments: vec![operand],
+            bang: false,
+        };
+        let width = source_value_width(&kind, Some(&target), process, context);
+        return Some(push_value(*span, Some(target), width, kind, context));
     }
     let operand_is_real = matches!(operand_type, Some(crate::types::Ty::Real))
         || process_value_is_real(operand, context);
@@ -11126,6 +11171,18 @@ fn lower_process_default(
     if matches!(target, crate::types::Ty::Error) {
         return None;
     }
+    // `Vec::default()`: the empty runtime array, handle zero.
+    if matches!(
+        target,
+        crate::types::Ty::Array {
+            len: 0,
+            family: None,
+            ..
+        }
+    ) {
+        let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![0]));
+        return Some(push_value(*span, Some(target), Some(64), kind, context));
+    }
     let kind = ProcessValueKind::Default;
     let width = source_value_width(&kind, Some(&target), process, context);
     Some(push_value(*span, Some(target), width, kind, context))
@@ -11904,7 +11961,15 @@ fn runtime_array_copy(
     // `let s: String = if c { "pos" } else { "neg" };`: each arm becomes a
     // runtime string, and the selection picks a handle. Selecting the fixed
     // texts first was as wide as the text, not a handle, and did not lower.
-    if runtime_string {
+    // A `Vec` of arms of different lengths, too (#900).
+    if matches!(
+        ty,
+        Some(crate::types::Ty::Array {
+            len: 0,
+            family: None,
+            ..
+        })
+    ) {
         // Also through an inlined call (`o.unwrap_or("fallback")` of an
         // `Option<String>`, #870); the inline record is inspection-only.
         let mut selected = value;
@@ -11940,6 +12005,34 @@ fn runtime_array_copy(
                 context.process_ir.value_layouts[select.0 as usize] =
                     ty.and_then(|ty| process_layout_for_type(ty, span, context));
                 return select;
+            }
+        }
+        // A value `match`: each arm, as each branch of an `if` (#900).
+        if let ProcessValueKind::Match { scrutinee, arms } =
+            context.process_ir.values[selected.0 as usize].kind.clone()
+        {
+            let arms: Vec<ProcessValueMatchArm> = arms
+                .into_iter()
+                .map(|arm| ProcessValueMatchArm {
+                    value: runtime_array_copy(arm.value, ty, context),
+                    ..arm
+                })
+                .collect();
+            if arms
+                .iter()
+                .all(|arm| context.process_ir.values[arm.value.0 as usize].bit_width == Some(64))
+            {
+                let span = context.process_ir.values[value.0 as usize].span;
+                let matched = push_value(
+                    span,
+                    ty.cloned(),
+                    Some(64),
+                    ProcessValueKind::Match { scrutinee, arms },
+                    context,
+                );
+                context.process_ir.value_layouts[matched.0 as usize] =
+                    ty.and_then(|ty| process_layout_for_type(ty, span, context));
+                return matched;
             }
         }
     }
@@ -13380,6 +13473,24 @@ fn expand_process_function(
             width = applied.packed_width();
             context.process_ir.values[result.0 as usize].bit_width = width;
             context.process_ir.value_layouts[result.0 as usize] = Some(applied.clone());
+        }
+    }
+    // `-> [integer; 3..5]` returning `[10, 20, 30]`: the call's labels are
+    // the declared ones, not the literal's `0..2` (#894).
+    if let (Some(laid), Some(declared @ ast::Type::Indexed { .. })) =
+        (&mut layout, function.ret.as_ref())
+    {
+        let mut relabeled = laid.clone();
+        if apply_process_declared_ranges(
+            &mut relabeled,
+            declared,
+            context,
+            &mut std::collections::HashSet::new(),
+        )
+        .is_some()
+            && relabeled.packed_width() == laid.packed_width()
+        {
+            *laid = relabeled;
         }
     }
     if let Some(laid) = &layout {
@@ -14964,6 +15075,81 @@ fn shape_attribute(
     }
 }
 
+/// A condition of constants as the generated code computes it: every
+/// result wrapped to its value's width (unsigned), a signed operation's
+/// operands sign-extended from theirs. `arena_constant_integer` folds over
+/// unbounded integers, which differs once a subtraction goes below zero
+/// (`self::high - self::low` with `self::low = -112`).
+fn shape_condition(id: ProcessValueId, values: &[ProcessValue], depth: u32) -> Option<i128> {
+    use crate::ir::process::process_binary_is_signed;
+    let value = values.get(id.0 as usize)?;
+    let width = value.bit_width.filter(|width| (1..=64).contains(width))?;
+    let wrap = |n: i128| n.rem_euclid(1i128 << width);
+    let signed = |n: i128, width: u32| {
+        if n >= 1i128 << (width - 1) {
+            n - (1i128 << width)
+        } else {
+            n
+        }
+    };
+    if depth > 64 {
+        return None;
+    }
+    let operand_width = |id: &ProcessValueId| {
+        values
+            .get(id.0 as usize)?
+            .bit_width
+            .filter(|width| (1..=64).contains(width))
+    };
+    match &value.kind {
+        ProcessValueKind::Number(_) => crate::ir::arena_constant_integer(id, values).map(wrap),
+        ProcessValueKind::InlineCall { operand, .. } | ProcessValueKind::RawResize { operand } => {
+            shape_condition(*operand, values, depth + 1).map(wrap)
+        }
+        ProcessValueKind::Binary {
+            operation,
+            left,
+            right,
+        } => {
+            let mut l = shape_condition(*left, values, depth + 1)?;
+            let mut r = shape_condition(*right, values, depth + 1)?;
+            if process_binary_is_signed(operation) {
+                l = signed(l, operand_width(left)?);
+                r = signed(r, operand_width(right)?);
+            }
+            let result = match operation {
+                ProcessBinaryOp::Add | ProcessBinaryOp::SignedAdd => l + r,
+                ProcessBinaryOp::Sub | ProcessBinaryOp::SignedSub => l - r,
+                ProcessBinaryOp::Mul | ProcessBinaryOp::SignedMul => l.checked_mul(r)?,
+                ProcessBinaryOp::And => l & r,
+                ProcessBinaryOp::Or => l | r,
+                ProcessBinaryOp::Xor => l ^ r,
+                ProcessBinaryOp::Eq => i128::from(l == r),
+                ProcessBinaryOp::Ne => i128::from(l != r),
+                ProcessBinaryOp::Lt | ProcessBinaryOp::SignedLt => i128::from(l < r),
+                ProcessBinaryOp::Le | ProcessBinaryOp::SignedLe => i128::from(l <= r),
+                ProcessBinaryOp::Gt | ProcessBinaryOp::SignedGt => i128::from(l > r),
+                ProcessBinaryOp::Ge | ProcessBinaryOp::SignedGe => i128::from(l >= r),
+                _ => return None,
+            };
+            Some(wrap(result))
+        }
+        ProcessValueKind::Select {
+            condition,
+            then_value,
+            else_value,
+        } => {
+            let taken = if shape_condition(*condition, values, depth + 1)? != 0 {
+                then_value
+            } else {
+                else_value
+            };
+            shape_condition(*taken, values, depth + 1).map(wrap)
+        }
+        _ => None,
+    }
+}
+
 /// The integer a value always has, when lowering can tell. A 64-bit number
 /// is a kernel integer, so its top bit is the sign.
 fn constant_integer(value: ProcessValueId, context: &LoweringContext<'_>) -> Option<i64> {
@@ -15017,13 +15203,22 @@ fn inline_value_if(
     context: &mut LoweringContext<'_>,
 ) -> Option<(ProcessValueId, crate::diag::Span)> {
     let condition = value_ref(&statement.cond, process, context);
-    let then_value = inline_value_branch(
-        &statement.then.stmts,
-        Some(statement.then.span),
-        continuation,
-        process,
-        context,
-    )?;
+    // A condition of shape facts known false (`Self::high - Self::low + 1 >
+    // 64` in a narrow float conversion) skips its branch: the wide one, as
+    // a call the value form cannot hold, kept the function from being
+    // shared. A true one still selects, which types the result as before.
+    let known = shape_condition(condition, &context.process_ir.values, 0);
+    let then_value = if known == Some(0) {
+        None
+    } else {
+        Some(inline_value_branch(
+            &statement.then.stmts,
+            Some(statement.then.span),
+            continuation,
+            process,
+            context,
+        )?)
+    };
     let else_value = match statement.else_.as_deref() {
         Some(ElseBranch::Block(block)) => inline_value_branch(
             &block.stmts,
@@ -15032,7 +15227,6 @@ fn inline_value_if(
             process,
             context,
         )?,
-        // `else if` is the branch `{ if … }`: inline it in its own scope.
         Some(ElseBranch::If(inner)) => {
             context
                 .value_bindings
@@ -15042,6 +15236,9 @@ fn inline_value_if(
             value?
         }
         None => inline_value_branch(&[], None, continuation, process, context)?,
+    };
+    let Some(then_value) = then_value else {
+        return Some(else_value);
     };
     inline_select_value(statement.span, condition, then_value, else_value, context)
 }
@@ -16297,6 +16494,22 @@ fn value_ref_with_type_inner(
                             return symbol_decode(code, element, index_span, process, context)
                                 .unwrap_or(code);
                         }
+                    }
+                    // `self.items.buf[i]` two generic structs deep: the
+                    // checker has no element type, the base's layout has
+                    // (a 128-bit struct read as a 64-bit word, #889).
+                    let element = matches!(ty, Some(crate::types::Ty::Error))
+                        .then(|| match operand_source_layout(base, process, context)?.kind {
+                            LayoutKind::Array { range: None, element } => Some(*element),
+                            _ => None,
+                        })
+                        .flatten();
+                    if let Some(element) = element {
+                        let ty = process_type_from_layout(&element, context.resolved);
+                        let width = element.packed_width();
+                        let value = push_value(index_span, ty, width, kind, context);
+                        context.process_ir.value_layouts[value.0 as usize] = Some(element);
+                        return value;
                     }
                     let width = source_value_width(&kind, ty.as_ref(), process, context);
                     return push_value(index_span, ty, width, kind, context);

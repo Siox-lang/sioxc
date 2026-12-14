@@ -664,6 +664,22 @@ impl<'a> Checker<'a> {
                         }
                         Some(Some(ret)) => self.ast_ty_for_owner(ret, &self.ty_from_head(&owner)),
                         Some(None) => Ty::Void,
+                        // `Vec::default()` is the empty runtime array a
+                        // `Vec<T>` is, not its marker struct.
+                        None if name == "default"
+                            && self
+                                .resolved
+                                .lang("vec")
+                                .and_then(|id| self.definition_key(id))
+                                .is_some_and(|vec| vec == owner) =>
+                        {
+                            Ty::Array {
+                                elem: Box::new(Ty::Error),
+                                len: 0,
+                                family: None,
+                                low: 0,
+                            }
+                        }
                         None if matches!(name.as_str(), "default" | "new")
                             && self.is_conversion_name(&owner) =>
                         {

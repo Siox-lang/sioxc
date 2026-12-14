@@ -25,18 +25,20 @@ use crate::syntax::ast::*;
 
 /// Flatten every scoped block of every implementation.
 pub fn flatten(modules: &mut [Module], sink: &mut DiagnosticSink) {
-    let ports: HashMap<String, Vec<String>> = modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .filter_map(|item| match item {
-            Item::Entity(entity) => Some((
-                entity.name.text.clone(),
-                entity.ports.iter().map(|p| p.name.text.clone()).collect(),
-            )),
-            _ => None,
-        })
-        .collect();
     for module in modules.iter_mut() {
+        // An implementation's entity is in its own module: a `Worker` of
+        // another module lent it ports it does not have (#914).
+        let ports: HashMap<String, Vec<String>> = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Entity(entity) => Some((
+                    entity.name.text.clone(),
+                    entity.ports.iter().map(|p| p.name.text.clone()).collect(),
+                )),
+                _ => None,
+            })
+            .collect();
         for item in &mut module.items {
             let Item::Impl(implementation) = item else {
                 continue;
@@ -57,9 +59,10 @@ pub fn flatten(modules: &mut [Module], sink: &mut DiagnosticSink) {
                     .iter()
                     .map(|parameter| parameter.name.text.clone()),
             );
-            if let Some(target) = head_name(&implementation.target) {
-                visible.extend(ports.get(&target).cloned().unwrap_or_default());
-            }
+            let own_ports = head_name(&implementation.target)
+                .and_then(|target| ports.get(&target).cloned())
+                .unwrap_or_default();
+            visible.extend(own_ports.iter().cloned());
             let items = std::mem::take(&mut implementation.items);
             let mut flat = Flat {
                 taken: visible.clone(),
@@ -83,8 +86,10 @@ pub fn flatten(modules: &mut [Module], sink: &mut DiagnosticSink) {
             }
             let scope = Scope {
                 prefix: String::new(),
-                // Generic parameters are visible to every block (#402).
-                visible: flat.generics.clone(),
+                // Generic parameters are visible to every block (#402), and
+                // so are the ports: `blk: { let clk: Bit; }` shadowed the
+                // port `clk` in silence (#914).
+                visible: flat.generics.iter().cloned().chain(own_ports).collect(),
                 renames: HashMap::new(),
                 labels: HashMap::new(),
             };

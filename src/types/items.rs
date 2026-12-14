@@ -648,7 +648,7 @@ impl<'a> Checker<'a> {
 
     /// The growable type a type expression holds, through arrays, tuples,
     /// aliases and struct fields.
-    fn growable_in(
+    pub(super) fn growable_in(
         &self,
         ty: &Type,
         seen: &mut std::collections::HashSet<String>,
