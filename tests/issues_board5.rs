@@ -1,4 +1,4 @@
-//! Regression tests for the fifth bug-board batch: #897.
+//! Regression tests for the fifth bug-board batch: #897, #895.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -22,21 +22,6 @@ fn run(name: &str, source: &str) -> String {
     );
     let output = Command::new(&binary).output().unwrap();
     String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
-}
-
-/// Compile `source` as a test executable: whether it built, and its
-/// rendered diagnostics.
-fn diagnose(name: &str, source: &str) -> (bool, String) {
-    let dir = std::env::temp_dir().join(format!("siox_issues_board5_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
-            SourceInput::memory(dir.join(format!("{name}.siox")), source.to_string()),
-            Emit::TestExecutable,
-        )
-        .with_output(dir.join(name)),
-    );
-    (compilation.succeeded(), compilation.render_diagnostics())
 }
 
 /// A method on a view, called on a port through that view in an entity
@@ -82,4 +67,36 @@ impl Tb {
 "#,
     );
     assert!(out.contains("got=42 low=10 none=0 nlow=0"), "{out}");
+}
+
+/// A recursive function returning a fixed array or a newtype over one: the
+/// call stays a call, and had no layout to read it whole (#895).
+#[test]
+fn issue_895_recursive_array_results() {
+    let out = run(
+        "recursive_arrays",
+        r#"module recursive_arrays;
+use std::linalg::Vector;
+fn fib_arr(n: integer) -> [integer; 2] {
+    if n <= 0 { return [0, 1]; }
+    let prev: [integer; 2] = fib_arr(n - 1);
+    return [prev[1], prev[0] + prev[1]];
+}
+fn fib_vec(n: integer) -> Vector<integer, 2> {
+    if n <= 0 { return [0, 1]; }
+    let prev: Vector<integer, 2> = fib_vec(n - 1);
+    return [prev[1], prev[0] + prev[1]];
+}
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let a: [integer; 2] = fib_arr(6);
+        let v: Vector<integer, 2> = fib_vec(7);
+        print!("a={} {} v={} {}\n", a[0], a[1], v[0], v[1]);
+    }
+}
+"#,
+    );
+    assert!(out.contains("a=8 13 v=13 21"), "{out}");
 }
