@@ -262,3 +262,61 @@ impl Tb {
     );
     assert!(out.contains("got=7 -1 35"), "{out}");
 }
+
+/// A concrete type's associated type, `IntSrc::Item`, in signatures, fields
+/// and locals, and through an import (#901, part).
+#[test]
+fn issue_901_concrete_associated_type_projection() {
+    let out = run(
+        "projection",
+        r#"module a901;
+trait Source {
+    type Item;
+    fn read_one() -> Self::Item;
+}
+struct IntSrc { pub v: integer }
+impl Source for IntSrc {
+    type Item = integer;
+    fn read_one() -> integer { return self.v; }
+}
+struct Holder { pub item: IntSrc::Item }
+fn twice(x: IntSrc::Item) -> IntSrc::Item { return x * 2; }
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let s: IntSrc = IntSrc { .v = 88 };
+        let x: IntSrc::Item = s.read_one();
+        let h: Holder = Holder { .item = twice(x) };
+        print!("got={} {}\n", x, h.item);
+    }
+}
+"#,
+        &[],
+    );
+    assert!(out.contains("got=88 176"), "{out}");
+
+    let out = run(
+        "projection_import",
+        r#"module app;
+use m_src::IntSrc;
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let s: IntSrc = IntSrc { .v = 5 };
+        let x: IntSrc::Item = s.read_one();
+        print!("got={}\n", x);
+    }
+}
+"#,
+        &[(
+            "m_src",
+            "module m_src;
+pub trait Source { type Item; fn read_one() -> Self::Item; }
+pub struct IntSrc { pub v: integer }
+impl Source for IntSrc { type Item = integer; fn read_one() -> integer { return self.v; } }",
+        )],
+    );
+    assert!(out.contains("got=5"), "{out}");
+}
