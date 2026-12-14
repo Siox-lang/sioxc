@@ -21,6 +21,7 @@
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, SourceMap};
 use crate::syntax::ast::*;
+use crate::syntax::item_names::{module_name, ItemNames};
 use crate::syntax::pretty::type_str;
 use crate::syntax::walk;
 use std::collections::{HashMap, HashSet};
@@ -129,7 +130,15 @@ fn field_read(
 
 /// Lower every sum type in `modules`; see the module documentation.
 pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut DiagnosticSink) {
-    let mut sums: HashMap<String, Sum> = HashMap::new();
+    // By module and name: another module's enum of the same name, plain
+    // or a sum type, is its own (#912).
+    let mut sums: HashMap<(String, String), Sum> = HashMap::new();
+    // An enum name, plain or a sum, means the module's own, else its
+    // import; read before the sum types' enums are replaced below.
+    let names = ItemNames::new(modules, |item| match item {
+        Item::Enum(declaration) => Some(&declaration.name),
+        _ => None,
+    });
     for module in modules.iter() {
         for item in &module.items {
             let Item::Enum(declaration) = item else {
@@ -172,7 +181,7 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
                 })
                 .collect();
             sums.insert(
-                declaration.name.text.clone(),
+                (module_name(module), declaration.name.text.clone()),
                 Sum {
                     variants,
                     module: module_name(module),
@@ -185,11 +194,12 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
     }
     let mut added = Vec::new();
     for module in modules.iter_mut() {
+        let own = |name: &Ident| (module_name(module), name.text.clone());
         let declarations: Vec<EnumDecl> = module
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Enum(declaration) if sums.contains_key(&declaration.name.text) => {
+                Item::Enum(declaration) if sums.contains_key(&own(&declaration.name)) => {
                     Some(declaration.clone())
                 }
                 _ => None,
@@ -207,15 +217,17 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
         let text: String = header
             + &declarations
                 .iter()
-                .map(|declaration| source(declaration, &sums[&declaration.name.text]))
+                .map(|declaration| source(declaration, &sums[&own(&declaration.name)]))
                 .collect::<String>();
         let file = sources.add(
             format!("<sum types of {}>", module_name(module)),
             text.clone(),
         );
         added.push(crate::syntax::parse_module(file, &text, sink));
+        let name = module_name(module);
         module.items.retain(|item| {
-            !matches!(item, Item::Enum(declaration) if sums.contains_key(&declaration.name.text))
+            !matches!(item, Item::Enum(declaration)
+                if sums.contains_key(&(name.clone(), declaration.name.text.clone())))
         });
     }
     // The generated items are a second file of each module, so they are its
@@ -223,6 +235,7 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
     modules.extend(added);
     let mut lowering = Lowering {
         sums: &sums,
+        names,
         sink,
         next: 0,
         module: String::new(),
@@ -267,16 +280,6 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
             span,
         }));
     }
-}
-
-fn module_name(module: &Module) -> String {
-    module
-        .path
-        .segments
-        .iter()
-        .map(|segment| segment.text.as_str())
-        .collect::<Vec<_>>()
-        .join("::")
 }
 
 /// A sum type's variants are names: a character variant or an explicit
@@ -436,7 +439,8 @@ fn source(declaration: &EnumDecl, sum: &Sum) -> String {
 }
 
 struct Lowering<'a> {
-    sums: &'a HashMap<String, Sum>,
+    sums: &'a HashMap<(String, String), Sum>,
+    names: ItemNames,
     sink: &'a mut DiagnosticSink,
     next: usize,
     /// The module being lowered.
@@ -493,7 +497,7 @@ impl Lowering<'_> {
                     && target
                         .segments
                         .last()
-                        .and_then(|owner| self.sums.get(&owner.text))
+                        .and_then(|owner| self.find(None, &owner.text))
                         .is_some_and(|sum| sum.variant(&path.segments[1].text).is_some())
                 {
                     let at = path.segments[0].span;
@@ -610,18 +614,37 @@ impl Lowering<'_> {
         }
     }
 
+    /// The sum type a module's `ty` names: one its path prefix names, else
+    /// the enum the name means there ([`ItemNames`]), if a sum type.
+    fn find(&self, prefix: Option<String>, ty: &str) -> Option<&Sum> {
+        let key = |module: String| (module, ty.to_string());
+        prefix
+            .and_then(|prefix| self.sums.get(&key(prefix)))
+            .or_else(|| self.sums.get(&self.names.resolve(&self.module, ty)?))
+    }
+
     /// The sum type a path's variant belongs to: `Option::Some`, with any
     /// module prefix before the type.
     fn sum_of<'p>(&self, path: &'p Path) -> Option<(&Sum, &'p str, &'p str)> {
-        let (ty, variant) = match path.segments.as_slice() {
-            [.., ty, variant] => (ty.text.as_str(), variant.text.as_str()),
+        let (prefix, ty, variant) = match path.segments.as_slice() {
+            [prefix @ .., ty, variant] => (
+                (!prefix.is_empty()).then(|| {
+                    prefix
+                        .iter()
+                        .map(|segment| segment.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::")
+                }),
+                ty.text.as_str(),
+                variant.text.as_str(),
+            ),
             [variant] => {
                 let (_, ty) = BARE.iter().find(|(name, _)| *name == variant.text)?;
-                (*ty, variant.text.as_str())
+                (None, *ty, variant.text.as_str())
             }
             [] => return None,
         };
-        let sum = self.sums.get(ty)?;
+        let sum = self.find(prefix, ty)?;
         sum.variant(variant)?;
         Some((sum, ty, variant))
     }
@@ -921,6 +944,13 @@ impl Lowering<'_> {
                                 bindings.insert(path.segments[0].text.clone(), read.clone());
                                 Pattern::Wildcard
                             }
+                            // `Some((a, b))`: names in a tuple bind its
+                            // fields; as an inner pattern they were none
+                            // (#912).
+                            tuple @ Pattern::Tuple { .. } if destructures(tuple) => {
+                                bind_tuple(tuple, read, &mut bindings);
+                                Pattern::Wildcard
+                            }
                             other => other.clone(),
                         };
                     }
@@ -1156,6 +1186,45 @@ fn push_expanded_arm(arm: MatchArm, out: &mut Vec<MatchArm>) {
         }
     } else {
         out.push(arm);
+    }
+}
+
+/// A tuple of names and `_` only, nested or not: it binds, never tests.
+fn destructures(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Wildcard => true,
+        Pattern::Path(path) => path.segments.len() == 1,
+        Pattern::Tuple { elems, .. } => elems.iter().all(destructures),
+        _ => false,
+    }
+}
+
+/// Each name in a [`destructures`] tuple read as its field of `read`
+/// (`read.0`, `read.1.0`), spanned at the name, where no expression starts.
+fn bind_tuple(pattern: &Pattern, read: &Expr, bindings: &mut HashMap<String, Expr>) {
+    match pattern {
+        Pattern::Path(path) => {
+            bindings.insert(path.segments[0].text.clone(), read.clone());
+        }
+        Pattern::Tuple { elems, .. } => {
+            for (k, elem) in elems.iter().enumerate() {
+                let at = match elem {
+                    Pattern::Path(path) => path.span,
+                    Pattern::Tuple { span, .. } => *span,
+                    _ => continue,
+                };
+                let field = Expr::Field {
+                    base: Box::new(read.clone()),
+                    field: Ident {
+                        text: k.to_string(),
+                        span: at,
+                    },
+                    span: at,
+                };
+                bind_tuple(elem, &field, bindings);
+            }
+        }
+        _ => {}
     }
 }
 

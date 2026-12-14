@@ -11199,7 +11199,7 @@ fn lower_process_default(
     let ast::Expr::Call {
         callee,
         type_args,
-        qualifier: None,
+        qualifier,
         args,
         bang: false,
         span,
@@ -11210,6 +11210,12 @@ fn lower_process_default(
     if !type_args.is_empty() || !args.is_empty() {
         return None;
     }
+    // `GenOuter<integer>::default()`: a generic struct's, the type its
+    // qualifier applies (#916).
+    let qualified = qualifier
+        .as_deref()
+        .and_then(|qualifier| process_declared_type(qualifier, context));
+    let target = target.or(qualified.as_ref());
     // `Counter::new()` the type declares (inherent or `impl Default`) is that
     // function, not the structural default: it read as all zeros (#361).
     if matches!(callee.as_ref(), ast::Expr::Path(_)) && context.functions.get(callee).is_some() {
