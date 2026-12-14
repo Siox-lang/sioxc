@@ -5,8 +5,9 @@
 //! stages see concrete types and need no projection. An impl must name each
 //! associated type its trait declares, and only those. `Self::Item` inside a
 //! trait's own signatures stays as written: it stands for whichever type an
-//! impl names. (A projection on a generic parameter, `I::Item`, is not
-//! supported yet.)
+//! impl names. A concrete type's projection, `IntSrc::Item`, reads its trait
+//! impl's anywhere the type's name means it (#901). (A projection on a
+//! generic parameter, `I::Item`, is not supported yet.)
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink};
 use crate::syntax::ast::*;
@@ -40,9 +41,18 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
         Item::Trait(declaration) => Some(&declaration.name),
         _ => None,
     });
-    for module in modules.iter_mut() {
+    let types = ItemNames::new(modules, |item| match item {
+        Item::Struct(declaration) => Some(&declaration.name),
+        Item::Enum(declaration) => Some(&declaration.name),
+        _ => None,
+    });
+    // Each impl's types by its position, and each concrete trait impl's by
+    // its type (module, name) for `IntSrc::Item`.
+    let mut impls: HashMap<(usize, usize), HashMap<String, Type>> = HashMap::new();
+    let mut owned: Vec<((String, String), String, Type)> = Vec::new();
+    for (m, module) in modules.iter_mut().enumerate() {
         let at = module_name(module);
-        for item in &mut module.items {
+        for (i, item) in module.items.iter_mut().enumerate() {
             let Item::Impl(implementation) = item else {
                 continue;
             };
@@ -66,7 +76,7 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             // Resolve sibling associated types (`type A = integer; type B = Self::A;`) (#844).
             if named.len() > 1 {
                 for _ in 0..named.len() {
-                    let snapshot = named.clone();
+                    let snapshot = own(&named);
                     for (key, ty) in &mut named {
                         let is_self_cycle = matches!(
                             ty,
@@ -118,20 +128,79 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             if named.is_empty() {
                 continue;
             }
+            if let (Some(_), Type::Path(target)) = (&implementation.trait_, &implementation.target)
+            {
+                if let Some(key) = types.resolve_path(&at, &target.segments) {
+                    for (name, ty) in &named {
+                        owned.push((key.clone(), name.clone(), ty.clone()));
+                    }
+                }
+            }
+            impls.insert((m, i), named);
+        }
+    }
+    for (m, module) in modules.iter_mut().enumerate() {
+        let at = module_name(module);
+        // `IntSrc::Item` where `IntSrc` means the impl's type.
+        let projected: HashMap<String, Type> = owned
+            .iter()
+            .filter(|(key, _, _)| types.resolve(&at, &key.1).as_ref() == Some(key))
+            .map(|((_, target), name, ty)| (format!("{target}::{name}"), ty.clone()))
+            .collect();
+        for (i, item) in module.items.iter_mut().enumerate() {
+            let mut named = projected.clone();
+            if let Some(own_types) = impls.get(&(m, i)) {
+                named.extend(own(own_types));
+            }
+            if named.is_empty() {
+                continue;
+            }
+            item_types(item, &named);
+        }
+    }
+}
+
+/// An impl's own types as `Self::Name`.
+fn own(named: &HashMap<String, Type>) -> HashMap<String, Type> {
+    named
+        .iter()
+        .map(|(name, ty)| (format!("Self::{name}"), ty.clone()))
+        .collect()
+}
+
+/// The projections in `named` throughout an item.
+fn item_types(item: &mut Item, named: &HashMap<String, Type>) {
+    match item {
+        Item::Fn(function) => function_types(function, named),
+        Item::Const(constant) => replace(&mut constant.ty, named),
+        Item::Struct(declaration) => {
+            for field in &mut declaration.fields {
+                replace(&mut field.ty, named);
+            }
+        }
+        Item::Entity(declaration) => {
+            for port in &mut declaration.ports {
+                replace(&mut port.ty, named);
+            }
+        }
+        Item::Impl(implementation) => {
             for member in &mut implementation.items {
                 match member {
-                    ImplItem::Fn(function) => function_types(function, &named),
+                    ImplItem::Fn(function) => function_types(function, named),
                     ImplItem::Let(declaration) => {
                         if let Some(ty) = &mut declaration.ty {
-                            replace(ty, &named);
+                            replace(ty, named);
                         }
                     }
                     // `const Z: Self::Item = 0;` (#915).
-                    ImplItem::Const(constant) => replace(&mut constant.ty, &named),
+                    ImplItem::Const(constant) => replace(&mut constant.ty, named),
+                    ImplItem::Process(process) => block_types(&mut process.body, named),
+                    ImplItem::Stmt(statement) => statement_types(statement, named),
                     _ => {}
                 }
             }
         }
+        _ => {}
     }
 }
 
@@ -250,10 +319,11 @@ fn if_types(statement: &mut IfStmt, named: &HashMap<String, Type>) {
     }
 }
 
-/// `Self::Name` as a whole path: the name, if it is one of the impl's.
+/// `Self::Name` or `IntSrc::Name` as a whole path: its type, if `named`
+/// has one.
 fn projection<'n>(path: &Path, named: &'n HashMap<String, Type>) -> Option<&'n Type> {
     match path.segments.as_slice() {
-        [first, name] if first.text == "Self" => named.get(&name.text),
+        [first, name] => named.get(&format!("{}::{}", first.text, name.text)),
         _ => None,
     }
 }
