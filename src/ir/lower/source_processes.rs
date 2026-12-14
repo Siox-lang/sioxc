@@ -4782,11 +4782,28 @@ fn inline_process_procedure_call(
         _ => (context.functions.get(callee)?, None),
     };
     let body = function.body.as_ref()?;
-    if function.ret.is_some()
-        || function.params.iter().any(|parameter| parameter.is_self) != receiver.is_some()
-    {
+    if function.params.iter().any(|parameter| parameter.is_self) != receiver.is_some() {
         truncate_process_values(context, first_value);
         return None;
+    }
+    // A method with a result called for its effect (`s.insert(x);`) is the
+    // call's value, taken and dropped. Its receiver's method is found here,
+    // where the statement fallback looked it up as a plain path and left
+    // an opaque runtime call (#889).
+    if function.ret.is_some() {
+        truncate_process_values(context, first_value);
+        receiver?;
+        let call = ast::Expr::Call {
+            callee: Box::new(callee.clone()),
+            type_args: Vec::new(),
+            qualifier: None,
+            args: arguments.to_vec(),
+            bang: false,
+            span: call_span,
+        };
+        let value = value_ref(&call, process, context);
+        cfg_calls::frame_copy(value, process, context, block);
+        return Some(block);
     }
     let parameters = function
         .params
@@ -4799,6 +4816,7 @@ fn inline_process_procedure_call(
     }
 
     let mut bindings = Vec::new();
+    let receiver_types = receiver_type_bindings(function, receiver, context);
     for (parameter, argument) in parameters.into_iter().zip(arguments) {
         let Some(name) = parameter.name.as_ref() else {
             truncate_process_values(context, first_value);
@@ -4808,10 +4826,15 @@ fn inline_process_procedure_call(
             truncate_process_values(context, first_value);
             return None;
         };
-        let parameter_type = parameter
-            .ty
-            .as_ref()
-            .and_then(|ty| process_declared_type(ty, context));
+        let parameter_type = parameter.ty.as_ref().and_then(|ty| {
+            process_declared_type(ty, context).or_else(|| match ty {
+                ast::Type::Path(path) => match path.segments.as_slice() {
+                    [name] => receiver_types.get(&name.text).cloned(),
+                    _ => None,
+                },
+                _ => None,
+            })
+        });
         let argument = value_ref_with_type(argument, process, context, parameter_type.as_ref());
         give_literal_parameter_layout(parameter, argument, process, context);
         bindings.push((definition, argument));
@@ -12702,6 +12725,7 @@ fn inline_process_call(
             }
         }
     }
+    let receiver_types = receiver_type_bindings(function, receiver, context);
     let parameter_types = function
         .params
         .iter()
@@ -12713,13 +12737,17 @@ fn inline_process_call(
                     let name = p.segments[0].text.as_str();
                     // `x: T` of `Tag<integer, 3>::make(7)`: the qualifier
                     // binds the impl's `T` where the result does not (#886).
-                    ret_bindings.get(name).cloned().or_else(|| {
-                        context
-                            .qualified_types
-                            .last()
-                            .filter(|(_, span, _)| receiver.is_none() && *span == function.span)
-                            .and_then(|(_, _, types)| types.get(name).cloned())
-                    })
+                    ret_bindings
+                        .get(name)
+                        .cloned()
+                        .or_else(|| {
+                            context
+                                .qualified_types
+                                .last()
+                                .filter(|(_, span, _)| receiver.is_none() && *span == function.span)
+                                .and_then(|(_, _, types)| types.get(name).cloned())
+                        })
+                        .or_else(|| receiver_types.get(name).cloned())
                 }
                 _ => None,
             })
@@ -15879,20 +15907,7 @@ fn qualifier_type_bindings(
         return None;
     };
     let function = context.functions.get(callee)?;
-    let implementation = context
-        .modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .find_map(|item| match item {
-            ast::Item::Impl(implementation)
-                if implementation.items.iter().any(
-                    |member| matches!(member, ast::ImplItem::Fn(f) if f.span == function.span),
-                ) =>
-            {
-                Some(implementation)
-            }
-            _ => None,
-        })?;
+    let implementation = impl_of(function, context)?;
     let ast::Type::Generic { args: written, .. } = &implementation.target else {
         return None;
     };
@@ -15918,6 +15933,66 @@ fn qualifier_type_bindings(
         })
         .collect::<std::collections::HashMap<_, _>>();
     (!types.is_empty()).then_some((function.span, types))
+}
+
+/// The impl that declares `function`.
+fn impl_of<'a>(function: &ast::FnDecl, context: &LoweringContext<'a>) -> Option<&'a ast::ImplDecl> {
+    context
+        .modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .find_map(|item| match item {
+            ast::Item::Impl(implementation)
+                if implementation.items.iter().any(
+                    |member| matches!(member, ast::ImplItem::Fn(f) if f.span == function.span),
+                ) =>
+            {
+                Some(implementation)
+            }
+            _ => None,
+        })
+}
+
+/// A method's impl type parameters as its receiver's type gives them:
+/// `T` of `impl<T> VecDeque<T>` on a `VecDeque<(integer, integer)>`, so an
+/// argument `value: T` is typed, as a tuple literal must be (#889).
+fn receiver_type_bindings(
+    function: &ast::FnDecl,
+    receiver: Option<ProcessValueId>,
+    context: &LoweringContext<'_>,
+) -> std::collections::HashMap<String, crate::types::Ty> {
+    let given = match receiver
+        .and_then(|receiver| context.process_ir.values.get(receiver.0 as usize))
+        .and_then(|value| value.ty.as_ref())
+    {
+        Some(crate::types::Ty::Named(_, given)) if !given.is_empty() => given,
+        _ => return Default::default(),
+    };
+    let Some(implementation) = impl_of(function, context) else {
+        return Default::default();
+    };
+    let ast::Type::Generic { args: written, .. } = &implementation.target else {
+        return Default::default();
+    };
+    written
+        .iter()
+        .zip(given)
+        .filter_map(|(written, given)| {
+            let ast::Type::Path(path) = written.as_type()? else {
+                return None;
+            };
+            let [name] = path.segments.as_slice() else {
+                return None;
+            };
+            implementation
+                .params
+                .params
+                .iter()
+                .any(|parameter| parameter.name.text == name.text && !parameter.is_value())
+                .then_some(())?;
+            is_concrete_type(given, context).then(|| (name.text.clone(), given.clone()))
+        })
+        .collect()
 }
 
 fn value_ref_with_type_inner(
