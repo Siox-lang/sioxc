@@ -1973,6 +1973,11 @@ impl<'a> Parser<'a> {
         let attrs = self.parse_attrs();
         // `type Item = integer;`: a trait's associated type, named here.
         if self.at(TokenKind::Type) {
+            // Only `#[cfg]`, which `parse_attrs` has taken: anything else
+            // was silently dropped (#915).
+            if !attrs.is_empty() {
+                self.error_here("attributes on impl items are only allowed on `let` declarations");
+            }
             let start = self.span();
             self.bump();
             let name = self.parse_ident();

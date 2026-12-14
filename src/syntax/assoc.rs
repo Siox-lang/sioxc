@@ -10,51 +10,38 @@
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink};
 use crate::syntax::ast::*;
+use crate::syntax::item_names::{module_name, ItemNames};
 use std::collections::HashMap;
 
 /// Replace `Self::Name` in each impl with the type the impl names, check
 /// the names against the trait, and drop the `type` items.
 pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
-    // Each trait's associated types, tracked per module so a local trait does
-    // not collide with another module's trait of the same bare name (#844).
-    let mut local_declared: HashMap<(usize, String), Vec<String>> = HashMap::new();
-    let mut module_declared: HashMap<(String, String), Vec<String>> = HashMap::new();
-    let mut pub_declared: HashMap<String, Vec<String>> = HashMap::new();
-    for (module_index, module) in modules.iter().enumerate() {
-        let mod_path = module
-            .path
-            .segments
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join("::");
-        for item in &module.items {
-            if let Item::Trait(declaration) = item {
-                let assoc_names: Vec<String> = declaration
-                    .types
-                    .iter()
-                    .map(|name| name.text.clone())
-                    .collect();
-                local_declared.insert(
-                    (module_index, declaration.name.text.clone()),
-                    assoc_names.clone(),
-                );
-                if !mod_path.is_empty() {
-                    module_declared.insert(
-                        (mod_path.clone(), declaration.name.text.clone()),
-                        assoc_names.clone(),
-                    );
-                }
-                if declaration.is_pub {
-                    pub_declared
-                        .entry(declaration.name.text.clone())
-                        .or_default()
-                        .extend(assoc_names);
-                }
-            }
-        }
-    }
-    for (module_index, module) in modules.iter_mut().enumerate() {
+    // Each trait's associated types by module and name; the impl's trait
+    // name means the module's own trait, else the one it imports (#844,
+    // #915: two `pub trait Codec`s had their names pooled).
+    let declared: HashMap<(String, String), Vec<String>> = modules
+        .iter()
+        .flat_map(|module| {
+            let at = module_name(module);
+            module.items.iter().filter_map(move |item| match item {
+                Item::Trait(declaration) => Some((
+                    (at.clone(), declaration.name.text.clone()),
+                    declaration
+                        .types
+                        .iter()
+                        .map(|name| name.text.clone())
+                        .collect(),
+                )),
+                _ => None,
+            })
+        })
+        .collect();
+    let traits = ItemNames::new(modules, |item| match item {
+        Item::Trait(declaration) => Some(&declaration.name),
+        _ => None,
+    });
+    for module in modules.iter_mut() {
+        let at = module_name(module);
         for item in &mut module.items {
             let Item::Impl(implementation) = item else {
                 continue;
@@ -62,7 +49,16 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             let mut named: HashMap<String, Type> = HashMap::new();
             implementation.items.retain(|member| match member {
                 ImplItem::Type { name, ty, .. } => {
-                    named.insert(name.text.clone(), ty.clone());
+                    if named.insert(name.text.clone(), ty.clone()).is_some() {
+                        sink.emit(
+                            Diagnostic::error(format!(
+                                "the associated type `{}` is named twice",
+                                name.text
+                            ))
+                            .with_code(codes::TYPE_MISMATCH)
+                            .at(name.span),
+                        );
+                    }
                     false
                 }
                 _ => true,
@@ -90,22 +86,8 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             let expected = implementation
                 .trait_
                 .as_ref()
-                .and_then(|path| {
-                    let last = path.segments.last()?.text.clone();
-                    if path.segments.len() > 1 {
-                        let prefix = path.segments[..path.segments.len() - 1]
-                            .iter()
-                            .map(|s| s.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join("::");
-                        if let Some(found) = module_declared.get(&(prefix, last.clone())) {
-                            return Some(found.clone());
-                        }
-                    } else if let Some(found) = local_declared.get(&(module_index, last.clone())) {
-                        return Some(found.clone());
-                    }
-                    pub_declared.get(&last).cloned()
-                })
+                .and_then(|path| traits.resolve_path(&at, &path.segments))
+                .and_then(|key| declared.get(&key).cloned())
                 .unwrap_or_default();
             for name in &expected {
                 if !named.contains_key(name) {
@@ -144,6 +126,8 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
                             replace(ty, &named);
                         }
                     }
+                    // `const Z: Self::Item = 0;` (#915).
+                    ImplItem::Const(constant) => replace(&mut constant.ty, &named),
                     _ => {}
                 }
             }

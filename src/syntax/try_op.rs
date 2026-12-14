@@ -64,24 +64,43 @@ fn resolve_family(ty: &Type, aliases: &HashMap<String, Type>, depth: usize) -> O
 
 /// Lower every `e?` in `modules`.
 pub fn lower(modules: &mut [Module], sink: &mut DiagnosticSink) {
-    let mut aliases = HashMap::new();
-    for module in modules.iter() {
-        for item in &module.items {
-            if let Item::Using(Using {
-                kind: UsingKind::Alias { name, ty, .. },
-                ..
-            }) = item
-            {
-                aliases.insert(name.text.clone(), ty.clone());
-            }
-        }
+    // Each module's own aliases, and another module's where its name is
+    // unique: a dependency's `type Out = integer;` overrode the module's own
+    // `type Out = Option<integer>;` in one flat table (#913).
+    let own: Vec<HashMap<String, Type>> = modules
+        .iter()
+        .map(|module| {
+            module
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Using(Using {
+                        kind: UsingKind::Alias { name, ty, .. },
+                        ..
+                    }) => Some((name.text.clone(), ty.clone())),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let mut shared: HashMap<String, Option<Type>> = HashMap::new();
+    for (name, ty) in own.iter().flatten() {
+        shared
+            .entry(name.clone())
+            .and_modify(|seen| *seen = None)
+            .or_insert_with(|| Some(ty.clone()));
     }
     let mut lowering = Lowering {
         sink,
-        aliases: &aliases,
+        aliases: HashMap::new(),
         next: 0,
     };
-    for module in modules.iter_mut() {
+    for (module, own) in modules.iter_mut().zip(own) {
+        lowering.aliases = shared
+            .iter()
+            .filter_map(|(name, ty)| Some((name.clone(), ty.clone()?)))
+            .chain(own)
+            .collect();
         for item in &mut module.items {
             match item {
                 Item::Fn(function) => lowering.function(function),
@@ -145,7 +164,7 @@ fn take_marker(e: &mut Expr) -> Option<(Span, Expr)> {
 
 struct Lowering<'a> {
     sink: &'a mut DiagnosticSink,
-    aliases: &'a HashMap<String, Type>,
+    aliases: HashMap<String, Type>,
     next: usize,
 }
 
@@ -220,7 +239,7 @@ impl Lowering<'_> {
         let family = function
             .ret
             .as_ref()
-            .and_then(|ret| resolve_family(ret, self.aliases, 0));
+            .and_then(|ret| resolve_family(ret, &self.aliases, 0));
         let (Some(family), Some(body)) = (family, &mut function.body) else {
             return;
         };
@@ -360,6 +379,19 @@ impl Lowering<'_> {
         // Declared in the operand's own place (a declaration is no
         // expression, so it keys no type); only reads are fresh.
         let declared = crate::syntax::ast::expr_span(&operand);
+        // A macro body's `$x?`: the `?` is the body's, one span for every
+        // expansion, while `$x` is the caller's. The reads start where the
+        // operand ends, where no expression starts either, so each
+        // expansion's are its own (#913).
+        let question = if declared.file == question.file && declared.end <= question.start {
+            question
+        } else {
+            Span {
+                start: declared.end,
+                end: declared.end,
+                ..declared
+            }
+        };
         before.push(Stmt::Let(LetDecl {
             attrs: Vec::new(),
             name: Ident {
