@@ -206,8 +206,13 @@ fn shared_result_value<'ctx>(
         .value_layouts
         .get(id.0 as usize)
         .and_then(Option::as_ref)
-        .filter(|layout| matches!(layout.kind, siox::ir::LayoutKind::Struct { .. }))
-    {
+        .filter(|layout| {
+            matches!(
+                layout.kind,
+                siox::ir::LayoutKind::Struct { .. }
+                    | siox::ir::LayoutKind::Array { range: Some(_), .. }
+            )
+        }) {
         Some(layout) => process_value_in_layout(
             context,
             module,

@@ -1171,6 +1171,22 @@ fn bound_generic_value(path: &ast::Path, context: &LoweringContext<'_>) -> Optio
 /// `Vector<T, N>` as `Vector<integer, 3>`, `T` as `integer`. `None` when it
 /// names none of them.
 fn bound_declared_type(ty: &ast::Type, context: &LoweringContext<'_>) -> Option<crate::types::Ty> {
+    bound_declared_type_inner(ty, context, true)
+}
+
+/// A written generic type with its arguments, bound or concrete as written
+/// (`-> Vector<integer, 2>`), where its checked type names only `Vector`.
+fn written_generic_type(ty: &ast::Type, context: &LoweringContext<'_>) -> Option<crate::types::Ty> {
+    matches!(ty, ast::Type::Generic { .. })
+        .then(|| bound_declared_type_inner(ty, context, false))
+        .flatten()
+}
+
+fn bound_declared_type_inner(
+    ty: &ast::Type,
+    context: &LoweringContext<'_>,
+    require_binding: bool,
+) -> Option<crate::types::Ty> {
     let bindings = context.type_bindings.last()?;
     fn mentions(
         ty: &ast::Type,
@@ -1199,7 +1215,7 @@ fn bound_declared_type(ty: &ast::Type, context: &LoweringContext<'_>) -> Option<
             _ => false,
         }
     }
-    if !mentions(ty, bindings) {
+    if require_binding && !mentions(ty, bindings) {
         return None;
     }
     let value = |expr: &ast::Expr| -> Option<i128> {
@@ -17058,10 +17074,12 @@ fn value_ref_with_type_inner(
             if let Some(function) = function.filter(|function| bare && function.body.is_some()) {
                 let generics = generic_bindings(function, receiver, &arguments, process, context);
                 context.type_bindings.push(generics);
-                let bound = function
-                    .ret
-                    .as_ref()
-                    .and_then(|ret| bound_declared_type(ret, context));
+                // A plain function's written result (`-> Vector<integer,
+                // 2>`, recursive, so kept as a call) is concrete as written
+                // (#895).
+                let bound = function.ret.as_ref().and_then(|ret| {
+                    bound_declared_type(ret, context).or_else(|| written_generic_type(ret, context))
+                });
                 context.type_bindings.pop();
                 if let Some(bound) = bound {
                     ty = Some(bound);
@@ -17717,13 +17735,22 @@ fn push_value(
         // `fact_opt`, a recursion that stays a call): laid out from its type,
         // a generic one's arguments included, so its fields (`?`'s
         // `.Some.v0`, `fib_pair(n).a`) can be read (#872).
+        // A fixed array or a newtype over one (`-> [integer; 2]`, `->
+        // Vector<integer, 2>`) is laid out too, so a recursive call's result
+        // is read whole (#895).
         ProcessValueKind::Call { .. } => match ty.as_ref() {
             Some(applied @ crate::types::Ty::Named(_, arguments)) if !arguments.is_empty() => {
                 struct_layout_with_arguments(applied, span, context)
+                    .or_else(|| process_layout_for_type(applied, span, context))
             }
             Some(named @ crate::types::Ty::Named(..)) => {
                 process_aggregate_layout_for_type(named, span, context)
             }
+            Some(
+                array @ crate::types::Ty::Array {
+                    len, family: None, ..
+                },
+            ) if *len > 0 => process_layout_for_type(array, span, context),
             _ => None,
         },
         // A match of aggregates (`"one"`/`"two"`, `[Char; 3]`) has its arms'
