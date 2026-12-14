@@ -295,8 +295,8 @@ fn source_selection_nodes_retain_access_and_index_spans() {
             }
             siox::ir::ProcessValueKind::CheckedIndex {
                 span,
-                left: 0,
-                right: 15,
+                left: 15,
+                right: 0,
                 ..
             } => {
                 assert_eq!(node.span, span);

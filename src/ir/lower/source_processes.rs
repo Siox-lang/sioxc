@@ -959,10 +959,19 @@ fn process_layout_for_type(
             // A format's range is its type (`float<32, 23>` is `8..-23`):
             // a local of a type parameter bound to one is laid out from this
             // type alone, and read `self::low` as 0 (#887). It descends, as
-            // a width-only `unsigned<8>` does (#853).
-            let range = crate::ir::LayoutRange {
-                left: *low + i64::from(*len) - 1,
-                right: *low,
+            // a width-only `unsigned<8>` does (#853); a newtype over a sized
+            // array (`struct States([State; 3])`) is that array, ascending.
+            let (first, last) = (*low, *low + i64::from(*len) - 1);
+            let range = if sized_array_family(family, context) {
+                crate::ir::LayoutRange {
+                    left: first,
+                    right: last,
+                }
+            } else {
+                crate::ir::LayoutRange {
+                    left: last,
+                    right: first,
+                }
             };
             LayoutKind::Packed {
                 width: *len,
@@ -5293,6 +5302,23 @@ fn write_family_elements(
     Some(())
 }
 
+/// Whether `family` is a newtype over a sized array (`struct
+/// States([State; 3]);`), which indexes as that array does, rather than a
+/// vector family whose width a use gives (`unsigned<8>`).
+fn sized_array_family(family: &str, context: &LoweringContext<'_>) -> bool {
+    let leaf = family.rsplit("::").next().unwrap_or(family);
+    context.modules.iter().any(|module| {
+        module.items.iter().any(|item| {
+            matches!(item, ast::Item::Struct(declaration)
+            if declaration.name.text == leaf
+                && matches!(
+                    declaration.base,
+                    Some(ast::Type::Indexed { index: Some(_), vector: false, .. })
+                ))
+        })
+    })
+}
+
 fn packed_enum_elements<'d>(
     value: &'d ast::Expr,
     context: &LoweringContext<'_>,
@@ -8631,11 +8657,11 @@ fn lower_packed_for(
     };
     let elem = (**elem).clone();
     // An operator's result (`v and 15`) has no layout of its own: it runs
-    // up from its low label, as a vector declared with a count
-    // (`unsigned<8>`) does.
+    // from its MSB down, as a vector declared with a count (`unsigned<8>`,
+    // `7..0`) does (#853).
     let typed_range = crate::ir::LayoutRange {
-        left: *low,
-        right: low + i64::from(*len) - 1,
+        left: low + i64::from(*len) - 1,
+        right: *low,
     };
     let value = value_ref(iterable, process, context);
     let (mut block, value) = cfg_calls::lower_loop_iterable(value, block, process, context);

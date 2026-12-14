@@ -69,7 +69,7 @@ impl Top {
         }
         assert!(masked == 2, "masked ones={}", masked);
 
-        // Elements run up from bit 0, as `for b in v` does.
+        // Elements run left to right, MSB first, as `for b in v` does (#853).
         let order: integer = 0;
         let at: integer = 0;
         for b in (v and 15) {
