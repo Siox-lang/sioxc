@@ -755,6 +755,14 @@ impl<'a> Checker<'a> {
                 .iter()
                 .zip(arguments)
                 .find_map(|(elem, argument)| Self::bind_type_param(elem, argument, name)),
+            // `a: Vector<T, 3>` given a `Vector<integer, 3>` (#886).
+            (Type::Generic { args, .. }, Ty::Named(_, arguments))
+                if args.len() == arguments.len() =>
+            {
+                args.iter().zip(arguments).find_map(|(arg, argument)| {
+                    Self::bind_type_param(&arg.as_type()?, argument, name)
+                })
+            }
             _ => None,
         }
     }

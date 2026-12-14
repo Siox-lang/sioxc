@@ -251,6 +251,19 @@ impl<'a> Checker<'a> {
         self.definition_key(self.resolved.lang("vec")?)
     }
 
+    /// A call of a specialized impl's own method (`cross` of `Vector<_,
+    /// 3>`) on `recv` takes the name the method does after checking.
+    pub(super) fn record_specialized_call(&self, recv: &Ty, name: &str, key: (Span, Span)) {
+        if let Some(renamed) = self
+            .method_head(recv)
+            .and_then(|head| self.specialized_methods.get(&(head, name.to_string())))
+        {
+            self.specialized_calls
+                .borrow_mut()
+                .insert(key, renamed.clone());
+        }
+    }
+
     pub(super) fn method_head(&self, t: &Ty) -> Option<String> {
         // A runtime store of elements (`Vec<T>`, `[T]`) takes `Vec`'s methods,
         // `Vec<Char>` too: a `String` is its own type while checking (#773).

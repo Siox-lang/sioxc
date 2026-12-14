@@ -187,9 +187,11 @@ pub struct Typed {
     /// of `unsigned<8>`), by the range's span: its index 0 is its right end.
     packed_slices: HashSet<Span>,
     /// A call of a specialized impl's method (`a.cross(b)` on a `Vector<T,
-    /// 3>`), by the method name's span, to the name the method takes after
-    /// checking. See [`rename_specialized_methods`].
-    specialized_calls: HashMap<Span, String>,
+    /// 3>`), by the receiver's (or qualifier path's) span and the method
+    /// name's, to the name the method takes after checking: a macro body's
+    /// call has one name span for every expansion, its `$a` receiver the
+    /// caller's (#886). See [`rename_specialized_methods`].
+    specialized_calls: HashMap<(Span, Span), String>,
 }
 
 /// A value converted where it is stored, through `impl Into<T> for S`.
@@ -705,7 +707,7 @@ struct Checker<'a> {
     /// declares itself.
     specialized_methods: HashMap<(String, String), String>,
     /// Calls of those methods; handed on in [`Typed`].
-    specialized_calls: std::cell::RefCell<HashMap<Span, String>>,
+    specialized_calls: std::cell::RefCell<HashMap<(Span, Span), String>>,
     type_attr_reads: HashMap<Span, Expr>,
     /// Operand promotions of mixed numeric operations; handed on in [`Typed`].
     promotions: HashMap<Span, Ty>,
