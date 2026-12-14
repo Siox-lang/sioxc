@@ -320,3 +320,59 @@ impl Source for IntSrc { type Item = integer; fn read_one() -> integer { return 
     );
     assert!(out.contains("got=5"), "{out}");
 }
+
+/// A member's attribute, `sig::event` or `arr::length`, inside a scoped
+/// block and a labelled generate (#914).
+#[test]
+fn issue_914_member_attributes_in_blocks_and_generates() {
+    let out = run(
+        "block_attrs",
+        r#"module b914;
+entity Blk {
+    clk: Bit in,
+    cnt: integer out,
+}
+impl Blk {
+    blk: {
+        let arr: [Bit; 4] = "1010";
+        let sig: Bit;
+        sig = clk;
+        process {
+            if sig::event and sig == '1' { cnt = arr::length; }
+        }
+    }
+}
+entity Gen {
+    clk: Bit in,
+    seen: [integer; 2] out,
+}
+impl Gen {
+    stages: for k in 0..1 {
+        let sig: Bit;
+        let arr: [Bit; 3];
+        sig = clk;
+        process {
+            if sig::event and sig == '1' { seen[k] = arr::length; }
+        }
+    }
+}
+#[test]
+entity Tb {}
+impl Tb {
+    let clk: Bit = '0';
+    let cnt: integer;
+    let seen: [integer; 2];
+    let b: Blk = Blk { .clk = clk, .cnt = cnt };
+    let g: Gen = Gen { .clk = clk, .seen = seen };
+    process {
+        await 1ns;
+        clk = '1';
+        await 1ns;
+        print!("got={} {} {}\n", cnt, seen[0], seen[1]);
+    }
+}
+"#,
+        &[],
+    );
+    assert!(out.contains("got=4 3 3"), "{out}");
+}
