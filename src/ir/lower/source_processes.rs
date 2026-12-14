@@ -958,17 +958,11 @@ fn process_layout_for_type(
                 .cloned();
             // A format's range is its type (`float<32, 23>` is `8..-23`):
             // a local of a type parameter bound to one is laid out from this
-            // type alone, and read `self::low` as 0 (#887).
-            let range = if *low != 0 {
-                crate::ir::LayoutRange {
-                    left: *low + i64::from(*len) - 1,
-                    right: *low,
-                }
-            } else {
-                crate::ir::LayoutRange {
-                    left: 0,
-                    right: i64::from(*len) - 1,
-                }
+            // type alone, and read `self::low` as 0 (#887). It descends, as
+            // a width-only `unsigned<8>` does (#853).
+            let range = crate::ir::LayoutRange {
+                left: *low + i64::from(*len) - 1,
+                right: *low,
             };
             LayoutKind::Packed {
                 width: *len,

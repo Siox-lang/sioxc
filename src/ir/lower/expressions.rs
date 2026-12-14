@@ -1105,7 +1105,7 @@ impl<'a> Lowering<'a> {
             },
             // A constructor builds its written format: `sfixed[7..-8](x)`,
             // the expansion of `sfixed<16, 8>(x)`.
-            // A width-only one (`unsigned<8>(x)`) is ascending from 0, and a
+            // A width-only one (`unsigned<8>(x)`) is `7..0` (#853), and a
             // bare family (`unsigned(v)`) keeps its argument's range.
             ast::Expr::Call { callee, args, .. } => match callee.as_ref() {
                 ast::Expr::Index { index, .. } => match index.as_ref() {
@@ -1113,7 +1113,7 @@ impl<'a> Lowering<'a> {
                         self.eval_const(lo, &self.cur_env)?,
                         self.eval_const(hi, &self.cur_env)?,
                     )),
-                    width => Some((0, self.eval_const(width, &self.cur_env)? - 1)),
+                    width => Some((self.eval_const(width, &self.cur_env)? - 1, 0)),
                 },
                 ast::Expr::Path(path)
                     if args.len() == 1

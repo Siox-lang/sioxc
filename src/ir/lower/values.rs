@@ -645,18 +645,28 @@ impl<'a> Lowering<'a> {
 
     /// The declared index range `(left, right)` in written order of a vector or
     /// array type — `[Logic; 7..0]` -> `(7, 0)`, a named `range` const keeps its
-    /// direction, a width-only `[Bit; 4]` -> `(0, 3)` (ascending). `None` for a
-    /// non-indexed type.
+    /// direction, a width-only `[Bit; 4]` -> `(0, 3)` (ascending) but a width-only
+    /// vector family `unsigned<8>` -> `(7, 0)`, VHDL's `unsigned(7 downto 0)`:
+    /// its left index is the MSB (#853). `None` for a non-indexed type.
     pub(super) fn declared_range(
         &self,
         ty: &ast::Type,
         env: &HashMap<String, i64>,
     ) -> Option<(i64, i64)> {
         let ast::Type::Indexed {
-            index: Some(idx), ..
+            index: Some(idx),
+            vector,
+            ..
         } = ty
         else {
             return None;
+        };
+        let width = |n: i64| {
+            if *vector {
+                ((n - 1).max(0), 0)
+            } else {
+                (0, (n - 1).max(0))
+            }
         };
         match idx.as_ref() {
             // A written range keeps its direction (`[7..0]` is descending); the
@@ -673,15 +683,10 @@ impl<'a> Lowering<'a> {
                 {
                     Some(bounds)
                 } else {
-                    let n = self.eval_const(idx, env)?;
-                    Some((0, (n - 1).max(0)))
+                    Some(width(self.eval_const(idx, env)?))
                 }
             }
-            // A width-only index (`[Bit; 4]`, `unsigned<8>`) is ascending `0..N-1`.
-            _ => {
-                let n = self.eval_const(idx, env)?;
-                Some((0, (n - 1).max(0)))
-            }
+            _ => Some(width(self.eval_const(idx, env)?)),
         }
     }
 
