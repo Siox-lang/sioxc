@@ -62,11 +62,7 @@ pub(super) fn array_slice(layout: &SourceLayout, index: i64) -> Option<LayoutSli
 }
 
 pub(super) fn packed_label_position(range: LayoutRange, label: i64) -> Option<u32> {
-    let low = range.left.min(range.right);
-    let high = range.left.max(range.right);
-    (low..=high)
-        .contains(&label)
-        .then(|| u32::try_from(label.checked_sub(low)?).ok())?
+    range.bit_position(label)
 }
 
 pub(super) fn reverse_bits<'ctx>(

@@ -1224,9 +1224,9 @@ impl<'a> Lowering<'a> {
     }
 
     /// Map a vector's declared index labels onto its zero-based storage bits.
-    /// A nonzero range keeps numeric significance: `unsigned<15..8>` stores
-    /// label 8 in bit 0 and label 15 in bit 7. Direction still controls slice
-    /// ordering, but does not waste storage below the declared low bound.
+    /// The right label is bit 0 and the left the MSB, whichever way the range
+    /// runs: `unsigned<15..8>` stores label 8 in bit 0, `unsigned<0..7>`
+    /// label 7 (VHDL; #853).
     pub(super) fn packed_positions(&self, path: &str) -> Option<Vec<(i64, u32)>> {
         if matches!(
             self.persisted_layout(path).map(|layout| &layout.kind),
@@ -1243,10 +1243,11 @@ impl<'a> Lowering<'a> {
         if span != i128::from(width) {
             return None;
         }
+        let range = crate::ir::LayoutRange { left, right };
         (low..=high)
             .map(|logical| {
-                u32::try_from(i128::from(logical) - i128::from(low))
-                    .ok()
+                range
+                    .bit_position(logical)
                     .map(|physical| (logical, physical))
             })
             .collect()
@@ -1262,10 +1263,11 @@ impl<'a> Lowering<'a> {
         if span != i128::from(width) {
             return None;
         }
+        let range = crate::ir::LayoutRange { left, right };
         (low..=high)
             .map(|logical| {
-                u32::try_from(i128::from(logical) - i128::from(low))
-                    .ok()
+                range
+                    .bit_position(logical)
                     .map(|physical| (logical, physical))
             })
             .collect()
@@ -1398,11 +1400,8 @@ impl<'a> Lowering<'a> {
         if a < low || a > high || b < low || b > high {
             return None;
         }
-        let to_storage = |label: i64| {
-            let offset = i128::from(label) - i128::from(low);
-            u32::try_from(offset).ok()
-        };
-        Some((to_storage(a)?, to_storage(b)?))
+        let range = crate::ir::LayoutRange { left, right };
+        Some((range.bit_position(a)?, range.bit_position(b)?))
     }
 
     /// `m[r][c]` on a newtype over an array (`struct Matrix<T, R, C>([[T; C]; R])`)

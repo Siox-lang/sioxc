@@ -315,11 +315,7 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 }
                 LayoutKind::Packed {
                     range: Some(range), ..
-                } => {
-                    let low = range.left.min(range.right);
-                    let offset = u32::try_from(index.checked_sub(low)?).ok()?;
-                    (offset, 1)
-                }
+                } => (packed_label_position(*range, index)?, 1),
                 _ => return None,
             };
             place.offset = place.offset.checked_add(offset)?;
@@ -419,10 +415,7 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                         }
                         LayoutKind::Packed {
                             range: Some(range), ..
-                        } => {
-                            let low = range.left.min(range.right);
-                            (u32::try_from(index.checked_sub(low)?).ok()?, 1)
-                        }
+                        } => (packed_label_position(*range, index)?, 1),
                         _ => return None,
                     };
                     place.constant_offset = place.constant_offset.checked_add(offset)?;

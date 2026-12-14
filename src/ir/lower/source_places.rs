@@ -336,15 +336,7 @@ impl Lowering<'_> {
                             };
                             projections.push((bits, None));
                         } else if let Some(label) = self.eval_const(index, &self.cur_env) {
-                            if label < range.left.min(range.right)
-                                || label > range.left.max(range.right)
-                            {
-                                return None;
-                            }
-                            projections.push((
-                                vec![u32::try_from(label - range.left.min(range.right)).ok()?],
-                                None,
-                            ));
+                            projections.push((vec![range.bit_position(label)?], None));
                         } else {
                             let labels = loop_range(range.left, range.right);
                             let checked = self.checked_runtime_index_with_bounds(
@@ -355,7 +347,7 @@ impl Lowering<'_> {
                             )?;
                             for label in labels {
                                 projections.push((
-                                    vec![u32::try_from(label - range.left.min(range.right)).ok()?],
+                                    vec![range.bit_position(label)?],
                                     Some(self.source_binary(
                                         BinOp::Eq,
                                         &checked,

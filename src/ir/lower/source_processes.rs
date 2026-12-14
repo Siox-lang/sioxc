@@ -7743,13 +7743,17 @@ fn scrutinee_condition(
 }
 
 /// A packed vector's element layout, its element type's `Match::matches`
-/// (`std_match` for `Logic`), and its lowest label: what a bit pattern
-/// matches position by position.
+/// (`std_match` for `Logic`), and its range: what a bit pattern matches
+/// position by position.
 fn element_match<'a>(
     scrutinee: ProcessValueId,
     process: &ProcessCfg,
     context: &LoweringContext<'a>,
-) -> Option<(crate::ir::SourceLayout, &'a ast::FnDecl, i64)> {
+) -> Option<(
+    crate::ir::SourceLayout,
+    &'a ast::FnDecl,
+    crate::ir::LayoutRange,
+)> {
     let layout = operand_source_layout(scrutinee, process, context)?;
     let LayoutKind::Packed {
         range: Some(range),
@@ -7765,7 +7769,7 @@ fn element_match<'a>(
     // An element read is the element type's whole value (a `Logic`
     // discriminant), not the vector's one value bit.
     let element_layout = process_layout_for_type(&element_type, layout.span, context)?;
-    Some((element_layout, function, range.left.min(range.right)))
+    Some((element_layout, function, *range))
 }
 
 fn bool_value(
@@ -7942,7 +7946,7 @@ fn pattern_condition(
                 .values
                 .get(scrutinee.0 as usize)?
                 .bit_width?;
-            if let Some((element, function, low)) = element_match(scrutinee, process, context) {
+            if let Some((element, function, range)) = element_match(scrutinee, process, context) {
                 // Each position the pattern fixes, by the element type's
                 // `matches` (`std_match` for `Logic`): `scrutinee[k]
                 // .matches('1')`, all together. A `-` adds nothing.
@@ -7957,7 +7961,12 @@ fn pattern_condition(
                     let member = push_element(
                         span,
                         scrutinee,
-                        low + i64::from(position),
+                        // Bit `position` counts from the right label (#853).
+                        if range.ascending() {
+                            range.right - i64::from(position)
+                        } else {
+                            range.right + i64::from(position)
+                        },
                         &element,
                         process,
                         context,

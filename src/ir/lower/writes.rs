@@ -79,12 +79,13 @@ impl<'a> Lowering<'a> {
                 let lowered_index =
                     self.checked_runtime_index_with_bounds(index, &labels, left, right)?;
                 let span = ast::expr_span(index);
-                let position = self.source_binary(
-                    BinOp::Sub,
-                    &lowered_index,
-                    &self.source_index_label(left.min(right), ast::expr_span(index)),
-                    span,
-                );
+                // Counted from the right label, the LSB (#853).
+                let right_label = self.source_index_label(right, ast::expr_span(index));
+                let position = if left <= right {
+                    self.source_binary(BinOp::Sub, &right_label, &lowered_index, span)
+                } else {
+                    self.source_binary(BinOp::Sub, &lowered_index, &right_label, span)
+                };
                 let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
                 let shifted =
                     self.source_binary(BinOp::Shr, &Expr::Current(signal), &position, span);
@@ -578,12 +579,13 @@ impl<'a> Lowering<'a> {
                 // every possible bit. Freeze label arithmetic as a kernel
                 // integer before wide value/companion consumers widen it.
                 let span = ast::expr_span(index);
-                let position = self.source_binary(
-                    BinOp::Sub,
-                    &lowered_index,
-                    &self.source_index_label(left.min(right), ast::expr_span(index)),
-                    span,
-                );
+                // Counted from the right label, the LSB (#853).
+                let right_label = self.source_index_label(right, ast::expr_span(index));
+                let position = if left <= right {
+                    self.source_binary(BinOp::Sub, &right_label, &lowered_index, span)
+                } else {
+                    self.source_binary(BinOp::Sub, &lowered_index, &right_label, span)
+                };
                 let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
                 out.push(DynamicWriteTarget::PackedBit {
                     signal,
