@@ -243,14 +243,7 @@ impl<'a> Checker<'a> {
         let recv = runtime_view(&declared);
         // A specialized impl's own method (`cross` of `Vector<_, 3>`): the
         // call takes the name the method does after checking.
-        if let Some(renamed) = self
-            .method_head(&recv)
-            .and_then(|head| self.specialized_methods.get(&(head, field.text.clone())))
-        {
-            self.specialized_calls
-                .borrow_mut()
-                .insert(field.span, renamed.clone());
-        }
+        self.record_specialized_call(&recv, &field.text, (expr_span(base), field.span));
         // Growth belongs to `Vec<T>`; a `[T]` takes its length from its
         // value (vec phase 5).
         if field.text == "push" {
@@ -487,6 +480,7 @@ impl<'a> Checker<'a> {
     pub(super) fn check_associated_call(
         &mut self,
         callee: &Expr,
+        qualifier: Option<&Type>,
         args: &[Expr],
         sym: &HashMap<String, Ty>,
     ) {
@@ -549,6 +543,14 @@ impl<'a> Checker<'a> {
                 );
             }
             return;
+        }
+        // `Vector<integer, 3>::cross`: a specialized impl's methods are kept
+        // under its own key (#886).
+        if let Some(head) = qualifier
+            .and_then(|qualifier| self.method_head(&self.ast_ty(qualifier)))
+            .filter(|head| self.methods.contains_key(&(head.clone(), name.clone())))
+        {
+            owner = head;
         }
         let key = (owner.clone(), name.clone());
         if !self.methods.contains_key(&key) {

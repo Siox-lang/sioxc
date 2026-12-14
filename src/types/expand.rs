@@ -1030,10 +1030,21 @@ pub fn rename_specialized_methods(modules: &mut [Module], typed: &Typed) {
         return;
     }
     let mut rename = |e: &mut Expr| {
-        if let Expr::Field { field, .. } = e {
-            if let Some(name) = typed.specialized_calls.get(&field.span) {
-                field.text = name.clone();
+        match e {
+            Expr::Field { base, field, .. } => {
+                if let Some(name) = typed.specialized_calls.get(&(expr_span(base), field.span)) {
+                    field.text = name.clone();
+                }
             }
+            Expr::Path(path) => {
+                let span = path.span;
+                if let Some(last) = path.segments.last_mut() {
+                    if let Some(name) = typed.specialized_calls.get(&(span, last.span)) {
+                        last.text = name.clone();
+                    }
+                }
+            }
+            _ => {}
         }
         true
     };

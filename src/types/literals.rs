@@ -300,15 +300,33 @@ impl<'a> Checker<'a> {
         let Some(mut declared) = self.field_decl_ty(owner, field) else {
             return;
         };
-        if let Some((_, bindings)) = self
+        let substituted = if let Some((_, bindings)) = self
             .literal_bindings
             .borrow()
             .last()
             .filter(|(head, _)| head == owner)
         {
             crate::syntax::imports::substitute_type(&mut declared, bindings);
-        }
-        let expected = self.ast_ty(&declared);
+            true
+        } else {
+            false
+        };
+        // An unbound struct parameter (`A` of `Pair { .a = p.b }`) is the
+        // struct's own, not a same-named one of the generic function being
+        // checked (`swap_pair<A, B>` returning `Pair<B, A>`, #886).
+        let expected = match self.struct_params.get(owner).filter(|_| !substituted) {
+            Some(parameters) => {
+                let mut bindings = self.type_bindings.borrow().clone();
+                for name in parameters {
+                    bindings.insert(name.clone(), Ty::Error);
+                }
+                let saved = self.type_bindings.replace(bindings);
+                let expected = self.ast_ty(&declared);
+                self.type_bindings.replace(saved);
+                expected
+            }
+            None => self.ast_ty(&declared),
+        };
 
         // A name-less nested literal gets its type from this field. Recurse so
         // every nested leaf is contextualized, instead of accepting it merely

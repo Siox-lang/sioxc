@@ -58,6 +58,14 @@ struct LoweringContext<'a> {
     functions: &'a crate::ir::FunctionIndex<'a>,
     constant_integers: &'a std::collections::HashMap<String, i64>,
     value_bindings: Vec<std::collections::HashMap<crate::resolve::DefId, ProcessValueId>>,
+    /// A qualified call's impl type parameters (`T` of `impl<T> Tag<T, 3>`
+    /// called as `Tag<integer, 3>::make(7)`), by call and function span:
+    /// with no receiver, nothing else binds them (#886).
+    qualified_types: Vec<(
+        crate::diag::Span,
+        crate::diag::Span,
+        std::collections::HashMap<String, crate::types::Ty>,
+    )>,
     /// The generic parameters of each active inline, by name: the type a
     /// call binds (`T` of `mk<T>(x: T)` called with an `integer`, `N` of a
     /// `Vector<T, N>` receiver as `Ty::Value(3)`). A local declared with
@@ -2025,6 +2033,7 @@ pub fn lower(
                 functions: &functions,
                 constant_integers: &constant_integers,
                 value_bindings: Vec::new(),
+                qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
                 self_formats: Vec::new(),
@@ -2096,6 +2105,7 @@ pub fn lower(
                             functions: &functions,
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
+                            qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
                             self_formats: Vec::new(),
@@ -2160,6 +2170,7 @@ pub fn lower(
                             functions: &functions,
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
+                            qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
                             self_formats: Vec::new(),
@@ -2243,6 +2254,7 @@ pub fn lower(
                     functions: &functions,
                     constant_integers: &constant_integers,
                     value_bindings: Vec::new(),
+                    qualified_types: Vec::new(),
                     type_bindings: Vec::new(),
                     family_locals: std::collections::HashMap::new(),
                     self_formats: Vec::new(),
@@ -2343,6 +2355,7 @@ pub fn lower(
                 functions: &functions,
                 constant_integers: &instance_integers,
                 value_bindings: Vec::new(),
+                qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
                 self_formats: Vec::new(),
@@ -12691,7 +12704,16 @@ fn inline_process_call(
             let ty = parameter.ty.as_ref()?;
             process_declared_type(ty, context).or_else(|| match ty {
                 ast::Type::Path(p) if p.segments.len() == 1 => {
-                    ret_bindings.get(p.segments[0].text.as_str()).cloned()
+                    let name = p.segments[0].text.as_str();
+                    // `x: T` of `Tag<integer, 3>::make(7)`: the qualifier
+                    // binds the impl's `T` where the result does not (#886).
+                    ret_bindings.get(name).cloned().or_else(|| {
+                        context
+                            .qualified_types
+                            .last()
+                            .filter(|(_, span, _)| receiver.is_none() && *span == function.span)
+                            .and_then(|(_, _, types)| types.get(name).cloned())
+                    })
                 }
                 _ => None,
             })
@@ -15836,12 +15858,89 @@ fn qualifier_value_bindings(
     (!bindings.is_empty()).then_some(bindings)
 }
 
+/// The type parameters a qualified call's applied type binds: for
+/// `Tag<integer, 3>::make(7)` and `impl<T> Tag<T, 3>` declaring `make`, `T`
+/// bound to `integer`, as a receiver would bind them (#886).
+fn qualifier_type_bindings(
+    callee: &ast::Expr,
+    qualifier: &ast::Type,
+    context: &LoweringContext<'_>,
+) -> Option<(
+    crate::diag::Span,
+    std::collections::HashMap<String, crate::types::Ty>,
+)> {
+    let ast::Type::Generic { args: given, .. } = qualifier else {
+        return None;
+    };
+    let function = context.functions.get(callee)?;
+    let implementation = context
+        .modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .find_map(|item| match item {
+            ast::Item::Impl(implementation)
+                if implementation.items.iter().any(
+                    |member| matches!(member, ast::ImplItem::Fn(f) if f.span == function.span),
+                ) =>
+            {
+                Some(implementation)
+            }
+            _ => None,
+        })?;
+    let ast::Type::Generic { args: written, .. } = &implementation.target else {
+        return None;
+    };
+    let types = written
+        .iter()
+        .zip(given)
+        .filter_map(|(written, given)| {
+            let ast::Type::Path(path) = written.as_type()? else {
+                return None;
+            };
+            let [name] = path.segments.as_slice() else {
+                return None;
+            };
+            implementation
+                .params
+                .params
+                .iter()
+                .any(|parameter| parameter.name.text == name.text && !parameter.is_value())
+                .then_some(())?;
+            let ty = process_declared_type(&given.as_type()?, context)
+                .filter(|ty| is_concrete_type(ty, context))?;
+            Some((name.text.clone(), ty))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    (!types.is_empty()).then_some((function.span, types))
+}
+
 fn value_ref_with_type_inner(
     expression: &ast::Expr,
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
     contextual_type: Option<&crate::types::Ty>,
 ) -> crate::ir::ProcessValueId {
+    if let ast::Expr::Call {
+        callee,
+        qualifier: Some(qualifier),
+        span,
+        ..
+    } = expression
+    {
+        let pushed = context
+            .qualified_types
+            .last()
+            .is_some_and(|(call, _, _)| call == span);
+        if !pushed {
+            if let Some((function, types)) = qualifier_type_bindings(callee, qualifier, context) {
+                context.qualified_types.push((*span, function, types));
+                let value =
+                    value_ref_with_type_inner(expression, process, context, contextual_type);
+                context.qualified_types.pop();
+                return value;
+            }
+        }
+    }
     // `Config<100>::get_limit()`: the impl's value parameters (`N` of
     // `impl<N: integer> Config<N>`) take the qualifier's arguments while the
     // call is lowered. `N` in the body named nothing and did not lower
@@ -18950,6 +19049,7 @@ mod tests {
             functions: &crate::ir::FunctionIndex::new(&resolved),
             constant_integers: &Default::default(),
             value_bindings: vec![],
+            qualified_types: vec![],
             type_bindings: vec![],
             family_locals: std::collections::HashMap::new(),
             self_formats: vec![],

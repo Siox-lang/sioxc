@@ -643,10 +643,24 @@ impl<'a> Checker<'a> {
                 },
                 Expr::Path(path) if path.segments.len() >= 2 => {
                     let owner_segment = &path.segments[path.segments.len() - 2];
-                    let owner = self
+                    let mut owner = self
                         .ident_key(owner_segment)
                         .unwrap_or_else(|| owner_segment.text.clone());
                     let name = &path.segments[path.segments.len() - 1].text;
+                    // `Tag<integer, 3>::make(7)`, `Vector<integer, 3>::
+                    // cross(a, b)`: a specialized impl's, by the qualifier,
+                    // whose methods are kept under its own key (#886).
+                    if let Some(qualifier) = qualifier.as_deref() {
+                        let applied = self.ast_ty(qualifier);
+                        let last = path.segments[path.segments.len() - 1].span;
+                        self.record_specialized_call(&applied, name, (path.span, last));
+                        if let Some(head) = self
+                            .method_head(&applied)
+                            .filter(|head| self.methods.contains_key(&(head.clone(), name.clone())))
+                        {
+                            owner = head;
+                        }
+                    }
                     match self.methods.get(&(owner.clone(), name.clone())) {
                         // `ufixed<6, 2>::resize(x)`: the applied type is
                         // `Self`, and so is a result of the bare family.
@@ -696,14 +710,7 @@ impl<'a> Checker<'a> {
                     let recv = self.type_of(base, sym);
                     // A specialized impl's own method: the call takes its
                     // name after checking (`cross` of `Vector<_, 3>`).
-                    if let Some(renamed) = self
-                        .method_head(&recv)
-                        .and_then(|head| self.specialized_methods.get(&(head, field.text.clone())))
-                    {
-                        self.specialized_calls
-                            .borrow_mut()
-                            .insert(field.span, renamed.clone());
-                    }
+                    self.record_specialized_call(&recv, &field.text, (expr_span(base), field.span));
                     match self
                         .method_head(&recv)
                         .and_then(|h| self.methods.get(&(h, field.text.clone())))

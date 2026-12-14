@@ -995,7 +995,7 @@ impl<'a> Checker<'a> {
                 } else if matches!(callee.as_ref(), Expr::Field { .. }) {
                     self.check_method_call(callee, args, sym);
                 } else if matches!(callee.as_ref(), Expr::Path(path) if path.segments.len() > 1) {
-                    self.check_associated_call(callee, args, sym);
+                    self.check_associated_call(callee, qualifier.as_deref(), args, sym);
                 }
                 // Reset assertion is normally level-sensitive inside the
                 // design clock's event block. Edge-detecting a conventionally
