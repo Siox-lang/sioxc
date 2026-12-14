@@ -10062,6 +10062,27 @@ fn lower_process_named_conversion(
         return None;
     }
     let target = process_type_key(&target_type, context)?;
+    // Text into a packed family (`Byte("00000001")` of `struct
+    // Byte([Bit; 8])`) is that family's value: its first character the
+    // left label, the MSB (#853). Read as a plain array, it put the first
+    // character in bit 0.
+    if let (
+        ast::Expr::StrLit { .. },
+        crate::types::Ty::Array {
+            family: Some(_), ..
+        },
+    ) = (argument, &target_type)
+    {
+        let probe = context.process_ir.values.len();
+        let value = value_ref_with_type(argument, process, context, Some(&target_type));
+        if matches!(
+            context.process_ir.values[value.0 as usize].kind,
+            ProcessValueKind::BitString { .. }
+        ) {
+            return Some(value);
+        }
+        truncate_process_values(context, probe);
+    }
     // The checker types an unsized conversion's argument as its target
     // (`unsigned(v)`); an anonymous array argument is the array it is.
     let probe = context.process_ir.values.len();
