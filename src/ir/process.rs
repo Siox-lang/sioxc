@@ -1265,7 +1265,7 @@ pub(crate) fn shifted_arena_width(
 }
 
 /// Whether an operation reads its operands as signed kernel integers.
-fn process_binary_is_signed(operation: &ProcessBinaryOp) -> bool {
+pub(crate) fn process_binary_is_signed(operation: &ProcessBinaryOp) -> bool {
     matches!(
         operation,
         ProcessBinaryOp::SignedAdd

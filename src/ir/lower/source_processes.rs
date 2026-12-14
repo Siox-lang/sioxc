@@ -15075,6 +15075,81 @@ fn shape_attribute(
     }
 }
 
+/// A condition of constants as the generated code computes it: every
+/// result wrapped to its value's width (unsigned), a signed operation's
+/// operands sign-extended from theirs. `arena_constant_integer` folds over
+/// unbounded integers, which differs once a subtraction goes below zero
+/// (`self::high - self::low` with `self::low = -112`).
+fn shape_condition(id: ProcessValueId, values: &[ProcessValue], depth: u32) -> Option<i128> {
+    use crate::ir::process::process_binary_is_signed;
+    let value = values.get(id.0 as usize)?;
+    let width = value.bit_width.filter(|width| (1..=64).contains(width))?;
+    let wrap = |n: i128| n.rem_euclid(1i128 << width);
+    let signed = |n: i128, width: u32| {
+        if n >= 1i128 << (width - 1) {
+            n - (1i128 << width)
+        } else {
+            n
+        }
+    };
+    if depth > 64 {
+        return None;
+    }
+    let operand_width = |id: &ProcessValueId| {
+        values
+            .get(id.0 as usize)?
+            .bit_width
+            .filter(|width| (1..=64).contains(width))
+    };
+    match &value.kind {
+        ProcessValueKind::Number(_) => crate::ir::arena_constant_integer(id, values).map(wrap),
+        ProcessValueKind::InlineCall { operand, .. } | ProcessValueKind::RawResize { operand } => {
+            shape_condition(*operand, values, depth + 1).map(wrap)
+        }
+        ProcessValueKind::Binary {
+            operation,
+            left,
+            right,
+        } => {
+            let mut l = shape_condition(*left, values, depth + 1)?;
+            let mut r = shape_condition(*right, values, depth + 1)?;
+            if process_binary_is_signed(operation) {
+                l = signed(l, operand_width(left)?);
+                r = signed(r, operand_width(right)?);
+            }
+            let result = match operation {
+                ProcessBinaryOp::Add | ProcessBinaryOp::SignedAdd => l + r,
+                ProcessBinaryOp::Sub | ProcessBinaryOp::SignedSub => l - r,
+                ProcessBinaryOp::Mul | ProcessBinaryOp::SignedMul => l.checked_mul(r)?,
+                ProcessBinaryOp::And => l & r,
+                ProcessBinaryOp::Or => l | r,
+                ProcessBinaryOp::Xor => l ^ r,
+                ProcessBinaryOp::Eq => i128::from(l == r),
+                ProcessBinaryOp::Ne => i128::from(l != r),
+                ProcessBinaryOp::Lt | ProcessBinaryOp::SignedLt => i128::from(l < r),
+                ProcessBinaryOp::Le | ProcessBinaryOp::SignedLe => i128::from(l <= r),
+                ProcessBinaryOp::Gt | ProcessBinaryOp::SignedGt => i128::from(l > r),
+                ProcessBinaryOp::Ge | ProcessBinaryOp::SignedGe => i128::from(l >= r),
+                _ => return None,
+            };
+            Some(wrap(result))
+        }
+        ProcessValueKind::Select {
+            condition,
+            then_value,
+            else_value,
+        } => {
+            let taken = if shape_condition(*condition, values, depth + 1)? != 0 {
+                then_value
+            } else {
+                else_value
+            };
+            shape_condition(*taken, values, depth + 1).map(wrap)
+        }
+        _ => None,
+    }
+}
+
 /// The integer a value always has, when lowering can tell. A 64-bit number
 /// is a kernel integer, so its top bit is the sign.
 fn constant_integer(value: ProcessValueId, context: &LoweringContext<'_>) -> Option<i64> {
@@ -15128,13 +15203,22 @@ fn inline_value_if(
     context: &mut LoweringContext<'_>,
 ) -> Option<(ProcessValueId, crate::diag::Span)> {
     let condition = value_ref(&statement.cond, process, context);
-    let then_value = inline_value_branch(
-        &statement.then.stmts,
-        Some(statement.then.span),
-        continuation,
-        process,
-        context,
-    )?;
+    // A condition of shape facts known false (`Self::high - Self::low + 1 >
+    // 64` in a narrow float conversion) skips its branch: the wide one, as
+    // a call the value form cannot hold, kept the function from being
+    // shared. A true one still selects, which types the result as before.
+    let known = shape_condition(condition, &context.process_ir.values, 0);
+    let then_value = if known == Some(0) {
+        None
+    } else {
+        Some(inline_value_branch(
+            &statement.then.stmts,
+            Some(statement.then.span),
+            continuation,
+            process,
+            context,
+        )?)
+    };
     let else_value = match statement.else_.as_deref() {
         Some(ElseBranch::Block(block)) => inline_value_branch(
             &block.stmts,
@@ -15143,7 +15227,6 @@ fn inline_value_if(
             process,
             context,
         )?,
-        // `else if` is the branch `{ if … }`: inline it in its own scope.
         Some(ElseBranch::If(inner)) => {
             context
                 .value_bindings
@@ -15153,6 +15236,9 @@ fn inline_value_if(
             value?
         }
         None => inline_value_branch(&[], None, continuation, process, context)?,
+    };
+    let Some(then_value) = then_value else {
+        return Some(else_value);
     };
     inline_select_value(statement.span, condition, then_value, else_value, context)
 }
