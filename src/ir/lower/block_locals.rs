@@ -687,8 +687,35 @@ impl<'a> Lowering<'a> {
     /// the entity being lowered.
     pub(super) fn argument_written_type(&self, argument: &ast::Expr) -> Option<ast::Type> {
         self.block_local_type(argument).or_else(|| {
-            let ast::Expr::Path(path) = argument else {
-                return None;
+            // A compound operand (`(a + b).scale(2)`) is written as its
+            // operator's or method's result, the impl's parameters bound
+            // from its own operands (#888).
+            let result = |function: &ast::FnDecl, base: &ast::Expr, args: &[ast::Expr]| {
+                self.impl_instance(function, base, args)
+                    .and_then(|instance| instance.ret)
+                    .or_else(|| function.ret.clone())
+            };
+            let path = match argument {
+                ast::Expr::Path(path) => path,
+                ast::Expr::Binary { op, lhs, rhs, span } => {
+                    let family = self.operand_type_name(lhs)?;
+                    let function = self.source_binary_operator(
+                        crate::syntax::pretty::bin_op(op),
+                        &family,
+                        self.operand_type_name(rhs).as_deref(),
+                        *span,
+                    )?;
+                    return result(function, lhs, std::slice::from_ref(rhs));
+                }
+                ast::Expr::Call { callee, args, .. } => {
+                    let ast::Expr::Field { base, field, .. } = callee.as_ref() else {
+                        return None;
+                    };
+                    let ty = self.operand_type_name(base)?;
+                    let function = self.find_method(&ty, &field.text, None)?;
+                    return result(function, base, args);
+                }
+                _ => return None,
             };
             let [name] = path.segments.as_slice() else {
                 return None;
