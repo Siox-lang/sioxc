@@ -376,3 +376,36 @@ impl Tb {
     );
     assert!(out.contains("got=4 3 3"), "{out}");
 }
+
+/// What C writes through an aggregate pointer reaches a runtime-indexed
+/// element, `arr[i]`, and only that element (#918).
+#[test]
+fn issue_918_c_writes_reach_a_runtime_indexed_element() {
+    let out = run(
+        "ffi_writeback",
+        r#"module f918;
+use std::ffi::{c_int, c_long};
+pub struct Timespec { pub tv_sec: c_long, pub tv_nsec: c_long }
+pub struct Holder { pub ts: Timespec }
+extern "C" {
+    fn clock_gettime(clk_id: c_int, tp: Timespec) -> c_int;
+}
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let h: Holder = Holder { .ts = Timespec { .tv_sec = -1, .tv_nsec = -1 } };
+        let rc1: c_int = clock_gettime(0, h.ts);
+        let arr: [Timespec; 3];
+        let i: integer = 2;
+        arr[0].tv_sec = -1;
+        arr[2].tv_sec = -1;
+        let rc2: c_int = clock_gettime(0, arr[i]);
+        print!("field={} dyn={} untouched={}\n", h.ts.tv_sec > 1000000, arr[2].tv_sec > 1000000, arr[0].tv_sec == -1);
+    }
+}
+"#,
+        &[],
+    );
+    assert!(out.contains("field=true dyn=true untouched=true"), "{out}");
+}

@@ -2379,7 +2379,7 @@ fn foreign_call_value<'ctx>(
         let mut argument_values = Vec::<MetadataValue>::with_capacity(arguments.len());
         for (index, argument) in arguments.iter().enumerate() {
             // A struct or array crosses by pointer to a copy laid out as
-            // C lays it out, kept for `ForeignOut` to read back.
+            // C lays it out, read back into the variable passed.
             if pointer_arguments.get(index).copied().unwrap_or(false) {
                 // A local is packed as it is stored, which can be wider
                 // than its type's own layout (a ranged element).
@@ -2418,20 +2418,46 @@ fn foreign_call_value<'ctx>(
                 parameter_types.push(context.ptr_type(inkwell::AddressSpace::default()).into());
                 argument_values.push(buffer.into());
                 // The variable passed receives what C writes: a local whole,
-                // or a field or element of a local or storage (#918).
+                // or a field or element of a local or storage, a runtime
+                // index (`arr[i]`) evaluated before the call (#918).
                 let width = layout.packed_width()?;
+                let local_root = |root: StaticPlaceRoot| {
+                    matches!(
+                        root,
+                        StaticPlaceRoot::Local(..) | StaticPlaceRoot::Storage(_)
+                    )
+                };
+                let span = design.process_ir.values.get(argument.0 as usize)?.span;
                 if let Some((process, local)) = local {
                     let name = local_state_name(process, local);
-                    write_backs.push((buffer, aggregate, Err(name), width));
-                } else if let Some(place) = static_place(design, *argument).filter(|place| {
-                    place.width == width
-                        && matches!(
-                            place.root,
-                            StaticPlaceRoot::Local(..) | StaticPlaceRoot::Storage(_)
-                        )
-                }) {
-                    let span = design.process_ir.values.get(argument.0 as usize)?.span;
-                    write_backs.push((buffer, aggregate, Ok((place, span)), width));
+                    write_backs.push((buffer, aggregate, ForeignWriteBack::Local(name), width));
+                } else if let Some(place) = static_place(design, *argument)
+                    .filter(|place| place.width == width && local_root(place.root))
+                {
+                    write_backs.push((
+                        buffer,
+                        aggregate,
+                        ForeignWriteBack::Static(place, span),
+                        width,
+                    ));
+                } else if let Some(place) = dynamic_place(design, *argument)
+                    .filter(|place| place.width == width && local_root(place.root))
+                {
+                    let offset = dynamic_place_offset(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        &place,
+                        index_sites,
+                        cache,
+                    )?;
+                    write_backs.push((
+                        buffer,
+                        aggregate,
+                        ForeignWriteBack::Dynamic(place, offset, span),
+                        width,
+                    ));
                 }
                 continue;
             }
@@ -2537,8 +2563,10 @@ fn foreign_call_value<'ctx>(
                     context, builder, aggregate, *buffer, *width,
                 )?;
                 match target {
-                    Err(name) => store_state(module, builder, name, *width, packed)?,
-                    Ok((place, span)) => write_static_place(
+                    ForeignWriteBack::Local(name) => {
+                        store_state(module, builder, name, *width, packed)?
+                    }
+                    ForeignWriteBack::Static(place, span) => write_static_place(
                         context,
                         module,
                         builder,
@@ -2546,6 +2574,18 @@ fn foreign_call_value<'ctx>(
                         *place,
                         packed,
                         None,
+                        *span,
+                        &HashMap::new(),
+                    )?,
+                    ForeignWriteBack::Dynamic(place, offset, span) => write_dynamic_place(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        place,
+                        packed,
+                        None,
+                        *offset,
                         *span,
                         &HashMap::new(),
                     )?,
@@ -2674,4 +2714,14 @@ fn string_from_format<'ctx>(
             )
         });
     Some((from, vec![text.into(), length.into()]))
+}
+
+/// Where what C wrote through an aggregate pointer goes back to (#918).
+enum ForeignWriteBack<'ctx> {
+    /// A whole process local, by its state name.
+    Local(String),
+    /// A field or constant element of a local or storage.
+    Static(StaticPlace, siox::diag::Span),
+    /// A runtime-indexed element, at the offset taken before the call.
+    Dynamic(DynamicPlace, IntValue<'ctx>, siox::diag::Span),
 }
