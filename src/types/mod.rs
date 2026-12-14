@@ -180,6 +180,10 @@ pub struct Typed {
     /// Each partial range index (`v[..4]`), by its span, to the explicit
     /// range it means, in written order. See [`expand_partial_ranges`].
     partial_ranges: HashMap<Span, (i64, i64)>,
+    /// Calls a tuple comparison reads once per position (`f() == (a, b)` is
+    /// `f().0 == a and f().1 == b`), by span: one value, evaluated once in
+    /// a statement (#917). See [`lower_tuples`].
+    shared_calls: std::collections::HashSet<Span>,
     /// The constant value of each bound and index in a slice chain
     /// (`arr[LO..HI][OOB]`), by span. See [`flatten_slice_chains`].
     slice_constants: HashMap<Span, i64>,
@@ -246,6 +250,12 @@ impl Typed {
     /// Every operand promotion, keyed by the operand's span.
     pub fn promotions(&self) -> &HashMap<Span, Ty> {
         &self.promotions
+    }
+
+    /// Whether the call at `span` is one a tuple comparison split into
+    /// positions reads more than once (#917).
+    pub fn is_shared_call(&self, span: Span) -> bool {
+        self.shared_calls.contains(&span)
     }
 
     /// Checked type of the expression covering this exact source span.

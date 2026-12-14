@@ -75,6 +75,9 @@ struct LoweringContext<'a> {
     /// (`hoist_family_literals`), by the literal's span: a read of one reads
     /// its local.
     family_locals: std::collections::HashMap<crate::diag::Span, ProcessLocalId>,
+    /// The value of each call a split tuple comparison reads more than once,
+    /// in the statement being lowered: one evaluation (#917).
+    shared_calls: std::collections::HashMap<crate::diag::Span, ProcessValueId>,
     /// A value carrying the format a family `From` impl is building, which
     /// its body reads as `Self::high` (`lower_process_family_from`).
     self_formats: Vec<ProcessValueId>,
@@ -2036,6 +2039,7 @@ pub fn lower(
                 qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
+                shared_calls: std::collections::HashMap::new(),
                 self_formats: Vec::new(),
 
                 widening: std::collections::HashSet::new(),
@@ -2108,6 +2112,7 @@ pub fn lower(
                             qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
+                            shared_calls: std::collections::HashMap::new(),
                             self_formats: Vec::new(),
 
                             widening: std::collections::HashSet::new(),
@@ -2173,6 +2178,7 @@ pub fn lower(
                             qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
+                            shared_calls: std::collections::HashMap::new(),
                             self_formats: Vec::new(),
 
                             widening: std::collections::HashSet::new(),
@@ -2257,6 +2263,7 @@ pub fn lower(
                     qualified_types: Vec::new(),
                     type_bindings: Vec::new(),
                     family_locals: std::collections::HashMap::new(),
+                    shared_calls: std::collections::HashMap::new(),
                     self_formats: Vec::new(),
 
                     widening: std::collections::HashSet::new(),
@@ -2358,6 +2365,7 @@ pub fn lower(
                 qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
+                shared_calls: std::collections::HashMap::new(),
                 self_formats: Vec::new(),
 
                 widening: std::collections::HashSet::new(),
@@ -3346,7 +3354,21 @@ fn lower_statements(
 /// Lower one statement into `block`, returning the block that execution
 /// continues in -- the same one for straight-line statements, a new join
 /// block for anything that branches or suspends.
+/// One statement, its shared calls (#917) its own: a statement of a
+/// function inlined mid-expression leaves the enclosing ones as they were.
 fn lower_statement(
+    statement: &Stmt,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) -> Option<ProcessBlockId> {
+    let enclosing = std::mem::take(&mut context.shared_calls);
+    let block = lower_statement_inner(statement, context, process, block);
+    context.shared_calls = enclosing;
+    block
+}
+
+fn lower_statement_inner(
     statement: &Stmt,
     context: &mut LoweringContext<'_>,
     process: &mut ProcessCfg,
@@ -15752,7 +15774,24 @@ fn value_ref_with_type(
         if let Some(&local) = context.family_locals.get(span) {
             return cfg_calls::local_value(local, process, context);
         }
+        if context.typed.is_shared_call(*span) {
+            if let Some(&value) = context.shared_calls.get(span) {
+                return value;
+            }
+            let value = value_ref_with_type_shared(expression, process, context, contextual_type);
+            context.shared_calls.insert(*span, value);
+            return value;
+        }
     }
+    value_ref_with_type_shared(expression, process, context, contextual_type)
+}
+
+fn value_ref_with_type_shared(
+    expression: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    contextual_type: Option<&crate::types::Ty>,
+) -> crate::ir::ProcessValueId {
     if let Some(value) = process_converted_value(expression, process, context) {
         return value;
     }
@@ -19133,6 +19172,7 @@ mod tests {
             qualified_types: vec![],
             type_bindings: vec![],
             family_locals: std::collections::HashMap::new(),
+            shared_calls: std::collections::HashMap::new(),
             self_formats: vec![],
 
             widening: std::collections::HashSet::new(),

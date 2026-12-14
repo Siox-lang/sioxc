@@ -9,7 +9,7 @@
 //! assignment target `(q, r) = e;`, which writes each position. A tuple
 //! comparison `l == r` becomes `l.0 == r.0 and l.1 == r.1`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::diag::Span;
 use crate::syntax::ast::*;
@@ -17,23 +17,30 @@ use crate::syntax::ast::*;
 /// Rewrite every tuple type and tuple value in `modules`, and append the
 /// module declaring the structs they now name. Nothing changes when the
 /// source has no tuples.
-pub fn lower_tuples(modules: &mut Vec<Module>, typed: &super::Typed) {
+pub fn lower_tuples(modules: &mut Vec<Module>, typed: &mut super::Typed) {
     let mut lower = Lower {
         typed,
         arities: BTreeSet::new(),
         span: None,
+        shared: HashSet::new(),
     };
     for module in modules.iter_mut() {
         for item in &mut module.items {
             lower.item(item);
         }
     }
-    let Some(span) = lower.span else {
+    let Lower {
+        arities,
+        span,
+        shared,
+        ..
+    } = lower;
+    typed.shared_calls.extend(shared);
+    let Some(span) = span else {
         return;
     };
     let ident = |text: String| Ident { text, span };
-    let items = lower
-        .arities
+    let items = arities
         .iter()
         .map(|&arity| {
             let param = |index: usize| format!("T{index}");
@@ -100,6 +107,8 @@ struct Lower<'t> {
     arities: BTreeSet<usize>,
     /// A span to give the generated declarations: the first tuple's.
     span: Option<Span>,
+    /// The calls a split comparison reads more than once (#917).
+    shared: HashSet<Span>,
 }
 
 impl Lower<'_> {
@@ -401,6 +410,11 @@ impl Lower<'_> {
                     return;
                 };
                 let mut offset = 0;
+                for operand in [lhs.as_ref(), rhs.as_ref()] {
+                    if !matches!(operand, Expr::Tuple { .. }) {
+                        self.shared.extend(call_spans(operand));
+                    }
+                }
                 let equal = tuple_equality(lhs, rhs, &ty, *span, &mut offset);
                 *e = match op {
                     BinOp::Eq => equal,
@@ -547,6 +561,20 @@ fn tuple_equality(lhs: &Expr, rhs: &Expr, ty: &super::Ty, span: Span, offset: &m
         });
     }
     all.expect("a tuple has two or more positions")
+}
+
+/// The spans of the calls in `e`, which a tuple comparison reads once per
+/// position (#917).
+fn call_spans(e: &Expr) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut e = e.clone();
+    crate::syntax::walk::walk_expr(&mut e, &mut |inner| {
+        if let Expr::Call { span, .. } = inner {
+            spans.push(*span);
+        }
+        true
+    });
+    spans
 }
 
 /// A new empty span inside `span`.

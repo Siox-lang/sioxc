@@ -288,6 +288,7 @@ impl<'a> Checker<'a> {
             covered_tuple_matches: self.covered_tuple_matches,
             constructor_formats: self.constructor_formats,
             partial_ranges: self.partial_ranges,
+            shared_calls: std::collections::HashSet::new(),
             slice_constants: self.slice_constants,
             packed_slices: self.packed_slices,
             specialized_calls: self.specialized_calls.into_inner(),

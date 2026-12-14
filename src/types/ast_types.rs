@@ -221,8 +221,32 @@ impl<'a> Checker<'a> {
                 "range" => Ty::Error,
                 _ => self.named_path_ty(p),
             }
+        } else if let Some(projected) = self.parameter_projection(p) {
+            projected
         } else {
             self.named_path_ty(p)
+        }
+    }
+
+    /// `S::Item` with `S` a generic parameter: the type its binding's trait
+    /// impl names, kept by `syntax::assoc` as the hidden alias `IntSrc$Item`
+    /// (#901). Unbound, as in a generic body checked on its own, it is
+    /// opaque.
+    fn parameter_projection(&self, p: &Path) -> Option<Ty> {
+        let [first, name] = p.segments.as_slice() else {
+            return None;
+        };
+        let id = self.resolved.resolved(first.span)?;
+        if self.resolved.def(id)?.kind != DefKind::Param {
+            return None;
+        }
+        let Ty::Named(definition, _) = self.named_ty(first.span) else {
+            return Some(Ty::Error);
+        };
+        let key = format!("{}${}", self.definition_key(definition)?, name.text);
+        match self.aliases.get(&key) {
+            Some(ty) => Some(self.ast_ty(&ty.clone())),
+            None => Some(Ty::Error),
         }
     }
 
