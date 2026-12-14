@@ -989,7 +989,7 @@ fn design_persists_recursive_concrete_source_layouts() {
         fields[1].layout.kind,
         LayoutKind::Packed {
             width: 16,
-            range: Some(LayoutRange { left: 0, right: 15 }),
+            range: Some(LayoutRange { left: 15, right: 0 }),
             ..
         }
     ));

@@ -616,8 +616,8 @@ fn nullary_constructor_defaults_struct_fields() {
 #[test]
 /// The range attributes read the declared bounds, in the declared direction.
 fn range_attributes_read_declared_bounds() {
-    // A descending `[7..0]` and an ascending width-only `[8]` expose the
-    // VHDL range attributes; direction is preserved.
+    // A descending `<7..0>` and a width-only `<8>` expose the VHDL range
+    // attributes; a width-only family descends like `7..0` (#853).
     let d = lower_src(
         "module m;\n\
              entity E {\n\
@@ -652,7 +652,7 @@ fn range_attributes_read_declared_bounds() {
     assert_eq!(drv(".e"), 0, "dn::low");
     assert_eq!(drv(".f"), 0, "dn::ascending (descending → false)");
     assert_eq!(drv(".g"), 8, "dn::length");
-    assert_eq!(drv(".h"), 1, "up::ascending (width-only → true)");
+    assert_eq!(drv(".h"), 0, "up::ascending (width-only family → false)");
 }
 
 #[test]
