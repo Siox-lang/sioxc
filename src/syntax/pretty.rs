@@ -371,13 +371,29 @@ impl Printer {
             self.line(&format!("{kw}enum {}({});", e.name.text, type_str(t)));
             return;
         }
-        self.line(&format!("{kw}enum {} {{", e.name.text));
+        self.line(&format!("{kw}enum {}{} {{", e.name.text, params(&e.params)));
         self.indent += 1;
         for (i, v) in e.variants.iter().enumerate() {
             let sep = sep(i, e.variants.len());
+            // A sum type's payload (#896).
+            let payload = match &v.payload {
+                None => String::new(),
+                Some(VariantPayload::Tuple(types)) => format!(
+                    "({})",
+                    types.iter().map(type_str).collect::<Vec<_>>().join(", ")
+                ),
+                Some(VariantPayload::Struct(fields)) => format!(
+                    " {{ {} }}",
+                    fields
+                        .iter()
+                        .map(|(name, ty)| format!("{}: {}", name.text, type_str(ty)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
             match &v.value {
-                Some(val) => self.line(&format!("{} = {}{sep}", v.name.text, expr(val))),
-                None => self.line(&format!("{}{sep}", v.name.text)),
+                Some(val) => self.line(&format!("{}{payload} = {}{sep}", v.name.text, expr(val))),
+                None => self.line(&format!("{}{payload}{sep}", v.name.text)),
             }
         }
         self.indent -= 1;
@@ -502,6 +518,9 @@ impl Printer {
             params(&t.params)
         ));
         self.indent += 1;
+        for associated in &t.types {
+            self.line(&format!("type {};", associated.text));
+        }
         for f in &t.items {
             self.fn_decl(f);
         }
@@ -1379,6 +1398,16 @@ fn expr_inner(e: &Expr) -> (String, u8) {
                     format!("{}::{name}({a})", type_str(qualifier)),
                     POSTFIX_PREC,
                 );
+            }
+            // The try operator is postfix: `o?` (#896).
+            if let (Expr::Path(path), [operand], false) = (callee.as_ref(), args.as_slice(), *bang)
+            {
+                if path.segments.len() == 1 && path.segments[0].text == "?" {
+                    return (
+                        format!("{}?", expr_prec(operand, POSTFIX_PREC)),
+                        POSTFIX_PREC,
+                    );
+                }
             }
             // The timing primitive prints as written: `await x;`, `await c for t;`.
             if let (Expr::Path(path), false) = (callee.as_ref(), *bang) {
