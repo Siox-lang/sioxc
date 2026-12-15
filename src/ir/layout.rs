@@ -159,9 +159,11 @@ impl SourceLayout {
             LayoutKind::Scalar { width, .. } | LayoutKind::Packed { width, .. } => {
                 (*width != 0).then_some(u64::from(*width))
             }
-            LayoutKind::Array { range, element } => {
-                (*range)?.len()?.checked_mul(element.bit_width()?)
-            }
+            // An element is stored as a field is: `[String; 2]` holds two
+            // 64-bit handles (#871).
+            LayoutKind::Array { range, element } => (*range)?
+                .len()?
+                .checked_mul(u64::from(element.field_width()?)),
             LayoutKind::Struct { fields, .. } if self.is_overlay() => {
                 let (tag, variants) = fields.split_first()?;
                 let payload = variants.iter().try_fold(0u32, |widest, variant| {

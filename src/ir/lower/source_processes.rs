@@ -12497,6 +12497,20 @@ fn runtime_handle_width(layout: Option<&SourceLayout>) -> Option<u32> {
     .then_some(64)
 }
 
+/// Whether `base` is a fixed array of runtime handles, `[String; 2]`, so
+/// its elements are handles (#871).
+fn holds_handles(base: ProcessValueId, context: &LoweringContext<'_>) -> bool {
+    context
+        .process_ir
+        .value_layouts
+        .get(base.0 as usize)
+        .and_then(Option::as_ref)
+        .is_some_and(|layout| {
+            matches!(&layout.kind, LayoutKind::Array { range: Some(_), element }
+                if matches!(element.kind, LayoutKind::Array { range: None, .. }))
+        })
+}
+
 fn process_value_is_runtime_string(
     id: ProcessValueId,
     process: &ProcessCfg,
@@ -12513,6 +12527,9 @@ fn process_value_is_runtime_string(
         ProcessValueKind::Field { .. } => {
             store_field_layout(id, process, context.process_ir).is_some()
         }
+        // So is an element of a fixed array of them, `sa[0]` of a
+        // `[String; 2]` (#871).
+        ProcessValueKind::Index { base, .. } => holds_handles(*base, context),
         // An element of `[[integer]]` is a runtime array itself.
         ProcessValueKind::HostCall {
             operation: ProcessHostValueOp::StringIndex,
@@ -18358,6 +18375,10 @@ fn source_value_width(
                 matches!(layout.kind, LayoutKind::Array { range: None, .. })
             }) =>
         {
+            return Some(64);
+        }
+        // So is an element of a fixed array of them, `[String; 2]` (#871).
+        ProcessValueKind::Index { base, .. } if holds_handles(*base, context) => {
             return Some(64);
         }
         _ => {}
