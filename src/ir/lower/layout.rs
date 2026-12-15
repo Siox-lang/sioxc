@@ -226,8 +226,22 @@ impl<'a> Lowering<'a> {
                     value_range: None,
                 },
             }),
-            ast::Type::Generic { base, args, .. } if matches!(base.as_ref(), ast::Type::Path(path) if is(path, "vec")) => {
-                Some(self.source_layout_at(&args.first()?.as_type()?, env, expanding))
+            ast::Type::Generic { base, args, .. } if matches!(base.as_ref(), ast::Type::Path(path) if is(path, "vec")) =>
+            {
+                // `children: Vec<Tree>` inside a `Tree`: the handle breaks
+                // the cycle, so the element is laid out once more in full,
+                // its own `Vec<Tree>` elements opaque past that (#904).
+                let element = args.first()?.as_type()?;
+                let key = crate::syntax::pretty::type_str(&self.normalize_layout_type(&element));
+                let reentry = format!("$handle:{key}");
+                if expanding.contains(&key) && expanding.insert(reentry.clone()) {
+                    expanding.remove(&key);
+                    let layout = self.source_layout_at(&element, env, expanding);
+                    expanding.insert(key);
+                    expanding.remove(&reentry);
+                    return Some(layout);
+                }
+                Some(self.source_layout_at(&element, env, expanding))
             }
             _ => None,
         }

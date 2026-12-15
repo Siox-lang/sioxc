@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap};
+use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::elab::Hierarchy;
 use crate::ir::Design;
 use crate::resolve::{DefId, Resolved};
@@ -678,7 +678,15 @@ impl Compiler {
                 )
             };
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
+            let (tokens, renamed) = match &dependency.rename {
+                Some((declared, alias)) => {
+                    let (tokens, renamed, _) = mount(&dependency.source, tokens, declared, alias);
+                    (tokens, renamed)
+                }
+                None => (tokens, HashMap::new()),
+            };
             let module = parser::Parser::new(&dependency.source, tokens, &mut result.diagnostics)
+                .with_renamed(renamed)
                 .with_custom_operators(&operators)
                 .with_cfg(cfg_of(&module_name))
                 .parse_module();
@@ -1430,6 +1438,9 @@ struct DependencySource {
     source: String,
     /// Whether the loader read a file rather than using compiler-embedded source.
     on_disk: bool,
+    /// The path the file declares and the alias it is mounted under, for a
+    /// renamed dependency (`--module serial=…` of `module uart;`).
+    rename: Option<(Vec<String>, String)>,
 }
 
 /// Read the exact transitive import graph before the full parse and collect
@@ -1482,12 +1493,12 @@ fn discover_dependencies(
     // A renamed dependency, as Cargo's `serial = { package = "my-uart" }`:
     // `--module serial=…` names a file declaring `module my_uart`. Its tree is
     // mounted under the alias, its own name included.
-    let renames: HashMap<String, String> = module_sources
+    let renames: HashMap<String, Vec<String>> = module_sources
         .iter()
         .filter(|(root, _)| root.len() == 1)
         .filter_map(|(root, input)| {
-            let declared = declared_root(&input.read().ok()?)?;
-            (declared != root[0]).then(|| (root[0].clone(), declared))
+            let declared = declared_path(&input.read().ok()?)?;
+            (declared != *root).then(|| (root[0].clone(), declared))
         })
         .collect();
     let mut queue: VecDeque<Vec<String>> =
@@ -1542,69 +1553,129 @@ fn discover_dependencies(
                 },
             },
         };
-        let source = match module
+        let rename = module
             .first()
-            .and_then(|root| Some((root, renames.get(root)?)))
-        {
-            Some((alias, declared)) => rename_root(&source, declared, alias),
-            None => source,
-        };
+            .and_then(|alias| Some((renames.get(alias)?.clone(), alias.clone())));
         let mut discovery_sink = DiagnosticSink::new();
         let tokens = Lexer::new(FileId(0), &source).tokenize(&mut discovery_sink);
-        operators.extend(parser::discover_custom_operators(&source, &tokens));
-        queue.extend(discover_import_modules(&source, &tokens, module_sources));
+        // The scans read the mounted text; the parse reads the file's own,
+        // its root renamed token by token (#911).
+        let mounted = rename
+            .as_ref()
+            .map(|(declared, alias)| mount(&source, tokens.clone(), declared, alias).2);
+        let scanned = mounted.as_deref().unwrap_or(&source);
+        let tokens = match &mounted {
+            Some(text) => Lexer::new(FileId(0), text).tokenize(&mut discovery_sink),
+            None => tokens,
+        };
+        operators.extend(parser::discover_custom_operators(scanned, &tokens));
+        queue.extend(discover_import_modules(scanned, &tokens, module_sources));
         dependencies.push(DependencySource {
             path,
             module,
             source,
             on_disk,
+            rename,
         });
     }
     Ok(dependencies)
 }
 
-/// The first segment of a source's `module` declaration.
-fn declared_root(source: &str) -> Option<String> {
+/// The path of a source's `module` declaration.
+fn declared_path(source: &str) -> Option<Vec<String>> {
     let tokens = Lexer::new(FileId(0), source).tokenize(&mut DiagnosticSink::new());
     let mut tokens = tokens.iter().filter(|t| t.kind != TokenKind::Comment);
     (tokens.next()?.kind == TokenKind::Module).then_some(())?;
-    let name = tokens.next().filter(|t| t.kind == TokenKind::Ident)?;
-    source
-        .get(name.span.start as usize..name.span.end as usize)
-        .map(str::to_string)
-}
-
-/// `source` with every path that starts at the library root `from` starting at
-/// `to` instead: the `module` line, `use` paths and qualified paths.
-// ponytail: a textual rewrite, so diagnostics inside a renamed dependency
-// quote the alias; a value binding named like the library and read with
-// `::` (`my_uart::length`) is renamed too. Move to a resolver-level mount if
-// either matters.
-fn rename_root(source: &str, from: &str, to: &str) -> String {
-    let tokens: Vec<Token> = Lexer::new(FileId(0), source)
-        .tokenize(&mut DiagnosticSink::new())
-        .into_iter()
-        .filter(|t| t.kind != TokenKind::Comment)
-        .collect();
-    let mut out = String::with_capacity(source.len());
-    let mut copied = 0;
-    for (i, token) in tokens.iter().enumerate() {
-        let (start, end) = (token.span.start as usize, token.span.end as usize);
-        let before = i.checked_sub(1).map(|i| &tokens[i].kind);
-        let after = tokens.get(i + 1).map(|t| &t.kind);
-        if token.kind == TokenKind::Ident
-            && &source[start..end] == from
-            && !matches!(before, Some(TokenKind::ColonColon | TokenKind::Dot))
-            && (matches!(after, Some(TokenKind::ColonColon))
-                || matches!(before, Some(TokenKind::Module | TokenKind::Use)))
-        {
-            out.push_str(&source[copied..start]);
-            out.push_str(to);
-            copied = end;
+    let mut path = Vec::new();
+    for token in tokens {
+        match token.kind {
+            TokenKind::Ident => path.push(
+                source
+                    .get(token.span.start as usize..token.span.end as usize)?
+                    .to_string(),
+            ),
+            TokenKind::ColonColon => {}
+            _ => break,
         }
     }
+    (!path.is_empty()).then_some(path)
+}
+
+/// A dependency declaring `module from` (`vendor::uart`) mounted as `to`:
+/// every path starting at `from` starts at `to` instead, the `module` line,
+/// `use` paths and qualified paths. Returns the tokens with `from`'s later
+/// segments dropped, the renamed tokens' new text by span, and the mounted
+/// source text. A file that declares a binding or item named like its root
+/// (`struct uart`, `let uart`) keeps its qualified paths, which mean that
+/// binding (`uart::make()`, `uart::length`); only `module` and `use` paths
+/// are renamed there (#911).
+fn mount(
+    source: &str,
+    tokens: Vec<Token>,
+    from: &[String],
+    to: &str,
+) -> (Vec<Token>, HashMap<Span, String>, String) {
+    let text = |t: &Token| &source[t.span.start as usize..t.span.end as usize];
+    let code: Vec<usize> = (0..tokens.len())
+        .filter(|&i| tokens[i].kind != TokenKind::Comment)
+        .collect();
+    let kind = |k: usize| code.get(k).map(|&i| &tokens[i].kind);
+    let is_root =
+        |k: usize| kind(k) == Some(&TokenKind::Ident) && text(&tokens[code[k]]) == from[0];
+    let shadowed = (0..code.len()).any(|k| {
+        is_root(k)
+            && (k.checked_sub(1).and_then(kind).is_some_and(|before| {
+                matches!(
+                    before,
+                    TokenKind::Struct
+                        | TokenKind::Enum
+                        | TokenKind::Entity
+                        | TokenKind::Trait
+                        | TokenKind::Type
+                        | TokenKind::Fn
+                        | TokenKind::Let
+                        | TokenKind::Const
+                        | TokenKind::Static
+                )
+            }) || kind(k + 1) == Some(&TokenKind::Colon))
+    });
+    let mut renamed = HashMap::new();
+    let mut dropped = HashSet::new();
+    let mut out = String::with_capacity(source.len());
+    let mut copied = 0;
+    for k in 0..code.len() {
+        if !is_root(k) {
+            continue;
+        }
+        let before = k.checked_sub(1).and_then(kind);
+        if matches!(before, Some(TokenKind::ColonColon | TokenKind::Dot)) {
+            continue;
+        }
+        let last = k + 2 * (from.len() - 1);
+        let whole = from.iter().enumerate().skip(1).all(|(j, segment)| {
+            kind(k + 2 * j - 1) == Some(&TokenKind::ColonColon)
+                && kind(k + 2 * j) == Some(&TokenKind::Ident)
+                && text(&tokens[code[k + 2 * j]]) == segment
+        });
+        let declaring = matches!(before, Some(TokenKind::Module | TokenKind::Use));
+        if !whole || !(declaring || !shadowed && kind(last + 1) == Some(&TokenKind::ColonColon)) {
+            continue;
+        }
+        let head = &tokens[code[k]];
+        renamed.insert(head.span, to.to_string());
+        dropped.extend((k + 1..=last).map(|k| code[k]));
+        out.push_str(&source[copied..head.span.start as usize]);
+        out.push_str(to);
+        copied = tokens[code[last]].span.end as usize;
+    }
     out.push_str(&source[copied..]);
-    out
+    let kept = tokens
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !dropped.contains(i))
+        .map(|(_, token)| token)
+        .collect();
+    (kept, renamed, out)
 }
 
 /// Module paths a file's `use` declarations may need loaded, at module level

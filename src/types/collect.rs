@@ -1294,16 +1294,27 @@ impl<'a> Checker<'a> {
                 // ponytail: a generic field holds its type arguments too
                 // (`a: A<B>` holds a `B`, #214); an argument the generic does
                 // not store counts as held, a rare false cycle.
-                fn held(ty: &Type, out: &mut Vec<Type>) {
+                // A `Vec<T>` holds a runtime handle, not its elements, so
+                // `children: Vec<Tree>` is no cycle (#904); the `Vec` itself
+                // stays, which the hardware-form check reads.
+                let vec = self
+                    .resolved
+                    .lang("vec")
+                    .and_then(|id| self.definition_key(id));
+                let is_vec = |ty: &Type| vec.is_some() && self.type_key(ty) == vec;
+                fn held(ty: &Type, out: &mut Vec<Type>, is_vec: &dyn Fn(&Type) -> bool) {
                     match ty {
-                        Type::Tuple { elems, .. } => elems.iter().for_each(|elem| held(elem, out)),
+                        Type::Tuple { elems, .. } => {
+                            elems.iter().for_each(|elem| held(elem, out, is_vec))
+                        }
+                        Type::Generic { .. } if is_vec(ty) => out.push(ty.clone()),
                         Type::Generic { base, args, .. } => {
                             out.push(ty.clone());
-                            held(base, out);
+                            held(base, out, is_vec);
                             for arg in args {
                                 match arg {
                                     GenericArg::PositionalType(ty)
-                                    | GenericArg::NamedType { ty, .. } => held(ty, out),
+                                    | GenericArg::NamedType { ty, .. } => held(ty, out, is_vec),
                                     GenericArg::Positional(Expr::Path(path))
                                     | GenericArg::Named {
                                         value: Expr::Path(path),
@@ -1321,7 +1332,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .flat_map(|f| {
                         let mut types = Vec::new();
-                        held(&f.ty, &mut types);
+                        held(&f.ty, &mut types, &is_vec);
                         types
                             .into_iter()
                             .filter_map(|ty| {
