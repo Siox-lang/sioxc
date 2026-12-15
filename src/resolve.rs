@@ -2789,6 +2789,16 @@ impl<'a> Resolver<'a> {
             if first.text == "Self" && self.trait_types.contains(&name.text))
         {
             // `Self::Item` in a trait: the associated type each impl names.
+        } else if let Some(param) = match p.segments.as_slice() {
+            [first, _] => self
+                .lookup_beyond_fields(&first.text)
+                .filter(|id| self.out.def(*id).map(|d| d.kind) == Some(DefKind::Param)),
+            _ => None,
+        } {
+            // `S::Item` of `fn pull<S: Source>`: the associated type of
+            // whatever `S` is bound to, which the checker reads (#901).
+            self.record_qualified_use(p.segments[0].span, param);
+            self.mark_impl_param_use(param);
         } else {
             let last = p.segments.last().unwrap().text.clone();
             let module = p.segments[..p.segments.len() - 1]

@@ -877,7 +877,7 @@ impl Compiler {
         crate::resolve::rewrite_implicit_fields(&mut result.modules, &resolved);
         result.stats.definitions = Some(resolved.defs().len());
         crate::types::inline_loop_ranges(&mut result.modules, &resolved);
-        let typed = crate::types::check(&result.modules, &resolved, &mut result.diagnostics);
+        let mut typed = crate::types::check(&result.modules, &resolved, &mut result.diagnostics);
         // `x::integers` -> `x::high + 1`: later stages see system attributes only.
         crate::types::expand_type_attrs(&mut result.modules, &typed);
         crate::types::expand_constructor_formats(&mut result.modules, &typed);
@@ -886,7 +886,7 @@ impl Compiler {
         crate::types::fold_type_attributes(&mut result.modules, &resolved, &mut result.diagnostics);
         crate::types::flatten_slice_chains(&mut result.modules, &typed, &mut result.diagnostics);
         // Tuples become the generic structs they are; see `types::tuples`.
-        crate::types::lower_tuples(&mut result.modules, &typed);
+        crate::types::lower_tuples(&mut result.modules, &mut typed);
         crate::types::rename_specialized_methods(&mut result.modules, &typed);
         crate::types::type_instance_slots(&mut result.modules, &resolved);
         result.resolved = Some(resolved);
