@@ -307,6 +307,14 @@ impl<'a> Checker<'a> {
             if let Some(head) = type_head_name(t) {
                 diag = diag.help(format!("write `let {}: {} = {{ .. }};`", l.name.text, head));
             }
+        } else if let Some(Expr::Array { .. }) = &l.value {
+            // `vec![1, 2, 3]` is this literal too: name both forms (#900).
+            diag = diag.help(format!(
+                "the type is never inferred from the value: write `let {0}: Vec<T> = ...;` \
+                 for a growable vector (`vec![..]`), or `let {0}: [T; N] = ...;` for a \
+                 fixed array",
+                l.name.text
+            ));
         } else {
             diag = diag.help(format!("write `let {}: <type> = ...;`", l.name.text));
         }
