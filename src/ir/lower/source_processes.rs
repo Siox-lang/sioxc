@@ -10157,6 +10157,21 @@ fn lower_process_named_conversion(
         }
         truncate_process_values(context, probe);
     }
+    // `Vec<String>(["a", "bc"])`: the literal's elements are the vector's,
+    // as `let s: Vec<String> = ["a", "bc"];` types them.
+    let vec_literal = match (&target_type, argument) {
+        (crate::types::Ty::Named(id, arguments), ast::Expr::Array { elems, .. })
+            if context.resolved.lang("vec") == Some(*id) =>
+        {
+            arguments.first().map(|element| crate::types::Ty::Array {
+                elem: Box::new(element.clone()),
+                len: elems.len() as u32,
+                family: None,
+                low: 0,
+            })
+        }
+        _ => None,
+    };
     // The checker types an unsized conversion's argument as its target
     // (`unsigned(v)`); an anonymous array argument is the array it is.
     let probe = context.process_ir.values.len();
@@ -10164,7 +10179,7 @@ fn lower_process_named_conversion(
     let own = process_value_type(lowered, context)
         .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }));
     truncate_process_values(context, probe);
-    let source_type = own.or_else(|| {
+    let source_type = vec_literal.or(own).or_else(|| {
         context
             .typed
             .expr_type(ast::expr_span(argument))

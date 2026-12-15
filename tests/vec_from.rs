@@ -1,13 +1,13 @@
-//! `vec![..]` (owner, 2026-12-09): a vector of its elements, as Rust's
-//! `vec!`. It expands to the array literal, which a `Vec` stored from takes
-//! as its elements; `vec![]` is the empty vector.
+//! Building a `Vec` (owner, 2026-12-15): `Vec<T>([..])` through std's
+//! `From<[T; N]>`, or an array literal stored as one; `[]` is the empty
+//! vector. There is no `vec!` macro.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
 
 #[test]
-fn vec_builds_a_vector() {
-    let dir = std::env::temp_dir().join(format!("siox_vec_macro_{}", std::process::id()));
+fn vec_is_built_from_arrays() {
+    let dir = std::env::temp_dir().join(format!("siox_vec_from_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let binary = dir.join("vec");
     let source = r#"module m;
@@ -18,12 +18,13 @@ fn total(v: Vec<integer>) -> integer {
 }
 #[test] entity Tb {}
 impl Tb { process {
-    let v: Vec<integer> = vec![1, 2, 3];
+    let v: Vec<integer> = Vec<integer>([1, 2, 3]);
     v.push(4);
-    let none: Vec<integer> = vec![];
-    let words: Vec<String> = vec!["a", "b"];
-    let rows: Vec<Vec<integer>> = vec![vec![1], vec![2, 3]];
-    print!("<{} {} {} {} {} {}>", v, none.len(), words, rows.len(), rows[1], total(vec![5, 6]));
+    let none: Vec<integer> = [];
+    let words: Vec<String> = Vec<String>(["a", "bc"]);
+    let rows: Vec<Vec<integer>> = [[1], [2, 3]];
+    let w: Vec<integer> = [7];
+    print!("<{} {} {} {} {} {} {}>", v, none.len(), words, rows.len(), rows[1], total(Vec<integer>([5, 6])), w);
 } }
 "#;
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
@@ -39,5 +40,8 @@ impl Tb { process {
         compilation.render_diagnostics()
     );
     let out = String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).into_owned();
-    assert!(out.contains("<[1, 2, 3, 4] 0 [a, b] 2 [2, 3] 11>"), "{out}");
+    assert!(
+        out.contains("<[1, 2, 3, 4] 0 [a, bc] 2 [2, 3] 11 [7]>"),
+        "{out}"
+    );
 }

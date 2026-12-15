@@ -308,11 +308,10 @@ impl<'a> Checker<'a> {
                 diag = diag.help(format!("write `let {}: {} = {{ .. }};`", l.name.text, head));
             }
         } else if let Some(Expr::Array { .. }) = &l.value {
-            // `vec![1, 2, 3]` is this literal too: name both forms (#900).
+            // An array literal stores as either: name both forms (#900).
             diag = diag.help(format!(
                 "the type is never inferred from the value: write `let {0}: Vec<T> = ...;` \
-                 for a growable vector (`vec![..]`), or `let {0}: [T; N] = ...;` for a \
-                 fixed array",
+                 for a growable vector, or `let {0}: [T; N] = ...;` for a fixed array",
                 l.name.text
             ));
         } else {

@@ -69,7 +69,7 @@ entity T3c {}
 impl T3c {
     process {
         let m: BTreeMap<integer, Vec<integer>> = BTreeMap::default();
-        m.insert(1, vec![10, 20]);
+        m.insert(1, Vec<integer>([10, 20]));
         print!("t3c={}\n", m.get(1).unwrap().len());
     }
 }

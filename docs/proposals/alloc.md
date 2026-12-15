@@ -70,7 +70,7 @@ std re-exports it as Rust's std does (`std::vec::Vec` is
 
 | Module | Holds | std re-export |
 | ------ | ----- | ------------- |
-| `std::alloc::vec` | `Vec<T>` (`vec!` later) | `std::vec` |
+| `std::alloc::vec` | `Vec<T>` (`Vec<T>([..])`, no `vec!`) | `std::vec` |
 | `std::alloc::string` | `String`, `ToString` | `std::string` |
 | `std::alloc::collections` | `VecDeque`, `LinkedList`, `BTreeMap`, `BTreeSet`, `BinaryHeap` | `std::collections` |
 | `std::alloc::fmt` | `format`, `format!` | `std::fmt` |
