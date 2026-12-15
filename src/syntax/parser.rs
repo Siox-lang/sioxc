@@ -307,6 +307,10 @@ pub struct Parser<'a> {
     /// Each token's text, for a parser over macro tokens: they come from
     /// several files, and hygiene may have renamed an identifier.
     texts: Option<Vec<String>>,
+    /// Identifier tokens read as other text, by span: a dependency mounted
+    /// under an alias (`--module serial=…` of `module uart;`) reads its own
+    /// root as the alias, its spans still those of the file (#911).
+    renamed: HashMap<Span, String>,
     /// A composite expansion may contain leaves from several source files.
     expansion_site: Option<Span>,
     /// Index of the token consumed last, where text lookups start.
@@ -365,6 +369,7 @@ impl<'a> Parser<'a> {
             body_depth: 0,
             static_let: false,
             texts: None,
+            renamed: HashMap::new(),
             expansion_site: None,
             last: 0,
             macro_args: HashMap::new(),
@@ -591,6 +596,12 @@ impl<'a> Parser<'a> {
     /// parsing. Values use the parser's binding-power scale.
     pub fn with_custom_operators(mut self, operators: &HashMap<String, u8>) -> Self {
         self.custom_operators.clone_from(operators);
+        self
+    }
+
+    /// Read the identifiers at these spans as the given text (#911).
+    pub fn with_renamed(mut self, renamed: HashMap<Span, String>) -> Self {
+        self.renamed = renamed;
         self
     }
 
@@ -3737,6 +3748,9 @@ impl<'a> Parser<'a> {
             Some(texts) => &texts[i],
             None => {
                 let span = self.tokens[i].span;
+                if let Some(text) = self.renamed.get(&span) {
+                    return text;
+                }
                 &self.src[span.start as usize..span.end as usize]
             }
         }
@@ -5227,6 +5241,9 @@ impl<'a> Parser<'a> {
                 .chain(last + 1..self.tokens.len())
                 .find(|&i| self.tokens[i].span == span);
             return found.map_or("", |i| &texts[i]);
+        }
+        if let Some(text) = self.renamed.get(&span) {
+            return text;
         }
         &self.src[span.start as usize..span.end as usize]
     }
