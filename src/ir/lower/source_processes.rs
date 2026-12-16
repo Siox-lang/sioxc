@@ -3248,56 +3248,87 @@ fn lower_ordered_instance_connections(
         ) {
             continue;
         }
-        let Some((index, signal)) = context
+        // A composite port has no signal at its root: an array literal with
+        // runtime elements (`.a = [x, 2, 3]`) writes each element to its
+        // leaf, `a[i]` or a newtype's `a.0[i]`, in the layout's order. It
+        // used to be dropped, and the port read zero.
+        let root = context
             .design
             .signals
             .iter()
-            .enumerate()
-            .find(|(_, signal)| signal.path == path)
-        else {
-            continue;
+            .any(|signal| signal.path == path);
+        let leaves: Vec<(String, &ast::Expr)> = match value {
+            ast::Expr::Array { elems, .. } if !root => {
+                let Some(layout) = context.design.source_layouts.get(&path) else {
+                    continue;
+                };
+                let (array, layout) = match layout.newtype_field() {
+                    Some(field) => (format!("{path}.0"), field),
+                    None => (path.clone(), layout),
+                };
+                let Some(range) = layout.index_range() else {
+                    continue;
+                };
+                crate::ir::lower_helpers::loop_range(range.left, range.right)
+                    .into_iter()
+                    .zip(elems)
+                    .map(|(label, element)| (format!("{array}[{label}]"), element))
+                    .collect()
+            }
+            _ => vec![(path.clone(), value)],
         };
-        let Ok(index) = u32::try_from(index) else {
-            continue;
-        };
-        let signal_id = SignalId(index);
-        if is_representation_signal(context.design, signal_id.0) {
-            continue;
+        for (leaf, value) in leaves {
+            let Some((index, signal)) = context
+                .design
+                .signals
+                .iter()
+                .enumerate()
+                .find(|(_, signal)| signal.path == leaf)
+            else {
+                continue;
+            };
+            let Ok(index) = u32::try_from(index) else {
+                continue;
+            };
+            let signal_id = SignalId(index);
+            if is_representation_signal(context.design, signal_id.0) {
+                continue;
+            }
+            let target_type = context
+                .design
+                .source_layouts
+                .get(&signal.path)
+                .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                .or_else(|| {
+                    context
+                        .typed
+                        .expr_type(ast::expr_span(value))
+                        .filter(|ty| !matches!(ty, crate::types::Ty::Error))
+                        .cloned()
+                });
+            let width = context.design.signal_width(signal_id);
+            let target = push_value(
+                declaration.span,
+                target_type.clone(),
+                width,
+                ProcessValueKind::Signal {
+                    signals: vec![signal_id],
+                    state: ProcessSignalState::Current,
+                },
+                context,
+            );
+            let assigned = value_ref_with_type(value, process, context, target_type.as_ref());
+            process.blocks[block.0 as usize]
+                .instructions
+                .push(ProcessInstruction::Assign {
+                    semantics: ProcessAssignment::StagedSignal,
+                    driver_context: Some(process.id.0),
+                    target,
+                    value: assigned,
+                    span: ast::expr_span(value),
+                });
+            wrote = true;
         }
-        let target_type = context
-            .design
-            .source_layouts
-            .get(&signal.path)
-            .and_then(|layout| process_type_from_layout(layout, context.resolved))
-            .or_else(|| {
-                context
-                    .typed
-                    .expr_type(ast::expr_span(value))
-                    .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-                    .cloned()
-            });
-        let width = context.design.signal_width(signal_id);
-        let target = push_value(
-            declaration.span,
-            target_type.clone(),
-            width,
-            ProcessValueKind::Signal {
-                signals: vec![signal_id],
-                state: ProcessSignalState::Current,
-            },
-            context,
-        );
-        let assigned = value_ref_with_type(value, process, context, target_type.as_ref());
-        process.blocks[block.0 as usize]
-            .instructions
-            .push(ProcessInstruction::Assign {
-                semantics: ProcessAssignment::StagedSignal,
-                driver_context: Some(process.id.0),
-                target,
-                value: assigned,
-                span: ast::expr_span(value),
-            });
-        wrote = true;
     }
     if !wrote {
         return Some(block);
