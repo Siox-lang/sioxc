@@ -134,6 +134,9 @@ impl SourceValues {
         encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
+        if width >= PLANE_ELEMENTS {
+            return self.any_unknown_plane(meta, width, encoding, span);
+        }
         let value = self.append(meta, span, None);
         let meta = self.reference(value);
         let mut result = Expr::Const(0);

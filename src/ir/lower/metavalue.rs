@@ -1,5 +1,6 @@
 //! Source-defined logic encodings, signal construction, and metavalue planes.
 
+use super::source_values::PLANE_ELEMENTS;
 use super::*;
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
@@ -864,8 +865,22 @@ impl<'a> Lowering<'a> {
         let mb = mb.map(|m| materialize(m, rhs_width * 4, temps));
         let lhs = materialize(lhs.clone(), lhs_width, temps);
         let rhs = materialize(rhs.clone(), rhs_width, temps);
-        let mut acc = Expr::Const(0);
         let arena = &mut *self.source_values.borrow_mut();
+        if width >= PLANE_ELEMENTS {
+            let left_meta = ma.clone().unwrap_or(Expr::Const(0));
+            let right_meta = mb.clone().unwrap_or(Expr::Const(0));
+            if let Some(companion) = arena.table_planes(
+                (&lhs, &left_meta),
+                (&rhs, &right_meta),
+                width,
+                table,
+                encoding,
+                temps.anchor,
+            ) {
+                return Some(companion);
+            }
+        }
+        let mut acc = Expr::Const(0);
         for i in 0..width {
             let left_meta = ma.clone().unwrap_or(Expr::Const(0));
             let right_meta = mb.clone().unwrap_or(Expr::Const(0));

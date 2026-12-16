@@ -359,3 +359,13 @@ condition was a compile-time constant. `signed`'s `>>` has eleven
 In test builds that is unrolled per element: one `signed<8>` `a >> b` made
 116k LLVM instructions, and `tests/operator_literals.rs`'s `signed<65>` case
 compiled in 42 s / 4.5 GB.
+
+### 2026-12-16 — Claude — whole-plane metavalue companions for wide vectors
+
+Same branch, `src/ir/lower/metavalue.rs` (`logical_meta`) and
+`src/ir/lower/source_values/` (new `planes.rs`, `unknown_elements`). From 32
+elements, a logic operator's companion and arithmetic's unknown test work on
+the four discriminant bit planes at once, std's truth tables turned into
+sums of products, instead of tens of nodes per element. The `signed<65>`
+shift test now compiles in 8.9 s / 183 MB in release (27.6 s / 617 MB with
+the constant-if fold alone).

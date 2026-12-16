@@ -8,7 +8,14 @@ use std::sync::Arc;
 
 mod build;
 mod metadata;
+mod planes;
 mod reconstruct;
+
+/// From this many elements a companion operation works on whole planes
+/// rather than one element at a time ([`planes`]). Below it the unrolled form
+/// is no larger: a `signed<16>` testbench compiled in 1.43 s unrolled and
+/// 1.57 s on planes, a `signed<32>` one in 5.3 s and 3.2 s.
+pub(super) const PLANE_ELEMENTS: u32 = 32;
 
 /// A write of elements `lo..=hi` of a `width`-element `base` with `value`.
 #[derive(Clone, Debug)]
