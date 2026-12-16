@@ -40,6 +40,9 @@ pub(super) struct BuildRequest<'a> {
     /// Objects and libraries linked in, as given (the C side of `extern "C"`).
     pub link: &'a [std::path::PathBuf],
     pub track_link_inputs: bool,
+    /// Function partitions compiled in parallel after whole-module
+    /// optimization (rustc's `-C codegen-units`); ignored with `debug`.
+    pub codegen_units: usize,
 }
 
 pub(super) fn build(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, String> {
@@ -50,13 +53,21 @@ pub(super) fn build(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, String> {
         output,
         link,
         track_link_inputs,
-        ..
+        codegen_units,
     } = request;
     let issues = design.validate();
     if !issues.is_empty() {
         return Err(issues.join("; "));
     }
-    link_process_runtime(design, sources, output, debug, link, track_link_inputs)
+    link_process_runtime(
+        design,
+        sources,
+        output,
+        debug,
+        link,
+        track_link_inputs,
+        codegen_units,
+    )
 }
 
 fn native_build_dir() -> PathBuf {
@@ -80,16 +91,13 @@ fn link_process_runtime(
     debug: bool,
     link: &[PathBuf],
     track_link_inputs: bool,
+    codegen_units: usize,
 ) -> Result<Vec<PathBuf>, String> {
     let temporary = std::path::absolute(native_build_dir()).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
-    let object = temporary.join("design.o");
     let result = (|| {
-        if debug {
-            siox::llvm::emit_object_with_debug(design, sources, &object)?;
-        } else {
-            siox::llvm::emit_object_with_sources(design, sources, &object)?;
-        }
+        let objects =
+            siox::llvm::emit_link_objects(design, sources, &temporary, debug, codegen_units)?;
 
         // Empty embedded objects are intentional fallback markers written by
         // build.rs when the host cannot precompile the fixed runtime.
@@ -116,7 +124,7 @@ fn link_process_runtime(
                 .args(["-Xlinker", "--dependency-file", "-Xlinker"])
                 .arg(&report);
         }
-        clang.arg(&object);
+        clang.args(&objects);
         clang.args(link);
         if precompiled {
             let objects = [

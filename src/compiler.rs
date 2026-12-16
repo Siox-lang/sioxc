@@ -176,6 +176,11 @@ pub struct CompileRequest {
     /// Compile a library, as rustc's `--crate-type lib`: an object needs no
     /// single top, and holds every structural root (possibly none).
     pub library: bool,
+    /// How many function partitions of a native test executable LLVM
+    /// compiles in parallel, as rustc's `-C codegen-units`. `None` uses the
+    /// host's threads, at most 16; `Some(1)` is serial. The module is always
+    /// optimized whole; a single object or a debug build is one unit.
+    pub codegen_units: Option<usize>,
 }
 
 impl CompileRequest {
@@ -195,7 +200,15 @@ impl CompileRequest {
             crate_identity: None,
             cfg: Vec::new(),
             library: false,
+            codegen_units: None,
         }
+    }
+
+    /// Compile a test executable as up to `units` function partitions in
+    /// parallel.
+    pub fn with_codegen_units(mut self, units: usize) -> Self {
+        self.codegen_units = Some(units.max(1));
+        self
     }
 
     /// Compile a library (`--crate-type lib`): no single top is required.
@@ -1116,6 +1129,7 @@ impl Compiler {
                     request.debug,
                     &request.link,
                     request.dependency_info.is_some(),
+                    request.codegen_units,
                 );
             }
             Emit::Metadata
@@ -1246,6 +1260,7 @@ impl Compiler {
         debug: bool,
         link: &[PathBuf],
         track_link_inputs: bool,
+        units: Option<usize>,
     ) {
         if !Self::validate_design(result) {
             return;
@@ -1258,6 +1273,7 @@ impl Compiler {
             output: &output,
             link,
             track_link_inputs,
+            codegen_units: units.unwrap_or_else(crate::llvm::default_codegen_units),
         }) {
             Ok(inputs) => {
                 result.native_link_inputs = inputs;
@@ -1281,6 +1297,7 @@ impl Compiler {
         _debug: bool,
         _link: &[PathBuf],
         _track_link_inputs: bool,
+        _units: Option<usize>,
     ) {
         result.failure = Some(backend_unavailable());
     }
