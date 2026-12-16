@@ -140,7 +140,7 @@ impl T { process {
     );
 }
 
-/// Only `Eq` and `Ord` derive, and not yet for a generic newtype (E-P040).
+/// Only `Eq` and `Ord` derive (E-P040).
 #[test]
 fn unsupported_derives_are_reported() {
     let (_, out) = sioxc(
@@ -148,17 +148,11 @@ fn unsupported_derives_are_reported() {
         r#"module d2;
 #[derive(Debug)]
 struct A { pub x: integer }
-#[derive(Eq)]
-struct Tagged<W: integer>(integer);
 "#,
         false,
     );
     assert!(
         out.contains("E-P040") && out.contains("cannot derive `Debug`"),
-        "{out}"
-    );
-    assert!(
-        out.contains("a generic newtype does not derive yet"),
         "{out}"
     );
 }
