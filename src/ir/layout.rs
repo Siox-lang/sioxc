@@ -178,6 +178,18 @@ impl SourceLayout {
         }
     }
 
+    /// A newtype (`struct Vector<T, N>([T; N])`): its one field `0`, which
+    /// an `Into` from the wrapped type fills.
+    pub fn newtype_field(&self) -> Option<&SourceLayout> {
+        match &self.kind {
+            LayoutKind::Struct { fields, .. } => match fields.as_slice() {
+                [field] if field.name == "0" => Some(&field.layout),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A payload enum (`syntax::sum`): a `tag` of its `__Tag` enum, then one
     /// struct per variant that carries data. Only the tagged variant is ever
     /// read, so the variants share one region after the tag, as wide as the

@@ -6,6 +6,67 @@ impl<'a> Checker<'a> {
     /// Field names and values in a struct literal, against the declared type.
     /// Instance construction reuses `Construct`, so this only fires when the
     /// target names a known struct — an entity is not in `structs`.
+    /// An instance's connection to a newtype port (`a: Vector<integer, 3>`)
+    /// is a store site, as a `let` is: `.a = [1, 2, 3]` or `.a = arr`
+    /// converts through an `Into`, recorded for lowering, and a value with
+    /// no conversion is an error. Unchecked, the port read zero in silence.
+    /// Scalar and record-struct ports are checked in elaboration.
+    pub(super) fn check_port_connections(&mut self, l: &LetDecl, sym: &HashMap<String, Ty>) {
+        let Some(Expr::Construct { args, .. }) = &l.value else {
+            return;
+        };
+        let head = match (&l.ty, &l.value) {
+            (Some(ty), _) => self.type_key(ty),
+            (None, Some(Expr::Construct { ty: Some(ty), .. })) => self.type_key(ty),
+            _ => None,
+        };
+        let Some(ports) = head.and_then(|head| self.entities.get(&head)).cloned() else {
+            return;
+        };
+        for (position, argument) in args.iter().enumerate() {
+            let Some(value) = &argument.value else {
+                continue;
+            };
+            let port = match &argument.field {
+                Some(name) => ports.iter().find(|port| port.name == name.text),
+                None => ports.get(position),
+            };
+            let Some(port) = port else {
+                continue;
+            };
+            if port.dir == Some(Direction::Out) || matches!(value, Expr::Construct { .. }) {
+                continue;
+            }
+            let newtype = matches!(&port.ty, Ty::Named(..))
+                && self.ty_head(&port.ty).is_some_and(|key| {
+                    self.structs.get(&key).is_some_and(|(base, fields)| {
+                        base.is_some() && fields.is_empty() || fields == &["0"]
+                    })
+                });
+            if !newtype || self.site_assignable(&port.ty, value, sym) {
+                continue;
+            }
+            let actual = self.type_of(value, sym);
+            if matches!(actual, Ty::Error) {
+                continue;
+            }
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(value),
+                format!(
+                    "type mismatch on port `{}`: the port is `{}` but the value is `{}`",
+                    port.name,
+                    self.ty_display(&port.ty),
+                    self.ty_display(&actual)
+                ),
+                format!(
+                    "convert the value explicitly to {}",
+                    self.ty_display(&port.ty)
+                ),
+            );
+        }
+    }
+
     pub(super) fn check_struct_literal_fields(&mut self, l: &LetDecl, sym: &HashMap<String, Ty>) {
         let Some(ty) = &l.ty else { return };
         let Some(value) = &l.value else { return };

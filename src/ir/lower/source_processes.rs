@@ -2562,6 +2562,18 @@ pub(super) fn testbench_bindings(
             if slice_projection(storage_prefix).is_some() && slice.is_none() {
                 continue;
             }
+            // Whole storage of the type a newtype port wraps (`.a = arr` on
+            // `a: Vector<integer, 3>`): the `Into` puts it in field `0`, so
+            // the port's `.0[i]` reads the storage's `[i]`.
+            let wrapped = storage_prefix.is_empty()
+                && design
+                    .source_layouts
+                    .get(&port_path)
+                    .is_some_and(|port| port.newtype_field().is_some())
+                && design
+                    .source_layouts
+                    .get(&format!("{root_path}.{storage}"))
+                    .is_some_and(|own| own.newtype_field().is_none());
             for (index, signal) in design.signals.iter().enumerate() {
                 let port_projection = if signal.path == port_path {
                     ""
@@ -2605,6 +2617,10 @@ pub(super) fn testbench_bindings(
                         };
                         format!("{before}[{selected}]{rest}")
                     }
+                    None if wrapped => port_projection
+                        .strip_prefix(".0")
+                        .unwrap_or(port_projection)
+                        .to_string(),
                     None => format!("{storage_prefix}{port_projection}"),
                 };
                 bindings.push(ProcessStorageBinding {

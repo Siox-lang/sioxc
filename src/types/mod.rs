@@ -326,6 +326,7 @@ const SYS_ATTRS: &[&str] = SYSTEM_ATTRIBUTES;
 type Specialization = (Vec<Option<i128>>, String);
 
 /// A port as seen by the checker: its name, resolved type, and direction.
+#[derive(Clone)]
 struct PortInfo {
     /// Port name as declared.
     name: String,

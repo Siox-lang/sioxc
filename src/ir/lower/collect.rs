@@ -596,6 +596,22 @@ impl<'a> Lowering<'a> {
                                 false,
                             );
                             for (port, value) in self.norm_conns(&args, sub) {
+                                // A newtype port (`a.0[i]` leaves) wired to
+                                // the value it wraps binds that value's leaves.
+                                let leaf_names: Vec<&str> = sub_ports
+                                    .keys()
+                                    .filter_map(|name| name.strip_prefix(port.as_str()))
+                                    .filter(|rest| rest.starts_with(['.', '[']))
+                                    .collect();
+                                let wrapped = !leaf_names.is_empty()
+                                    && leaf_names.iter().all(|rest| {
+                                        rest.starts_with(".0.") || rest.starts_with(".0[")
+                                    });
+                                let inner = wrapped
+                                    .then(|| self.newtype_connection(&value).cloned())
+                                    .flatten();
+                                let unwrap = inner.is_some();
+                                let value = inner.unwrap_or(value);
                                 // A testbench place binds persistent storage
                                 // to the port. A value that depends only on
                                 // compile-time data is instead a canonical
@@ -801,6 +817,7 @@ impl<'a> Lowering<'a> {
                                     else {
                                         continue;
                                     };
+                                    let leaf = if unwrap { &leaf[2..] } else { leaf };
                                     bindings
                                         .entry(format!("{tbname}{leaf}"))
                                         .or_default()
