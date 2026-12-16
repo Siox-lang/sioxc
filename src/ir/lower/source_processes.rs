@@ -12795,6 +12795,29 @@ fn inline_process_call(
             }
         }
     }
+    // A `Vec<T>` result arrives as its runtime view, `[integer]`.
+    if let (
+        Some(crate::types::Ty::Array {
+            elem,
+            len: 0,
+            family: None,
+            ..
+        }),
+        Some(ast::Type::Generic { base, args, .. }),
+    ) = (return_type, function.ret.as_ref())
+    {
+        if let (ast::Type::Path(vec), [argument]) = (base.as_ref(), args.as_slice()) {
+            if context.resolved.resolved(vec.span).is_some()
+                && context.resolved.resolved(vec.span) == context.resolved.lang("vec")
+            {
+                if let Some(ast::Type::Path(p)) = argument.as_type() {
+                    if let [parameter] = p.segments.as_slice() {
+                        ret_bindings.insert(parameter.text.clone(), elem.as_ref().clone());
+                    }
+                }
+            }
+        }
+    }
     let receiver_types = receiver_type_bindings(function, receiver, context);
     let parameter_types = function
         .params
@@ -12826,6 +12849,46 @@ fn inline_process_call(
     if args.len() != parameter_types.len() {
         return None;
     }
+    // `e: [T; N]` of `Vec::from([4, 5])` into a `Vec<integer>`: the result
+    // binds `T` and the literal `N`. Lowered untyped, the elements took
+    // literal widths and the impl's body read no `Vec` out of them.
+    let parameter_types = parameter_types
+        .into_iter()
+        .zip(
+            function
+                .params
+                .iter()
+                .filter(|parameter| !parameter.is_self),
+        )
+        .zip(args)
+        .map(|((ty, parameter), argument)| {
+            ty.or_else(|| {
+                let ast::Type::Indexed {
+                    base,
+                    vector: false,
+                    ..
+                } = parameter.ty.as_ref()?
+                else {
+                    return None;
+                };
+                let ast::Type::Path(element) = base.as_ref() else {
+                    return None;
+                };
+                let [element] = element.segments.as_slice() else {
+                    return None;
+                };
+                let ast::Expr::Array { elems, .. } = argument else {
+                    return None;
+                };
+                Some(crate::types::Ty::Array {
+                    elem: Box::new(ret_bindings.get(&element.text)?.clone()),
+                    len: u32::try_from(elems.len()).ok()?,
+                    family: None,
+                    low: 0,
+                })
+            })
+        })
+        .collect::<Vec<_>>();
     let mut arguments = lower_call_arguments(args, &parameter_types, receiver, process, context);
     if !ret_bindings.is_empty() {
         for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
