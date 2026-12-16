@@ -56,3 +56,101 @@ fn signed_shift_builds_only_the_doublings_its_width_takes() {
         );
     }
 }
+
+/// Compile `source`'s testbench, run it, and return the design.
+#[cfg(feature = "llvm")]
+fn run_testbench(name: &str, source: &str) -> siox::ir::Design {
+    let directory = std::env::temp_dir().join(format!("siox_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let binary = directory.join(name);
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(directory.join(format!("{name}.siox")), source),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let output = std::process::Command::new(&binary).output().unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && report.contains("1 passed"),
+        "{report}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    compilation.design.expect("digital IR")
+}
+
+/// `std::float`'s `sqrt` keeps a 128-bit path behind `if f + f + 6 > 62`,
+/// where `let f: integer = 0 - self::low;`. `f` is a constant nobody writes,
+/// so a binary32 root decides that `if` at lowering. Built anyway, the path
+/// put 12,584 `i512` uses into `float_sqrt_test`'s testbench; before process
+/// `if`s on constants folded at all, it held 769k LLVM instructions.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_constant_let_decides_a_process_if() {
+    let design = run_testbench(
+        "constant_let",
+        r#"module constant_let;
+use std::float::float;
+use std::math::sqrt;
+#[test]
+entity T {}
+impl T {
+    let a: float<32, 23>;
+    check: process {
+        a = float<32, 23>(2.0);
+        await 1ns;
+        assert!(integer(sqrt(a)) == 1068827891, "sqrt(2) is 0x3FB504F3");
+    }
+}
+"#,
+    );
+    // Message strings are wide too; only numbers count.
+    let widest = design
+        .process_ir
+        .values
+        .iter()
+        .filter(|value| !matches!(value.kind, siox::ir::ProcessValueKind::String(_)))
+        .filter_map(|value| value.bit_width)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        widest < 128,
+        "a binary32 root built a {widest}-bit value behind a constant `if`"
+    );
+}
+
+/// A `let` handed to a procedure that writes its parameter is no constant:
+/// `if f > 62` must read the written value.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_written_let_stays_a_run_time_choice() {
+    run_testbench(
+        "written_let",
+        r#"module written_let;
+use std::bits::unsigned;
+fn bump(target: integer) { target = 70; }
+fn written(x: unsigned<8>) -> unsigned<8> {
+    let f: integer = 2;
+    bump(f);
+    if f > 62 { return x + 2; }
+    return x + 1;
+}
+#[test]
+entity T {}
+impl T {
+    let x: unsigned<8>;
+    check: process {
+        x = 5;
+        await 1ns;
+        assert!(integer(written(x)) == 7, "a procedure writes its argument");
+    }
+}
+"#,
+    );
+}

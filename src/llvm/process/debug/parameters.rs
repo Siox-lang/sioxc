@@ -354,8 +354,6 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                                 value,
                                 Some(metadata),
                                 layout,
-                                &mut 0,
-                                &mut 0,
                             );
                             builder
                                 .build_store(parameter.reference, buffer.as_pointer_value())

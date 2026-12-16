@@ -369,3 +369,21 @@ the four discriminant bit planes at once, std's truth tables turned into
 sums of products, instead of tens of nodes per element. The `signed<65>`
 shift test now compiles in 8.9 s / 183 MB in release (27.6 s / 617 MB with
 the constant-if fold alone).
+
+### 2026-12-16 — Claude — process constant ifs, debug logic copies, plane widths
+
+Same branch. Touching `src/ir/lower/source_processes.rs` (`lower_if`,
+`lower_statements`), `src/ir/lower/source_values/planes.rs`,
+`src/llvm/process/debug/logic.rs` (`copy_logic_fields`) and
+`src/llvm/process/slices.rs` (`packed_meta_unknown`).
+`float_sqrt_test`'s testbench held 769k LLVM instructions. Process `if`s on
+constants lowered both branches, and `float`'s `sqrt` keeps a 256-bit and a
+128-bit root behind format conditions that never hold for binary32. Process
+`lower_if` now builds only the branch a constant takes. A plain-arithmetic
+integer `let` that nothing after it may write is recorded as a constant
+that only `if` conditions read, so `if f + f + 6 > 62` folds too. Debug builds copied each inspected logic value
+into its debugger buffer element by element at every statement: one
+function per layout now. The "any unknown element" test in the backend
+checks whole words from four elements up, and bit planes keep one width so
+the LLVM value cache stops re-emitting them. `float_sqrt_test`: 2.99 s →
+2.0 s release, 72 s → 4.1 s with `-g`.

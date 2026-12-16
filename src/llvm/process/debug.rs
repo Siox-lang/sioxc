@@ -61,6 +61,9 @@ struct AggregateReturn {
     fields: Vec<(String, Option<ProcessValueId>)>,
 }
 
+/// An inspected layout and its value and metadata widths.
+type LogicCopyKey = (SourceLayout, u32, Option<u32>);
+
 pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     context: &'ctx Context,
     builder: DebugInfoBuilder<'ctx>,
@@ -76,6 +79,8 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     target: TargetData,
     mirrors: RefCell<Vec<Mirror<'ctx>>>,
     logic_mirrors: RefCell<Vec<LogicMirror<'ctx>>>,
+    /// One element-copying function per inspected layout and widths.
+    logic_copiers: RefCell<HashMap<LogicCopyKey, FunctionValue<'ctx>>>,
     string_mirrors: RefCell<Vec<StringMirror<'ctx>>>,
     refresh: Cell<Option<FunctionValue<'ctx>>>,
     /// Calls in otherwise-pure selections still need taken-path source ranges.
@@ -198,6 +203,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             parameter_parents: RefCell::new(HashMap::new()),
             mirrors: RefCell::new(Vec::new()),
             logic_mirrors: RefCell::new(Vec::new()),
+            logic_copiers: RefCell::default(),
             string_mirrors: RefCell::new(Vec::new()),
             refresh: Cell::new(None),
             value_activity,

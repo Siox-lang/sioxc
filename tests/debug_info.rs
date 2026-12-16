@@ -5594,3 +5594,55 @@ assert int(value('$_exitcode')) == 0
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// A debug build mirrors each inspected logic value into its debugger buffer
+/// at every statement. The element-by-element copy is one function per
+/// layout, so more statements add calls, not copies. Unrolled at each
+/// point, the copies of `float_sqrt_test`'s 32-element locals made 57,600
+/// inline element conversions in its testbench.
+#[test]
+fn debug_logic_copies_do_not_grow_with_statements() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    let directory =
+        std::env::temp_dir().join(format!("siox_debug_logic_copy_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let element_stores = |statements: usize| {
+        let body = "        v = bump(v); await 1ns;\n".repeat(statements);
+        let source = format!(
+            "module copies;\n\
+             use std::bits::unsigned;\n\
+             fn bump(x: unsigned<32>) -> unsigned<32> {{ return x + 1; }}\n\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n    let s: unsigned<32>;\n    check: process {{\n        s = 5;\n        \
+             await 1ns;\n        let v: unsigned<32> = s;\n{body}        \
+             assert!(integer(v) == {}, \"counted\");\n    }}\n}}\n",
+            5 + statements
+        );
+        let compilation = Compiler::new("std").compile(
+            CompileRequest::new(
+                SourceInput::memory(directory.join("copies.siox"), source),
+                Emit::TestExecutable,
+            )
+            .with_debug(true)
+            .with_output(directory.join("copies")),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        let ir = siox::llvm::emit_module_ir_with_debug(
+            compilation.design.as_ref().unwrap(),
+            &compilation.sources,
+        )
+        .unwrap();
+        // Each element lands in its buffer byte by byte.
+        ir.matches("store i8 ").count()
+    };
+    let (few, many) = (element_stores(4), element_stores(16));
+    assert!(
+        few > 0 && many == few,
+        "{few} element stores for 4 statements, {many} for 16"
+    );
+}

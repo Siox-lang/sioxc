@@ -58,6 +58,11 @@ struct LoweringContext<'a> {
     functions: &'a crate::ir::FunctionIndex<'a>,
     constant_integers: &'a std::collections::HashMap<String, i64>,
     value_bindings: Vec<std::collections::HashMap<crate::resolve::DefId, ProcessValueId>>,
+    /// Constant integer locals of inlined bodies, by inline depth (the
+    /// length of `value_bindings`) and declaration: read only to decide an
+    /// `if`. Read everywhere, a constant in place of the local loses what
+    /// the local carries, such as a struct field's layout.
+    constant_lets: std::collections::HashMap<(usize, crate::resolve::DefId), ProcessValueId>,
     /// A qualified call's impl type parameters (`T` of `impl<T> Tag<T, 3>`
     /// called as `Tag<integer, 3>::make(7)`), by call and function span:
     /// with no receiver, nothing else binds them (#886).
@@ -2102,6 +2107,7 @@ pub fn lower(
                 functions: &functions,
                 constant_integers: &constant_integers,
                 value_bindings: Vec::new(),
+                constant_lets: Default::default(),
                 qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
@@ -2175,6 +2181,7 @@ pub fn lower(
                             functions: &functions,
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
+                            constant_lets: Default::default(),
                             qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
@@ -2241,6 +2248,7 @@ pub fn lower(
                             functions: &functions,
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
+                            constant_lets: Default::default(),
                             qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
@@ -2326,6 +2334,7 @@ pub fn lower(
                     functions: &functions,
                     constant_integers: &constant_integers,
                     value_bindings: Vec::new(),
+                    constant_lets: Default::default(),
                     qualified_types: Vec::new(),
                     type_bindings: Vec::new(),
                     family_locals: std::collections::HashMap::new(),
@@ -2428,6 +2437,7 @@ pub fn lower(
                 functions: &functions,
                 constant_integers: &instance_integers,
                 value_bindings: Vec::new(),
+                constant_lets: Default::default(),
                 qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
@@ -3434,9 +3444,12 @@ fn lower_statements(
 ) -> Option<ProcessBlockId> {
     let first_local = process.locals.len();
     let mut current = Some(entry);
-    for statement in statements {
+    for (index, statement) in statements.iter().enumerate() {
         let Some(block) = current else { break };
         current = lower_statement(statement, context, process, block);
+        if let Stmt::Let(declaration) = statement {
+            bind_constant_let(declaration, &statements[index + 1..], context, process);
+        }
     }
     // The source extent, over the statements in the file most of them are
     // in: a pass may add some in a generated file of its own (a testbench
@@ -7224,6 +7237,251 @@ fn process_value_type(
         })
 }
 
+/// In an inlined body, record a local that holds a constant: `let f:
+/// integer = 0 - self::low;` with nothing after it writing `f`. A condition
+/// on it (`if f + f + 6 > 62` in `float`'s `sqrt`) then folds, through
+/// [`if_condition`], and only the branch it takes is built.
+fn bind_constant_let(
+    declaration: &ast::LetDecl,
+    rest: &[Stmt],
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+) {
+    let Some(value) = declaration.value.as_ref() else {
+        return;
+    };
+    let Some(definition) = context.resolved.declared(declaration.name.span) else {
+        return;
+    };
+    let key = (context.value_bindings.len(), definition);
+    // A previous inline of the same body at this depth recorded its own.
+    context.constant_lets.remove(&key);
+    if context.value_bindings.is_empty()
+        || !plain_arithmetic(value)
+        || !matches!(
+            declaration
+                .ty
+                .as_ref()
+                .and_then(|ty| process_declared_type(ty, context)),
+            Some(crate::types::Ty::Integer)
+        )
+    {
+        return;
+    }
+    if may_write(rest, definition, context.resolved, context.functions, 0) {
+        return;
+    }
+    let lowered = value_ref_with_type(value, process, context, Some(&crate::types::Ty::Integer));
+    let Some(constant) = arena_constant_integer(lowered, &context.process_ir.values)
+        .and_then(|constant| i64::try_from(constant).ok())
+        .and_then(|constant| u64::try_from(constant).ok())
+    else {
+        return;
+    };
+    let bound = push_value(
+        declaration.span,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        ProcessValueKind::Number(ProcessNumber::Integer(vec![constant])),
+        context,
+    );
+    context.constant_lets.insert(key, bound);
+}
+
+/// Lower an `if`'s condition. One of plain arithmetic that does not fold as
+/// read is lowered again with this body's constant locals in place of the
+/// locals: if that folds, the `if` is decided.
+fn if_condition(
+    condition: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let read = value_ref(condition, process, context);
+    if arena_constant_integer(read, &context.process_ir.values).is_some()
+        || !plain_arithmetic(condition)
+    {
+        return read;
+    }
+    let depth = context.value_bindings.len();
+    let constants = context
+        .constant_lets
+        .iter()
+        .filter(|((at, _), _)| *at == depth)
+        .map(|((_, definition), value)| (*definition, *value))
+        .collect::<std::collections::HashMap<_, _>>();
+    if constants.is_empty() {
+        return read;
+    }
+    context.value_bindings.push(constants);
+    let decided = value_ref(condition, process, context);
+    context.value_bindings.pop();
+    if arena_constant_integer(decided, &context.process_ir.values).is_some() {
+        decided
+    } else {
+        read
+    }
+}
+
+/// Whether `expression` is plain integer arithmetic over literals, names
+/// and type attributes, which lowers again to the same values and nothing
+/// else: no call, index or division whose run-time check a second lowering
+/// would repeat.
+fn plain_arithmetic(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Int { .. } | ast::Expr::Path(_) | ast::Expr::SysAttr { .. } => true,
+        ast::Expr::Unary { rhs, .. } => plain_arithmetic(rhs),
+        ast::Expr::Binary { op, lhs, rhs, .. } => {
+            !matches!(op, ast::BinOp::Div | ast::BinOp::Rem)
+                && plain_arithmetic(lhs)
+                && plain_arithmetic(rhs)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `statements` may write the local `definition`: an assignment
+/// whose target names it, a loop variable or declaration that shadows it, a
+/// method called on it, or a call handed it whose function writes that
+/// parameter (a parameter is a place: `fn put(t: integer) { t = 1; }`) or
+/// cannot be looked into. Errs toward "may".
+fn may_write(
+    statements: &[Stmt],
+    definition: crate::resolve::DefId,
+    resolved: &Resolved,
+    functions: &crate::ir::FunctionIndex<'_>,
+    depth: u32,
+) -> bool {
+    if depth > 8 {
+        return true;
+    }
+    // Whether `function` may write its parameter at `index`.
+    let writes_parameter = |function: &ast::FnDecl, index: usize| {
+        let (Some(body), Some(parameter)) = (
+            function.body.as_ref(),
+            function
+                .params
+                .iter()
+                .filter(|parameter| !parameter.is_self)
+                .nth(index)
+                .and_then(|parameter| parameter.name.as_ref()),
+        ) else {
+            return true;
+        };
+        let Some(parameter) = resolved.declared(parameter.span) else {
+            return true;
+        };
+        may_write(&body.stmts, parameter, resolved, functions, depth + 1)
+    };
+    let names = |expression: &ast::Expr| {
+        let mut found = false;
+        crate::syntax::walk::visit_expr(&mut expression.clone(), &mut |e: &mut ast::Expr| {
+            found |= matches!(e, ast::Expr::Path(path) if resolved.resolved(path.span) == Some(definition));
+            !found
+        });
+        found
+    };
+    // In an expression: a call that is handed the local or called on it, and
+    // any statement inside a `match` arm.
+    let expression_writes = |expression: &ast::Expr| {
+        let mut writes = false;
+        crate::syntax::walk::visit_expr(&mut expression.clone(), &mut |e: &mut ast::Expr| {
+            match e {
+                ast::Expr::Call { callee, args, .. } => {
+                    let function = matches!(callee.as_ref(), ast::Expr::Path(_))
+                        .then(|| functions.get(callee))
+                        .flatten();
+                    // `unsigned<8>(x)`, `integer(x)`: a conversion takes a value.
+                    let conversion = function.is_none()
+                        && match callee.as_ref() {
+                            ast::Expr::Path(path) => Some(path),
+                            ast::Expr::Index { base, .. } => match base.as_ref() {
+                                ast::Expr::Path(path) => Some(path),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                        .and_then(|path| resolved.resolved(path.span))
+                        .and_then(|id| resolved.kind_of(id))
+                        .is_some_and(|kind| {
+                            matches!(
+                                kind,
+                                crate::resolve::DefKind::Builtin
+                                    | crate::resolve::DefKind::Struct
+                                    | crate::resolve::DefKind::Enum
+                                    | crate::resolve::DefKind::TypeAlias
+                                    | crate::resolve::DefKind::Param
+                            )
+                        });
+                    writes |= matches!(callee.as_ref(), ast::Expr::Field { base, .. } if names(base))
+                        || !conversion
+                            && args.iter().enumerate().any(|(index, argument)| {
+                                names(argument)
+                                    && function
+                                        .is_none_or(|function| writes_parameter(function, index))
+                            });
+                }
+                ast::Expr::Match { arms, .. } => {
+                    writes |= arms.iter().any(|arm| {
+                        may_write(&arm.body.stmts, definition, resolved, functions, depth)
+                    });
+                }
+                _ => {}
+            }
+            !writes
+        });
+        writes
+    };
+    let block =
+        |block: &ast::Block| may_write(&block.stmts, definition, resolved, functions, depth);
+    statements.iter().any(|statement| match statement {
+        Stmt::Let(declaration) => {
+            resolved.declared(declaration.name.span) == Some(definition)
+                || declaration.value.as_ref().is_some_and(&expression_writes)
+        }
+        Stmt::Use(_) => false,
+        Stmt::Process(process) => block(&process.body),
+        Stmt::Assign {
+            target,
+            value,
+            after,
+            ..
+        } => {
+            names(target)
+                || expression_writes(value)
+                || after.as_ref().is_some_and(&expression_writes)
+        }
+        Stmt::If(chain) => {
+            let mut chain = Some(chain);
+            let mut writes = false;
+            while let Some(link) = chain {
+                writes |= expression_writes(&link.cond) || block(&link.then);
+                chain = match link.else_.as_deref() {
+                    Some(ElseBranch::If(next)) => Some(next),
+                    Some(ElseBranch::Block(last)) => {
+                        writes |= block(last);
+                        None
+                    }
+                    None => None,
+                };
+            }
+            writes
+        }
+        Stmt::Match(m) => {
+            expression_writes(&m.scrutinee) || m.arms.iter().any(|arm| block(&arm.body))
+        }
+        Stmt::For {
+            var, range, body, ..
+        } => {
+            resolved.declared(var.span) == Some(definition)
+                || expression_writes(range)
+                || block(body)
+        }
+        Stmt::While { cond, body, .. } => expression_writes(cond) || block(body),
+        Stmt::Expr(expression) => expression_writes(expression),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(&expression_writes),
+    })
+}
+
 /// Lower an `if` chain into a two-way branch plus a join block, returning
 /// the join.
 fn lower_if(
@@ -7232,10 +7490,30 @@ fn lower_if(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
+    let condition = if_condition(&statement.cond, process, context);
+    // A condition on formats (`self::high - self::low + 1 > 64` in `float`'s
+    // `sqrt`) is constant: only the branch it takes is lowered. Both were,
+    // so every call carried the other format's path: `float_sqrt_test`'s
+    // testbench held 769k LLVM instructions, most of them a 256-bit root
+    // that never ran.
+    if let Some(taken) = arena_constant_integer(condition, &context.process_ir.values) {
+        let branch = process.push_block();
+        process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(branch);
+        return match (taken != 0, statement.else_.as_deref()) {
+            (true, _) => lower_statements(&statement.then.stmts, context, process, branch),
+            (false, Some(ElseBranch::Block(block))) => {
+                lower_statements(&block.stmts, context, process, branch)
+            }
+            (false, Some(ElseBranch::If(statement))) => {
+                lower_if(statement, context, process, branch)
+            }
+            (false, None) => Some(branch),
+        };
+    }
     let then_block = process.push_block();
     let else_block = process.push_block();
     process.blocks[block.0 as usize].terminator = ProcessTerminator::Branch {
-        condition: value_ref(&statement.cond, process, context),
+        condition,
         then_block,
         else_block,
     };
@@ -15619,7 +15897,7 @@ fn inline_value_if(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<(ProcessValueId, crate::diag::Span)> {
-    let condition = value_ref(&statement.cond, process, context);
+    let condition = if_condition(&statement.cond, process, context);
     // A condition of shape facts known false (`Self::high - Self::low + 1 >
     // 64` in a narrow float conversion) skips its branch: the wide one, as
     // a call the value form cannot hold, kept the function from being
@@ -19446,6 +19724,7 @@ mod tests {
             functions: &crate::ir::FunctionIndex::new(&resolved),
             constant_integers: &Default::default(),
             value_bindings: vec![],
+            constant_lets: Default::default(),
             qualified_types: vec![],
             type_bindings: vec![],
             family_locals: std::collections::HashMap::new(),

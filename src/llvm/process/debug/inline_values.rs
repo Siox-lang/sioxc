@@ -3145,8 +3145,6 @@ fn capture_binding<'ctx>(
                         value,
                         metadata,
                         layout,
-                        &mut 0,
-                        &mut 0,
                     );
                 }
             }

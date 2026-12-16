@@ -144,6 +144,11 @@ fn table_products(
     Some(products)
 }
 
+/// The width of a plane of `elements` elements: bit `4 * i` of the last.
+fn plane_width(elements: u32) -> u32 {
+    4 * elements.saturating_sub(1) + 1
+}
+
 /// `nibble` in every one of `elements` nibbles.
 fn splat(elements: u32, nibble: u64) -> Expr {
     let mut words = vec![0u64; (elements as usize).div_ceil(16)];
@@ -179,14 +184,39 @@ impl SourceValues {
         self.reference(value)
     }
 
-    /// Bit `bit` of every element's discriminant, at `4 * i`.
-    fn plane(&mut self, packed: &Expr, bit: u32, ones: &Expr, span: crate::diag::Span) -> Expr {
+    /// `expression` at exactly `width` bits. A plane's natural width grows
+    /// with every shift that built it, and a node is emitted once per width
+    /// it is read at: planes left to drift from 446 to 449 bits emitted each
+    /// product five times over.
+    fn fit(&mut self, expression: &Expr, width: u32, span: crate::diag::Span) -> Expr {
+        let operand = self.append(expression, span, None);
+        let value = self.push_node(
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(width),
+                kind: ProcessValueKind::RawResize { operand },
+            },
+            None,
+        );
+        self.reference(value)
+    }
+
+    /// Bit `bit` of every one of `elements` discriminants, at `4 * i`.
+    fn plane(
+        &mut self,
+        packed: &Expr,
+        bit: u32,
+        elements: u32,
+        ones: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
         let shifted = match bit {
             0 => packed.clone(),
             _ => self.binary(BinOp::Shr, packed, &Expr::Const(u64::from(bit)), span),
         };
         let plane = self.binary(BinOp::And, &shifted, ones, span);
-        self.bound(&plane, span)
+        self.fit(&plane, plane_width(elements), span)
     }
 
     fn literal(
@@ -253,7 +283,9 @@ impl SourceValues {
     fn spread_bits(&mut self, value: &Expr, elements: u32, span: crate::diag::Span) -> Expr {
         let mut positions = (0..elements).collect::<Vec<_>>();
         let steps = u32::BITS - elements.saturating_sub(1).leading_zeros();
-        let mut spread = self.binary(BinOp::And, value, &mask(0..elements), span);
+        let width = plane_width(elements);
+        let spread = self.binary(BinOp::And, value, &mask(0..elements), span);
+        let mut spread = self.fit(&spread, width, span);
         for step in (0..steps).rev() {
             let distance = 3 << step;
             let moves = |index: &u32| index >> step & 1 == 1;
@@ -267,7 +299,7 @@ impl SourceValues {
             let go = self.binary(BinOp::And, &spread, &moved, span);
             let gone = self.binary(BinOp::Shl, &go, &Expr::Const(u64::from(distance)), span);
             spread = self.binary(BinOp::Or, &stay, &gone, span);
-            spread = self.bound(&spread, span);
+            spread = self.fit(&spread, width, span);
             for index in (0..elements).filter(moves) {
                 positions[index as usize] += distance;
             }
@@ -289,7 +321,7 @@ impl SourceValues {
         let binary = &set_products(&encoding.binary, encoding);
         let meta = self.bound(meta, span);
         let mut meta_planes = vec![Planes {
-            bits: std::array::from_fn(|bit| self.plane(&meta, bit as u32, ones, span)),
+            bits: std::array::from_fn(|bit| self.plane(&meta, bit as u32, elements, ones, span)),
             inverse: Default::default(),
         }];
         let mut memo = HashMap::new();
@@ -340,7 +372,7 @@ impl SourceValues {
         let ones = splat(elements, 1);
         let meta = self.bound(meta, span);
         let mut planes = vec![Planes {
-            bits: std::array::from_fn(|bit| self.plane(&meta, bit as u32, &ones, span)),
+            bits: std::array::from_fn(|bit| self.plane(&meta, bit as u32, elements, &ones, span)),
             inverse: Default::default(),
         }];
         let products = set_products(&encoding.unknown, encoding);
@@ -398,6 +430,6 @@ impl SourceValues {
             };
             companion = self.binary(BinOp::Or, &companion, &placed, span);
         }
-        Some(companion)
+        Some(self.fit(&companion, 4 * elements, span))
     }
 }
