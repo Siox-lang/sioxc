@@ -1612,21 +1612,6 @@ fn derive_text(
         );
         return None;
     }
-    // ponytail: a generic newtype reads its value as `unsigned<W>(self)`,
-    // which a testbench cannot lower yet (the generic-integer gap on the
-    // board); its forwarded base operators usually cover it meanwhile.
-    if declaration.base.is_some() && !declaration.params.params.is_empty() {
-        sink.emit(
-            Diagnostic::error(format!(
-                "cannot derive `{}` for `{name}`: a generic newtype does not derive yet",
-                derive.text
-            ))
-            .with_code(codes::INVALID_DERIVE)
-            .at(derive.span)
-            .help("write the impl by hand"),
-        );
-        return None;
-    }
     // `Bit`, `Logic`, `ULogic` and `Bool` have no ordering: a derived `Ord`
     // over one compared it with an operator it does not have, reported
     // inside the generated impl (#405). It is reported here, at the derive.
@@ -1722,6 +1707,15 @@ fn derive_text(
                 .collect()
         }
         Some(base) => {
+            // A generic newtype (`struct Tagged<W: integer>(unsigned<W>)`)
+            // reads its value as the bare family, `unsigned(self)`, which
+            // keeps the operand's width: `W` is not bound inside the impl.
+            let base = match base {
+                crate::syntax::ast::Type::Indexed {
+                    base, vector: true, ..
+                } if !declaration.params.params.is_empty() => base,
+                base => base,
+            };
             let base = crate::syntax::pretty::type_str(base);
             vec![(format!("{base}(self)"), format!("{base}(rhs)"))]
         }

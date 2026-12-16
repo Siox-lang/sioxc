@@ -444,6 +444,45 @@ fn declared_process_type(ty: &ast::Type, resolved: &Resolved) -> Option<crate::t
 /// The sized vector a field-less struct wraps (`struct W([Logic; 7..0])`):
 /// written without an index, `W` is that width and range, as a signal of it
 /// already is.
+/// A generic newtype's base with its parameters bound to `args`:
+/// `unsigned<8>` for `Tagged<8>` of `struct Tagged<W: integer>(unsigned<W>)`.
+fn generic_newtype_base(
+    base: &ast::Type,
+    args: &[ast::GenericArg],
+    context: &LoweringContext<'_>,
+) -> Option<ast::Type> {
+    let ast::Type::Path(path) = base else {
+        return None;
+    };
+    let definition = context.resolved.resolved(path.span)?;
+    let declaration = context
+        .modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .find_map(|item| match item {
+            ast::Item::Struct(declaration)
+                if declaration.fields.is_empty()
+                    && context.resolved.declared(declaration.name.span) == Some(definition) =>
+            {
+                Some(declaration)
+            }
+            _ => None,
+        })?;
+    let mut bindings = std::collections::HashMap::new();
+    for (position, argument) in args.iter().enumerate() {
+        let name = match argument {
+            ast::GenericArg::Named { name, .. } | ast::GenericArg::NamedType { name, .. } => {
+                name.text.clone()
+            }
+            _ => declaration.params.params.get(position)?.name.text.clone(),
+        };
+        bindings.insert(name, argument.clone());
+    }
+    let mut base = declaration.base.clone()?;
+    crate::syntax::imports::substitute_type(&mut base, &bindings);
+    Some(base)
+}
+
 fn sized_struct_base<'a>(
     definition: crate::resolve::DefId,
     context: &LoweringContext<'a>,
@@ -655,6 +694,33 @@ fn process_declared_type_inner(
                         Vec::new()
                     };
                     Some(crate::types::Ty::Named(id, type_args))
+                }
+                // `Tagged<8>` of `struct Tagged<W: integer>(unsigned<W>)`:
+                // the base read with the arguments, or the family is unsized.
+                crate::types::Ty::Array {
+                    len: 0,
+                    family: Some(family),
+                    elem,
+                    ..
+                } => {
+                    let sized = generic_newtype_base(base, args, context)
+                        .and_then(|base| process_declared_type_inner(&base, context, aliases));
+                    Some(match sized {
+                        Some(crate::types::Ty::Array { len, low, .. }) if len > 0 => {
+                            crate::types::Ty::Array {
+                                elem,
+                                len,
+                                family: Some(family),
+                                low,
+                            }
+                        }
+                        _ => crate::types::Ty::Array {
+                            elem,
+                            len: 0,
+                            family: Some(family),
+                            low: 0,
+                        },
+                    })
                 }
                 other => Some(other),
             }
@@ -10309,9 +10375,26 @@ fn lower_process_raw_resize(
     else {
         return None;
     };
-    if !type_args.is_empty() {
-        return None;
-    }
+    // `Tagged<8>(5)` of a generic newtype: the written type is the target.
+    let written = match callee.as_ref() {
+        ast::Expr::Path(path) if !type_args.is_empty() => {
+            match process_declared_type(
+                &ast::Type::Generic {
+                    base: Box::new(ast::Type::Path(path.clone())),
+                    args: type_args.clone(),
+                    span: *span,
+                },
+                context,
+            )? {
+                sized @ crate::types::Ty::Array {
+                    family: Some(_), ..
+                } if matches!(sized, crate::types::Ty::Array { len, .. } if len > 0) => Some(sized),
+                _ => return None,
+            }
+        }
+        _ if !type_args.is_empty() => return None,
+        _ => None,
+    };
     if let ast::Expr::Path(path) = callee.as_ref() {
         let intrinsic_resize = path.segments.len() == 1
             && path.segments[0].text == "resize"
@@ -10521,6 +10604,15 @@ fn lower_process_raw_resize(
                 };
                 let operand =
                     value_ref_with_type(argument, process, context, operand_type.as_ref());
+                if let Some(target @ crate::types::Ty::Array { len, .. }) = written {
+                    return Some(push_converted(
+                        *span,
+                        target,
+                        len,
+                        ProcessValueKind::RawResize { operand },
+                        context,
+                    ));
+                }
                 let width = context.process_ir.values[operand.0 as usize].bit_width?;
                 let (elem, len) = match process_value_type(operand, context) {
                     Some(crate::types::Ty::Array { elem, len, .. }) if len > 0 => (elem, len),
