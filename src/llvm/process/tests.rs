@@ -808,20 +808,6 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
     let context = Context::create();
     let module = context.create_module("cache");
     let builder = context.create_builder();
-    for name in [
-        "sx_read_word",
-        "sx.process.read.old",
-        "sx.process.read.event",
-    ] {
-        module.add_function(
-            name,
-            context.i64_type().fn_type(
-                &[context.i32_type().into(), context.i32_type().into()],
-                false,
-            ),
-            None,
-        );
-    }
     let function = module.add_function("probe", context.void_type().fn_type(&[], false), None);
     builder.position_at_end(context.append_basic_block(function, "entry"));
     let mut cache = ProcessValueCache::new(&[true], &[false]);
@@ -931,7 +917,7 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
             .print_to_string()
             .to_string()
             .lines()
-            .filter(|line| line.contains("call i64 @sx_read_word"))
+            .filter(|line| line.contains("call i64 @sx.read.cur."))
             .count(),
         13,
         "two current words + one narrow word + eight companion words + two after invalidation"
@@ -1921,22 +1907,10 @@ fn process_branch_reads_exact_width_state_and_operations() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(
-        llvm.contains("call i64 @sx_read_word(i32 0, i32 0)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx_read_word(i32 0, i32 1)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx.process.read.old(i32 0, i32 1)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx.process.read.event(i32 0, i32 0)"),
-        "{llvm}"
-    );
+    assert!(llvm.contains("call i64 @sx.read.cur.0(i32 0)"), "{llvm}");
+    assert!(llvm.contains("call i64 @sx.read.cur.0(i32 1)"), "{llvm}");
+    assert!(llvm.contains("call i64 @sx.read.old.0(i32 1)"), "{llvm}");
+    assert!(llvm.contains("call i64 @sx.read.event.0(i32 0)"), "{llvm}");
     assert!(llvm.contains("lshr i65"), "{llvm}");
     assert!(llvm.contains("icmp ne i65"), "{llvm}");
     assert!(llvm.contains("and i1"), "{llvm}");

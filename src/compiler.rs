@@ -178,8 +178,8 @@ pub struct CompileRequest {
     pub library: bool,
     /// How many function partitions of a native test executable LLVM
     /// compiles in parallel, as rustc's `-C codegen-units`. `None` uses the
-    /// host's threads, at most 16; `Some(1)` is serial. The module is always
-    /// optimized whole; a single object or a debug build is one unit.
+    /// host's threads, at most 16; `Some(1)` is serial. A single object or a
+    /// debug build is one unit.
     pub codegen_units: Option<usize>,
 }
 

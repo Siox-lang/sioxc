@@ -362,9 +362,15 @@ pub(super) fn layout_default_value<'ctx>(
     }
 }
 
-/// Read one scalar signal value through a word accessor and reconstruct its
-/// exact LLVM integer. The current plane uses the stable design ABI; old/event
-/// accessors remain internal to the emitted design object.
+/// Read one scalar signal value through its word reader and reconstruct its
+/// exact LLVM integer.
+///
+/// Each signal and state plane has its own reader, `sx.read.<plane>.<id>`,
+/// declared here on first use and defined by the backend once every process
+/// is built (`Codegen::define_signal_readers`): one load and a shift, which
+/// the optimizer inlines wherever it is called, also into a parallel codegen
+/// partition that does not own the state. Reading through one switch over
+/// every signal would leave that to the inliner, at every call site.
 pub(super) fn signal_value<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -384,11 +390,16 @@ pub(super) fn signal_value<'ctx>(
     let value_type = context
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
-    let read = module.get_function(match state {
-        ProcessSignalState::Current => "sx_read_word",
-        ProcessSignalState::Old => "sx.process.read.old",
-        ProcessSignalState::Event => "sx.process.read.event",
-    })?;
+    let name = signal_reader_name(state, *signal);
+    let read = module.get_function(&name).unwrap_or_else(|| {
+        module.add_function(
+            &name,
+            context
+                .i64_type()
+                .fn_type(&[context.i32_type().into()], false),
+            None,
+        )
+    });
     let mut value = value_type.const_zero();
     // Never request or shift a word whose first bit lies outside the result.
     // A malformed hand-built IR can disagree with the signal width; treating
@@ -398,13 +409,7 @@ pub(super) fn signal_value<'ctx>(
         let call = builder
             .build_call(
                 read,
-                &[
-                    context
-                        .i32_type()
-                        .const_int(u64::from(signal.0), false)
-                        .into(),
-                    context.i32_type().const_int(u64::from(word), false).into(),
-                ],
+                &[context.i32_type().const_int(u64::from(word), false).into()],
                 "pv.word",
             )
             .ok()?
@@ -429,6 +434,19 @@ pub(super) fn signal_value<'ctx>(
         value = builder.build_or(value, placed, "pv.join").ok()?;
     }
     Some(value)
+}
+
+/// The plane prefix of a signal reader's name, before the signal id.
+pub(crate) const SIGNAL_READER_PREFIX: &str = "sx.read.";
+
+/// The name of `signal`'s word reader in `state`'s plane.
+fn signal_reader_name(state: ProcessSignalState, signal: siox::ir::SignalId) -> String {
+    let plane = match state {
+        ProcessSignalState::Current => "cur",
+        ProcessSignalState::Old => "old",
+        ProcessSignalState::Event => "event",
+    };
+    format!("{SIGNAL_READER_PREFIX}{plane}.{}", signal.0)
 }
 
 /// Read a signal once per state epoch, even when different canonical leaves

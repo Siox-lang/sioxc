@@ -63,6 +63,7 @@ use places::*;
 use slices::*;
 pub(super) use state::declare_state;
 pub(super) use state::validate_metadata_widths;
+pub(super) use state::SIGNAL_READER_PREFIX;
 use state::*;
 use support::*;
 use tables::*;

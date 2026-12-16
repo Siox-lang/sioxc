@@ -40,8 +40,8 @@ pub(super) struct BuildRequest<'a> {
     /// Objects and libraries linked in, as given (the C side of `extern "C"`).
     pub link: &'a [std::path::PathBuf],
     pub track_link_inputs: bool,
-    /// Function partitions compiled in parallel after whole-module
-    /// optimization (rustc's `-C codegen-units`); ignored with `debug`.
+    /// Partitions optimized and compiled in parallel (rustc's
+    /// `-C codegen-units`); ignored with `debug`.
     pub codegen_units: usize,
 }
 
