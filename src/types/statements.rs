@@ -1014,6 +1014,14 @@ impl Checker<'_> {
         if !matches!(written, crate::syntax::ast::Type::Path(_)) {
             return;
         }
+        // An alias of a sized application (`type T8 = Tagged<8>;`) has its
+        // width written there.
+        if self
+            .resolve_alias_type(written)
+            .is_some_and(|aliased| !matches!(aliased, crate::syntax::ast::Type::Path(_)))
+        {
+            return;
+        }
         // A family itself (`unsigned`, over `[Logic]`), or an alias of one,
         // has no width; a newtype of a sized one (`struct Outer(Inner)`)
         // has its base's, which its checked type carries (#604, #711).
@@ -1037,7 +1045,7 @@ impl Checker<'_> {
                     }
                 ),
                 format!(
-                    "give it a width, e.g. `{}: {}[8]`{}",
+                    "give it a width, e.g. `{}: {}<8>`{}",
                     name.text,
                     ty_name(ty),
                     if signal { "" } else { ", or an initializer" }

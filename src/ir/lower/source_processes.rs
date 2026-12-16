@@ -10393,6 +10393,22 @@ fn lower_process_raw_resize(
             }
         }
         _ if !type_args.is_empty() => return None,
+        // `T8(6)` of `type T8 = Tagged<8>`: the alias's sized family.
+        ast::Expr::Path(path)
+            if context
+                .resolved
+                .resolved(path.span)
+                .is_some_and(|definition| context.type_aliases.contains_key(&definition)) =>
+        {
+            match process_declared_type(&ast::Type::Path(path.clone()), context) {
+                Some(
+                    sized @ crate::types::Ty::Array {
+                        family: Some(_), ..
+                    },
+                ) if matches!(sized, crate::types::Ty::Array { len, .. } if len > 0) => Some(sized),
+                _ => None,
+            }
+        }
         _ => None,
     };
     if let ast::Expr::Path(path) = callee.as_ref() {
@@ -10504,6 +10520,29 @@ fn lower_process_raw_resize(
         _ => None,
     };
     let argument = spelled.as_ref().unwrap_or(&args[0]);
+    if let (Some(target @ crate::types::Ty::Array { len, .. }), ast::Expr::Path(path)) =
+        (&written, callee.as_ref())
+    {
+        if context
+            .resolved
+            .resolved(path.span)
+            .is_some_and(|definition| context.type_aliases.contains_key(&definition))
+        {
+            let operand_type = context
+                .typed
+                .expr_type(ast::expr_span(argument))
+                .filter(|ty| !matches!(ty, crate::types::Ty::Error))
+                .cloned();
+            let operand = value_ref_with_type(argument, process, context, operand_type.as_ref());
+            return Some(push_converted(
+                *span,
+                target.clone(),
+                *len,
+                ProcessValueKind::RawResize { operand },
+                context,
+            ));
+        }
+    }
     let target = match callee.as_ref() {
         ast::Expr::Index { base, index, .. } => {
             let ast::Expr::Path(path) = base.as_ref() else {
