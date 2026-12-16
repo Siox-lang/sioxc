@@ -813,6 +813,12 @@ impl<'a> Lowering<'a> {
                 if leaves.is_empty() {
                     continue;
                 }
+                // A newtype port (`a.0[i]` leaves) wired to the value it wraps.
+                let wrapped = leaves.iter().all(|(k, _, _)| {
+                    k[field.len()..].starts_with(".0.") || k[field.len()..].starts_with(".0[")
+                });
+                let inner = wrapped.then(|| self.newtype_connection(value)).flatten();
+                let value = inner.unwrap_or(value);
 
                 // A scalar port (one leaf named exactly `field`): the connection
                 // value may be any expression (`.en = ea`, `.val = 5`).
@@ -979,7 +985,10 @@ impl<'a> Lowering<'a> {
                 };
                 leaves.sort_by(|a, b| a.0.cmp(&b.0));
                 for (k, child_id, dir) in leaves {
-                    let suffix = &k[field.len()..]; // ".valid", "[0]"
+                    let mut suffix = &k[field.len()..]; // ".valid", "[0]"
+                    if inner.is_some() {
+                        suffix = &suffix[2..];
+                    }
                     let suffix = match &relabel {
                         Some(relabel) => {
                             let Some((label, rest)) = suffix

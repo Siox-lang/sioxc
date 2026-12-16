@@ -524,6 +524,27 @@ impl Lowering<'_> {
         let full = &self.out.signals.get(signal.0 as usize)?.path;
         let root = full.strip_suffix(name.strip_prefix(port)?)?;
         let layout = self.out.source_layouts.get(root)?.clone();
+        // `.a = [1, 2, 3]` on a newtype port (`Vector<integer, 3>`): the
+        // implicit `Into` puts the array in the newtype's one field, `a.0`.
+        // Shaped against the struct, no leaf matched and the port read zero.
+        if let (ast::Expr::Array { .. }, Some(field)) = (value, layout.newtype_field()) {
+            let Val::Fields(inner) = self.lower_shaped_source(value, &HashMap::new(), field) else {
+                return None;
+            };
+            return Some(
+                inner
+                    .into_iter()
+                    .map(|(leaf, expression)| {
+                        let suffix = if leaf.starts_with('[') {
+                            format!(".0{leaf}")
+                        } else {
+                            format!(".0.{leaf}")
+                        };
+                        (suffix, expression)
+                    })
+                    .collect(),
+            );
+        }
         let Val::Fields(fields) = self.lower_shaped_source(value, &HashMap::new(), &layout) else {
             return None;
         };
@@ -540,6 +561,31 @@ impl Lowering<'_> {
                 })
                 .collect(),
         )
+    }
+
+    /// A value wrapped into a newtype port (`a: Vector<integer, 3>`), by
+    /// the implicit `Into` (`.a = arr`) or the newtype's constructor
+    /// (`.a = Vector<integer, 3>(arr)`): the wrapped value. It is the
+    /// newtype's field `0`, so the port's leaf `a.0[i]` reads its `[i]`.
+    pub(super) fn newtype_connection<'a>(&self, value: &'a ast::Expr) -> Option<&'a ast::Expr> {
+        if self.conversions.contains_key(&ast::expr_span(value)) {
+            return Some(value);
+        }
+        let ast::Expr::Call { callee, args, .. } = value else {
+            return None;
+        };
+        let ast::Expr::Path(path) = callee.as_ref() else {
+            return None;
+        };
+        let constructor = self
+            .resolved
+            .resolved(path.span)
+            .and_then(|id| self.resolved.kind_of(id))
+            == Some(crate::resolve::DefKind::Struct);
+        match args.as_slice() {
+            [inner] if constructor => Some(inner),
+            _ => None,
+        }
     }
 
     /// A port connected to a constant slice of an array signal (`.inp =
