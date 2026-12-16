@@ -130,7 +130,7 @@ impl Tb {
     assert!(out.contains("<4 40 3 30 2 20>"), "{out}");
 }
 
-/// `Vec::default()`, which W-P020 suggests for `Vec::new()`, is the empty
+/// `Vec::default()`, the default E-P001 points `Vec::new()` to, is the empty
 /// vector: it was rejected as "cannot initialize Vec with Vec".
 #[test]
 fn vec_default_is_the_empty_vector() {

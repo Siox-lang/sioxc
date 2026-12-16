@@ -520,28 +520,18 @@ impl<'a> Checker<'a> {
             }
             return;
         }
-        // `T::new()` was the default's old name; `new` is now an ordinary
-        // constructor name a type declares itself.
+        // `T::new()` was the default's old name (W-P020, retired); `new` is
+        // an ordinary constructor name a type declares itself.
         if name == "new" && !declared && self.is_conversion_name(&owner) {
-            if args.is_empty() {
-                self.warn(
-                    codes::RENAMED_DEFAULT,
-                    expr_span(callee),
-                    format!("`{0}::new()` is now `{0}::default()`", owner_name.text),
-                    "the default constructor was renamed after Rust's `Default`; `T()` \
-                     still builds it, and `new` is free for a constructor a type declares",
-                );
-            } else {
-                self.error_with_help(
-                    codes::UNKNOWN_NAME,
-                    expr_span(callee),
-                    format!("`{owner}` has no function `new`"),
-                    format!(
-                        "the default constructor is `{0}::default()`, or `{0}()`",
-                        owner_name.text
-                    ),
-                );
-            }
+            self.error_with_help(
+                codes::UNKNOWN_NAME,
+                expr_span(callee),
+                format!("`{owner}` has no function `new`"),
+                format!(
+                    "the default constructor is `{0}::default()`, or `{0}()`",
+                    owner_name.text
+                ),
+            );
             return;
         }
         // `Vector<integer, 3>::cross`: a specialized impl's methods are kept
