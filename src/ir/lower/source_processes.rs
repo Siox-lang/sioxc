@@ -1392,31 +1392,20 @@ fn match_generic_layout(
                 }
             }
         }
+        // `unsigned<W>` binds `W` to the length; a range spelled by
+        // several (`ufixed<W - F - 1 .. 0 - F>`, a format's expansion)
+        // binds each from the layout's bounds.
         ast::Type::Indexed {
             base,
             index: Some(index),
             ..
         } => {
-            let LayoutKind::Array {
-                range: Some(range),
-                element,
-            } = &layout.kind
-            else {
-                return;
-            };
-            if let ast::Expr::Path(path) = index.as_ref() {
-                if let [name] = path.segments.as_slice() {
-                    if generic(&name.text) {
-                        if let Some(length) = range.len() {
-                            out.insert(
-                                name.text.clone(),
-                                crate::types::Ty::Value(i128::from(length)),
-                            );
-                        }
-                    }
-                }
+            if let Some(range) = layout.index_range() {
+                solve_bounds(index, range, params, out, context);
             }
-            match_generic_layout(base, element, params, out, context);
+            if let LayoutKind::Array { element, .. } = &layout.kind {
+                match_generic_layout(base, element, params, out, context);
+            }
         }
         // `Matrix<T, K, C>` against a struct's layout: its fields bind the
         // struct's own parameters, which name these.
@@ -1478,6 +1467,72 @@ fn match_generic_layout(
             }
         }
         _ => {}
+    }
+}
+
+/// The value parameters a vector's written bounds spell, read off the
+/// layout's range: `0 - F` against `-4` binds `F`, then `W - F - 1` against
+/// `3` binds `W`; a width (`W`) binds to the length. A bound is solved once
+/// it names one unbound parameter, linearly, as written bounds do.
+fn solve_bounds(
+    index: &ast::Expr,
+    range: crate::ir::LayoutRange,
+    params: &ast::Params,
+    own: &mut std::collections::HashMap<String, crate::types::Ty>,
+    context: &LoweringContext<'_>,
+) {
+    let equations: Vec<(&ast::Expr, i64)> = match index {
+        ast::Expr::Range { lo, hi, .. } => vec![(lo, range.left), (hi, range.right)],
+        width => match range.len().and_then(|len| i64::try_from(len).ok()) {
+            Some(len) => vec![(width, len)],
+            None => return,
+        },
+    };
+    loop {
+        // A parameter shadows a module constant of its name.
+        let mut known = context.constant_integers.clone();
+        for parameter in &params.params {
+            known.remove(&parameter.name.text);
+        }
+        for (name, ty) in own.iter() {
+            if let crate::types::Ty::Value(value) = ty {
+                if let Ok(value) = i64::try_from(*value) {
+                    known.insert(name.clone(), value);
+                }
+            }
+        }
+        let mut progress = false;
+        for &(bound, target) in &equations {
+            if crate::ir::eval_const_fns(bound, &known, context.functions, 0).is_some() {
+                continue;
+            }
+            for parameter in &params.params {
+                let name = &parameter.name.text;
+                if own.contains_key(name) {
+                    continue;
+                }
+                let at = |x: i64| {
+                    let mut trial = known.clone();
+                    trial.insert(name.clone(), x);
+                    crate::ir::eval_const_fns(bound, &trial, context.functions, 0)
+                };
+                let (Some(zero), Some(one)) = (at(0), at(1)) else {
+                    continue;
+                };
+                let slope = one - zero;
+                if slope != 0 && (target - zero) % slope == 0 {
+                    own.insert(
+                        name.clone(),
+                        crate::types::Ty::Value(i128::from((target - zero) / slope)),
+                    );
+                    progress = true;
+                    break;
+                }
+            }
+        }
+        if !progress {
+            return;
+        }
     }
 }
 
