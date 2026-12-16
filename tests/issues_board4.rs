@@ -314,8 +314,8 @@ impl Tb {
         let k: integer = 2;
         let a: String = if k == 1 { "one" } else { "twenty-two" };
         let b: String = match k { 1 => "one", 2 => "twenty-two", _ => "" };
-        let c: Vec<integer> = match k { 1 => vec![1], _ => vec![10, 20, 30] };
-        let d: Vec<integer> = if k == 1 { vec![1] } else { vec![10, 20, 30] };
+        let c: Vec<integer> = match k { 1 => [1], _ => [10, 20, 30] };
+        let d: Vec<integer> = if k == 1 { [1] } else { [10, 20, 30] };
         print!("<{} {} {} {}>\n", a, b, c.len(), d.len());
     }
 }

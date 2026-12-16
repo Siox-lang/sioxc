@@ -95,7 +95,7 @@ fn issue_910_a_negative_runtime_index_reads_signed() {
 entity Tb {}
 impl Tb {
     process {
-        let v: Vec<integer> = vec![10, 20];
+        let v: Vec<integer> = [10, 20];
         let i: integer = -1;
         let x: integer = v[i];
         print!("{}\n", x);

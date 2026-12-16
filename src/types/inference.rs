@@ -581,6 +581,8 @@ impl<'a> Checker<'a> {
                 callee,
                 args,
                 qualifier,
+                type_args,
+                span,
                 ..
             } => match callee.as_ref() {
                 Expr::Index { base, index, .. } => {
@@ -615,7 +617,17 @@ impl<'a> Checker<'a> {
                             _ => false,
                         } =>
                     {
-                        self.path_ty(p)
+                        // `Vec<integer>([1, 2, 3])` is a `Vec<integer>`,
+                        // not a bare `Vec`.
+                        if type_args.is_empty() {
+                            self.path_ty(p)
+                        } else {
+                            self.ast_ty(&Type::Generic {
+                                base: Box::new(Type::Path(p.clone())),
+                                args: type_args.clone(),
+                                span: *span,
+                            })
+                        }
                     }
                     "integer" => Ty::Integer,
                     "natural" => Ty::Natural,

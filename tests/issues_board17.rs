@@ -57,8 +57,8 @@ impl Tb {
             _ => "",
         };
         let v: Vec<integer> = match k {
-            1 => vec![1],
-            _ => vec![10, 20, 30],
+            1 => [1],
+            _ => [10, 20, 30],
         };
         print!("s={} n={}\n", s, v.len());
     }
@@ -68,14 +68,14 @@ impl Tb {
     assert!(out.contains("s=twenty-two n=3"), "{out}");
 }
 
-/// A bare `let v = vec![..]` stays an error, as every bare `let` is
+/// A bare `let v = [1, 2, 3]` stays an error, as every bare `let` is
 /// (language.md: the type is never inferred from the value), but it names
 /// the forms to write (#900).
 #[test]
 fn issue_900_bare_vec_let_names_the_forms() {
     let text = errors(
         "bare_vec",
-        "module bare_vec;\n#[test]\nentity Tb {}\nimpl Tb {\n    process {\n        let v = vec![1, 2, 3];\n    }\n}\n",
+        "module bare_vec;\n#[test]\nentity Tb {}\nimpl Tb {\n    process {\n        let v = [1, 2, 3];\n    }\n}\n",
     );
     assert!(text.contains("`let v` needs a type annotation"), "{text}");
     assert!(text.contains("let v: Vec<T> = ...;"), "{text}");

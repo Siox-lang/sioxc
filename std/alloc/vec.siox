@@ -10,10 +10,16 @@ pub struct Vec<T> {}
 
 attr lang for Vec = "vec";
 
-// `vec![1, 2, 3]`: a vector of its elements, as Rust's `vec!`; `vec![]` is
-// the empty one. It is the array literal, which a `Vec` stored from takes as
-// its elements (owner, 2026-12-09).
-pub macro vec($items: expr...) { [$items] }
+// `Vec<integer>([1, 2, 3])`: a vector of an array's elements, as Rust's
+// `Vec::from`. Stored, an array literal converts by itself: `let v:
+// Vec<integer> = [1, 2, 3];`, `[]` the empty one. There is no `vec!`
+// (owner, 2026-12-15).
+impl<T, N: integer> From<[T; N]> for Vec<T> {
+    static fn from(e: [T; N]) -> Vec<T> {
+        let v: Vec<T> = e;
+        return v;
+    }
+}
 
 impl<T> Vec<T> {
     // The number of elements.
