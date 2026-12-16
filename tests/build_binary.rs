@@ -212,7 +212,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
                let wide_literal: unsigned<128> =
                    340282366920938463463374607431768211455;
                let reset_state: ResetState = ResetState();
-               let reset_pair: ResetPair = ResetPair::new();
+               let reset_pair: ResetPair = ResetPair::default();
                let reset_bits: unsigned<4> = unsigned<4>();
                let wrapped: Byte = Byte(201);
                let widen: Widen = {
@@ -1612,8 +1612,8 @@ fn native_equal_struct_leaves_keep_fields_methods_and_defaults_module_specific()
                let right: b::record::Pair = { .right = 7 };
                let default_left: a::record::Pair;
                let default_right: b::record::Pair;
-               let constructed_left: a::record::Pair = a::record::Pair::new();
-               let constructed_right: b::record::Pair = b::record::Pair::new();
+               let constructed_left: a::record::Pair = a::record::Pair::default();
+               let constructed_right: b::record::Pair = b::record::Pair::default();
                let named_like_std: unsigned = { .marker = 9 };
                assert!(left.left == 3 and right.right == 7 and
                        left.score() == 13 and right.score() == 27 and

@@ -108,11 +108,14 @@ fn a_foldable_call_is_not_reported() {
 
 #[test]
 fn a_default_construction_stays_silent() {
-    // `Pair::new()` and `Pair()` resolve to no declared function at all. Their
+    // `Pair::default()` and `Pair()` resolve to no declared function at all. Their
     // all-zero result is the structural default and is correct, so neither may
     // be mistaken for a body this cannot fold.
     for (name, body) in [
-        ("newcall", "    let p: Pair = Pair::new();\n    y = p.a;"),
+        (
+            "defaultcall",
+            "    let p: Pair = Pair::default();\n    y = p.a;",
+        ),
         ("tycall", "    let p: Pair = Pair();\n    y = p.a;"),
     ] {
         let out = diagnostics(name, body);

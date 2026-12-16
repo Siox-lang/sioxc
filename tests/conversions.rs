@@ -36,8 +36,7 @@ fn run(name: &str, source: &str) -> String {
 }
 
 /// `T::default()` and `T()` build the default, `new` is a type's own
-/// constructor, and an undeclared `T::new()` still builds the default with
-/// the `renamed_default` warning.
+/// constructor, and an undeclared `T::new()` is an error (W-P020 retired).
 #[test]
 fn default_replaces_new() {
     let out = run(
@@ -57,18 +56,27 @@ impl T {
         let q: Pair = Pair::default();
         let r: Pair = Pair();
         let s: S = S::new(42);
-        let old: Pair = Pair::new();
         let k: K = K::default();
-        print!("{:?} {} {} {} {} {}\n", p, q.a, r.b, s.v, old.a, l);
+        print!("{:?} {} {} {} {}\n", p, q.a, r.b, s.v, l);
         assert!(p == Phase::Idle and q.a == 0 and s.v == 42 and l == 'U');
     }
 }
 "#,
     );
     assert!(out.contains("passed;") && !out.contains("FAILED"), "{out}");
-    assert!(out.contains("Idle 0 0 42 0 'U'"), "{out}");
+    assert!(out.contains("Idle 0 0 42 'U'"), "{out}");
+    let out = run(
+        "old_new",
+        r#"module o;
+struct Pair { pub a: integer, pub b: integer, }
+#[test] entity T {}
+impl T { process { let old: Pair = Pair::new(); } }
+"#,
+    );
     assert!(
-        out.contains("W-P020") && out.contains("`Pair::new()` is now `Pair::default()`"),
+        out.contains("E-P001")
+            && out.contains("has no function `new`")
+            && out.contains("`Pair::default()`, or `Pair()`"),
         "{out}"
     );
 }
