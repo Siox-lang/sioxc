@@ -372,6 +372,8 @@ pub(crate) fn build_module_with_debug<'ctx>(
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);
     }
+    // Last: everything above may read signals.
+    cg.define_signal_readers();
     // LLVM's own verifier — a well-formedness net beyond textual checks.
     if let Err(e) = cg.module.verify() {
         return Err(format!(
@@ -2056,21 +2058,69 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder.position_at_end(done);
         self.builder.build_return(None).unwrap();
 
-        self.read_word_accessor("sx_read_word", "cur", None);
-        self.read_word_accessor("sx.process.read.old", "old", Some(Linkage::Internal));
-        self.read_word_accessor("sx.process.read.event", "event", Some(Linkage::Internal));
+        self.read_word_accessor("sx_read_word", "cur");
     }
 
-    /// Emit one word-at-a-time state reader. The public current-value reader
-    /// is the design ABI; old/event readers are internal implementation
-    /// details used only by direct Process IR entries.
-    fn read_word_accessor(&self, name: &str, state: &str, linkage: Option<Linkage>) {
+    /// Define every per-signal word reader the processes declared
+    /// (`process::state::signal_value`): load the signal from its plane and
+    /// shift the requested word down, as one case of `sx_read_word` does.
+    fn define_signal_readers(&self) {
+        let prefix = super::process::SIGNAL_READER_PREFIX;
+        let readers: Vec<_> = self
+            .module
+            .get_functions()
+            .filter(|function| function.count_basic_blocks() == 0)
+            .filter_map(|function| {
+                let name = function.get_name().to_str().ok()?;
+                let (plane, id) = name.strip_prefix(prefix)?.split_once('.')?;
+                let state = match plane {
+                    "cur" => "cur",
+                    "old" => "old",
+                    "event" => "event",
+                    _ => return None,
+                };
+                Some((function, state, SignalId(id.parse().ok()?)))
+            })
+            .collect();
+        let i64 = self.ctx.i64_type();
+        // No source line: a reader is inlined at the line that calls it.
+        self.builder.unset_current_debug_location();
+        for (function, state, id) in readers {
+            function.set_linkage(Linkage::Internal);
+            let entry = self.ctx.append_basic_block(function, "e");
+            self.builder.position_at_end(entry);
+            let word = function.get_nth_param(0).unwrap().into_int_value();
+            // As in `read_word_accessor`, shift in the loaded storage type.
+            let value = self.load(state, id);
+            let ty = value.get_type();
+            let shift = self
+                .builder
+                .build_int_mul(
+                    self.fit(word, ty),
+                    ty.const_int(u64::from(super::ABI_WORD_BITS), false),
+                    "sh",
+                )
+                .unwrap();
+            let down = self
+                .builder
+                .build_right_shift(value, shift, false, "dn")
+                .unwrap();
+            self.builder
+                .build_return(Some(&self.fit(down, i64)))
+                .unwrap();
+        }
+    }
+
+    /// Emit the word-at-a-time reader `name` over every signal of `@<state>`:
+    /// `sx_read_word`, the design ABI. Generated code reads through the
+    /// per-signal readers instead (`define_signal_readers`).
+    fn read_word_accessor(&self, name: &str, state: &str) {
         let i64 = self.ctx.i64_type();
         let i32 = self.ctx.i32_type();
         let bits = super::ABI_WORD_BITS;
-        let f =
-            self.module
-                .add_function(name, i64.fn_type(&[i32.into(), i32.into()], false), linkage);
+        let f = self
+            .module
+            .add_function(name, i64.fn_type(&[i32.into(), i32.into()], false), None);
         let entry = self.ctx.append_basic_block(f, "e");
         self.builder.position_at_end(entry);
         let sig = f.get_nth_param(0).unwrap().into_int_value();

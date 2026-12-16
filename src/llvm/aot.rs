@@ -107,10 +107,11 @@ pub fn emit_object_with_debug(
 }
 
 /// Emit the design as one or more objects in `directory`, for a native link
-/// that takes them all. Without `debug`, the module is optimized whole and
-/// then compiled as up to `units` function partitions in parallel, one
-/// object each (rustc's `-C codegen-units`; see `split`). With `debug`, one
-/// unoptimized object carries the source DWARF.
+/// that takes them all. Without `debug`, the module is optimized and compiled
+/// as up to `units` partitions in parallel, one object each (rustc's
+/// `-C codegen-units`; see `split`); a module not worth dividing is optimized
+/// and compiled whole. With `debug`, one unoptimized object carries the
+/// source DWARF.
 pub fn emit_link_objects(
     design: &Design,
     sources: &SourceMap,
@@ -124,21 +125,23 @@ pub fn emit_link_objects(
         return Ok(vec![single]);
     }
     let tm = target_machine(OptimizationLevel::Default)?;
-    let ctx = Context::create();
-    let module = super::emit::build_module_with_debug(&ctx, design, Some(sources), false)?;
-    super::emit::optimize_module(&module, &tm)?;
-    match split::plan(&module, units) {
-        Some(plan) => {
-            drop(module);
-            split::run(&plan, directory, &|| {
-                target_machine(OptimizationLevel::Default)
-            })
-        }
-        None => tm
-            .write_to_file(&module, FileType::Object, &single)
-            .map(|()| vec![single])
-            .map_err(|e| format!("object emission failed: {e}")),
-    }
+    // The plan carries the module as bitcode; its context, with every
+    // constant in it, goes before the partitions start.
+    let plan = {
+        let ctx = Context::create();
+        let module = super::emit::build_module_with_debug(&ctx, design, Some(sources), false)?;
+        let Some(plan) = split::plan(&module, &tm, units)? else {
+            super::emit::optimize_module(&module, &tm)?;
+            return tm
+                .write_to_file(&module, FileType::Object, &single)
+                .map(|()| vec![single])
+                .map_err(|e| format!("object emission failed: {e}"));
+        };
+        plan
+    };
+    split::run(&plan, directory, &|| {
+        target_machine(OptimizationLevel::Default)
+    })
 }
 
 fn emit_object_module(

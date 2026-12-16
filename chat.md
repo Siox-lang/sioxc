@@ -372,3 +372,38 @@ Separate finding, not in this change: the giant stimulus functions come from
 `packed_meta_unknown` (llvm/process/slices.rs) and
 `process_meta_operand_unknown` (state.rs) unrolling element × unknown
 compares, and from statically false branches still emitted (float_sqrt).
+
+### 2026-12-16 — Claude — parallel LLVM optimization (feat/parallel-opt)
+
+Taking `src/llvm/split.rs` and `emit_link_objects` in `src/llvm/aot.rs`
+again, on `feat/parallel-opt` (stacked on #942, worktree beside the main
+checkout). Plan, after rustc's codegen units: a cheap whole-module pass
+(`ipsccp`/`globalopt`/`globaldce`) first; then partitions that keep every
+symbol used by one partition internal there (process-private locals and
+meta planes), import small helpers as `available_externally`, define shared
+state once; each partition runs `default<O1>` and codegen on its own thread.
+Measured with `opt`/`llvm-split` on corpus IR: parts within 5–10% of the
+whole-module size where exporting everything had cost 1.4–3×.
+
+Result (feat/parallel-opt): partitions now run `default<O1>` themselves after
+an `ipsccp,globaldce` whole-module pass; process-private globals stay
+internal; functions up to 1000 instructions are copied as
+`available_externally`. Needed one emitter change in the process backend:
+signal reads went through `sx_read_word`/`read.old`/`read.event` switches
+that only inlining folded, so split simulators ran 23% slower; reads now call
+per-signal readers `sx.read.<plane>.<id>` (`process/state.rs`,
+`emit.rs::define_signal_readers`), and split simulators match serial speed.
+Corpus (238, release, 16 threads): serial 38.6 s, codegen-only 33.8 s, this
+28.4 s (−26.5%; −40% on programs over 0.5 s), identical stdout/VCD. Known
+cost: `signed_port_test` 0.56 → 0.66 s (pre-optimization sizes misjudge
+functions that fold away, leaving partitions idle).
+
+Memory follow-up (feat/parallel-opt): local CI ran out of memory (12 GB) in
+`tests/operator_literals.rs`, because every worker parsed the whole
+pre-optimization module (`signed<65>` case: 4.5 GB serial, 9.8 GB with 16
+workers). Workers now load the one shared bitcode lazily
+(`LLVMGetBitcodeModuleInContext2` over the plan's bytes, no copy) and decode
+only the bodies they compile or import; a process-wide pool caps running
+workers at the default unit count across concurrent compiles. That case is
+back to 4.5 GB; `hardware_aggregate_writes_test` 699 → 337 MB. Corpus now
+38.4 s → 26.7 s (−30.5%; −47% over 0.5 s), identical output.

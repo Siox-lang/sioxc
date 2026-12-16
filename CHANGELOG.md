@@ -12,13 +12,21 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
-- **Parallel code generation** for native test executables, as rustc's
-  `-C codegen-units`: after the design module is optimized whole, its
-  functions are divided into partitions that LLVM compiles to objects on
-  separate threads. `--codegen-units N` sets the count (default: the host's
+- **Parallel LLVM optimization and code generation** for native test
+  executables, as rustc's `-C codegen-units`: the design module is divided
+  into partitions that LLVM optimizes and compiles to objects on separate
+  threads. As rustc does, what only one partition uses stays internal to it,
+  small helpers are copied where they are called, and a cheap whole-module
+  pass runs first. `--codegen-units N` sets the count (default: the host's
   threads, at most 16; `1` is serial); small modules, `-g` builds and single
-  objects stay one unit. Output is unchanged; the corpus compiles about 13%
-  faster overall and 21% faster across programs over half a second.
+  objects stay one unit. Each partition loads the shared bitcode lazily and
+  decodes only the functions it compiles. Output is unchanged, and the
+  simulators run as fast; the corpus compiles about 30% faster overall and
+  47% faster across programs over half a second.
+- Generated code reads each signal through its own small word reader
+  (`sx.read.<plane>.<id>`) instead of a switch over every signal, so the read
+  inlines to one load wherever it is compiled. `sx_read_word` stays the
+  design ABI.
 - **Testbench recursion** (#85, #89, #90, #92–#94). A function whose body is
   one value calls a shared native copy; any other recursive function keeps a
   frame per call on a per-process runtime stack, so loops, locals with X/Z
