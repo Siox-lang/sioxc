@@ -348,3 +348,14 @@ deliberately invalid migration tests and shared foundations checkouts intact.
 PR #873 passed the frontend and default backend on GitHub but failed when
 its GDB step compiled the old corpus. Pin its corpus checkout to the tested
 revision from siox-tests #49. Leave the shared main and foundations trees alone.
+
+### 2026-12-16 — Claude — fold constant conditions in merged hardware ifs
+
+Working in `src/ir/lower/calls.rs` (`inline_merged_if`) on
+`fix/fold-constant-merged-if`. An `if` without a `return` in an inlined
+operator body lowered both arms and selected between them even when its
+condition was a compile-time constant. `signed`'s `>>` has eleven
+`if self::length > k` doublings, so every shift built 4103-element vectors.
+In test builds that is unrolled per element: one `signed<8>` `a >> b` made
+116k LLVM instructions, and `tests/operator_literals.rs`'s `signed<65>` case
+compiled in 42 s / 4.5 GB.

@@ -2775,13 +2775,40 @@ impl<'a> Lowering<'a> {
         Some(())
     }
 
+    /// The value of a lowered condition known at compile time.
+    fn constant_condition(&self, cond: &Expr) -> Option<bool> {
+        match cond {
+            Expr::Const(c) => Some(*c != 0),
+            Expr::Canonical { value, .. } => {
+                crate::ir::arena_constant_integer(*value, &self.source_values.borrow().ir.values)
+                    .map(|c| c != 0)
+            }
+            _ => None,
+        }
+    }
+
     /// An `if` without a `return`: each binding a branch changed becomes one
-    /// select on the condition.
+    /// select on the condition; a constant one builds only its branch.
     fn inline_merged_if(&self, iff: &ast::IfStmt, env: &mut HashMap<String, Val>) -> Option<()> {
         let cond = self.bind_source_expression(
             self.lower_scalar_env(&iff.cond, env),
             ast::expr_span(&iff.cond),
         );
+        // A condition on formats (`self::length > 8` in `signed`'s `>>`) is
+        // constant: only the branch it takes is built. Merging both arms put
+        // every doubling of that shift in each test build, 4103-element
+        // vectors unrolled per element, whatever the operand's width.
+        match (self.constant_condition(&cond), iff.else_.as_deref()) {
+            (Some(true), _) => return self.inline_scoped(&iff.then.stmts, env),
+            (Some(false), Some(ast::ElseBranch::Block(block))) => {
+                return self.inline_scoped(&block.stmts, env);
+            }
+            (Some(false), Some(ast::ElseBranch::If(inner))) => {
+                return self.inline_merged_if(inner, env);
+            }
+            (Some(false), None) => return Some(()),
+            (None, _) => {}
+        }
         let mut then_env = env.clone();
         self.inline_scoped(&iff.then.stmts, &mut then_env)?;
         let mut else_env = env.clone();
@@ -3361,16 +3388,7 @@ impl<'a> Lowering<'a> {
                 };
                 // A condition on formats (`Self::low <= value::low`) is
                 // constant: only the branch it takes is built.
-                let constant = match &cond {
-                    Expr::Const(c) => Some(*c != 0),
-                    Expr::Canonical { value, .. } => crate::ir::arena_constant_integer(
-                        *value,
-                        &self.source_values.borrow().ir.values,
-                    )
-                    .map(|c| c != 0),
-                    _ => None,
-                };
-                match constant {
+                match self.constant_condition(&cond) {
                     Some(true) => return continued(&iff.then.stmts),
                     Some(false) => return els(),
                     None => {}
