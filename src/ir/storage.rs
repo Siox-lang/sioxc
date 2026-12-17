@@ -18,7 +18,7 @@ pub(crate) fn field_bits(bits: u32) -> u32 {
 
 /// The widest field whose array is one packed signal. Wider elements are
 /// signals of their own.
-pub(crate) const WIDEST_PACKED_FIELD: u32 = 1;
+pub(crate) const WIDEST_PACKED_FIELD: u32 = 64;
 
 /// The bits `value` needs.
 pub(crate) fn bits_for(value: u64) -> u32 {

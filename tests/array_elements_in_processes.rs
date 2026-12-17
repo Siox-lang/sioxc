@@ -283,6 +283,29 @@ fn a_process_drives_and_reads_signals_of_arrays() {
     }
 }
 
+/// Slices compare element by element, and one is written after a delay as a
+/// whole.
+#[test]
+fn slices_are_compared_and_written_later() {
+    for element in &ELEMENTS {
+        let statements = [
+            "let b: [%T; 6] = a; b[1] = %0; w = a; await 1ns;
+            print!(\"| {} {} {}\", if a[2..4] == b[2..4] { 1 } else { 0 },
+                if a[0..2] == b[0..2] { 1 } else { 0 }, if w[3..5] != a[3..5] { 1 } else { 0 });
+            w[1..3] = a[0..2] after 2ns; await 1ns;"
+                .to_string(),
+            show("w", 0..6),
+            "await 2ns;".into(),
+            show("w", 0..6),
+        ]
+        .concat();
+        let mut expected = vec!["1 0 0".to_string()];
+        expected.extend([START, [0, 0, 1, 2, 0, 1]].map(|elements| element.shown(&elements)));
+        let lines = run("slices", element, "", &statements);
+        assert_eq!(lines, expected, "{}", element.name);
+    }
+}
+
 /// Elements of `Logic` in an array are whole values; in a vector they are a
 /// bit and a companion. Going from one to the other keeps every value.
 #[test]

@@ -1,8 +1,8 @@
 # Packed storage
 
-Status: **in progress** (owner, 2026-12-17). Steps 1 and 2 are implemented, and
-step 3 for elements of one bit. They go by what std and the source declare of an
-enum; no type is named in the compiler.
+Status: **in progress** (owner, 2026-12-17). Steps 1 to 3 are implemented. They
+go by what std and the source declare of an enum; no logic value is named in the
+compiler.
 
 A value takes the smallest field of 1, 2, 4, 8, ... bits that holds what it
 can be, the elements of an array sit side by side in whole 8-, 16-, 32- and
@@ -98,10 +98,11 @@ present one. It has no settled meaning for a scalar either: after `c` changes,
 
 ## Arrays
 
-An array of one-bit elements, `[Bit; 8]` or `[Bool; 3]`, is stored as a vector
-is: its left element is the highest bit. `LayoutKind::Packed` with no family
-stands for it, and `SourceLayout::array` decides it, for both engines. The bit
-of an element is its variant's code. Constants keep an entry per element, since
+An array of enums, `[Bit; 8]` or `[State; 3]`, is stored as a vector is, with a
+field per element: its left element is the highest. `LayoutKind::Packed` with no family
+stands for it, and `SourceLayout::array` decides it, for both engines. The field
+of an element is its variant's code, so an element of `[Logic; 8]` holds its
+unknowns itself and has no companion; a vector's are still apart (step 4). Constants keep an entry per element, since
 sizes and other constants read them one at a time; `bind_value_layout` joins
 them where they meet storage.
 
@@ -112,7 +113,11 @@ zero, whatever labels it was cut from.
 Connecting or assigning an array of another range goes by position, the left
 element to the left one (`docs/proposals/conversions.md`). A port and a constant
 used to match labels where the elements were signals of their own; arrays of
-wider elements still do, until step 6.
+vectors and structs still do, until step 6.
+
+A loop that does the same to every element, `y[k] = not a[k]`, becomes one
+operation on whole words (`src/ir/element_loops.rs`), in builds without debug
+information.
 
 ## Steps
 
@@ -123,7 +128,8 @@ wider elements still do, until step 6.
    touch one register. Each element was a signal of its own, one byte each.
    - Elements of one packed signal do what separate signals do. *Done.*
    - Arrays of one-bit elements take that storage. *Done.*
-   - Arrays of enums with fields of 2, 4 and 8 bits.
+   - Arrays of enums with fields of 2, 4, 8 bits and more
+     (`WIDEST_PACKED_FIELD`). *Done.*
 4. **One field per logic element** in place of the value plane and its
    companion. Both engines and the runtime share this memory and change
    together. It has to settle one thing the companion gets wrong now: hardware

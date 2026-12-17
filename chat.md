@@ -540,3 +540,17 @@ variants carry data keeps its layout, with its tag such an enum.
 Enum numbers may be negative now (`Q = -5`), which #166 rejected because the
 width came from the largest. `integer(Enum::Variant)` folds in the checker, the
 elaborator and lowering, so it can size an array or an entity.
+
+### 2026-12-17 — Claude — arrays of every value enum in one register (feat/packed-storage)
+
+`WIDEST_PACKED_FIELD` is 64: `[Logic; N]`, `[State; N]` and the like are one
+packed signal, each element in a field of 1, 2, 4, 8, ... bits. `width` of such
+a `LayoutKind::Packed` is its bits, and `SourceLayout::length` its elements. Use
+`ElementSpan` for which bits an element has. Its elements are whole codes
+(`Lowering::code_elements`), so it has no companion, while a vector of the same
+elements does: assigning one to the other converts.
+
+New is `src/ir/element_loops.rs`, which turns element loops of hardware
+processes into operations on words, in builds without debug information. Partial
+writes now build on the write before them (`SourceValues::link`), and each value
+and companion is computed once.
