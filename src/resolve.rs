@@ -768,6 +768,7 @@ fn resolve_names(
     r.check_constant_cycles();
     let vector_families = families::collect(&r.out, modules);
     r.check_generic_arity(&vector_families);
+    check_instantiated_widths(&r.out, modules, &mut *r.sink);
     r.check_trait_impls(modules);
     r.check_public_interfaces(modules);
     // The std library is not linted (its imports serve the whole library, not
@@ -4234,6 +4235,119 @@ pub fn rewrite_implicit_fields(modules: &mut [Module], resolved: &Resolved) {
                 true
             });
         }
+    }
+}
+
+/// `Packet<-4>` where `W` sizes `data: unsigned<W>`, or `Packet<0>` where
+/// `W * 2` does: a width below 1 passed, and failed in code generation
+/// (#177, #211). Main's resolver reported it; the foundations checker's
+/// layouts do.
+// stage-1 seam: removed by the checker slice
+fn check_instantiated_widths(resolved: &Resolved, modules: &[Module], sink: &mut DiagnosticSink) {
+    let mut shapes: HashMap<DefId, (Vec<&str>, Vec<&Type>)> = HashMap::new();
+    for item in modules.iter().flat_map(|m| &m.items) {
+        let (name, params, types): (&Ident, &Params, Vec<&Type>) = match item {
+            Item::Struct(s) => (&s.name, &s.params, s.fields.iter().map(|f| &f.ty).collect()),
+            Item::Entity(e) => (&e.name, &e.params, e.ports.iter().map(|p| &p.ty).collect()),
+            _ => continue,
+        };
+        if let Some(id) = resolved.declared(name.span) {
+            let names = params.params.iter().map(|p| p.name.text.as_str()).collect();
+            shapes.insert(id, (names, types));
+        }
+    }
+    fn eval(e: &Expr, bound: &HashMap<&str, i64>) -> Option<i64> {
+        match e {
+            Expr::Int { text, .. } => text.replace('_', "").parse().ok(),
+            Expr::Path(path) if path.segments.len() == 1 => {
+                bound.get(path.segments[0].text.as_str()).copied()
+            }
+            Expr::Unary {
+                op: UnOp::Neg, rhs, ..
+            } => eval(rhs, bound)?.checked_neg(),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let (a, b) = (eval(lhs, bound)?, eval(rhs, bound)?);
+                match op {
+                    BinOp::Add => a.checked_add(b),
+                    BinOp::Sub => a.checked_sub(b),
+                    BinOp::Mul => a.checked_mul(b),
+                    BinOp::Div if b != 0 => Some(a / b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    fn mentions(e: &Expr, bound: &HashMap<&str, i64>) -> bool {
+        match e {
+            Expr::Path(path) => {
+                path.segments.len() == 1 && bound.contains_key(path.segments[0].text.as_str())
+            }
+            Expr::Unary { rhs, .. } => mentions(rhs, bound),
+            Expr::Binary { lhs, rhs, .. } => mentions(lhs, bound) || mentions(rhs, bound),
+            _ => false,
+        }
+    }
+    fn widths(ty: &Type, bound: &HashMap<&str, i64>, out: &mut Vec<i64>) {
+        match ty {
+            Type::Indexed { base, index, .. } => {
+                if let Some(index) = index.as_deref() {
+                    if !matches!(index, Expr::Range { .. }) && mentions(index, bound) {
+                        out.extend(eval(index, bound));
+                    }
+                }
+                widths(base, bound, out);
+            }
+            Type::Generic { base, .. } | Type::View { target: base, .. } => {
+                widths(base, bound, out)
+            }
+            Type::Tuple { elems, .. } => elems.iter().for_each(|elem| widths(elem, bound, out)),
+            Type::Path(_) => {}
+        }
+    }
+    let mut problems = Vec::new();
+    crate::syntax::visit::read::modules(
+        modules,
+        &mut |ty| {
+            let Type::Generic { base, args, span } = ty else {
+                return;
+            };
+            let Some((owner, (params, types))) = type_head_path(base)
+                .and_then(|head| resolved.resolved(head.span))
+                .and_then(|owner| Some((owner, shapes.get(&owner)?)))
+                .filter(|(_, (params, _))| params.len() == args.len())
+            else {
+                return;
+            };
+            let literal = |arg: &GenericArg| match arg {
+                GenericArg::Positional(value) => eval(value, &HashMap::new()),
+                _ => None,
+            };
+            let bound: HashMap<&str, i64> = params
+                .iter()
+                .zip(args)
+                .filter_map(|(param, arg)| Some((*param, literal(arg)?)))
+                .collect();
+            let mut found = Vec::new();
+            for ty in types {
+                widths(ty, &bound, &mut found);
+            }
+            if let Some(width) = found.into_iter().find(|width| *width < 1) {
+                let name = resolved.def(owner).map_or("<type>", |d| d.name.as_str());
+                problems.push(
+                    Diagnostic::error(format!(
+                        "these arguments give `{name}` a width of {width}; a width must be at \
+                         least 1"
+                    ))
+                    .with_code(codes::TYPE_MISMATCH)
+                    .at(*span),
+                );
+            }
+        },
+        &mut |_| {},
+    );
+    for problem in problems {
+        sink.emit(problem);
     }
 }
 
