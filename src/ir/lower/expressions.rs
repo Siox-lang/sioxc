@@ -414,11 +414,6 @@ impl<'a> Lowering<'a> {
                     return built;
                 }
                 let op_str = crate::syntax::pretty::bin_op(op);
-                if let Some(native) =
-                    self.native_vector_logical(op_str, lhs, rhs, &|e| self.lower_expr(e))
-                {
-                    return native;
-                }
                 if let Some(compared) = self.array_comparison(op, lhs, rhs, &HashMap::new()) {
                     return compared;
                 }
@@ -427,7 +422,7 @@ impl<'a> Lowering<'a> {
                 // and the built-in below.
                 if !matches!(op_str, "==" | "!=") {
                     if let Some(Val::Scalar(inlined)) =
-                        self.inline_op(op_str, lhs, rhs, &HashMap::new())
+                        self.inline_op(op, lhs, rhs, &HashMap::new())
                     {
                         return self.mark_vector_compare(op, lhs, rhs, inlined, &HashMap::new());
                     }
@@ -788,86 +783,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Lower a derived logical operator on a *packed* vector natively, as
-    /// `and`/`or` already are, instead of inlining std's body.
-    ///
-    /// std spells these arithmetically -- `xor` is `(a or b) - (a and b)`, and
-    /// the complements subtract from an all-ones mask. That agrees on
-    /// two-valued data, but the metavalue companion then sees a subtraction and
-    /// poisons the whole vector, where `std_logic_1164` applies its table per
-    /// element: `not "0000X100"` came back all `'X'` rather than `1111X011`.
-    ///
-    /// std cannot express the fix itself. A packed vector has no per-element
-    /// signals, so the per-element blanket impls over `[T]` do not lower for
-    /// one, and a complement needs `not` of a compound value -- which is the
-    /// boolean form, not a bitwise one. That is the same reason `and` and `or`
-    /// are core operators rather than library ones.
-    ///
-    /// A `Logic` scalar keeps its impl: `xor` on a nine-value discriminant is a
-    /// table lookup, and `^` of two discriminants would be nonsense.
-    pub(super) fn native_vector_logical(
-        &self,
-        op: &str,
-        lhs: &ast::Expr,
-        rhs: &ast::Expr,
-        lower: &dyn Fn(&ast::Expr) -> Expr,
-    ) -> Option<Expr> {
-        if !matches!(op, "xor" | "nand" | "nor" | "xnor") {
-            return None;
-        }
-        // Test families before lowering either operand. An integer literal
-        // takes the other operand's family and width, on either side
-        // (`255 xor a` as `a xor 255`).
-        // The family as the element table keys it, whole or by its leaf.
-        let known = |family: &str| -> Option<String> {
-            if self.out.array_element_of_family.contains_key(family) {
-                return Some(family.to_string());
-            }
-            let leaf = family.rsplit("::").next()?;
-            self.out
-                .array_element_of_family
-                .contains_key(leaf)
-                .then(|| leaf.to_string())
-        };
-        let vector = |expression: &ast::Expr| {
-            self.operand_type_name(expression)
-                .filter(|family| self.out.array_element_of_family.contains_key(family))
-                .map(|family| (family, self.ast_width(expression)))
-                // In an operator body (`self xnor rhs` of an `unsigned<8>`
-                // impl) the operands are bound words; their checked type
-                // gives the family and width the complement needs (#625).
-                .or_else(|| match self.expr_types.get(&ast::expr_span(expression)) {
-                    Some(crate::types::Ty::Array {
-                        family: Some(family),
-                        len,
-                        ..
-                    }) if *len > 0 => known(family).map(|family| (family, *len)),
-                    _ => None,
-                })
-        };
-        let literal = |expression: &ast::Expr| matches!(expression, ast::Expr::Int { .. });
-        let (left, right) = match (vector(lhs), vector(rhs)) {
-            (Some(left), Some(right)) => (left, right),
-            (Some(left), None) if literal(rhs) => (left.clone(), left),
-            (None, Some(right)) if literal(lhs) => (right.clone(), right),
-            _ => return None,
-        };
-        let operand =
-            |expression, (family, width): (String, _)| source_operators::OperatorOperand {
-                value: Val::Scalar(lower(expression)),
-                family: Some(family),
-                width,
-                range: None,
-                layout: None,
-            };
-        self.native_bound_vector_logical(
-            op,
-            &operand(lhs, left),
-            &operand(rhs, right),
-            ast::expr_span(lhs).to(ast::expr_span(rhs)),
-        )
-    }
-
     /// `a == b` and `a != b` on arrays (`[Logic; 3..0]` is one signal per
     /// element in hardware): element by element, identity on each element as
     /// VHDL's predefined `=` on `std_logic_vector`. A string literal beside an
@@ -955,15 +870,25 @@ impl<'a> Lowering<'a> {
     /// calls: the body becomes nested selects.
     pub(super) fn inline_op(
         &self,
-        op: &str,
+        op: &ast::BinOp,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let rhs_family = self.operand_type_name(rhs);
+        // An operator's body reads its operands as kernel words, so a kernel
+        // operator in it is the kernel's. A custom one has no such meaning and
+        // is found by their checked types (#625).
+        let family = |operand: &ast::Expr| match op {
+            ast::BinOp::Custom { .. } => self
+                .operand_type_name(operand)
+                .or_else(|| self.checked_family(operand)),
+            _ => self.operand_type_name(operand),
+        };
+        let op = crate::syntax::pretty::bin_op(op);
+        let rhs_family = family(rhs);
         // A literal on the left takes the right operand's family: `102 / c`
         // with `c: signed<8>` divided as unsigned kernel words.
-        let family = match (lhs, self.operand_type_name(lhs), &rhs_family) {
+        let family = match (lhs, family(lhs), &rhs_family) {
             (ast::Expr::Int { .. }, Some(left), Some(right))
                 if left == "integer" && self.out.array_element_of_family.contains_key(right) =>
             {

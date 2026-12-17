@@ -3,6 +3,26 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
+    /// A constant bound to a vector parameter of `width` bits. It keeps that
+    /// width: as a bare number the body's `not x` complemented only the bits
+    /// the number needs.
+    fn constant_argument(
+        &self,
+        value: i64,
+        width: u32,
+        layout: Option<&SourceLayout>,
+        span: crate::diag::Span,
+    ) -> Val {
+        let value = const_of_width(value, width);
+        match layout.filter(|layout| layout.packed_width() == Some(width)) {
+            Some(layout) => self.bind_value_layout(Val::Scalar(value), layout.clone(), span),
+            None => {
+                let mut arena = self.source_values.borrow_mut();
+                Val::Scalar(arena.at_width(&value, width, span))
+            }
+        }
+    }
+
     /// The `impl From<source> for target` body: the impl's declared source,
     /// else its parameter's written type (`[Logic]` kept whole for an
     /// anonymous array's key); a type-parameter source (`impl<T> From<T>`,
@@ -889,16 +909,16 @@ impl<'a> Lowering<'a> {
         // Constant arguments: run the body statically.
         let consts: Option<Vec<i64>> = args
             .iter()
-            .map(|a| eval_const_fns(a, &self.cur_env, &self.free_fns, 0))
+            .map(|a| eval_const_exact(a, &self.cur_env, &self.free_fns))
             .collect();
-        if let Some(cs) = consts {
+        if let Some(cs) = consts.filter(|_| self.free_fns.runs_on_integers(f)) {
             let mut fenv = self.cur_env.clone();
             for (p, v) in f.params.iter().filter(|p| !p.is_self).zip(cs) {
                 if let Some(n) = &p.name {
                     fenv.insert(n.text.clone(), v);
                 }
             }
-            if let Some(v) = eval_const_stmts(&f.body.as_ref()?.stmts, &fenv, &self.free_fns, 0) {
+            if let Some(v) = eval_const_stmts(&f.body.as_ref()?.stmts, &fenv, &self.free_fns) {
                 return Some(Val::Scalar(Expr::Const(v as u64)));
             }
         }
@@ -945,7 +965,37 @@ impl<'a> Lowering<'a> {
                 if let Some(layout) = layout {
                     shapes.insert(n.text.clone(), layout);
                 }
+                // A literal argument (`f(165)`, `f(0 - 3)`) is as wide as the
+                // parameter it fills, not its minimal width (`7` alone is
+                // three bits).
+                let literal = self
+                    .eval_const_exact(a, &self.cur_env)
+                    .filter(|_| self.operand_type_name(a).as_deref() == Some("integer"));
+                let layout = literal
+                    .and(p.ty.as_ref())
+                    .map(|ty| self.source_layout(ty, &self.cur_env));
+                let literal_width = layout
+                    .as_ref()
+                    .and_then(|layout| u32::try_from(layout.bit_width()?).ok())
+                    .filter(|width| *width > 0);
+                // An integer is the word of a vector of whole bits; one with
+                // a binary point is built as its value (3 is 3.0).
+                let literal_vector = literal.zip(literal_width).filter(|_| {
+                    layout.as_ref().is_some_and(|layout| {
+                        matches!(layout.kind, LayoutKind::Packed { .. })
+                            && layout
+                                .index_range()
+                                .is_none_or(|range| range.left.min(range.right) == 0)
+                    })
+                });
+                let literal = literal.is_some();
                 let value = match argument {
+                    // ...and its value is cut to it: `not x` of a `0 - 3` held
+                    // in three bits complemented three.
+                    Val::Scalar(_) if literal_vector.is_some() => {
+                        let (value, width) = literal_vector.expect("checked by the guard");
+                        self.constant_argument(value, width, layout.as_ref(), ast::expr_span(a))
+                    }
                     Val::Scalar(v) => Val::Scalar(
                         self.resolve_char_literal(p.ty.as_ref().and_then(type_head_name), v),
                     ),
@@ -955,19 +1005,6 @@ impl<'a> Lowering<'a> {
                     n.text.clone(),
                     self.bind_source_value(value, ast::expr_span(a), None),
                 );
-                // A literal argument (`f(165)`, `f(0 - 3)`) is as wide as the
-                // parameter it fills, not its minimal width (`7` alone is
-                // three bits).
-                let literal = self.operand_type_name(a).as_deref() == Some("integer")
-                    && self.eval_const(a, &self.cur_env).is_some();
-                let literal_width = literal
-                    .then(|| {
-                        p.ty.as_ref()
-                            .and_then(|ty| self.source_layout(ty, &self.cur_env).bit_width())
-                            .and_then(|width| u32::try_from(width).ok())
-                    })
-                    .flatten()
-                    .filter(|width| *width > 0);
                 // An array's length is its element count; `ast_width` is
                 // one element's width (`v::length` sized a local `1`).
                 let length = match self.source_operand_layout(a, env).map(|layout| layout.kind) {
@@ -1091,11 +1128,10 @@ impl<'a> Lowering<'a> {
         if w == 0 || w == 64 {
             return v;
         }
-        if w < 64 {
-            self.source_binary(BinOp::And, &v, &Expr::Const((1u64 << w) - 1), span)
-        } else {
-            self.source_slice(&v, w - 1, 0, span)
-        }
+        // A slice, never `and` with a mask: that is a logic operation on
+        // every element, so `'Z'`, `'W'` and `'-'` came back `'X'`, `'H'` as
+        // `'1'` and `'L'` as `'0'`, and each return built a companion table.
+        self.source_slice(&v, w - 1, 0, span)
     }
 
     /// Find a method `name` on type `ty`: an inherent-impl method
@@ -1156,6 +1192,26 @@ impl<'a> Lowering<'a> {
             .filter_map(|tr| self.trait_decls.get(tr.as_str()))
             .flat_map(|t| t.items.iter())
             .find(|f| f.name.text == name && f.body.is_some())
+    }
+
+    /// Whether trait method `f` takes an operand of its owner `ty`'s own type,
+    /// as `impl Eq<unsigned> for unsigned` does. A method the impl leaves to
+    /// the trait (`ne`) writes the trait's `Rhs`, which the impl's own methods
+    /// are recorded with.
+    fn operand_is_own_type(&self, f: &ast::FnDecl, ty: &str) -> bool {
+        let provides = |name: &str| {
+            (self.trait_decls.get(name))
+                .is_some_and(|tr| tr.items.iter().any(|item| std::ptr::eq(item, f)))
+        };
+        self.op_impls
+            .iter()
+            .filter(|(_, owner, _)| *owner == ty)
+            .any(|(name, _, fns)| {
+                let defaulted = provides(name);
+                fns.iter().any(|(own, rhs)| {
+                    (defaulted || std::ptr::eq(*own, f)) && rhs.as_deref() == Some(ty)
+                })
+            })
     }
 
     /// The argument whose type a generic function's result takes: for
@@ -1252,6 +1308,7 @@ impl<'a> Lowering<'a> {
             .filter(|(_, owner, _)| *owner == ty)
             .flat_map(|(_, _, fns)| fns.iter())
             .any(|(op_fn, _)| std::ptr::eq(*op_fn, f));
+        let takes_own = self.operand_is_own_type(f, &ty);
         // A generic impl's method with its parameters written in.
         let instance = self.impl_instance(f, base, args);
         let f = instance.as_ref().unwrap_or(f);
@@ -1337,7 +1394,7 @@ impl<'a> Lowering<'a> {
                                 matches!(ty, crate::types::Ty::Array { family: Some(family), .. }
                                     if matches!(family.rsplit("::").next(), Some("signed" | "unsigned")))
                             })
-                            && self.eval_const(a, &self.cur_env).is_some()
+                            && self.eval_const_exact(a, &self.cur_env).is_some()
                             && self.literal_aware_width(a, receiver_width) > 0 =>
                     {
                         // A sized parameter (`s: unsigned<8>`) takes its own
@@ -1351,21 +1408,18 @@ impl<'a> Lowering<'a> {
                             .and_then(|w| u32::try_from(w).ok())
                             .filter(|w| *w > 0)
                             .unwrap_or_else(|| self.literal_aware_width(a, receiver_width));
-                        let v = self.eval_const(a, &self.cur_env).unwrap();
-                        Val::Scalar(if w < 64 {
-                            Expr::Const(v as u64 & ((1u64 << w) - 1))
-                        } else if w > 64 && v < 0 {
-                            // Sign-extended through every word, the top one
-                            // cut to the width.
-                            let mut words = vec![u64::MAX; w.div_ceil(64) as usize];
-                            words[0] = v as u64;
-                            if !w.is_multiple_of(64) {
-                                *words.last_mut().unwrap() &= (1u64 << (w % 64)) - 1;
-                            }
-                            Expr::WideConst(words)
-                        } else {
-                            Expr::Const(v as u64)
-                        })
+                        let v = self.eval_const_exact(a, &self.cur_env).unwrap();
+                        // An unsized operand of the receiver's own type has
+                        // the receiver's layout, as `find_method` gave it the
+                        // receiver's type.
+                        let sized = |layout: &&SourceLayout| layout.packed_width() == Some(w);
+                        let untyped = self
+                            .operand_type_name(a)
+                            .is_none_or(|operand| operand == "integer" || operand == ty);
+                        let receiver = shapes.get("self").filter(|_| takes_own && untyped);
+                        let layout = shapes.get(&n.text).filter(sized);
+                        let layout = layout.or(receiver.filter(sized));
+                        self.constant_argument(v, w, layout, ast::expr_span(a))
                     }
                     Val::Scalar(v) => Val::Scalar(
                         self.resolve_char_literal(p.ty.as_ref().and_then(type_head_name), v),
@@ -1721,6 +1775,17 @@ impl<'a> Lowering<'a> {
             None if packed_operand => self.source_slice(&v, 63, 0, ast::expr_span(callee)),
             _ => v,
         })
+    }
+
+    /// The vector family the checker gave `e`.
+    pub(super) fn checked_family(&self, e: &ast::Expr) -> Option<String> {
+        match self.expr_types.get(&ast::expr_span(e))? {
+            crate::types::Ty::Array {
+                family: Some(family),
+                ..
+            } => Some(self.free_fns.canonical_type_key(family)),
+            _ => None,
+        }
     }
 
     /// The type name an operand contributes to operator-impl lookup: a local's

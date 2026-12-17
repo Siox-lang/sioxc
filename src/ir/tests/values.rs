@@ -67,8 +67,10 @@ fn a_call_result_carries_its_return_type() {
     );
     let text = d.to_ir_string();
     assert!(
-        text.contains("and 255"),
-        "masked to the return width:\n{text}"
+        // Sliced, not `and 255`: a logic `and` loses the result's
+        // metavalues (`'Z' and '1'` is `'X'`).
+        text.contains("(0 - H.e.s)[7..0] < 0"),
+        "cut to the return width:\n{text}"
     );
 }
 
@@ -479,7 +481,7 @@ fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
         &design,
     );
     assert!(
-        rendered.contains("[31..28]"),
+        rendered.contains(&format!("and {}) != 0", 0x1111_1111)),
         "the poison predicate must inspect element 7 of the 8-element operand: {rendered}"
     );
 }

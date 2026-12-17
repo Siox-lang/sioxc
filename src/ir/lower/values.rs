@@ -35,20 +35,30 @@ impl<'a> Lowering<'a> {
             return None;
         }
         let w = self.ast_width(rhs);
-        (w > 1 && w <= 64).then(|| {
-            let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+        (w > 1).then(|| {
+            // Over 64 bits, the same mask in whole words: the per-element
+            // `not` that wider vectors fell back to cost 7k instructions at
+            // 256 bits, where `xor` works on whole bit planes.
+            let mask = if w > 64 {
+                let mut words = vec![u64::MAX; w.div_ceil(64) as usize];
+                if !w.is_multiple_of(64) {
+                    *words.last_mut().unwrap() = (1u64 << (w % 64)) - 1;
+                }
+                Expr::WideConst(words)
+            } else if w == 64 {
+                Expr::Const(u64::MAX)
+            } else {
+                Expr::Const((1u64 << w) - 1)
+            };
             // `x xor all-ones`, not `all-ones - x`. The two agree bit for bit
             // on two-valued data, but a subtraction makes the metavalue
             // companion poison the whole vector, so `not "0000X100"` came back
             // all `'X'` where `std_logic_1164` inverts per element and leaves
             // `1111X011`.
             let value = lower(rhs);
-            self.source_values.borrow_mut().binary(
-                BinOp::Xor,
-                &value,
-                &Expr::Const(mask),
-                ast::expr_span(rhs),
-            )
+            self.source_values
+                .borrow_mut()
+                .binary(BinOp::Xor, &value, &mask, ast::expr_span(rhs))
         })
     }
 
@@ -433,11 +443,6 @@ impl<'a> Lowering<'a> {
                     return Val::Scalar(built);
                 }
                 let op_str = crate::syntax::pretty::bin_op(op);
-                if let Some(native) =
-                    self.native_vector_logical(op_str, lhs, rhs, &|e| self.lower_scalar_env(e, env))
-                {
-                    return Val::Scalar(native);
-                }
                 if let Some(compared) = self.array_comparison(op, lhs, rhs, env) {
                     return Val::Scalar(compared);
                 }
@@ -446,7 +451,7 @@ impl<'a> Lowering<'a> {
                 // type. Without these, `v[2] == 'X'` inside a function never
                 // saw the `X` its caller passed.
                 if !matches!(op_str, "==" | "!=") {
-                    if let Some(v) = self.inline_op(op_str, lhs, rhs, env) {
+                    if let Some(v) = self.inline_op(op, lhs, rhs, env) {
                         return match v {
                             Val::Scalar(inlined) => {
                                 Val::Scalar(self.mark_vector_compare(op, lhs, rhs, inlined, env))

@@ -362,19 +362,6 @@ pub(super) fn logic_binary_table_result(
     }
 }
 
-/// Pack std's unary table without constructing an expression representation.
-pub(super) fn packed_logic_unary_table(table: &HashMap<u64, u64>) -> Vec<u64> {
-    let cells = table.keys().copied().max().unwrap_or(0) + 1;
-    let mut words = vec![0u64; usize::try_from(cells.saturating_mul(4).div_ceil(64)).unwrap_or(0)];
-    for (&disc, &result) in table {
-        let bit = disc.saturating_mul(4);
-        if let Some(word) = words.get_mut(usize::try_from(bit / 64).unwrap_or(usize::MAX)) {
-            *word |= (result & 0xF) << (bit % 64);
-        }
-    }
-    words
-}
-
 /// Replace packed-constant dynamic shifts with shared constant lookup tables.
 ///
 /// Std operator bodies deliberately lower through ordinary expressions. That

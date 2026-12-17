@@ -2,15 +2,16 @@
 //! Process values.
 
 use super::*;
+use siox::ir::logic_planes::Elementwise;
+
+/// How many bits wider a cached contextual value may be and still be
+/// truncated for a narrower read rather than built again.
+const WIDER_CONTEXT_SEARCH: u32 = 64;
 
 /// Per-function value cache. Pure subgraphs use one entry regardless of the
 /// enclosing branch predicate; checked accesses and host/foreign effects
 /// include that predicate so a shared arena node cannot execute or latch on
 /// an unselected source path.
-/// How many bits wider a cached contextual value may be and still be
-/// truncated for a narrower read rather than built again.
-const WIDER_CONTEXT_SEARCH: u32 = 64;
-
 pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Captured call results are values, not mutable state loads. Clearing
     /// state-dependent expressions must not execute a captured call again.
@@ -29,6 +30,8 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Distinct arena leaves can refer to the same physical state. Reuse its
     /// assembled ABI words until an immediate write or foreign call occurs.
     pub(super) signals: HashMap<(SignalId, ProcessSignalState, u32), IntValue<'ctx>>,
+    /// What a value gives per element, the same wherever it is emitted.
+    pub(super) elementwise: HashMap<(ProcessValueId, SourceLayout), Elementwise<ElementInput>>,
     pub(super) activity_sensitive: &'checks [bool],
     pub(super) meta_free: &'checks [bool],
     /// Compatibility helpers exchange captured effects through object state,
@@ -65,6 +68,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             contextual: HashMap::new(),
             metadata: HashMap::new(),
             signals: HashMap::new(),
+            elementwise: HashMap::new(),
             activity_sensitive,
             meta_free,
             hardware_calls: false,
@@ -449,9 +453,9 @@ pub(super) fn process_value_at<'ctx>(
             return Some(value);
         }
         let exact = cache.exact_width(design, id);
-        if let Some(wider) = cache
-            .wider_contextual_value(key)
-            .filter(|_| exact.is_some_and(|exact| exact <= width))
+        if let Some(wider) = exact
+            .filter(|exact| *exact <= width)
+            .and_then(|_| cache.wider_contextual_value(key))
         {
             let value = fit(builder, wider, width)?;
             cache.contextual.insert(key, value);

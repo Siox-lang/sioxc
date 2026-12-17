@@ -2,86 +2,6 @@
 
 use super::*;
 
-pub(super) fn logic_binary_discriminant<'ctx>(
-    context: &'ctx Context,
-    builder: &Builder<'ctx>,
-    table: &HashMap<(u64, u64), u64>,
-    left: IntValue<'ctx>,
-    right: IntValue<'ctx>,
-) -> Option<IntValue<'ctx>> {
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(4)?)
-        .ok()?;
-    let mut entries = table.iter().collect::<Vec<_>>();
-    entries.sort_by_key(|((left, right), _)| (*left, *right));
-    let mut result = ty.const_zero();
-    for (&(left_value, right_value), &output) in entries.into_iter().rev() {
-        let left_matches = builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                left,
-                ty.const_int(left_value, false),
-                "pv.logic.table.left",
-            )
-            .ok()?;
-        let right_matches = builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                right,
-                ty.const_int(right_value, false),
-                "pv.logic.table.right",
-            )
-            .ok()?;
-        let matches = builder
-            .build_and(left_matches, right_matches, "pv.logic.table.match")
-            .ok()?;
-        result = builder
-            .build_select(
-                matches,
-                ty.const_int(output, false),
-                result,
-                "pv.logic.table.result",
-            )
-            .ok()?
-            .into_int_value();
-    }
-    Some(result)
-}
-
-pub(super) fn logic_unary_discriminant<'ctx>(
-    context: &'ctx Context,
-    builder: &Builder<'ctx>,
-    table: &HashMap<u64, u64>,
-    operand: IntValue<'ctx>,
-) -> Option<IntValue<'ctx>> {
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(4)?)
-        .ok()?;
-    let mut entries = table.iter().collect::<Vec<_>>();
-    entries.sort_by_key(|(operand, _)| **operand);
-    let mut result = ty.const_zero();
-    for (&input, &output) in entries.into_iter().rev() {
-        let matches = builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                operand,
-                ty.const_int(input, false),
-                "pv.logic.table.operand",
-            )
-            .ok()?;
-        result = builder
-            .build_select(
-                matches,
-                ty.const_int(output, false),
-                result,
-                "pv.logic.table.result",
-            )
-            .ok()?
-            .into_int_value();
-    }
-    Some(result)
-}
-
 /// Static unknown-plane facts in dependency order. Shared subgraphs are
 /// classified once, not recursively revisited for each path or consumer.
 pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
@@ -325,43 +245,17 @@ fn process_packed_meta_uncached<'ctx>(
             (offset == width).then_some(result)
         }
         ProcessValueKind::Unary { operation, operand } => match operation {
-            ProcessUnaryOp::Not => {
-                let table = encoding.unary_ops.get("not")?;
-                let operand_meta = process_packed_meta_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *operand,
-                    layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let operand_value = process_value_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *operand,
-                    layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let mut result = ty.const_zero();
-                for position in 0..width {
-                    let bit = extract_region(builder, operand_value, position, 1)?;
-                    let metadata =
-                        extract_region(builder, operand_meta, position.checked_mul(4)?, 4)?;
-                    let discriminant =
-                        packed_discriminant(context, builder, encoding, bit, Some(metadata), 4)?;
-                    let output = logic_unary_discriminant(context, builder, table, discriminant)?;
-                    let compact = compact_discriminant(context, builder, encoding, output)?;
-                    result = insert_region(builder, result, compact, position.checked_mul(4)?, 4)?;
-                }
-                Some(result)
-            }
+            ProcessUnaryOp::Not => elementwise_meta(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            ),
             ProcessUnaryOp::Neg => {
                 let operand_layout = packed_arithmetic_operand_layout(design, layout, *operand)?;
                 let (operand_width, operand_encoding) =
@@ -403,101 +297,17 @@ fn process_packed_meta_uncached<'ctx>(
             left,
             right,
         } => match operation {
-            ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor => {
-                let symbol = match operation {
-                    ProcessBinaryOp::And => "and",
-                    ProcessBinaryOp::Or => "or",
-                    ProcessBinaryOp::Xor => "xor",
-                    _ => unreachable!(),
-                };
-                let table = encoding.binary_ops.get(symbol)?;
-                // Each operand in its own layout, zero-extended to the
-                // result's: a narrower one reads as leading '0's (#322).
-                let left_layout = packed_arithmetic_operand_layout(design, layout, *left)?;
-                let right_layout = packed_arithmetic_operand_layout(design, layout, *right)?;
-                let left_meta = process_packed_meta_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *left,
-                    &left_layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let left_meta = fit(builder, left_meta, meta_width)?;
-                let right_meta = process_packed_meta_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *right,
-                    &right_layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let right_meta = fit(builder, right_meta, meta_width)?;
-                let left_value = process_value_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *left,
-                    &left_layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let left_value = fit(builder, left_value, width)?;
-                let right_value = process_value_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *right,
-                    &right_layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let right_value = fit(builder, right_value, width)?;
-                let mut result = ty.const_zero();
-                for position in 0..width {
-                    let left_disc = packed_discriminant(
-                        context,
-                        builder,
-                        encoding,
-                        extract_region(builder, left_value, position, 1)?,
-                        Some(extract_region(
-                            builder,
-                            left_meta,
-                            position.checked_mul(4)?,
-                            4,
-                        )?),
-                        4,
-                    )?;
-                    let right_disc = packed_discriminant(
-                        context,
-                        builder,
-                        encoding,
-                        extract_region(builder, right_value, position, 1)?,
-                        Some(extract_region(
-                            builder,
-                            right_meta,
-                            position.checked_mul(4)?,
-                            4,
-                        )?),
-                        4,
-                    )?;
-                    let output =
-                        logic_binary_discriminant(context, builder, table, left_disc, right_disc)?;
-                    let compact = compact_discriminant(context, builder, encoding, output)?;
-                    result = insert_region(builder, result, compact, position.checked_mul(4)?, 4)?;
-                }
-                Some(result)
-            }
+            ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor => elementwise_meta(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            ),
             ProcessBinaryOp::Add
             | ProcessBinaryOp::Sub
             | ProcessBinaryOp::Mul

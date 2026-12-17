@@ -2951,8 +2951,8 @@ while gdb.selected_thread() is not None:
     seen.append(int(result))
     stop.enabled = True
     gdb.execute('continue', to_string=True)
-# Both retained hardware reads must report the actual low byte in each epoch.
-assert Counter(seen) == Counter([8, 8, 17, 17]), seen
+# One source call is one call, reporting the actual low byte in each epoch.
+assert Counter(seen) == Counter([8, 17]), seen
 assert int(gdb.parse_and_eval('$_exitcode')) == 0
 "#;
     let complete = r#"import gdb
@@ -5704,5 +5704,61 @@ fn debug_select_chains_build_each_link_once() {
     assert!(
         few > 0 && many <= 3 * few,
         "{few} joins for 4 links, {many} for 8"
+    );
+}
+
+/// Every inspected logic vector of one shape shares one element copier. The
+/// key held the declaring span, so each declaration made its own copy of the
+/// same function: 446k of the corpus's `-g` instructions.
+#[test]
+fn debug_logic_copiers_are_shared_by_shape() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    let directory =
+        std::env::temp_dir().join(format!("siox_debug_logic_copiers_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = "module copiers;\n\
+                  use std::bits::unsigned;\n\
+                  fn twice(v: unsigned<8>) -> unsigned<8> { let d: unsigned<8> = v + v; return d; }\n\
+                  fn thrice(w: unsigned<8>) -> unsigned<8> { let e: unsigned<8> = w + w + w; return e; }\n\
+                  entity C { n: unsigned<8> in, y: unsigned<8> out, z: unsigned<8> out }\n\
+                  impl C { y = twice(n); z = thrice(n); }\n\
+                  #[test]\n\
+                  entity T {}\n\
+                  impl T {\n    let s: unsigned<8>;\n    let r: unsigned<8>;\n    let q: unsigned<8>;\n    \
+                  let dut: C = { .n = s, .y = r, .z = q };\n    check: process {\n        s = 2;\n        \
+                  await 1ns;\n        assert!(r == 4 and q == 6, \"sums\");\n    }\n}\n";
+    let compilation = Compiler::new("std").compile(
+        CompileRequest::new(
+            SourceInput::memory(directory.join("copiers.siox"), source),
+            Emit::TestExecutable,
+        )
+        .with_debug(true)
+        .with_output(directory.join("copiers")),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let ir = siox::llvm::emit_module_ir_with_debug(
+        compilation.design.as_ref().unwrap(),
+        &compilation.sources,
+    )
+    .unwrap();
+    let bodies = ir
+        .split("define internal void @sx.debug.logic.copy.")
+        .skip(1)
+        .map(|rest| {
+            let body = &rest[rest.find('(').unwrap()..rest.find("\n}").unwrap()];
+            // Debug attachments and attribute groups differ by number only.
+            body.split(['!', '#']).next().unwrap().to_string() + &body[body.find('{').unwrap()..]
+        })
+        .collect::<Vec<_>>();
+    let distinct = bodies.iter().collect::<std::collections::HashSet<_>>();
+    assert!(!bodies.is_empty(), "the vectors are inspected");
+    assert_eq!(
+        bodies.len(),
+        distinct.len(),
+        "identical copiers built more than once"
     );
 }

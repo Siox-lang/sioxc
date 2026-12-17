@@ -273,6 +273,30 @@ pub(crate) fn build_module_with_debug<'ctx>(
     sources: Option<&siox::diag::SourceMap>,
     debug: bool,
 ) -> Result<Module<'ctx>, String> {
+    build_module_for(ctx, design, sources, debug, false)
+}
+
+/// The module of a `--test` executable. The process runtime drives it
+/// through `sx_reset_test`, `sx_process_*` and `sx_read_word` only, so the
+/// object ABI's `sx_settle` (with a second copy of every combinational
+/// driver in its `sx_comb_*` helpers), `sx_set`, `sx_read`, `sx_set_word`
+/// and `sx_reset` are left out: about half of every test program.
+pub(crate) fn build_test_module<'ctx>(
+    ctx: &'ctx Context,
+    design: &Design,
+    sources: Option<&siox::diag::SourceMap>,
+    debug: bool,
+) -> Result<Module<'ctx>, String> {
+    build_module_for(ctx, design, sources, debug, true)
+}
+
+fn build_module_for<'ctx>(
+    ctx: &'ctx Context,
+    design: &Design,
+    sources: Option<&siox::diag::SourceMap>,
+    debug: bool,
+    test_executable: bool,
+) -> Result<Module<'ctx>, String> {
     // Reject IR a backend can't compile (bad ids, Unknown, unknown widths)
     // with a clear message rather than emitting malformed LLVM (B0).
     let issues = design.validate();
@@ -318,7 +342,8 @@ pub(crate) fn build_module_with_debug<'ctx>(
             u32::MAX
         ));
     }
-    let cg = Codegen::new(ctx, design);
+    let mut cg = Codegen::new(ctx, design);
+    cg.test_executable = test_executable;
     for expression in design
         .drivers
         .iter()
@@ -372,6 +397,16 @@ pub(crate) fn build_module_with_debug<'ctx>(
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);
     }
+    if test_executable {
+        for name in ["sx_set", "sx_read", "sx_set_word", "sx_reset"] {
+            if let Some(function) = cg.module.get_function(name) {
+                // SAFETY: nothing in the module calls the object ABI's
+                // accessors; the runtime of a test executable does not either.
+                unsafe { function.delete() };
+            }
+        }
+    }
+    remove_unused_internal_functions(&cg.module);
     // LLVM's own verifier — a well-formedness net beyond textual checks.
     if let Err(e) = cg.module.verify() {
         return Err(format!(
@@ -384,7 +419,35 @@ pub(crate) fn build_module_with_debug<'ctx>(
     Ok(cg.module)
 }
 
+/// Delete internal functions nothing calls, until none is left: helpers
+/// built ahead for every signal (masked staging, old/event word readers)
+/// that no process used. Unoptimized `-g` builds compiled them all.
+fn remove_unused_internal_functions(module: &Module<'_>) {
+    loop {
+        let unused = module
+            .get_functions()
+            .filter(|function| {
+                function.get_linkage() == Linkage::Internal
+                    && function.count_basic_blocks() > 0
+                    && inkwell::values::BasicValue::get_first_use(
+                        &function.as_global_value().as_pointer_value(),
+                    )
+                    .is_none()
+            })
+            .collect::<Vec<_>>();
+        if unused.is_empty() {
+            return;
+        }
+        for function in unused {
+            // SAFETY: an internal function with no use is unreachable.
+            unsafe { function.delete() };
+        }
+    }
+}
+
 struct Codegen<'ctx, 'd> {
+    /// Leave out the object ABI a test executable's runtime never calls.
+    test_executable: bool,
     ctx: &'ctx Context,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
@@ -525,6 +588,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         #[cfg(feature = "bitpack")]
         let (slots, words) = pack_layout(design);
         Codegen {
+            test_executable: false,
             ctx,
             module,
             builder: ctx.create_builder(),
@@ -642,8 +706,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     fn build(&self) {
         self.accessors();
         self.process_staging();
-        let comb_helpers = self.comb_helpers();
-        self.settle(&comb_helpers);
+        if !self.test_executable {
+            let comb_helpers = self.comb_helpers();
+            self.settle(&comb_helpers);
+        }
     }
 
     /// Pointer to the flag recording whether a ranged-numeric check failed.

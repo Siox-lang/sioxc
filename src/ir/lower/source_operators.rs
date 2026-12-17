@@ -224,47 +224,4 @@ impl Lowering<'_> {
         }
         result
     }
-
-    pub(super) fn native_bound_vector_logical(
-        &self,
-        op: &str,
-        lhs: &OperatorOperand,
-        rhs: &OperatorOperand,
-        span: crate::diag::Span,
-    ) -> Option<Expr> {
-        if !matches!(op, "xor" | "nand" | "nor" | "xnor")
-            || ![lhs, rhs].iter().all(|operand| {
-                operand
-                    .family
-                    .as_ref()
-                    .is_some_and(|family| self.out.array_element_of_family.contains_key(family))
-            })
-        {
-            return None;
-        }
-        let (Val::Scalar(a), Val::Scalar(b)) = (&lhs.value, &rhs.value) else {
-            return None;
-        };
-        let operation = match op {
-            "xor" | "xnor" => BinOp::Xor,
-            "nand" => BinOp::And,
-            _ => BinOp::Or,
-        };
-        let inner = self
-            .source_values
-            .borrow_mut()
-            .binary(operation, a, b, span);
-        if op == "xor" {
-            return Some(inner);
-        }
-        let mut ones = vec![0u64; (lhs.width as usize).max(1).div_ceil(64)];
-        for bit in 0..lhs.width {
-            ones[bit as usize / 64] |= 1u64 << (bit % 64);
-        }
-        Some(
-            self.source_values
-                .borrow_mut()
-                .binary(BinOp::Xor, &inner, &words_const(ones), span),
-        )
-    }
 }

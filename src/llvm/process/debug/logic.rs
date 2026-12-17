@@ -97,6 +97,26 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
     Some(result)
 }
 
+/// `layout` with every span set to one placeholder, for keying what
+/// depends on its shape only.
+fn layout_shape(layout: &SourceLayout) -> SourceLayout {
+    let mut shape = layout.clone();
+    fn erase(layout: &mut SourceLayout) {
+        layout.span = Span::new(siox::diag::FileId(0), 0..0);
+        match &mut layout.kind {
+            LayoutKind::Struct { fields, .. } => {
+                for field in fields {
+                    erase(&mut field.layout);
+                }
+            }
+            LayoutKind::Array { element, .. } => erase(element),
+            _ => {}
+        }
+    }
+    erase(&mut shape);
+    shape
+}
+
 impl<'ctx> DebugInfo<'ctx, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn logic_global(
@@ -226,8 +246,10 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         metadata: Option<IntValue<'ctx>>,
         layout: &SourceLayout,
     ) -> Option<FunctionValue<'ctx>> {
+        // Keyed by shape alone: the copy reads no span, and keying by the
+        // declaring one made a byte-identical copier per declaration.
         let key = (
-            layout.clone(),
+            layout_shape(layout),
             value.get_type().get_bit_width(),
             metadata.map(|metadata| metadata.get_type().get_bit_width()),
         );

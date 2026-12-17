@@ -86,6 +86,7 @@ pub fn lower_in(
     }
     l.enum_reprs = enum_reprs(modules, &l.free_fns);
     l.array_families = array_families(modules, &l.free_fns);
+    l.free_fns.set_vectors(l.array_families.clone());
     l.collect(modules);
     l.logic_encodings = l.compute_logic_encodings();
     l.report_unpackable_enum_families();

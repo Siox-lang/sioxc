@@ -1,7 +1,8 @@
 //! Source-defined logic encodings, signal construction, and metavalue planes.
 
-use super::source_values::PLANE_ELEMENTS;
+use super::source_values::ElementInput;
 use super::*;
+use crate::ir::logic_planes::{every_code, Elementwise};
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
 /// limits bind many large but unchained companions (aggregate writes), whose
@@ -644,9 +645,11 @@ impl<'a> Lowering<'a> {
                     temps.anchor,
                 ))
             }
-            Expr::Binary { op, lhs, rhs } if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
-                self.logical_meta(*op, lhs, rhs, width, temps)
+            Expr::Binary {
+                op: BinOp::And | BinOp::Or | BinOp::Xor,
+                ..
             }
+            | Expr::Unary { op: UnOp::Not, .. } => self.elementwise_meta(e, width, temps),
             // A slice selects elements, so it selects their discriminants: the
             // companion holds four bits per element, so the nibble range is
             // four times the element range. Without this a slice had no
@@ -678,34 +681,6 @@ impl<'a> Lowering<'a> {
                 let m = self.lower_meta_ir(lhs, lhs_width, temps)?;
                 let offset = self.source_binary(BinOp::Mul, rhs, &Expr::Const(4), temps.anchor);
                 Some(self.source_binary(*op, &m, &offset, temps.anchor))
-            }
-            // `not` as an IR unary. A vector `not` no longer arrives here --
-            // it lowers to `x xor all-ones` and is handled as an `Xor` above --
-            // so nothing in the corpus or the nvc differential reaches this,
-            // and its `'U'` handling below is consistent by construction rather
-            // than by test. It is kept because the shape is still a valid one
-            // for the IR to hold, and a handler that disagreed with the `Xor`
-            // path would be worse than one that is merely unused.
-            Expr::Unary { op: UnOp::Not, rhs } => {
-                let rhs_width = self.meta_expr_width(rhs, width);
-                let m = self.lower_meta_ir(rhs, rhs_width, temps)?;
-                let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
-                let table = encoding.unary_ops.get("not")?;
-                // Both planes are read once per element below; bind each once
-                // rather than deep-copying the operand `width` times.
-                let m = materialize(m, rhs_width * 4, temps);
-                let value = materialize(rhs.as_ref().clone(), rhs_width, temps);
-                let mut acc = Expr::Const(0);
-                let arena = &mut *self.source_values.borrow_mut();
-                for i in 0..width {
-                    let input = arena.element_disc(&value, &m, i, encoding, temps.anchor);
-                    let result = arena.unary_table(&input, table, temps.anchor);
-                    let binary = arena.disc_in(&result, &encoding.binary, temps.anchor);
-                    let meta = arena.binary(BinOp::Eq, &binary, &Expr::Const(0), temps.anchor);
-                    let nibble = arena.meta_nibble(&meta, i, &result, temps.anchor);
-                    acc = arena.binary(BinOp::Or, &acc, &nibble, temps.anchor);
-                }
-                Some(acc)
             }
             _ => None,
         }
@@ -828,71 +803,96 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The metavalue companion of a per-element logical op (`std_logic_1164`),
-    /// unrolled per element: a result element is `'X'` when an operand is
-    /// a metavalue *and* no operand forces the output — `0 and X = 0`,
-    /// `1 or X = 1`, `X xor _ = X`.
-    pub(super) fn logical_meta(
+    /// `expression`, `elements` wide, as what it gives per element: its
+    /// bitwise steps as far down as two inputs give them.
+    fn elementwise(
         &self,
-        op: BinOp,
-        lhs: &Expr,
-        rhs: &Expr,
-        width: u32,
-        temps: &mut MetaTemps,
-    ) -> Option<Expr> {
-        let lhs_width = self.meta_expr_width(lhs, width);
-        let rhs_width = self.meta_expr_width(rhs, width);
-        let (ma, mb) = (
-            self.lower_meta_ir(lhs, lhs_width, temps),
-            self.lower_meta_ir(rhs, rhs_width, temps),
-        );
-        if ma.is_none() && mb.is_none() {
+        expression: &Expr,
+        elements: u32,
+        encoding: &LogicEncoding,
+    ) -> Option<Elementwise<ElementInput>> {
+        let whole = |expression: &Expr| ElementInput(expression.clone());
+        let input = |expression: &Expr| Elementwise::input(whole(expression), every_code(encoding));
+        let node = match expression {
+            Expr::Canonical { value, .. } => {
+                let arena = self.source_values.borrow();
+                if let Some(known) = arena.known_elementwise(*value, elements, encoding) {
+                    return Some(known);
+                }
+                arena.node(*value)
+            }
+            expression => expression.clone(),
+        };
+        // Above a narrower operand every element is `'0'`.
+        let operand = |operand: &Expr| match self.meta_expr_width(operand, elements) {
+            width if width == elements => self.elementwise(operand, elements, encoding),
+            _ => Some(input(operand)),
+        };
+        let uniform = |words: &[u64]| {
+            let bit = |element: u32| {
+                let word = words.get(element as usize / 64).copied().unwrap_or(0);
+                word >> (element % 64) & 1 == 1
+            };
+            let uniform = (1..elements).all(|element| bit(element) == bit(0));
+            uniform.then(|| encoding.binary_value(bit(0)))?
+        };
+        let found = match &node {
+            Expr::Const(word) => uniform(&[*word]).map(Elementwise::constant),
+            Expr::WideConst(words) => uniform(words).map(Elementwise::constant),
+            Expr::Binary { op, lhs, rhs } => {
+                let symbol = match op {
+                    BinOp::And => Some("and"),
+                    BinOp::Or => Some("or"),
+                    BinOp::Xor => Some("xor"),
+                    _ => None,
+                };
+                match symbol {
+                    Some(symbol) => {
+                        let table = encoding.binary_ops.get(symbol)?;
+                        let operands = [&operand(lhs)?, &operand(rhs)?];
+                        let whole = [whole(lhs), whole(rhs)];
+                        Some(Elementwise::binary(table, operands, whole, encoding))
+                    }
+                    None => None,
+                }
+            }
+            Expr::Unary { op: UnOp::Not, rhs } => {
+                let table = encoding.unary_ops.get("not")?;
+                Some(Elementwise::unary(table, &operand(rhs)?))
+            }
+            _ => None,
+        };
+        let found = found.unwrap_or_else(|| input(expression));
+        if let Expr::Canonical { value, .. } = expression {
+            let mut arena = self.source_values.borrow_mut();
+            arena.elementwise.insert((*value, elements), found.clone());
+        }
+        Some(found)
+    }
+
+    /// The companion of a bitwise expression, each element the one std's
+    /// tables give for its operands' (`0 and X = 0`, `1 or X = 1`).
+    fn elementwise_meta(&self, e: &Expr, width: u32, temps: &mut MetaTemps) -> Option<Expr> {
+        let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+        let expression = self.elementwise(e, width, encoding)?;
+        let mut clean = true;
+        let inputs = expression
+            .inputs()
+            .map(|input| {
+                let width = self.meta_expr_width(&input.0, width);
+                let meta = self.lower_meta_ir(&input.0, width, temps);
+                clean &= meta.is_none();
+                // Both planes are read more than once: bind each, or a nested
+                // expression is built again at every read of it.
+                let meta = meta.map_or(Expr::Const(0), |meta| materialize(meta, width * 4, temps));
+                (materialize(input.0.clone(), width, temps), meta)
+            })
+            .collect::<Vec<_>>();
+        if clean {
             return None;
         }
-        let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
-        let symbol = match op {
-            BinOp::And => "and",
-            BinOp::Or => "or",
-            BinOp::Xor => "xor",
-            _ => return None,
-        };
-        let table = encoding.binary_ops.get(symbol)?;
-        // The unroll below reads both planes of both operands once per element.
-        // Binding all four once turns `4 * width` deep copies of whole operand
-        // subtrees into `4 * width` leaf reads -- the difference between
-        // `width^depth` and `width * depth` growth for nested expressions.
-        let ma = ma.map(|m| materialize(m, lhs_width * 4, temps));
-        let mb = mb.map(|m| materialize(m, rhs_width * 4, temps));
-        let lhs = materialize(lhs.clone(), lhs_width, temps);
-        let rhs = materialize(rhs.clone(), rhs_width, temps);
         let arena = &mut *self.source_values.borrow_mut();
-        if width >= PLANE_ELEMENTS {
-            let left_meta = ma.clone().unwrap_or(Expr::Const(0));
-            let right_meta = mb.clone().unwrap_or(Expr::Const(0));
-            if let Some(companion) = arena.table_planes(
-                (&lhs, &left_meta),
-                (&rhs, &right_meta),
-                width,
-                table,
-                encoding,
-                temps.anchor,
-            ) {
-                return Some(companion);
-            }
-        }
-        let mut acc = Expr::Const(0);
-        for i in 0..width {
-            let left_meta = ma.clone().unwrap_or(Expr::Const(0));
-            let right_meta = mb.clone().unwrap_or(Expr::Const(0));
-            let left = arena.element_disc(&lhs, &left_meta, i, encoding, temps.anchor);
-            let right = arena.element_disc(&rhs, &right_meta, i, encoding, temps.anchor);
-            let result = arena.binary_table(&left, &right, table, temps.anchor);
-            let binary = arena.disc_in(&result, &encoding.binary, temps.anchor);
-            let meta = arena.binary(BinOp::Eq, &binary, &Expr::Const(0), temps.anchor);
-            let nibble = arena.meta_nibble(&meta, i, &result, temps.anchor);
-            acc = arena.binary(BinOp::Or, &acc, &nibble, temps.anchor);
-        }
-        Some(acc)
+        arena.elementwise_planes(&expression, &inputs, width, encoding, temps.anchor)
     }
 
     /// Whether the arena graph under `expression` holds more than `limit`
@@ -1204,17 +1204,29 @@ impl<'a> Lowering<'a> {
                 .iter()
                 .filter_map(|value| match &value.kind {
                     ProcessValueKind::MetaCompare { operands, .. } => Some(operands.clone()),
-                    ProcessValueKind::BitSlice { base, high, low }
-                        if high == low
-                            && !matches!(
-                                arena.ir.values[base.0 as usize].kind,
+                    ProcessValueKind::BitSlice { base, high, low } if high == low => {
+                        // The root of a chain of slices (`f(v)[2]` reads the
+                        // slice `f` returns): reconstruction looks there.
+                        let (mut root, mut offset) = (*base, *low);
+                        while let ProcessValueKind::BitSlice { base, high, low } =
+                            &arena.ir.values[root.0 as usize].kind
+                        {
+                            if high < low {
+                                break;
+                            }
+                            root = *base;
+                            offset += low;
+                        }
+                        // A shifted read (`v[i]`) takes the shifted vector's.
+                        let shifted = offset == 0
+                            && matches!(
+                                arena.ir.values[root.0 as usize].kind,
                                 ProcessValueKind::Binary {
                                     operation: ProcessBinaryOp::Shr,
                                     ..
                                 }
-                            ) =>
-                    {
-                        Some(vec![*base])
+                            );
+                        (!shifted).then(|| vec![root])
                     }
                     _ => None,
                 })

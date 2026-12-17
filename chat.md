@@ -402,3 +402,48 @@ shifts skip the range check; `==`'s unknown test uses the whole-word form;
 a debug select builds an arm both arms read once, before the branch (it
 doubled per link: 2047 joins in `pow2`). `math_sqrt_test` 1.87 s → 0.21 s
 release, 3.9 s → 0.69 s with `-g`; corpus 2.5M → about 1M instructions.
+
+### 2026-12-17 — Claude — test executables without the object ABI
+
+Same branch. Touching `src/llvm/emit.rs` (`build_test_module`, unused
+internal functions removed), `src/llvm/aot.rs` (`emit_test_object`),
+`src/driver/build.rs`, `src/ir/functions.rs` (`nominal_id_key`),
+`src/ir/lower/source_processes.rs` (`LoweringContext`), `calls.rs`,
+`values.rs` and `src/llvm/process/debug/logic.rs`. A `--test` executable no
+longer holds `sx_settle`, `sx_comb_*`, `sx_set`, `sx_read`, `sx_set_word` or
+`sx_reset`, which its runtime never calls; plain objects keep them all.
+Nominal keys, sized newtype bases and array families are looked up in maps
+instead of scanning every definition. A function result under 64 bits is
+sliced to its width, not `and`ed: `'Z'`, `'W'`, `'-'`, `'H'` and `'L'` were
+lost on return. `not` over 64 bits uses a whole-word mask. `-g` logic
+copiers are keyed by shape, not declaring span.
+
+### 2026-12-17 — Claude — bitwise expressions as one table
+
+Same branch. New `src/ir/logic_planes.rs`, used by both engines through
+`src/ir/lower/source_values/planes.rs` and the new
+`src/llvm/process/planes.rs`; touching `metavalue.rs`, `metadata.rs`,
+`reconstruct.rs`, `passes.rs` and `src/llvm/process/{logic,slices,state,
+value_types}.rs`. A bitwise operator rebuilt every element's 4-bit code and
+looked it up in std's 81-cell table, once per operator. A whole bitwise
+expression over at most two values is now one table, worked out from std's
+own tables, and only the codes it tells apart are built; past two values a
+part of it becomes an input. No operator is named, so a user's operator costs
+what std's does. Machine instructions at 8 and 256 bits: hardware `not` 210 →
+32 and 6,902 → 499; testbench `xor` 5,905 → 48 and 217,393 → 793.
+
+### 2026-12-17 — Claude — functions of constants, operators in operator bodies
+
+Same branch. Touching `src/ir/functions.rs` (`runs_on_integers`),
+`lower_helpers/builders.rs` (`eval_const_exact`), `lower/calls.rs`,
+`expressions.rs`, `operators.rs`, `collect.rs`, `values.rs`,
+`source_operators.rs`, `source_array_ops.rs` and `source_processes.rs`. The
+by-name lowering of `xor`, `nand`, `nor` and `xnor` is gone. It hid two bugs,
+both fixed: a call with only constant arguments ran on plain integers, so
+`x or 1` of an `unsigned<8>` 4 was 1 in both engines, and a custom operator
+inside another operator's body had no hardware form (E-P017). Still open: a
+hardware initial value that calls such a function (`let d: unsigned<8> =
+f(4)`) folds on plain integers, as there is no evaluator for lowered values.
+`and` and `or` are right there now, a result that wraps is not, and `not` of
+a vector, which silently gave 0, is refused (E-P021) unless its operand is 0
+or 1.

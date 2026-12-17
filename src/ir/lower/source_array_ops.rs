@@ -123,9 +123,7 @@ impl Lowering<'_> {
                 let (rhs, layout) = rhs?;
                 let rhs = operand(rhs, &layout);
                 let spelling = crate::syntax::pretty::bin_op(op);
-                if let Some(value) = self.native_bound_vector_logical(spelling, &lhs, &rhs, span) {
-                    Val::Scalar(value)
-                } else if let Some(function) = lhs.family.as_deref().and_then(|family| {
+                if let Some(function) = lhs.family.as_deref().and_then(|family| {
                     self.source_binary_operator(spelling, family, rhs.family.as_deref(), span)
                 }) {
                     self.inline_source_operator(function, span, lhs, Some(rhs))?

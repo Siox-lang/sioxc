@@ -75,18 +75,6 @@ impl SourceValues {
         self.raw_slice(&shifted, 3, 0, span)
     }
 
-    pub(in crate::ir::lower) fn unary_table(
-        &mut self,
-        operand: &Expr,
-        table: &HashMap<u64, u64>,
-        span: crate::diag::Span,
-    ) -> Expr {
-        let words = packed_logic_unary_table(table);
-        let offset = self.binary(BinOp::Mul, operand, &Expr::Const(4), span);
-        let shifted = self.binary(BinOp::Shr, &words_const(words), &offset, span);
-        self.raw_slice(&shifted, 3, 0, span)
-    }
-
     pub(in crate::ir::lower) fn element_disc(
         &mut self,
         value: &Expr,
@@ -126,38 +114,6 @@ impl SourceValues {
         }
         result
     }
-
-    pub(in crate::ir::lower) fn unknown_elements(
-        &mut self,
-        meta: &Expr,
-        width: u32,
-        encoding: &LogicEncoding,
-        span: crate::diag::Span,
-    ) -> Expr {
-        if width >= PLANE_ELEMENTS {
-            return self.any_unknown_plane(meta, width, encoding, span);
-        }
-        let value = self.append(meta, span, None);
-        let meta = self.reference(value);
-        let mut result = Expr::Const(0);
-        for index in 0..width {
-            let nibble = self.raw_slice(&meta, 4 * index + 3, 4 * index, span);
-            let unknown = self.disc_in(&nibble, &encoding.unknown, span);
-            result = self.binary(BinOp::Or, &result, &unknown, span);
-        }
-        result
-    }
-
-    pub(in crate::ir::lower) fn meta_nibble(
-        &mut self,
-        condition: &Expr,
-        index: u32,
-        discriminant: &Expr,
-        span: crate::diag::Span,
-    ) -> Expr {
-        let value = self.binary(BinOp::Mul, condition, discriminant, span);
-        self.binary(BinOp::Shl, &value, &Expr::Const(4 * u64::from(index)), span)
-    }
 }
 
 #[cfg(test)]
@@ -184,11 +140,7 @@ mod tests {
         );
         let operand = arena.reference(input);
         let binary = arena.binary_table(&operand, &operand, &[((4, 9), 6)].into(), span);
-        let unary = arena.unary_table(&operand, &[(9, 4)].into(), span);
         let Expr::Canonical { value: binary, .. } = binary else {
-            unreachable!()
-        };
-        let Expr::Canonical { value: unary, .. } = unary else {
             unreachable!()
         };
         let before = arena.ir.values[input.0 as usize].clone();
@@ -211,12 +163,6 @@ mod tests {
         assert_eq!(right, input);
         assert!(matches!(arena.ir.values[left.0 as usize].kind,
             ProcessValueKind::Binary { operation: ProcessBinaryOp::Mul, left, .. } if left == input));
-        let ProcessValueKind::TableLookup { table, index } = arena.ir.values[unary.0 as usize].kind
-        else {
-            panic!("unary table must become a canonical lookup");
-        };
-        assert_eq!(index, input);
-        assert_eq!(tables[table.0].values[9], 4);
         assert_eq!(arena.ir.values[input.0 as usize], before);
         assert_eq!(
             arena

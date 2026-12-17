@@ -844,7 +844,12 @@ impl<'a> Lowering<'a> {
         rhs: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let family = self.operand_type_name(rhs)?;
+        let checked = || match op {
+            "-" | "not" => None,
+            // A custom operator in an operator's body, as `inline_op`'s.
+            _ => self.checked_family(rhs),
+        };
+        let family = self.operand_type_name(rhs).or_else(checked)?;
         let function = self.source_unary_operator(op, &family)?;
         self.inline_source_operator(
             function,

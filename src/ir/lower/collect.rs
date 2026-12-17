@@ -1420,6 +1420,16 @@ impl<'a> Lowering<'a> {
         }
         eval_const_fns(expression, env, &self.free_fns, 0)
     }
+
+    /// As [`Self::eval_const`], where plain integers give what the types do.
+    pub(super) fn eval_const_exact(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, i64>,
+    ) -> Option<i64> {
+        let call = self.source_call_constants(env);
+        eval_const_exact(expression, call.as_ref().unwrap_or(env), &self.free_fns)
+    }
 }
 
 /// Whether a testbench connection can enter the hardware driver graph without

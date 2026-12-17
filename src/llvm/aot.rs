@@ -77,7 +77,7 @@ fn target_machine(level: OptimizationLevel) -> Result<TargetMachine, String> {
 /// Emit `design` as a native object file at `path` (`.o`). The object exports
 /// `sx_reset`/`sx_set`/`sx_read`/`sx_settle`.
 pub fn emit_object(design: &Design, path: &Path) -> Result<(), String> {
-    emit_object_module(design, None, path, false)
+    emit_object_module(design, None, path, false, false)
 }
 
 /// Emit an object with the source locations needed by its fixed runtime.
@@ -86,7 +86,7 @@ pub fn emit_object_with_sources(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, false)
+    emit_object_module(design, Some(sources), path, false, false)
 }
 
 /// Emit source DWARF directly from Process IR, without LLVM optimization.
@@ -95,7 +95,18 @@ pub fn emit_object_with_debug(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, true)
+    emit_object_module(design, Some(sources), path, true, false)
+}
+
+/// Emit a `--test` executable's design object: the module without the
+/// object ABI that only C harnesses call (see `build_test_module`).
+pub fn emit_test_object(
+    design: &Design,
+    sources: &SourceMap,
+    path: &Path,
+    debug: bool,
+) -> Result<(), String> {
+    emit_object_module(design, Some(sources), path, debug, true)
 }
 
 fn emit_object_module(
@@ -103,6 +114,7 @@ fn emit_object_module(
     sources: Option<&SourceMap>,
     path: &Path,
     debug: bool,
+    test_executable: bool,
 ) -> Result<(), String> {
     let tm = target_machine(if debug {
         OptimizationLevel::None
@@ -111,6 +123,9 @@ fn emit_object_module(
     })?;
     let ctx = Context::create();
     let module = match sources {
+        Some(sources) if test_executable => {
+            super::emit::build_test_module(&ctx, design, Some(sources), debug)?
+        }
         Some(sources) => super::emit::build_module_with_debug(&ctx, design, Some(sources), debug)?,
         None => build_module(&ctx, design)?,
     };

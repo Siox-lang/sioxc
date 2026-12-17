@@ -405,14 +405,15 @@ impl SourceValues {
                     let Some((companion, meta)) = companion else {
                         continue;
                     };
-                    let mut unknown = self.meta_number(0, span);
-                    if let Some(encoding) = encodings.get(&companion) {
-                        for index in 0..elems.get(&companion).copied().unwrap_or(0) {
-                            let nibble = self.meta_slice(meta, 4 * index + 3, 4 * index, span);
-                            let element = self.meta_members(nibble, &encoding.unknown, span);
-                            unknown = self.meta_binary(ProcessBinaryOp::Or, unknown, element, span);
+                    let unknown = match encodings.get(&companion) {
+                        Some(encoding) => {
+                            let elements = elems.get(&companion).copied().unwrap_or(0);
+                            let meta = self.reference(meta);
+                            let unknown = self.unknown_elements(&meta, elements, encoding, span);
+                            self.append(&unknown, span, None)
                         }
-                    }
+                        None => self.meta_number(0, span),
+                    };
                     if let Some(key) = key {
                         tests.insert(key, unknown);
                     }
@@ -429,10 +430,14 @@ impl SourceValues {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn evaluate(expression: &Expr, frames: &[[u64; 3]; 2]) -> u64 {
+    /// `expression` over three signals' current and old values.
+    pub(in crate::ir::lower::source_values) fn evaluate(
+        expression: &Expr,
+        frames: &[[u64; 3]; 2],
+    ) -> u64 {
         match expression {
             Expr::Const(value) => *value,
             Expr::Current(signal) => frames[0][signal.0 as usize],
@@ -446,6 +451,7 @@ mod tests {
                 match op {
                     BinOp::And => left & right,
                     BinOp::Or => left | right,
+                    BinOp::Xor => left ^ right,
                     BinOp::Add => left.wrapping_add(right),
                     BinOp::Mul => left.wrapping_mul(right),
                     BinOp::Shl => left.checked_shl(right as u32).unwrap_or(0),
@@ -610,24 +616,21 @@ mod tests {
                 .logic_encodings
                 .insert(DEFAULT_LOGIC_TYPE.into(), encoding.clone());
             let mut temps = MetaTemps::inline_only();
+            let value = Box::new(Expr::Current(SignalId(0)));
             let expression = match operation {
-                None => lowering.lower_meta_ir(
-                    &Expr::Unary {
-                        op: UnOp::Not,
-                        rhs: Box::new(Expr::Current(SignalId(0))),
-                    },
-                    2,
-                    &mut temps,
-                ),
-                Some(operation) => lowering.logical_meta(
-                    operation,
-                    &Expr::Current(SignalId(0)),
-                    &Expr::Const(1),
-                    2,
-                    &mut temps,
-                ),
-            }
-            .expect("companion must be built");
+                None => Expr::Unary {
+                    op: UnOp::Not,
+                    rhs: value,
+                },
+                Some(op) => Expr::Binary {
+                    op,
+                    lhs: value,
+                    rhs: Box::new(Expr::Const(1)),
+                },
+            };
+            let expression = lowering
+                .lower_meta_ir(&expression, 2, &mut temps)
+                .expect("companion must be built");
             let Expr::Canonical { value: root, .. } = expression else {
                 panic!("companion constructor must return a canonical root");
             };

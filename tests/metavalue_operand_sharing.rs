@@ -67,9 +67,12 @@ fn nested_metavalue_operands_are_hoisted_not_duplicated() {
     );
 }
 
+/// Several drivers fold through std's `Resolve` table, which stays a lookup; a
+/// bitwise expression's tables become gates and leave none.
 #[test]
 fn std_logic_tables_finish_as_interned_lookups() {
-    let design = lower_nested(8);
+    assert!(lower_nested(8).lookup_tables.is_empty());
+    let design = lower_resolved(8);
     assert!(
         !design.lookup_tables.is_empty(),
         "std-derived logic tables were not interned in the finished design"

@@ -105,6 +105,23 @@ pub(in crate::ir) fn integer_const(text: &str) -> Option<Expr> {
     Some(words_const(words))
 }
 
+/// `value` as a word of `width` bits holds it.
+pub(in crate::ir) fn const_of_width(value: i64, width: u32) -> Expr {
+    if width < 64 {
+        return Expr::Const(value as u64 & ((1 << width) - 1));
+    }
+    if width == 64 || value >= 0 {
+        return Expr::Const(value as u64);
+    }
+    // Sign-extended through every word, the top one cut to the width.
+    let mut words = vec![u64::MAX; width.div_ceil(64) as usize];
+    words[0] = value as u64;
+    if !width.is_multiple_of(64) {
+        *words.last_mut().expect("over one word") &= (1 << (width % 64)) - 1;
+    }
+    Expr::WideConst(words)
+}
+
 /// A constant from low-word-first words, narrowing to [`Expr::Const`] when
 /// one word suffices.
 pub(in crate::ir) fn words_const(mut words: Vec<u64>) -> Expr {
@@ -312,10 +329,35 @@ pub(in crate::ir) fn eval_const(e: &ast::Expr, env: &HashMap<String, i64>) -> Op
 /// `eval_const` with module functions in scope: a call whose arguments
 /// const-evaluate runs the function body statically (recursion allowed to a
 /// bounded depth) — `clog2(DEPTH)` works in width positions.
+///
+/// For where the language asks for a constant (a width, an initial value).
+/// Everything is a plain integer here, so a function over vectors neither
+/// wraps nor complements at its width; an expression that can be built as a
+/// value is folded by [`eval_const_exact`] instead.
 pub fn eval_const_fns(
     e: &ast::Expr,
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
+    depth: u32,
+) -> Option<i64> {
+    eval_integer(e, env, fns, false, depth)
+}
+
+/// As [`eval_const_fns`], but only where plain integers give exactly what the
+/// expression's own types would: `None` for a call of a function over vectors.
+pub fn eval_const_exact(
+    e: &ast::Expr,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+) -> Option<i64> {
+    eval_integer(e, env, fns, true, 0)
+}
+
+fn eval_integer(
+    e: &ast::Expr,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+    exact: bool,
     depth: u32,
 ) -> Option<i64> {
     if depth > 64 {
@@ -349,20 +391,23 @@ pub fn eval_const_fns(
         ast::Expr::IfExpr {
             cond, then, els, ..
         } => {
-            if eval_const_fns(cond, env, fns, depth + 1)? != 0 {
-                eval_const_fns(then, env, fns, depth + 1)
+            if eval_integer(cond, env, fns, exact, depth + 1)? != 0 {
+                eval_integer(then, env, fns, exact, depth + 1)
             } else {
-                eval_const_fns(els, env, fns, depth + 1)
+                eval_integer(els, env, fns, exact, depth + 1)
             }
         }
         ast::Expr::Call { callee, args, .. } => {
             let name = call_fn_key(callee)?;
             // Kernel conversions are value-transparent in const context.
             if name == "integer" || name == "Char" {
-                return eval_const_fns(args.first()?, env, fns, depth + 1);
+                return eval_integer(args.first()?, env, fns, exact, depth + 1);
             }
             let f = fns.get(callee)?;
             let body = f.body.as_ref()?;
+            if exact && !fns.runs_on_integers(f) {
+                return None;
+            }
             // Parameters shadow local leaves, while resolver-qualified module
             // constants remain available inside the called function body.
             // Starting from an empty map made `fn f() { return VALUE; }`
@@ -371,22 +416,23 @@ pub fn eval_const_fns(
             let mut fenv = env.clone();
             for (p, a) in f.params.iter().filter(|p| !p.is_self).zip(args) {
                 let n = p.name.as_ref()?;
-                fenv.insert(n.text.clone(), eval_const_fns(a, env, fns, depth + 1)?);
+                fenv.insert(n.text.clone(), eval_integer(a, env, fns, exact, depth + 1)?);
             }
-            eval_const_stmts(&body.stmts, &fenv, fns, depth + 1)
+            eval_integer_stmts(&body.stmts, &fenv, fns, exact, depth + 1)
         }
         ast::Expr::Unary { op, rhs, .. } => {
-            let v = eval_const_fns(rhs, env, fns, depth + 1)?;
+            let v = eval_integer(rhs, env, fns, exact, depth + 1)?;
             match op {
                 ast::UnOp::Neg => v.checked_neg(),
-                ast::UnOp::Not => Some((v == 0) as i64),
+                // Of a `Bool`; another integer's complement has a width.
+                ast::UnOp::Not => matches!(v, 0 | 1).then_some(1 - v),
                 ast::UnOp::Custom { .. } => None,
             }
         }
         ast::Expr::Binary { op, lhs, rhs, .. } => {
             let (a, b) = (
-                eval_const_fns(lhs, env, fns, depth + 1)?,
-                eval_const_fns(rhs, env, fns, depth + 1)?,
+                eval_integer(lhs, env, fns, exact, depth + 1)?,
+                eval_integer(rhs, env, fns, exact, depth + 1)?,
             );
             match op {
                 ast::BinOp::Add => a.checked_add(b),
@@ -402,8 +448,9 @@ pub fn eval_const_fns(
                 ast::BinOp::Le => Some((a <= b) as i64),
                 ast::BinOp::Gt => Some((a > b) as i64),
                 ast::BinOp::Ge => Some((a >= b) as i64),
-                ast::BinOp::And => Some((a != 0 && b != 0) as i64),
-                ast::BinOp::Or => Some((a != 0 || b != 0) as i64),
+                // Bit by bit, which for a `Bool`'s 0 and 1 is the same.
+                ast::BinOp::And => Some(a & b),
+                ast::BinOp::Or => Some(a | b),
                 ast::BinOp::Custom { .. } => None,
             }
         }
@@ -411,14 +458,24 @@ pub fn eval_const_fns(
     }
 }
 
-/// Statically execute a const-fn body: `return`s and `if`/`else` chains.
+/// Statically execute the body of a function [`FunctionIndex::runs_on_integers`]
+/// holds of: `return`s and `if`/`else` chains.
 pub fn eval_const_stmts(
     stmts: &[ast::Stmt],
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
+) -> Option<i64> {
+    eval_integer_stmts(stmts, env, fns, true, 0)
+}
+
+fn eval_integer_stmts(
+    stmts: &[ast::Stmt],
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+    exact: bool,
     depth: u32,
 ) -> Option<i64> {
-    run_block(stmts, &|e| eval_const_fns(e, env, fns, depth))?
+    run_block(stmts, &|e| eval_integer(e, env, fns, exact, depth))?
 }
 
 /// Run a body of `return`s and `if`/`else` chains, each expression through

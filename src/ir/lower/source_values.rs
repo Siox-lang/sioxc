@@ -4,6 +4,7 @@
 //! shallow expression is only one node plus child handles, not a second tree.
 
 use super::*;
+use crate::ir::logic_planes::Elementwise;
 use std::sync::Arc;
 
 mod build;
@@ -11,11 +12,7 @@ mod metadata;
 mod planes;
 mod reconstruct;
 
-/// From this many elements a companion operation works on whole planes
-/// rather than one element at a time ([`planes`]). Below it the unrolled form
-/// is no larger: a `signed<16>` testbench compiled in 1.43 s unrolled and
-/// 1.57 s on planes, a `signed<32>` one in 5.3 s and 3.2 s.
-pub(super) const PLANE_ELEMENTS: u32 = 32;
+pub(super) use planes::ElementInput;
 
 /// A write of elements `lo..=hi` of a `width`-element `base` with `value`.
 #[derive(Clone, Debug)]
@@ -74,6 +71,8 @@ pub(super) struct SourceValues {
     /// Physical bit projections used to compute companion planes, not source
     /// element reads. Keep this intent until read reconstruction has finished.
     raw_bits: HashSet<ProcessValueId>,
+    /// What a value gives per element, by its element count.
+    pub(super) elementwise: HashMap<(ProcessValueId, u32), Elementwise<ElementInput>>,
     meta_epoch: usize,
     meta_presence: Vec<bool>,
 }
@@ -89,6 +88,21 @@ impl SourceValues {
         self.merge_meta.insert(value, merge);
         self.meta_presence.clear();
     }
+    /// `value` cut or zero-extended to `width` bits, whatever its own are.
+    pub(super) fn at_width(&mut self, value: &Expr, width: u32, span: crate::diag::Span) -> Expr {
+        let operand = self.append(value, span, None);
+        let value = self.push_node(
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(width),
+                kind: ProcessValueKind::RawResize { operand },
+            },
+            None,
+        );
+        self.reference(value)
+    }
+
     pub(super) fn reference(&self, id: ProcessValueId) -> Expr {
         Expr::Canonical {
             value: id,
@@ -335,6 +349,7 @@ impl SourceValues {
         self.real.clear();
         self.non_integer.clear();
         self.meta_width.clear();
+        self.elementwise.clear();
         self.coerced_real.clear();
         self.meta_presence.clear();
     }

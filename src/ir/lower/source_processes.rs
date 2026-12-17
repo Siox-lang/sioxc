@@ -63,6 +63,13 @@ struct LoweringContext<'a> {
     /// `if`. Read everywhere, a constant in place of the local loses what
     /// the local carries, such as a struct field's layout.
     constant_lets: std::collections::HashMap<(usize, crate::resolve::DefId), ProcessValueId>,
+    /// Each sized newtype struct's base type (`struct W([Logic; 7..0])`),
+    /// indexed on first use: looking one up scanned every item of every
+    /// module, std's included, millions of times per compile.
+    sized_struct_bases:
+        std::cell::OnceCell<std::collections::HashMap<crate::resolve::DefId, &'a ast::Type>>,
+    /// Array families by leaf name, `None` where two share it.
+    family_leaves: std::cell::OnceCell<std::collections::HashMap<&'a str, Option<&'a str>>>,
     /// A qualified call's impl type parameters (`T` of `impl<T> Tag<T, 3>`
     /// called as `Tag<integer, 3>::make(7)`), by call and function span:
     /// with no receiver, nothing else binds them (#886).
@@ -187,6 +194,7 @@ fn process_functions<'a>(
     resolved: &'a Resolved,
 ) -> crate::ir::FunctionIndex<'a> {
     let mut functions = crate::ir::FunctionIndex::new(resolved);
+    functions.set_vectors(crate::ir::array_families(modules, &functions));
     let trait_declarations = modules
         .iter()
         .flat_map(|module| &module.items)
@@ -493,26 +501,31 @@ fn sized_struct_base<'a>(
     context: &LoweringContext<'a>,
 ) -> Option<&'a ast::Type> {
     context
-        .modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .find_map(|item| {
-            let ast::Item::Struct(declaration) = item else {
-                return None;
-            };
-            (declaration.fields.is_empty()
-                && context.resolved.declared(declaration.name.span) == Some(definition))
-            .then_some(declaration.base.as_ref())
-            .flatten()
-            // A sized vector, or a newtype naming one (`struct Outer(Inner)`,
-            // #711): the caller follows the chain.
-            .filter(|base| {
-                matches!(
-                    base,
-                    ast::Type::Indexed { index: Some(_), .. } | ast::Type::Path(_)
-                )
-            })
+        .sized_struct_bases
+        .get_or_init(|| {
+            let modules: &'a [Module] = context.modules;
+            modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .filter_map(|item| {
+                    let ast::Item::Struct(declaration) = item else {
+                        return None;
+                    };
+                    // A sized vector, or a newtype naming one (`struct
+                    // Outer(Inner)`, #711): the caller follows the chain.
+                    let base = declaration.base.as_ref().filter(|base| {
+                        declaration.fields.is_empty()
+                            && matches!(
+                                base,
+                                ast::Type::Indexed { index: Some(_), .. } | ast::Type::Path(_)
+                            )
+                    })?;
+                    Some((context.resolved.declared(declaration.name.span)?, base))
+                })
+                .collect()
         })
+        .get(&definition)
+        .copied()
 }
 
 fn process_declared_type(
@@ -565,18 +578,28 @@ fn process_declared_type_inner(
             let exact = context
                 .design
                 .array_element_of_family
-                .keys()
-                .find(|family| family.as_str() == name)
-                .cloned();
+                .get_key_value(name.as_str())
+                .map(|(family, _)| family.clone());
+            // Otherwise the one family with that leaf name, if only one has it.
             let family = exact.or_else(|| {
                 let leaf = name.rsplit("::").next()?;
-                let mut candidates = context
-                    .design
-                    .array_element_of_family
-                    .keys()
-                    .filter(|family| family.rsplit("::").next() == Some(leaf));
-                let first = candidates.next()?.clone();
-                candidates.next().is_none().then_some(first)
+                context
+                    .family_leaves
+                    .get_or_init(|| {
+                        let mut leaves = std::collections::HashMap::new();
+                        for family in context.design.array_element_of_family.keys() {
+                            let leaf = family.rsplit("::").next().unwrap_or(family);
+                            leaves
+                                .entry(leaf)
+                                .and_modify(|unique: &mut Option<&str>| *unique = None)
+                                .or_insert(Some(family.as_str()));
+                        }
+                        leaves
+                    })
+                    .get(leaf)
+                    .copied()
+                    .flatten()
+                    .map(str::to_string)
             });
             // A struct over a sized vector has that vector's length, through
             // a chain of newtypes (#711); a cyclic chain has none.
@@ -2108,6 +2131,8 @@ pub fn lower(
                 constant_integers: &constant_integers,
                 value_bindings: Vec::new(),
                 constant_lets: Default::default(),
+                sized_struct_bases: Default::default(),
+                family_leaves: Default::default(),
                 qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
@@ -2182,6 +2207,8 @@ pub fn lower(
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
                             constant_lets: Default::default(),
+                            sized_struct_bases: Default::default(),
+                            family_leaves: Default::default(),
                             qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
@@ -2249,6 +2276,8 @@ pub fn lower(
                             constant_integers: &constant_integers,
                             value_bindings: Vec::new(),
                             constant_lets: Default::default(),
+                            sized_struct_bases: Default::default(),
+                            family_leaves: Default::default(),
                             qualified_types: Vec::new(),
                             type_bindings: Vec::new(),
                             family_locals: std::collections::HashMap::new(),
@@ -2335,6 +2364,8 @@ pub fn lower(
                     constant_integers: &constant_integers,
                     value_bindings: Vec::new(),
                     constant_lets: Default::default(),
+                    sized_struct_bases: Default::default(),
+                    family_leaves: Default::default(),
                     qualified_types: Vec::new(),
                     type_bindings: Vec::new(),
                     family_locals: std::collections::HashMap::new(),
@@ -2438,6 +2469,8 @@ pub fn lower(
                 constant_integers: &instance_integers,
                 value_bindings: Vec::new(),
                 constant_lets: Default::default(),
+                sized_struct_bases: Default::default(),
+                family_leaves: Default::default(),
                 qualified_types: Vec::new(),
                 type_bindings: Vec::new(),
                 family_locals: std::collections::HashMap::new(),
@@ -16859,7 +16892,7 @@ fn value_ref_with_type_inner(
 
     if matches!(expression, ast::Expr::Call { .. }) {
         if let Some(value) =
-            crate::ir::eval_const_fns(expression, context.constant_integers, context.functions, 0)
+            crate::ir::eval_const_exact(expression, context.constant_integers, context.functions)
         {
             let number = if matches!(ty, Some(crate::types::Ty::Real)) {
                 ProcessNumber::Real((value as f64).to_bits())
@@ -19725,6 +19758,8 @@ mod tests {
             constant_integers: &Default::default(),
             value_bindings: vec![],
             constant_lets: Default::default(),
+            sized_struct_bases: Default::default(),
+            family_leaves: Default::default(),
             qualified_types: vec![],
             type_bindings: vec![],
             family_locals: std::collections::HashMap::new(),

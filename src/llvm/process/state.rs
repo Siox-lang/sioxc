@@ -494,7 +494,7 @@ pub(super) fn process_meta_operand_unknown<'ctx>(
         index_sites,
         cache,
     )?;
-    super::slices::packed_meta_unknown(context, builder, packed, elements, encoding)
+    packed_meta_unknown(context, builder, packed, elements, encoding)
 }
 
 pub(super) fn state_value<'ctx>(
