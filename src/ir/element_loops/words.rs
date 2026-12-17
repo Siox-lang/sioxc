@@ -60,58 +60,26 @@ struct Frame {
     width: u32,
 }
 
-/// The bits of `root`, computed by the fewest different words, if that takes
-/// fewer operations than `root` does.
-pub(super) fn merge(
-    arena: &mut Arena,
-    root: ProcessValueId,
-    (gates, bits): &(Gates<Source>, Vec<Bit>),
-    width: u32,
-) -> Option<ProcessValueId> {
-    let mut words = Words::new(gates, bits)?;
-    let cost = words.cost(arena);
-    if cost >= arena.cost(root, &words.gates) {
-        return None;
-    }
-    let whole = Frame {
-        slope: Slope::SAME,
-        offset: 0,
-        width,
-    };
-    let mut result = None;
-    for (bit, places) in std::mem::take(&mut words.classes) {
-        if bit == Bit::ZERO {
-            continue;
-        }
-        let mut word = words.value(arena, bit, whole);
-        if places != ones(width) {
-            let mask = arena.constant(&places);
-            word = arena.binary(Op::And, word, mask);
-        }
-        result = Some(match result {
-            Some(others) => arena.binary(Op::Or, others, word),
-            None => word,
-        });
-    }
-    Some(result.unwrap_or_else(|| arena.constant(&[0])))
-}
-
-struct Words {
+/// A value as the fewest different words its bits are in.
+pub(super) struct Words {
     gates: Gates<Line>,
     /// Each different bit, with the places it is for.
     classes: Vec<(Bit, Vec<u64>)>,
+    /// What [`Self::frame`] gives for each gate.
+    frames: Vec<Result<Option<Frame>, ()>>,
     width: u32,
     made: HashMap<(Bit, Frame), ProcessValueId>,
 }
 
 impl Words {
-    fn new(gates: &Gates<Source>, bits: &[Bit]) -> Option<Self> {
+    pub(super) fn new(arena: &Arena, gates: &Gates<Source>, bits: &[Bit]) -> Option<Self> {
         let width = bits.len() as u32;
         let uses = uses(gates, bits)?;
         let lines = Lines::popular(&uses);
         let mut words = Self {
             gates: Gates::new(),
             classes: Vec::new(),
+            frames: Vec::new(),
             width,
             made: HashMap::new(),
         };
@@ -127,7 +95,43 @@ impl Words {
             });
             words.classes[class].1[at as usize / 64] |= 1 << (at % 64);
         }
+        for gate in 0..words.gates.all.len() {
+            words.frames.push(words.frame(arena, gate));
+        }
         Some(words)
+    }
+
+    /// The value.
+    pub(super) fn merged(mut self, arena: &mut Arena) -> ProcessValueId {
+        let whole = Frame {
+            slope: Slope::SAME,
+            offset: 0,
+            width: self.width,
+        };
+        let mut result = None;
+        for (bit, places) in std::mem::take(&mut self.classes) {
+            if bit == Bit::ZERO {
+                continue;
+            }
+            let mut word = self.value(arena, bit, whole);
+            if places != ones(self.width) {
+                let mask = arena.constant(&places);
+                word = arena.binary(Op::And, word, mask);
+            }
+            result = Some(match result {
+                Some(others) => arena.binary(Op::Or, others, word),
+                None => word,
+            });
+        }
+        result.unwrap_or_else(|| arena.constant(&[0]))
+    }
+
+    /// The values it reads.
+    pub(super) fn sources(&self) -> impl Iterator<Item = ProcessValueId> + '_ {
+        self.gates.all.iter().filter_map(|gate| match gate {
+            Gate::Leaf(line) => Some(line.word),
+            _ => None,
+        })
     }
 
     /// The gate for bit `at`, reading lines.
@@ -174,7 +178,7 @@ impl Words {
                 width: arena.width(line.word).expect("a source has a width"),
             })),
             Gate::And(left, right) | Gate::Xor(left, right) => {
-                match [left, right].map(|bit| self.frame(arena, bit.gate())) {
+                match [left, right].map(|bit| self.frames[bit.gate()]) {
                     [Err(()), frame] | [frame, Err(())] => frame,
                     [Ok(Some(left)), Ok(Some(right))]
                         if left.slope == right.slope
@@ -195,10 +199,16 @@ impl Words {
             return *value;
         }
         let gate = self.gates.all[bit.gate()];
-        let moved = match self.frame(arena, bit.gate()) {
-            Ok(Some(own)) if frame.slope == Slope::SAME => Some(own),
-            _ => None,
-        };
+        let own = self.frames[bit.gate()];
+        if own.is_err() && frame.width > 1 && bit.gate() != Bit::ZERO.gate() {
+            // The same for every element: one bit, then as many as it is for.
+            let single = Frame { width: 1, ..frame };
+            let condition = self.value(arena, bit, single);
+            let value = arena.repeat(condition, frame.width);
+            self.made.insert((bit, frame), value);
+            return value;
+        }
+        let moved = own.ok().flatten().filter(|_| frame.slope == Slope::SAME);
         let value = match (moved, gate) {
             (Some(own), _) => {
                 let value = self.value(arena, bit, own);
@@ -219,15 +229,7 @@ impl Words {
             }
             (None, Gate::Zero) => arena.constant(&[0]),
             (None, Gate::Leaf(line)) if line.slope == Slope::NONE => {
-                let condition = arena.slice(line.word, line.offset as u32, 1);
-                let then_value = arena.constant(&ones(frame.width));
-                let else_value = arena.constant(&[0]);
-                let kind = Kind::Select {
-                    condition,
-                    then_value,
-                    else_value,
-                };
-                arena.push(kind, frame.width)
+                arena.slice(line.word, line.offset as u32, 1)
             }
             (None, Gate::Leaf(line)) => {
                 let by = (line.offset - frame.offset) / frame.slope.den;
@@ -255,7 +257,7 @@ impl Words {
     }
 
     /// About how many instructions the words take, 64 bits at a time.
-    fn cost(&self, arena: &Arena) -> usize {
+    pub(super) fn cost(&self, arena: &Arena) -> usize {
         // Only the words with a bit someone asks for are computed.
         let mut asked = vec![0_u64; self.gates.all.len()];
         let part = self.width.div_ceil(64).div_ceil(64) as usize;
@@ -269,9 +271,8 @@ impl Words {
                 cost += 2 * words.count_ones() as usize;
             }
         }
-        let frames: Vec<_> = (0..self.gates.all.len())
-            .map(|gate| self.frame(arena, gate).ok().flatten())
-            .collect();
+        let shared: Vec<_> = self.frames.iter().map(Result::is_err).collect();
+        let frames: Vec<_> = self.frames.iter().map(|own| own.ok().flatten()).collect();
         let mut entered = HashSet::new();
         for gate in (0..self.gates.all.len()).rev() {
             let words = asked[gate].count_ones() as usize;
@@ -280,7 +281,7 @@ impl Words {
             }
             cost += match self.gates.all[gate] {
                 Gate::Zero => 0,
-                Gate::Leaf(line) if line.slope == Slope::NONE => 1 + words,
+                Gate::Leaf(line) if line.slope == Slope::NONE => 1,
                 Gate::Leaf(line) if line.slope == Slope::SAME => match line.offset % 64 {
                     0 => 0,
                     _ if arena.width(line.word) <= Some(64) => 1,
@@ -295,8 +296,15 @@ impl Words {
                                 entered.insert((operand, frame));
                             }
                         }
+                        if shared[operand] && !shared[gate] {
+                            cost += words * part;
+                        }
                     }
-                    words
+                    if shared[gate] {
+                        1
+                    } else {
+                        words
+                    }
                 }
             } * part;
         }
@@ -361,8 +369,8 @@ struct Lines {
 }
 
 impl Lines {
-    /// Lines of other slopes than the usual two only if a bit is alone on
-    /// those.
+    /// Lines of other slopes than the usual two only if those leave some bit
+    /// with few others.
     fn popular(uses: &[Vec<Source>]) -> Self {
         let mut lines = Self {
             slopes: Vec::new(),
@@ -370,9 +378,10 @@ impl Lines {
         };
         lines.add(Slope::SAME, uses);
         lines.add(Slope::NONE, uses);
+        let few = uses.len() as u32 / 4;
         let alone = (0..).zip(uses).any(|(at, sources)| {
             let mut lines_of = sources.iter().map(|source| lines.through(*source, at));
-            lines_of.any(|line| lines.uses[&line] == 1)
+            lines_of.any(|line| lines.uses[&line] <= few.max(1))
         });
         if alone {
             for slope in slopes(uses) {
@@ -593,6 +602,18 @@ impl Arena<'_> {
         self.push(kind, width.expect("an added value has a width"))
     }
 
+    /// `width` copies of a bit.
+    fn repeat(&mut self, condition: ProcessValueId, width: u32) -> ProcessValueId {
+        let then_value = self.constant(&ones(width));
+        let else_value = self.constant(&[0]);
+        let kind = Kind::Select {
+            condition,
+            then_value,
+            else_value,
+        };
+        self.push(kind, width)
+    }
+
     /// `width` bits of a value, or as many as it has.
     fn slice(&mut self, base: ProcessValueId, low: u32, width: u32) -> ProcessValueId {
         let own = self.width(base).expect("a source has a width");
@@ -620,41 +641,5 @@ impl Arena<'_> {
             right,
         };
         self.push(kind, own + by)
-    }
-
-    /// About how many instructions a value takes, from the words `gates` reads.
-    fn cost(&self, root: ProcessValueId, gates: &Gates<Line>) -> usize {
-        let mut seen: HashSet<_> = gates
-            .all
-            .iter()
-            .filter_map(|gate| match gate {
-                Gate::Leaf(line) => Some(line.word),
-                _ => None,
-            })
-            .collect();
-        let mut pending = vec![root];
-        let mut cost = 0;
-        while let Some(id) = pending.pop() {
-            let id = self.same(id);
-            if !seen.insert(id) {
-                continue;
-            }
-            for_each_process_value_dependency(self.kind(id), |operand| pending.push(operand));
-            let words = self.width(id).unwrap_or(64).div_ceil(64) as usize;
-            cost += match self.kind(id) {
-                Kind::BitSlice { low: 0, .. }
-                | Kind::Number(_)
-                | Kind::Signal { .. }
-                | Kind::InlineCall { .. }
-                | Kind::RawResize { .. } => 0,
-                Kind::BitSlice { .. } => 1,
-                Kind::Binary {
-                    operation: Op::Shl | Op::Shr,
-                    ..
-                } => 1,
-                _ => words,
-            };
-        }
-        cost
     }
 }

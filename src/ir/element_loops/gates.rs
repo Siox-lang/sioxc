@@ -193,6 +193,8 @@ pub(super) struct Functions {
     /// The gate for a function, named for the one of a function and its inverse
     /// that gives zero where all leaves do.
     known: HashMap<Truth, Bit>,
+    /// What each gate of the caller's was simplified to.
+    done: HashMap<usize, Bit>,
 }
 
 impl Functions {
@@ -200,6 +202,7 @@ impl Functions {
         let mut functions = Self {
             gates: Gates::new(),
             known: HashMap::from([([0; 1 << (LEAVES - 6)], Bit::ZERO)]),
+            done: HashMap::new(),
         };
         for leaf in 0..LEAVES {
             let bit = functions.gates.leaf(leaf);
@@ -208,15 +211,41 @@ impl Functions {
         functions
     }
 
-    /// `bit` of `gates` by fewer gates, if it depends on few leaves.
+    /// `bit` of `gates` by fewer gates: whole if it depends on few leaves, else
+    /// by its parts that do. All calls are for the same `gates`.
     pub(super) fn simplified<L: Copy + Eq + Hash>(
         &mut self,
         gates: &mut Gates<L>,
         bit: Bit,
     ) -> Bit {
+        let plain = bit.inverted_by(bit);
+        if let Some(done) = self.done.get(&bit.gate()) {
+            return done.inverted_by(bit);
+        }
+        let simple = match (self.whole(gates, plain), gates.all[bit.gate()]) {
+            (Some(simple), _) => simple,
+            (None, Gate::And(left, right)) => {
+                let left = self.simplified(gates, left);
+                let right = self.simplified(gates, right);
+                gates.and(left, right)
+            }
+            (None, Gate::Xor(left, right)) => {
+                let left = self.simplified(gates, left);
+                let right = self.simplified(gates, right);
+                gates.xor(left, right)
+            }
+            (None, _) => plain,
+        };
+        self.done.insert(bit.gate(), simple);
+        simple.inverted_by(bit)
+    }
+
+    /// A gate of few leaves, or `None` if it depends on more.
+    fn whole<L: Copy + Eq + Hash>(&mut self, gates: &mut Gates<L>, bit: Bit) -> Option<Bit> {
         let mut cone = vec![bit.gate()];
-        let mut at = 0;
+        let (mut at, mut leaves) = (0, 0);
         while let Some(gate) = cone.get(at) {
+            leaves += usize::from(matches!(gates.all[*gate], Gate::Leaf(_)));
             if let Gate::And(left, right) | Gate::Xor(left, right) = gates.all[*gate] {
                 for gate in [left.gate(), right.gate()] {
                     if !cone.contains(&gate) {
@@ -225,8 +254,8 @@ impl Functions {
                 }
             }
             at += 1;
-            if cone.len() > 256 {
-                return bit;
+            if leaves > LEAVES || cone.len() > 256 {
+                return None;
             }
         }
         // A gate comes after what it reads, and so does its truth.
@@ -248,7 +277,7 @@ impl Functions {
                     leaves.push(leaf);
                     leaf_truth(leaves.len() - 1)
                 }
-                Gate::Leaf(_) => return bit,
+                Gate::Leaf(_) => return None,
                 Gate::And(left, right) => both(left, right, |left, right| left & right),
                 Gate::Xor(left, right) => both(left, right, |left, right| left ^ right),
             };
@@ -257,9 +286,9 @@ impl Functions {
         let truth = *truths.last().expect("the bit is the last of its cone");
         let simple = self.function(inverted(truth, bit.inverted()));
         if self.size(simple) >= cone.len() - leaves.len() {
-            return bit;
+            return Some(bit);
         }
-        self.over(gates, simple, &leaves)
+        Some(self.over(gates, simple, &leaves))
     }
 
     /// How many gates a function takes.

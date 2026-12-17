@@ -45,9 +45,15 @@ pub(crate) fn merge_element_loops(design: &mut Design) -> Result<(), derive::Sch
     let mut processes = std::mem::take(&mut design.process_ir.processes);
     let mut arena = Arena::new(design);
     let mut changed = false;
-    for writes in &loops {
-        let alone = writers[&writes.target].is_some();
-        if let Some((value, guarded)) = arena.merge(writes, alone) {
+    for loops in loops.chunk_by(|one, next| one.process == next.process) {
+        let plans = loops
+            .iter()
+            .map(|writes| arena.plan(writes, writers[&writes.target].is_some()))
+            .collect();
+        for (writes, plan) in loops.iter().zip(arena.worthwhile(plans)) {
+            let Some(plan) = plan else { continue };
+            let guarded = plan.guarded;
+            let value = arena.merge(writes, plan);
             writes.replace(&mut processes[writes.process], value, guarded);
             changed = true;
         }
@@ -248,6 +254,14 @@ fn writers(ir: &ProcessIr) -> HashMap<SignalId, Option<usize>> {
         }
     }
     writers
+}
+
+/// What a signal is written, and words that give the same.
+struct Plan {
+    root: ProcessValueId,
+    /// Whether the words need the guard of the last write.
+    guarded: bool,
+    words: Option<words::Words>,
 }
 
 /// Equal for values that are computed the same way from the same ones.
@@ -498,9 +512,8 @@ impl<'d> Arena<'d> {
         self.push(Kind::Number(ProcessNumber::Integer(words)), width)
     }
 
-    /// One value for all that `writes` do, and whether it keeps the guard of
-    /// the last, if that takes fewer operations.
-    fn merge(&mut self, writes: &Writes, alone: bool) -> Option<(ProcessValueId, bool)> {
+    /// One value for all that `writes` do, as words.
+    fn plan(&mut self, writes: &Writes, alone: bool) -> Option<Plan> {
         // An unguarded write hides those before it.
         let all = &writes.all;
         let live = all.iter().rposition(|write| write.guard.is_none());
@@ -545,13 +558,112 @@ impl<'d> Arena<'d> {
             return None;
         }
         let holds = guards[0].filter(|_| alike);
-        let bits = Trace::bits(self, root, width, holds)?;
-        let word = words::merge(self, root, &bits, width)?;
-        // The target sees the same type of value it did.
+        let words = Trace::bits(self, root, width, holds)
+            .and_then(|(gates, bits)| words::Words::new(self, &gates, &bits));
+        Some(Plan {
+            root,
+            guarded: holds.is_some(),
+            words,
+        })
+    }
+
+    /// The plans of one process that make it smaller together. What one signal
+    /// is computed from, another often is too (the bits of a vector and which
+    /// of them are unknown): it is only saved if neither keeps its writes.
+    fn worthwhile(&self, mut plans: Vec<Option<Plan>>) -> Vec<Option<Plan>> {
+        let costs: Vec<_> = plans
+            .iter()
+            .map(|plan| Some(plan.as_ref()?.words.as_ref()?.cost(self)))
+            .collect();
+        let alone: Vec<_> = plans
+            .iter()
+            .map(|plan| plan.as_ref().map_or(0, |plan| self.cost(&[plan], &[])))
+            .collect();
+        let mut used: Vec<_> = (0..plans.len())
+            .filter(|&at| costs[at].is_some_and(|cost| cost < alone[at]))
+            .collect();
+        while !used.is_empty() {
+            let (mut new, mut kept) = (Vec::new(), Vec::new());
+            for (at, plan) in plans.iter().enumerate() {
+                let Some(plan) = plan else { continue };
+                if used.contains(&at) {
+                    &mut new
+                } else {
+                    &mut kept
+                }
+                .push(plan);
+            }
+            let cost: usize = used.iter().filter_map(|at| costs[*at]).sum();
+            // LLVM makes less of the writes than this counts, by up to half.
+            if 2 * cost < self.cost(&new, &kept) {
+                break;
+            }
+            let least = used.iter().enumerate().min_by_key(|(_, &at)| {
+                let cost = costs[at].unwrap_or(0).max(1);
+                64 * alone[at] / cost
+            });
+            let least = least.map_or(0, |(index, _)| index);
+            used.remove(least);
+        }
+        for (at, plan) in plans.iter_mut().enumerate() {
+            if !used.contains(&at) {
+                *plan = None;
+            }
+        }
+        plans
+    }
+
+    /// About how many instructions are saved by replacing the writes of `new`
+    /// where those of `kept` stay.
+    fn cost(&self, new: &[&Plan], kept: &[&Plan]) -> usize {
+        let mut seen = HashSet::new();
+        self.visit(kept.iter().map(|plan| plan.root).collect(), &mut seen);
+        for words in new.iter().filter_map(|plan| plan.words.as_ref()) {
+            seen.extend(words.sources());
+        }
+        self.visit(new.iter().map(|plan| plan.root).collect(), &mut seen)
+    }
+
+    /// About how many instructions values take, with those they are computed
+    /// from, but for the ones seen before.
+    fn visit(&self, mut pending: Vec<ProcessValueId>, seen: &mut HashSet<ProcessValueId>) -> usize {
+        let mut cost = 0;
+        while let Some(id) = pending.pop() {
+            let id = self.same(id);
+            if !seen.insert(id) {
+                continue;
+            }
+            for_each_process_value_dependency(self.kind(id), |operand| pending.push(operand));
+            let words = self.width(id).unwrap_or(64).div_ceil(64) as usize;
+            cost += match self.kind(id) {
+                Kind::BitSlice { low: 0, .. }
+                | Kind::Number(_)
+                | Kind::Signal { .. }
+                | Kind::InlineCall { .. }
+                | Kind::RawResize { .. } => 0,
+                Kind::BitSlice { .. } => 1,
+                Kind::Binary {
+                    operation: Op::Shl | Op::Shr,
+                    ..
+                } => 1,
+                _ => words,
+            };
+        }
+        cost
+    }
+
+    /// The value of a plan, as one of the kind the last write had.
+    fn merge(&mut self, writes: &Writes, plan: Plan) -> ProcessValueId {
+        let last = writes
+            .all
+            .last()
+            .expect("a signal is listed for its writes");
+        let words = plan.words.expect("only plans with words are worthwhile");
+        let operand = words.merged(self);
         let mut value = self.ir.values[last.value.0 as usize].clone();
-        value.kind = Kind::RawResize { operand: word };
+        value.kind = Kind::RawResize { operand };
         let layout = self.ir.value_layouts.get(last.value.0 as usize).cloned();
-        Some((self.append(value, layout.flatten()), holds.is_some()))
+        self.append(value, layout.flatten())
     }
 }
 
