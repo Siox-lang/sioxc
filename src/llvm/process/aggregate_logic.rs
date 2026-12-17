@@ -19,7 +19,7 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         active: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
         let key = (id, self.cache.key(id, active, None).1, layout.clone());
-        if let Some(value) = self.cache.metadata.get(&key).copied() {
+        if let Some(value) = self.cache.metadata_value(&key) {
             debug::capture_metadata(self.builder, self.design, self.cache, id, layout);
             return Some(value);
         }

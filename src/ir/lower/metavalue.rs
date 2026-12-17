@@ -518,8 +518,12 @@ impl<'a> Lowering<'a> {
                 {
                     return None;
                 }
+                if let Some(result) = temps.free_meta.get(&(*value, width)) {
+                    return result.clone();
+                }
                 let key = (*value, width, temps.ctx, temps.guard);
                 if let Some(result) = temps.source_meta.get(&key) {
+                    temps.bound = true;
                     return result.clone();
                 }
                 // Built under an enclosing selection's activity, which holds
@@ -527,6 +531,7 @@ impl<'a> Lowering<'a> {
                 for frame in temps.shared.iter().rev() {
                     let key = (*value, width, temps.ctx, frame.guard);
                     if let Some(result) = temps.source_meta.get(&key) {
+                        temps.bound = true;
                         return result.clone();
                     }
                 }
@@ -549,6 +554,7 @@ impl<'a> Lowering<'a> {
                 }
                 let merge = self.source_values.borrow().merge_meta.get(value).cloned();
                 let mut guarded = false;
+                let outer_bound = std::mem::take(&mut temps.bound);
                 let meta = match merge {
                     Some(merge) => Some(self.merged_meta(&merge, width, temps)),
                     None if self.source_values.borrow().slice_merges.contains_key(value) => {
@@ -610,12 +616,26 @@ impl<'a> Lowering<'a> {
                 // back to the first and each temporary re-emitted it.
                 let meta = meta.map(|expression| {
                     if guarded && self.companion_exceeds(&expression, BIND_COMPANION_ABOVE) {
-                        materialize(expression, width * 4, temps)
+                        if temps.bound {
+                            return materialize(expression, width * 4, temps);
+                        }
+                        // Free of any activity, so is its temporary, and the
+                        // writes after this one all read the same.
+                        let cond = temps.cond.take();
+                        let bound = materialize(expression, width * 4, temps);
+                        temps.cond = cond;
+                        temps.bound = false;
+                        bound
                     } else {
                         expression
                     }
                 });
-                temps.source_meta.insert(key, meta.clone());
+                if temps.bound {
+                    temps.source_meta.insert(key, meta.clone());
+                } else {
+                    (temps.free_meta).insert((*value, width), meta.clone());
+                }
+                temps.bound |= outer_bound;
                 meta
             }
             // A logic enum signal is its own discriminant: one element's

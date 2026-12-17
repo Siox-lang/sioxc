@@ -143,3 +143,64 @@ fn a_shared_net_keeps_unknowns() {
     );
     assert_eq!(run("unknown_net", &source), [format!("net {A}")]);
 }
+
+/// Every element under a condition of its own, for a vector of `width`.
+fn guarded_elements(width: usize) -> String {
+    format!(
+        r#"module g;
+use std::logic::Logic;
+use std::bits::unsigned;
+entity E {{ a: unsigned<{width}> in, b: unsigned<{width}> in, y: unsigned<{width}> out }}
+impl E {{ for k in 0..{} {{ if a[k] == '1' {{ y[k] = b[k]; }} else {{ y[k] = not b[k]; }} }} }}
+#[test] entity T {{}}
+impl T {{
+    let a: unsigned<{width}>; let b: unsigned<{width}>; let y: unsigned<{width}>;
+    let e: E = {{ .a = a, .b = b, .y = y }};
+    run: process {{ a = "{}"; b = "{}"; await 1ns; {} }}
+}}
+"#,
+        width - 1,
+        "1X0Z".repeat(width / 4),
+        "10XZ".repeat(width / 4),
+        show("y", "y", width),
+    )
+}
+
+/// `test` with the stack the compiler gives itself, not a test thread's.
+fn deep(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Such a loop gives each element its own unknowns, over more than one word.
+#[test]
+fn elements_under_their_own_conditions_keep_unknowns() {
+    deep(|| {
+        let printed = run("guarded_elements", &guarded_elements(40));
+        assert_eq!(printed, [format!("y {}", "11XX".repeat(10))]);
+    });
+}
+
+/// A write's unknowns contain those of the writes before it. Built again for
+/// each condition, 24 elements gave 5.5 MB of code and 64 more than the memory
+/// of the machine.
+#[test]
+fn elements_under_their_own_conditions_share_unknowns() {
+    deep(|| {
+        let source = SourceInput::memory("guarded_elements.siox", guarded_elements(24));
+        let compilation = Compiler::new("std").compile(CompileRequest::new(source, Emit::LlvmIr));
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        let Some(siox::compiler::Artifact::Text(llvm)) = compilation.artifact else {
+            panic!("LLVM IR expected");
+        };
+        assert!(llvm.len() < 2_000_000, "{} bytes of code", llvm.len());
+    });
+}

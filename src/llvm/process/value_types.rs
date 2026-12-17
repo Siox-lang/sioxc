@@ -49,16 +49,79 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) debug_arguments: Option<debug::ValueArguments<'ctx>>,
     /// Selected source-call results and their SSA availability predicates.
     pub(super) source_results: debug::ValueResults<'ctx>,
+    /// What dominating blocks of the process computed.
+    pub(super) inherited: Option<Inherited<'ctx>>,
     /// Memoized [`exact_width`](Self::exact_width) of arena values.
     exact_widths: HashMap<ProcessValueId, Option<u32>>,
 }
 
-/// Cached values that read no mutable place, carried into dominated blocks.
-pub(super) struct PlaceFreeValues<'ctx> {
-    emitted: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
-    contextual: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
-    metadata: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
+/// Values by key, each with the block that computed it.
+type ByBlock<K, V> = HashMap<K, Vec<(usize, V)>>;
+
+/// The values of a process that read no mutable place, for the blocks that the
+/// block computing them dominates. Each is held once: a copy per block took
+/// blocks times values of memory.
+pub(super) struct DominatedValues<'ctx> {
+    /// Where the walk of the dominator tree enters and leaves each block.
+    walk: Vec<(usize, usize)>,
+    emitted: ByBlock<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
+    contextual: ByBlock<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
+    metadata: ByBlock<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
 }
+
+impl<'ctx> DominatedValues<'ctx> {
+    /// `dominators` holds each block's immediate one.
+    pub(super) fn new(dominators: &[Option<usize>]) -> Self {
+        let mut children = vec![Vec::new(); dominators.len()];
+        for (block, dominator) in dominators.iter().enumerate() {
+            if let Some(dominator) = dominator.filter(|dominator| *dominator != block) {
+                children[dominator].push(block);
+            }
+        }
+        // A block the entry cannot reach is a root of its own.
+        let mut pending: Vec<(usize, bool)> = (0..dominators.len())
+            .filter(|&block| dominators[block].is_none_or(|dominator| dominator == block))
+            .map(|block| (block, false))
+            .collect();
+        let mut walk = vec![(0, 0); dominators.len()];
+        let mut step = 0;
+        while let Some((block, left)) = pending.pop() {
+            if left {
+                walk[block].1 = step;
+            } else {
+                walk[block].0 = step;
+                pending.push((block, true));
+                pending.extend(children[block].iter().map(|&child| (child, false)));
+            }
+            step += 1;
+        }
+        Self {
+            walk,
+            emitted: HashMap::new(),
+            contextual: HashMap::new(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// The value of `key` from `block` or one that dominates it.
+    fn get<K: Eq + std::hash::Hash>(
+        &self,
+        values: &ByBlock<K, IntValue<'ctx>>,
+        key: &K,
+        block: usize,
+    ) -> Option<IntValue<'ctx>> {
+        let (enter, leave) = self.walk[block];
+        (values.get(key)?.iter())
+            .find(|(from, _)| self.walk[*from].0 <= enter && leave <= self.walk[*from].1)
+            .map(|(_, value)| *value)
+    }
+}
+
+/// [`DominatedValues`] as one block reads them.
+pub(super) type Inherited<'ctx> = (
+    std::rc::Rc<std::cell::RefCell<DominatedValues<'ctx>>>,
+    usize,
+);
 
 impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
     pub(super) fn new(activity_sensitive: &'checks [bool], meta_free: &'checks [bool]) -> Self {
@@ -80,6 +143,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             parameters: HashMap::new(),
             debug_arguments: None,
             source_results: HashMap::new(),
+            inherited: None,
             exact_widths: HashMap::new(),
         }
     }
@@ -236,45 +300,63 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.metadata.clear();
         self.signals.clear();
         self.source_results.clear();
+        self.inherited = None;
     }
 
-    /// The entries whose values read no mutable place, for a block this one
+    /// Hand the values that read no mutable place to the blocks `block`
     /// dominates. Within one activation without suspends, storage writes or
     /// runtime calls such a value is the same wherever it is read.
-    pub(super) fn place_free_entries(&self, place_free: &[bool]) -> PlaceFreeValues<'ctx> {
+    pub(super) fn bequeath(
+        &mut self,
+        block: usize,
+        place_free: &[bool],
+        values: &mut DominatedValues<'ctx>,
+    ) {
+        fn hand<K: Eq + std::hash::Hash, V>(
+            from: &mut HashMap<K, V>,
+            to: &mut ByBlock<K, V>,
+            block: usize,
+            free: impl Fn(&K) -> bool,
+        ) {
+            for (key, value) in from.extract_if(|key, _| free(key)) {
+                to.entry(key).or_default().push((block, value));
+            }
+        }
         let free =
             |value: ProcessValueId| place_free.get(value.0 as usize).copied().unwrap_or(false);
-        PlaceFreeValues {
-            emitted: (self.emitted.iter())
-                .filter(|(key, _)| free(key.0))
-                .map(|(key, value)| (*key, *value))
-                .collect(),
-            contextual: (self.contextual.iter())
-                .filter(|(key, _)| free(key.0))
-                .map(|(key, value)| (*key, *value))
-                .collect(),
-            metadata: (self.metadata.iter())
-                .filter(|(key, _)| free(key.0))
-                .map(|(key, value)| (key.clone(), *value))
-                .collect(),
-        }
+        hand(&mut self.emitted, &mut values.emitted, block, |key| {
+            free(key.0)
+        });
+        hand(&mut self.contextual, &mut values.contextual, block, |key| {
+            free(key.0)
+        });
+        hand(&mut self.metadata, &mut values.metadata, block, |key| {
+            free(key.0)
+        });
     }
 
-    /// Start from the values a dominating block computed.
-    pub(super) fn inherit(&mut self, values: &PlaceFreeValues<'ctx>) {
-        self.emitted
-            .extend(values.emitted.iter().map(|(k, v)| (*k, *v)));
-        self.contextual
-            .extend(values.contextual.iter().map(|(k, v)| (*k, *v)));
-        self.metadata
-            .extend(values.metadata.iter().map(|(k, v)| (k.clone(), *v)));
+    /// The companion already built of `key`.
+    pub(super) fn metadata_value(
+        &self,
+        key: &(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout),
+    ) -> Option<IntValue<'ctx>> {
+        self.metadata.get(key).copied().or_else(|| {
+            let (values, block) = self.inherited.as_ref()?;
+            let values = values.borrow();
+            values.get(&values.metadata, key, *block)
+        })
     }
 
     pub(super) fn emitted_value(
         &self,
         key: (ProcessValueId, Option<IntValue<'ctx>>, Option<u32>),
     ) -> Option<IntValue<'ctx>> {
-        self.emitted.get(&key).copied().or_else(|| {
+        let inherited = || {
+            let (values, block) = self.inherited.as_ref()?;
+            let values = values.borrow();
+            values.get(&values.emitted, &key, *block)
+        };
+        (self.emitted.get(&key).copied().or_else(inherited)).or_else(|| {
             // Debug predicates must not re-expand a source value that already
             // ran unconditionally. Cache pruning ensures that it dominates.
             (self.debug.is_some() && key.1.is_some())
@@ -287,7 +369,12 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         &self,
         key: (ProcessValueId, Option<IntValue<'ctx>>, u32, bool),
     ) -> Option<IntValue<'ctx>> {
-        self.contextual.get(&key).copied().or_else(|| {
+        let inherited = || {
+            let (values, block) = self.inherited.as_ref()?;
+            let values = values.borrow();
+            values.get(&values.contextual, &key, *block)
+        };
+        (self.contextual.get(&key).copied().or_else(inherited)).or_else(|| {
             (self.debug.is_some() && key.1.is_some())
                 .then(|| self.contextual.get(&(key.0, None, key.2, key.3)).copied())
                 .flatten()

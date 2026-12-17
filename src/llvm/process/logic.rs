@@ -95,7 +95,7 @@ pub(super) fn process_packed_meta_in_layout<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     let key = (id, cache.key(id, active, None).1, layout.clone());
-    if let Some(value) = cache.metadata.get(&key).copied() {
+    if let Some(value) = cache.metadata_value(&key) {
         debug::capture_metadata(builder, design, cache, id, layout);
         return Some(value);
     }
