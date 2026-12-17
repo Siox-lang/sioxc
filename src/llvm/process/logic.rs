@@ -531,39 +531,20 @@ fn process_packed_meta_uncached<'ctx>(
                 index_sites,
                 cache,
             )?;
-            let LayoutKind::Packed {
-                range: Some(range), ..
-            } = base_layout.kind
-            else {
-                return None;
-            };
             if base_meta.get_type().get_bit_width() != base_width.checked_mul(4)? {
                 return None;
             }
-            let nibble = context
-                .custom_width_int_type(std::num::NonZeroU32::new(4)?)
-                .ok()?;
-            let mut result = ty.const_zero();
-            let step = if left <= right { 1i64 } else { -1i64 };
-            let mut label = *left;
-            for position in 0..width {
-                let source = packed_label_position(range, label)?.checked_mul(4)?;
-                let destination = width
-                    .checked_sub(position.checked_add(1)?)?
-                    .checked_mul(4)?;
-                let discriminant = extract_region(builder, base_meta, source, 4)?;
-                result = insert_region(
-                    builder,
-                    result,
-                    fit(builder, discriminant, 4).unwrap_or_else(|| nibble.const_zero()),
-                    destination,
-                    4,
-                )?;
-                if position + 1 != width {
-                    label = label.checked_add(step)?;
-                }
+            // Four bits of the companion for each of the value.
+            let span = ElementSpan {
+                field: 4,
+                ..packed_span(base_layout, *left, *right)?
+            };
+            let part = extract_region(builder, base_meta, span.bits().1, span.width())?;
+            if span.reversed() {
+                reverse_elements(builder, part, span.field)
+            } else {
+                Some(part)
             }
-            Some(result)
         }
         ProcessValueKind::Index { base, index } if width == 1 => {
             let base_layout = process_value_layout(design, *base)?;
@@ -681,7 +662,7 @@ fn process_packed_meta_uncached<'ctx>(
             let mut result = ty.const_zero();
             let mut offset = meta_width;
             for part in parts {
-                let part_width = concat_part_width(design, *part)?;
+                let part_width = concat_part_width(design, *part, false)?;
                 let part_meta_width = part_width.checked_mul(4)?;
                 offset = offset.checked_sub(part_meta_width)?;
                 let part_layout = SourceLayout {
@@ -890,24 +871,4 @@ pub(super) fn adapt_binding_value<'ctx>(
     let (target_width, target) = scalar_logic_encoding(design, target_layout)?;
     (value.get_type().get_bit_width() == source_width).then_some(())?;
     convert_logic_scalar(context, builder, source, target, value, target_width)
-}
-
-pub(super) fn reverse_meta_elements<'ctx>(
-    builder: &Builder<'ctx>,
-    value: IntValue<'ctx>,
-) -> Option<IntValue<'ctx>> {
-    let width = value.get_type().get_bit_width();
-    if !width.is_multiple_of(4) {
-        return None;
-    }
-    let mut reversed = value.get_type().const_zero();
-    let elements = width / 4;
-    for source in 0..elements {
-        let discriminant = extract_region(builder, value, source.checked_mul(4)?, 4)?;
-        let destination = elements
-            .checked_sub(source.checked_add(1)?)?
-            .checked_mul(4)?;
-        reversed = insert_region(builder, reversed, discriminant, destination, 4)?;
-    }
-    Some(reversed)
 }

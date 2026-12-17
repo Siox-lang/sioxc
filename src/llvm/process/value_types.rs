@@ -1180,9 +1180,8 @@ pub(super) fn process_layout_attribute(
             LayoutKind::Array {
                 range: Some(range), ..
             } => range.len(),
-            LayoutKind::Packed { width, .. } | LayoutKind::Scalar { width, .. } => {
-                Some(u64::from(*width))
-            }
+            LayoutKind::Packed { width, field, .. } => Some(u64::from(*width / *field)),
+            LayoutKind::Scalar { width, .. } => Some(u64::from(*width)),
             LayoutKind::Opaque { width, .. } => width.map(u64::from),
             LayoutKind::Struct { .. } | LayoutKind::Array { range: None, .. } => None,
         };

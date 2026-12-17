@@ -917,8 +917,10 @@ pub(super) fn dynamic_index_region<'ctx>(
             element,
         } => (*range, layout_width(element)?, true),
         LayoutKind::Packed {
-            range: Some(range), ..
-        } => (*range, 1, false),
+            range: Some(range),
+            field,
+            ..
+        } => (*range, *field, false),
         _ => return None,
     };
     if element_width != result_width {

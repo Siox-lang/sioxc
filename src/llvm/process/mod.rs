@@ -15,7 +15,7 @@ use inkwell::AddressSpace;
 use inkwell::{FloatPredicate, IntPredicate};
 
 use siox::ir::{
-    Design, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
+    Design, ElementSpan, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
     ProcessAssignment, ProcessBinaryOp, ProcessCfg, ProcessDisplayKind, ProcessFormatPart,
     ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessLocalId, ProcessNumber,
     ProcessPattern, ProcessRuntimeOp, ProcessSensitivity, ProcessSignalState, ProcessStorageId,

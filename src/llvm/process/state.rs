@@ -85,7 +85,7 @@ pub(in crate::llvm) fn declare_state<'ctx>(
             add_state(&loop_active_name(process.id, block.id), 1);
             add_state(&loop_cursor_name(process.id, block.id), 64);
             add_state(&loop_end_name(process.id, block.id), 64);
-            if let Some((layout, _, _)) = array_loop_shape(design, *iterable) {
+            if let Some(ArrayLoop { layout, .. }) = array_loop_shape(design, *iterable) {
                 if let Some(width) = layout_width(layout) {
                     add_state(&loop_iterable_name(process.id, block.id), width);
                 }
@@ -314,6 +314,23 @@ pub(super) fn layout_default_value<'ctx>(
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
     match &layout.kind {
+        // Each element is a code of its enum, and starts as the default one.
+        LayoutKind::Packed {
+            field,
+            element_enum: Some(element),
+            ..
+        } if *field > 1 => {
+            let default = design.new_defaults.get(element).copied().unwrap_or(0);
+            let element = context
+                .custom_width_int_type(std::num::NonZeroU32::new(*field)?)
+                .ok()?
+                .const_int(default, false);
+            let mut value = ty.const_zero();
+            for offset in (0..width).step_by(*field as usize) {
+                value = insert_region(builder, value, element, offset, *field)?;
+            }
+            Some(value)
+        }
         LayoutKind::Packed {
             family,
             element_enum: Some(element),

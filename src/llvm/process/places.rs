@@ -40,7 +40,24 @@ pub(super) struct StaticPlace {
     pub(super) root_width: u32,
     pub(super) offset: u32,
     pub(super) width: u32,
-    pub(super) reverse: bool,
+    /// The bits of each element, where the elements run against the order
+    /// they are stored in.
+    pub(super) reverse: Option<u32>,
+}
+
+impl StaticPlace {
+    /// The part of this place that `span` names.
+    fn elements(mut self, span: ElementSpan) -> Option<Self> {
+        let (high, low) = span.bits();
+        let offset = match self.reverse {
+            Some(_) => self.width.checked_sub(high.checked_add(1)?)?,
+            None => low,
+        };
+        self.offset = self.offset.checked_add(offset)?;
+        self.width = span.width();
+        self.reverse = (self.reverse.is_some() != span.reversed()).then_some(span.field);
+        (self.offset.checked_add(self.width)? <= self.root_width).then_some(self)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,10 +120,11 @@ fn scalar_lane_widths(layout: &SourceLayout, widths: &mut Vec<u32>) -> Option<()
     match &layout.kind {
         LayoutKind::Scalar { width, .. } => widths.push(*width),
         // A packed source array is one storage leaf but each element has its
-        // own projected waveform. The primary value plane is one bit per
+        // own projected waveform. A vector's value plane is one bit per
         // element; multi-valued metadata is carried by its companion plane.
-        LayoutKind::Packed { width, .. } => {
-            widths.extend(std::iter::repeat_n(1, usize::try_from(*width).ok()?));
+        LayoutKind::Packed { width, field, .. } => {
+            let count = usize::try_from(width.checked_div(*field)?).ok()?;
+            widths.extend(std::iter::repeat_n(*field, count));
         }
         LayoutKind::Array {
             range: Some(range),
@@ -161,7 +179,7 @@ pub(super) fn delayed_place(design: &Design, target: ProcessValueId) -> Option<S
             root_width: place.root_width,
             offset: 0,
             width: place.width,
-            reverse: false,
+            reverse: None,
         })
     })?;
     match place.root {
@@ -255,6 +273,16 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
     sites
 }
 
+/// Whether a read or write of `width` bits is of one element of `layout`. The
+/// element of a vector is its enum's code, which the vector keeps as a bit.
+fn packed_element_fits(layout: &SourceLayout, width: Option<u32>, element: u32) -> bool {
+    if layout.field() == 1 {
+        width.is_some()
+    } else {
+        width == Some(element)
+    }
+}
+
 pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<StaticPlace> {
     let value = design.process_ir.values.get(id.0 as usize)?;
     match &value.kind {
@@ -265,7 +293,7 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 root_width: width,
                 offset: 0,
                 width,
-                reverse: false,
+                reverse: None,
             })
         }
         ProcessValueKind::Storage(storage) => {
@@ -275,7 +303,7 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 root_width: width,
                 offset: 0,
                 width,
-                reverse: false,
+                reverse: None,
             })
         }
         ProcessValueKind::Signal { signals, state } => {
@@ -291,7 +319,7 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 root_width: width,
                 offset: 0,
                 width,
-                reverse: false,
+                reverse: None,
             })
         }
         ProcessValueKind::Field { base, field } => {
@@ -308,43 +336,25 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
             let mut place = static_place(design, *base)?;
             let base_layout = process_value_layout(design, *base)?;
             let index = process_constant_i64(design, *index)?;
-            let (offset, width) = match &base_layout.kind {
-                LayoutKind::Array { .. } => {
-                    let selected = array_slice(base_layout, index)?;
-                    (selected.offset, selected.width)
-                }
-                LayoutKind::Packed {
-                    range: Some(range), ..
-                } => (packed_label_position(*range, index)?, 1),
-                _ => return None,
-            };
-            place.offset = place.offset.checked_add(offset)?;
-            place.width = width;
-            let value_width_matches = match &base_layout.kind {
-                LayoutKind::Packed { .. } => value.bit_width.is_some(),
-                _ => value.bit_width == Some(width),
-            };
-            (place.offset.checked_add(width)? <= place.root_width && value_width_matches)
-                .then_some(place)
+            if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
+                return place
+                    .elements(packed_span(base_layout, index, index)?)
+                    .filter(|place| {
+                        packed_element_fits(base_layout, value.bit_width, place.width)
+                    });
+            }
+            let selected = array_slice(base_layout, index)?;
+            place.offset = place.offset.checked_add(selected.offset)?;
+            place.width = selected.width;
+            (place.offset.checked_add(place.width)? <= place.root_width
+                && value.bit_width == Some(place.width))
+            .then_some(place)
         }
         ProcessValueKind::PackedSlice { base, left, right } => {
-            let mut place = static_place(design, *base)?;
             let layout = process_value_layout(design, *base)?;
-            let LayoutKind::Packed {
-                range: Some(range), ..
-            } = layout.kind
-            else {
-                return None;
-            };
-            let left = packed_label_position(range, *left)?;
-            let right = packed_label_position(range, *right)?;
-            let low = left.min(right);
-            let width = left.abs_diff(right).checked_add(1)?;
-            place.offset = place.offset.checked_add(low)?;
-            place.width = width;
-            place.reverse = left < right;
-            (place.offset.checked_add(width)? <= place.root_width && value.bit_width == Some(width))
-                .then_some(place)
+            static_place(design, *base)?
+                .elements(packed_span(layout, *left, *right)?)
+                .filter(|place| value.bit_width == Some(place.width))
         }
         _ => None,
     }
@@ -413,9 +423,10 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                             let selected = array_slice(base_layout, index)?;
                             (selected.offset, selected.width)
                         }
-                        LayoutKind::Packed {
-                            range: Some(range), ..
-                        } => (packed_label_position(*range, index)?, 1),
+                        LayoutKind::Packed { .. } => {
+                            let element = packed_span(base_layout, index, index)?;
+                            (element.bits().1, element.field)
+                        }
                         _ => return None,
                     };
                     place.constant_offset = place.constant_offset.checked_add(offset)?;
@@ -427,8 +438,10 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                             element,
                         } => (*range, layout_width(element)?, true),
                         LayoutKind::Packed {
-                            range: Some(range), ..
-                        } => (*range, 1, false),
+                            range: Some(range),
+                            field,
+                            ..
+                        } => (*range, *field, false),
                         _ => return None,
                     };
                     place.indices.push(DynamicPlaceIndex {
@@ -440,7 +453,9 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                     place.width = stride;
                 }
                 let width_matches = match &base_layout.kind {
-                    LayoutKind::Packed { .. } => value.bit_width.is_some(),
+                    LayoutKind::Packed { .. } => {
+                        packed_element_fits(base_layout, value.bit_width, place.width)
+                    }
                     _ => value.bit_width == Some(place.width),
                 };
                 width_matches.then_some(place)

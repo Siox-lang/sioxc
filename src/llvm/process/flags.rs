@@ -165,7 +165,7 @@ pub(super) fn emit_state_helpers<'ctx>(
                 store_state(module, &builder, &name, width, ty.const_zero())
                     .expect("declared process loop state");
             }
-            if let Some((layout, _, _)) = array {
+            if let Some(ArrayLoop { layout, .. }) = array {
                 let width = layout_width(layout).expect("declared array loop state width");
                 let ty = context
                     .custom_width_int_type(std::num::NonZeroU32::new(width).unwrap())

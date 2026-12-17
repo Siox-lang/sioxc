@@ -6335,6 +6335,7 @@ fn lower_format_composite(
             lower_format_list(value, (*range)?, element, spec, parts, process, context)?;
         }
         LayoutKind::Packed {
+            field,
             family,
             range,
             element_enum: Some(element),
@@ -6348,7 +6349,7 @@ fn lower_format_composite(
                 .unwrap_or_else(|| crate::ir::SourceLayout {
                     span: layout.span,
                     kind: LayoutKind::Scalar {
-                        width: 1,
+                        width: *field,
                         domain: crate::ir::ScalarDomain::Enum(element.clone()),
                         nominal: Some(element.clone()),
                         value_range: None,
@@ -6402,6 +6403,22 @@ fn lower_format_list(
     }
     parts.push(ProcessFormatPart::Text("]".to_owned()));
     Some(())
+}
+
+/// The layout an element of an array has as a value of its own. `None` for a
+/// vector, which keeps one bit of each element and a companion for the rest.
+fn array_element_layout(layout: &SourceLayout) -> Option<SourceLayout> {
+    if matches!(&layout.kind, LayoutKind::Packed { family, .. } if !family.is_empty()) {
+        return None;
+    }
+    let element = match &layout.kind {
+        LayoutKind::Packed { .. } => layout.spread().kind,
+        kind => kind.clone(),
+    };
+    match element {
+        LayoutKind::Array { element, .. } => Some(*element),
+        _ => None,
+    }
 }
 
 /// The symbol-table key of an enum element whose every variant is a
@@ -8867,8 +8884,10 @@ fn lower_for(
         let value = value_ref(iterable, process, context);
         let range = match process_value_source_layout(value, context.process_ir).map(|l| &l.kind) {
             Some(LayoutKind::Packed {
-                range: Some(range), ..
-            }) => Some(*range),
+                range: Some(range),
+                family,
+                ..
+            }) if !family.is_empty() => Some(*range),
             _ => None,
         };
         truncate_process_values(context, first_value);
@@ -8949,12 +8968,10 @@ fn lower_for(
             process.locals[local.0 as usize].ty = Some(*elem);
         }
     }
-    if let Some(SourceLayout {
-        kind: LayoutKind::Array { element, .. },
-        ..
-    }) = process_value_source_layout(iterable, context.process_ir)
+    if let Some(element) =
+        process_value_source_layout(iterable, context.process_ir).and_then(array_element_layout)
     {
-        process.locals[local.0 as usize].layout = Some((**element).clone());
+        process.locals[local.0 as usize].layout = Some(element);
     }
     // Keep the loop control on a dedicated header. Reusing `block` here makes
     // the body back-edge replay every instruction that appeared before the
@@ -9661,8 +9678,14 @@ fn apply_process_declared_ranges(
                     crate::ir::eval_const_fns(hi, context.constant_integers, context.functions, 0)?;
                 let declared_range = crate::ir::LayoutRange { left, right };
                 match &mut layout.kind {
-                    LayoutKind::Packed { width, range, .. } => {
-                        *width = u32::try_from(declared_range.len()?).ok()?;
+                    LayoutKind::Packed {
+                        width,
+                        field,
+                        range,
+                        ..
+                    } => {
+                        let length = u32::try_from(declared_range.len()?).ok()?;
+                        *width = length.checked_mul(*field)?;
                         *range = Some(declared_range);
                     }
                     LayoutKind::Array { range, .. } => *range = Some(declared_range),
@@ -12989,10 +13012,11 @@ fn spread_packed_array(
         return value;
     };
     elements.reverse();
+    let width = context.process_ir.values[value.0 as usize].bit_width;
     push_value(
         span,
         Some(fixed),
-        Some(len),
+        width,
         ProcessValueKind::Concat(elements),
         context,
     )
@@ -17458,14 +17482,12 @@ fn value_ref_with_type_inner(
                 };
                 if let Some((left, right)) = bounds {
                     let kind = ProcessValueKind::PackedSlice { base, left, right };
-                    let width = left
-                        .abs_diff(right)
-                        .checked_add(1)
-                        .and_then(|width| u32::try_from(width).ok());
-                    let id = push_value(span, ty, width, kind, context);
-                    context.process_ir.value_layouts[id.0 as usize] = base_layout
+                    let layout = base_layout
                         .as_ref()
                         .and_then(|layout| packed_slice_layout(layout, left, right, span));
+                    let width = layout.as_ref().and_then(SourceLayout::packed_width);
+                    let id = push_value(span, ty, width, kind, context);
+                    context.process_ir.value_layouts[id.0 as usize] = layout;
                     return id;
                 }
                 let index_span = ast::expr_span(index);
@@ -17514,12 +17536,9 @@ fn value_ref_with_type_inner(
                 // of an instance array, a struct element of a child's port)
                 // takes its element layout's, and that layout for the field
                 // read after it (#309, #312).
-                let element = base_layout.as_ref().and_then(|layout| match &layout.kind {
-                    LayoutKind::Array { element, .. } => Some((**element).clone()),
-                    _ => None,
-                });
+                let element = base_layout.as_ref().and_then(array_element_layout);
                 let width = source_value_width(&kind, ty.as_ref(), process, context)
-                    .or_else(|| packed.then_some(1))
+                    .or_else(|| base_layout.as_ref().filter(|_| packed).map(SourceLayout::field))
                     .or_else(|| {
                         element
                             .as_ref()
@@ -18447,6 +18466,11 @@ fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
         .retain(|_, shared| shared.is_none_or(|id| id.0 < functions));
 }
 
+/// Whether a layout is an array whose elements share one register.
+fn is_plain_packed(layout: &SourceLayout) -> bool {
+    matches!(&layout.kind, LayoutKind::Packed { family, .. } if family.is_empty())
+}
+
 /// Whether the elements of a fixed array share one register.
 fn is_packed_array(
     ty: &crate::types::Ty,
@@ -18606,6 +18630,17 @@ fn push_value(
         | ProcessValueKind::String(_) => ty
             .as_ref()
             .and_then(|ty| process_aggregate_layout_for_type(ty, span, context)),
+        // The elements an array keeps in one register are codes of its enum,
+        // not the bits a vector has.
+        ProcessValueKind::Concat(_) => ty
+            .as_ref()
+            .and_then(|ty| process_aggregate_layout_for_type(ty, span, context))
+            .filter(is_plain_packed),
+        ProcessValueKind::Index { base, .. } => {
+            process_value_source_layout(*base, context.process_ir)
+                .filter(|layout| is_plain_packed(layout))
+                .and_then(array_element_layout)
+        }
         // A call left for later returning a struct (`fact_opt(n - 1)` inside
         // `fact_opt`, a recursion that stays a call): laid out from its type,
         // a generic one's arguments included, so its fields (`?`'s
@@ -19119,10 +19154,11 @@ fn source_value_width(
             })
         }
         ProcessValueKind::BitSlice { high, low, .. } => high.checked_sub(*low)?.checked_add(1),
-        ProcessValueKind::PackedSlice { left, right, .. } => left
-            .abs_diff(*right)
-            .checked_add(1)
-            .and_then(|width| u32::try_from(width).ok()),
+        ProcessValueKind::PackedSlice { base, left, right } => {
+            let count = u32::try_from(left.abs_diff(*right).checked_add(1)?).ok()?;
+            let layout = process_value_source_layout(*base, context.process_ir);
+            count.checked_mul(layout.map_or(1, SourceLayout::field))
+        }
         ProcessValueKind::CheckedIndex { index, .. } => value_width(index),
         ProcessValueKind::TableLookup { table, .. } => context
             .design
@@ -19212,7 +19248,7 @@ fn source_value_width(
         ProcessValueKind::Index { base, .. } => {
             match &process_value_source_layout(*base, context.process_ir)?.kind {
                 LayoutKind::Array { element, .. } => element.packed_width(),
-                LayoutKind::Packed { .. } => Some(1),
+                LayoutKind::Packed { field, .. } => Some(*field),
                 _ => None,
             }
         }
