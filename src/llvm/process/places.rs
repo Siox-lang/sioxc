@@ -613,7 +613,7 @@ pub(super) fn assignment_value<'ctx>(
             index_sites,
             cache,
         )?;
-        return logic_value_bit(context, builder, encoding, scalar);
+        return logic_plane_bit(context, builder, encoding, scalar);
     }
     if let Some(layout) = process_value_layout(design, target)
         .filter(|layout| process_value_width_in_layout(design, target, layout) == Some(width))

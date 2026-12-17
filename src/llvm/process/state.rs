@@ -463,12 +463,35 @@ pub(super) fn shift_companion<'ctx>(
     amount: IntValue<'ctx>,
 ) -> Option<IntValue<'ctx>> {
     let elements = companion_elements(companion)?;
+    change_companion(builder, companion, elements, |group, bits| {
+        shift_elements(builder, group, bits, operation, amount)
+    })
+}
+
+/// A value plane shifted as [`shift_companion`] shifts the companion beside it.
+pub(super) fn shift_plane<'ctx>(
+    builder: &Builder<'ctx>,
+    plane: IntValue<'ctx>,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    shift_elements(builder, plane, 1, operation, amount)
+}
+
+/// `group`, with `bits` for each element, shifted by `amount` elements.
+fn shift_elements<'ctx>(
+    builder: &Builder<'ctx>,
+    group: IntValue<'ctx>,
+    bits: u32,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let ty = group.get_type();
+    let elements = ty.get_bit_width() / bits;
     // A shift by the full width is poison in LLVM: everything is shifted out.
-    let amount = fit(
-        builder,
-        amount,
-        amount.get_type().get_bit_width().max(u32::BITS),
-    )?;
+    // Compared before it is cut to the group: few bits do not hold every count.
+    let wide = amount.get_type().get_bit_width().max(u32::BITS);
+    let amount = fit(builder, amount, wide)?;
     let count = amount.get_type().const_int(u64::from(elements), false);
     let all = builder
         .build_int_compare(IntPredicate::UGE, amount, count, "pv.meta.shift.all")
@@ -478,47 +501,44 @@ pub(super) fn shift_companion<'ctx>(
         selected.ok().map(|value| value.into_int_value())
     };
     let amount = select(amount.get_type().const_zero(), amount)?;
-    change_companion(builder, companion, elements, |group, bits| {
-        let ty = group.get_type();
-        let amount = fit(builder, amount, ty.get_bit_width())?;
-        let amount = builder
-            .build_int_mul(
-                amount,
-                ty.const_int(u64::from(bits), false),
-                "pv.meta.shift.bits",
-            )
-            .ok()?;
-        let shifted = match operation {
-            ProcessBinaryOp::Shl => builder.build_left_shift(group, amount, "pv.meta.shl"),
-            _ => builder.build_right_shift(group, amount, false, "pv.meta.shr"),
-        };
-        let shifted = shifted.ok()?;
-        if *operation != ProcessBinaryOp::ArithmeticShr {
-            return select(ty.const_zero(), shifted);
-        }
-        let top = ty.get_bit_width().checked_sub(bits)?;
-        let sign = fit(
-            builder,
-            extract_region(builder, group, top, bits)?,
-            ty.get_bit_width(),
-        )?;
-        // One in the lowest bit of every element.
-        let ones = u64::MAX / (u64::MAX >> (u64::BITS - bits));
-        let words = vec![ones; ty.get_bit_width().div_ceil(u64::BITS) as usize];
-        let ones = ty.const_int_arbitrary_precision(&words);
-        let fill = builder
-            .build_int_mul(sign, ones, "pv.meta.ashr.fill")
-            .ok()?;
-        let kept = builder
-            .build_right_shift(ty.const_all_ones(), amount, false, "pv.meta.ashr.kept")
-            .ok()?;
-        let vacated = builder.build_not(kept, "pv.meta.ashr.vacated").ok()?;
-        let entered = builder
-            .build_and(fill, vacated, "pv.meta.ashr.entered")
-            .ok()?;
-        let moved = builder.build_or(shifted, entered, "pv.meta.ashr").ok()?;
-        select(fill, moved)
-    })
+    let amount = fit(builder, amount, ty.get_bit_width())?;
+    let amount = builder
+        .build_int_mul(
+            amount,
+            ty.const_int(u64::from(bits), false),
+            "pv.meta.shift.bits",
+        )
+        .ok()?;
+    let shifted = match operation {
+        ProcessBinaryOp::Shl => builder.build_left_shift(group, amount, "pv.meta.shl"),
+        _ => builder.build_right_shift(group, amount, false, "pv.meta.shr"),
+    };
+    let shifted = shifted.ok()?;
+    if *operation != ProcessBinaryOp::ArithmeticShr {
+        return select(ty.const_zero(), shifted);
+    }
+    let top = ty.get_bit_width().checked_sub(bits)?;
+    let sign = fit(
+        builder,
+        extract_region(builder, group, top, bits)?,
+        ty.get_bit_width(),
+    )?;
+    // One in the lowest bit of every element.
+    let ones = u64::MAX / (u64::MAX >> (u64::BITS - bits));
+    let words = vec![ones; ty.get_bit_width().div_ceil(u64::BITS) as usize];
+    let ones = ty.const_int_arbitrary_precision(&words);
+    let fill = builder
+        .build_int_mul(sign, ones, "pv.meta.ashr.fill")
+        .ok()?;
+    let kept = builder
+        .build_right_shift(ty.const_all_ones(), amount, false, "pv.meta.ashr.kept")
+        .ok()?;
+    let vacated = builder.build_not(kept, "pv.meta.ashr.vacated").ok()?;
+    let entered = builder
+        .build_and(fill, vacated, "pv.meta.ashr.entered")
+        .ok()?;
+    let moved = builder.build_or(shifted, entered, "pv.meta.ashr").ok()?;
+    select(fill, moved)
 }
 
 /// Build the recursive language default into the same packed frame used for

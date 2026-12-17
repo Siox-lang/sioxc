@@ -37,6 +37,9 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Compatibility helpers exchange captured effects through object state,
     /// not SSA values belonging to a different LLVM function.
     pub(super) hardware_calls: bool,
+    /// The value is one the IR wrote plane by plane, as for a signal: an
+    /// operation on a vector is that operation on its bits.
+    pub(super) plain_planes: bool,
     pub(super) evaluating_hardware_call: Option<ProcessValueId>,
     pub(super) debug: Option<&'checks DebugInfo<'ctx, 'checks>>,
     /// Runtime-owned inspection views belong to the current test root.
@@ -135,6 +138,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             activity_sensitive,
             meta_free,
             hardware_calls: false,
+            plain_planes: false,
             evaluating_hardware_call: None,
             debug: None,
             debug_root: None,
