@@ -157,6 +157,7 @@ impl Lowering<'_> {
                         span: operand.layout.as_ref().map_or(function.span, |layout| layout.span),
                         kind: LayoutKind::Packed {
                             width: operand.width,
+                            field: 1,
                             range: operand.range.map(|(left, right)| LayoutRange { left, right }),
                             element_enum: self.array_element_enum(&family),
                             family,

@@ -554,6 +554,7 @@ pub(super) fn process_packed_meta_supported(
                     span: part_value.span,
                     kind: LayoutKind::Packed {
                         width: part_width,
+                        field: 1,
                         family: family.clone(),
                         range: Some(LayoutRange {
                             left: 0,

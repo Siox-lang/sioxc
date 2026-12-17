@@ -837,6 +837,7 @@ fn process_type_from_layout(
             }),
         LayoutKind::Packed {
             width,
+            field,
             family,
             range,
             element_enum,
@@ -850,7 +851,7 @@ fn process_type_from_layout(
             len: range
                 .and_then(|range| range.len())
                 .and_then(|length| u32::try_from(length).ok())
-                .unwrap_or(*width),
+                .unwrap_or(*width / *field),
             family: (!family.is_empty()).then(|| family.clone()),
             // `float<32, 23>` is `8..-23`, not `31..0` (#887).
             low: range.map_or(0, |range| range.left.min(range.right)),
@@ -951,18 +952,21 @@ fn process_layout_same_shape(
         (
             LayoutKind::Packed {
                 width: left_width,
+                field: left_field,
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
             },
             LayoutKind::Packed {
                 width: right_width,
+                field: right_field,
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
             },
         ) => {
             left_width == right_width
+                && left_field == right_field
                 && left_family == right_family
                 && left_range == right_range
                 && left_element == right_element
@@ -1082,6 +1086,7 @@ fn process_layout_for_type(
             };
             LayoutKind::Packed {
                 width: *len,
+                field: 1,
                 family: family.clone(),
                 range: (*len != 0).then_some(range),
                 element_enum,
@@ -6645,6 +6650,7 @@ fn packed_slice_layout(
     span: crate::diag::Span,
 ) -> Option<crate::ir::SourceLayout> {
     let LayoutKind::Packed {
+        field,
         family,
         element_enum,
         ..
@@ -6652,12 +6658,12 @@ fn packed_slice_layout(
     else {
         return None;
     };
-    let width = u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?;
+    let count = u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?;
     // Part of a plain array is a `[T; N]`, labelled from zero.
     let range = if family.is_empty() {
         crate::ir::LayoutRange {
             left: 0,
-            right: i64::from(width) - 1,
+            right: i64::from(count) - 1,
         }
     } else {
         crate::ir::LayoutRange { left, right }
@@ -6665,7 +6671,8 @@ fn packed_slice_layout(
     Some(crate::ir::SourceLayout {
         span,
         kind: LayoutKind::Packed {
-            width,
+            width: count.checked_mul(*field)?,
+            field: *field,
             family: family.clone(),
             range: Some(range),
             element_enum: element_enum.clone(),
@@ -19786,6 +19793,7 @@ mod tests {
             span,
             kind: LayoutKind::Packed {
                 width: 8,
+                field: 1,
                 family: "Format".into(),
                 range: Some(crate::ir::LayoutRange { left: 3, right: -4 }),
                 element_enum: None,

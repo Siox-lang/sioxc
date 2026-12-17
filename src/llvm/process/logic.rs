@@ -688,6 +688,7 @@ fn process_packed_meta_uncached<'ctx>(
                     span: design.process_ir.values.get(part.0 as usize)?.span,
                     kind: LayoutKind::Packed {
                         width: part_width,
+                        field: 1,
                         family: family.clone(),
                         range: Some(LayoutRange {
                             left: 0,

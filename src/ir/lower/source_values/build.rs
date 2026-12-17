@@ -540,6 +540,7 @@ mod tests {
             span: operand_span,
             kind: LayoutKind::Packed {
                 width: 128,
+                field: 1,
                 family: "UserWord".into(),
                 element_enum: None,
                 range: Some(LayoutRange {

@@ -252,6 +252,7 @@ impl<'a> Lowering<'a> {
             span,
             kind: LayoutKind::Packed {
                 width: target_width,
+                field: 1,
                 family: target.to_string(),
                 range: Some(LayoutRange { left, right }),
                 element_enum: self.array_element_enum(target),
@@ -407,6 +408,7 @@ impl<'a> Lowering<'a> {
                     span: ast::expr_span(callee),
                     kind: LayoutKind::Packed {
                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
+                        field: 1,
                         family: target.clone(),
                         range: Some(LayoutRange { left, right }),
                         element_enum: self.array_element_enum(target),

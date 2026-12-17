@@ -16,6 +16,10 @@ pub(crate) fn field_bits(bits: u32) -> u32 {
     bits.max(1).next_power_of_two()
 }
 
+/// The widest field whose array is one packed signal. Wider elements are
+/// signals of their own.
+pub(crate) const WIDEST_PACKED_FIELD: u32 = 1;
+
 /// The bits `value` needs.
 pub(crate) fn bits_for(value: u64) -> u32 {
     (u64::BITS - value.leading_zeros()).max(1)

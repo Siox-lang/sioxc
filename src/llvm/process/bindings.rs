@@ -142,8 +142,10 @@ pub(super) fn packed_logic_layout<'a>(
     design: &'a Design,
     layout: &'a SourceLayout,
 ) -> Option<(u32, &'a siox::ir::LogicEncoding)> {
+    // Wider elements are whole codes, with no companion.
     let LayoutKind::Packed {
         width,
+        field: 1,
         element_enum: Some(element),
         ..
     } = &layout.kind
@@ -176,6 +178,7 @@ pub(super) fn packed_resize_operand_layout(
         span,
         kind: LayoutKind::Packed {
             width,
+            field: 1,
             family: family.clone(),
             range: Some(LayoutRange {
                 left: 0,

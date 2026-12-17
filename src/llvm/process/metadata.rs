@@ -21,6 +21,8 @@ fn wave_elements<'d>(
 ) -> Option<(&'d str, Vec<(i64, u32)>)> {
     let LayoutKind::Packed {
         width,
+        // TODO(wide fields): `(label, bit)` is per element of one bit.
+        field: 1,
         family,
         range: Some(range),
         element_enum: Some(name),

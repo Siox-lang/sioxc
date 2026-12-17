@@ -1184,18 +1184,21 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
         (
             LayoutKind::Packed {
                 width: left_width,
+                field: left_field,
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
             },
             LayoutKind::Packed {
                 width: right_width,
+                field: right_field,
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
             },
         ) => {
             left_width == right_width
+                && left_field == right_field
                 && left_family == right_family
                 && left_range == right_range
                 && left_element == right_element

@@ -737,6 +737,7 @@ signed main(void) {
             span,
             kind: LayoutKind::Packed {
                 width: 8,
+                field: 1,
                 family: "unsigned".into(),
                 range: None,
                 element_enum: None,
@@ -1334,6 +1335,7 @@ signed main(void) {
             span,
             kind: LayoutKind::Packed {
                 width: 8,
+                field: 1,
                 family: "unsigned".into(),
                 range: None,
                 element_enum: None,

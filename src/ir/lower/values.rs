@@ -102,6 +102,7 @@ impl<'a> Lowering<'a> {
                             span,
                             kind: LayoutKind::Packed {
                                 width: *len,
+                                field: 1,
                                 range: Some(crate::ir::LayoutRange {
                                     left: low + i64::from(*len) - 1,
                                     right: *low,

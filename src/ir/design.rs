@@ -164,11 +164,12 @@ pub(crate) fn element_default_bit(
 }
 
 impl Design {
-    /// The bits a value of the enum `name` is stored in: enough for its highest
-    /// code.
+    /// The bits a value of the enum `name` is stored in: the field that holds
+    /// its highest code, alone or as an element of an array.
     pub(crate) fn enum_width(&self, name: &str) -> Option<u32> {
         let highest = self.enum_syms.get(name)?.keys().max();
-        Some(crate::ir::storage::bits_for(highest.copied().unwrap_or(0)))
+        let bits = crate::ir::storage::bits_for(highest.copied().unwrap_or(0));
+        Some(crate::ir::storage::field_bits(bits))
     }
 
     /// The bit each element of a packed array of the enum `name` starts at.

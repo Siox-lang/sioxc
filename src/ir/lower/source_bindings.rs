@@ -415,6 +415,7 @@ impl Lowering<'_> {
                 span: ast::expr_span(expression),
                 kind: LayoutKind::Packed {
                     width: *len,
+                    field: 1,
                     range: Some(crate::ir::LayoutRange {
                         left: low + i64::from(*len) - 1,
                         right: *low,
@@ -497,6 +498,7 @@ impl Lowering<'_> {
                                     span: ast::expr_span(expression),
                                     kind: LayoutKind::Packed {
                                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
+                                        field: 1,
                                         range: Some(crate::ir::LayoutRange { left, right }),
                                         element_enum: self.array_element_enum(&family),
                                         family,
@@ -787,8 +789,9 @@ impl Lowering<'_> {
             ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
         ) {
             let (left, right) = self.source_packed_slice_bounds(layout, index, env)?;
-            let width = left.abs_diff(right).checked_add(1)?;
+            let count = left.abs_diff(right).checked_add(1)?;
             let LayoutKind::Packed {
+                field,
                 family,
                 element_enum,
                 ..
@@ -797,17 +800,18 @@ impl Lowering<'_> {
                 return None;
             };
             LayoutKind::Packed {
-                width,
+                width: count.checked_mul(*field)?,
+                field: *field,
                 family: family.clone(),
                 // `[Bit; 4]` is `0..3`, a vector of four `3..0`.
                 range: Some(if family.is_empty() {
                     LayoutRange {
                         left: 0,
-                        right: i64::from(width - 1),
+                        right: i64::from(count - 1),
                     }
                 } else {
                     LayoutRange {
-                        left: i64::from(width - 1),
+                        left: i64::from(count - 1),
                         right: 0,
                     }
                 }),
@@ -816,16 +820,17 @@ impl Lowering<'_> {
         } else {
             // An element of a plain array is its enum's value; one of a vector
             // is the bit its encoding gives.
-            let element = match &layout.kind {
+            let (width, element) = match &layout.kind {
                 LayoutKind::Packed {
+                    field,
                     family,
                     element_enum,
                     ..
-                } if family.is_empty() => element_enum.clone(),
-                _ => None,
+                } if family.is_empty() => (*field, element_enum.clone()),
+                _ => (1, None),
             };
             LayoutKind::Scalar {
-                width: 1,
+                width,
                 domain: element
                     .clone()
                     .map_or(ScalarDomain::Bits, ScalarDomain::Enum),

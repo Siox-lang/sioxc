@@ -751,6 +751,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                                 span: span(),
                                 kind: LayoutKind::Packed {
                                     width,
+                                    field: 1,
                                     family: "FixtureWord".into(),
                                     range: Some(LayoutRange {
                                         left: i64::from(width) - 1,
@@ -848,6 +849,7 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
         span: span(),
         kind: LayoutKind::Packed {
             width: 128,
+            field: 1,
             family: "FixtureWord".into(),
             range: Some(LayoutRange {
                 left: 127,

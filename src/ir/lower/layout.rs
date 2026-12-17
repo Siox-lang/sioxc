@@ -407,6 +407,7 @@ impl<'a> Lowering<'a> {
                 span,
                 kind: LayoutKind::Packed {
                     width,
+                    field: 1,
                     range: self.layout_range(&ty, env, &mut HashSet::new()),
                     element_enum: self.array_element_enum(&family),
                     family,

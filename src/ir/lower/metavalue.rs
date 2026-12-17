@@ -3,7 +3,7 @@
 use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
-use crate::ir::storage::{bits_for, counted_codes, logic_codes, stored_as};
+use crate::ir::storage::{bits_for, counted_codes, field_bits, logic_codes, stored_as};
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
 /// limits bind many large but unchained companions (aggregate writes), whose
@@ -44,7 +44,7 @@ impl<'a> Lowering<'a> {
             }
             // As wide as its codes, however large its numbers are.
             let highest = codes.values().copied().max().unwrap_or(0);
-            self.enum_reprs.insert(name.clone(), bits_for(highest));
+            (self.enum_reprs).insert(name.clone(), field_bits(bits_for(highest)));
             if codes.iter().any(|(number, code)| number != code) {
                 let numbers = codes.iter().map(|(&number, &code)| (code, number));
                 self.out
