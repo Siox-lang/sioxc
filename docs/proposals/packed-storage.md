@@ -53,15 +53,36 @@ holds the way back, for explicit conversions and for `sx_set`/`sx_read`, through
 which C code exchanges source numbers. `sx_set_word`/`sx_read_word` carry the
 stored words.
 
-## Operations on fields
+## Vectors
 
-- Copies, slices, shifts, concatenation and indexing move fields.
+An array keeps each element's code whole, in a field. A vector (`unsigned<64>`)
+is a number as well, so it keeps the same codes with their bits grouped (owner,
+2026-12-17): the lowest bit of every element, then the next bit of every
+element, up to the top one. Each code is stored once, and the lowest group is
+the number.
+
+- `+`, `*`, `<` and a conversion to a number use the lowest group as it is. The
+  vector is known if the top group is zero.
 - `and`, `or`, `xor`, `not` and whatever is written with them are one truth
-  table over fields (`src/ir/logic_planes.rs`).
-- `+`, `-`, `==` and `<` work on the fields as they are: with the gaps of one
-  operand filled, a carry passes through them.
-- `*`, `/` and a conversion to a number gather the value bits, compute, and
-  spread the result.
+  table over the groups (`src/ir/logic_planes.rs`), one word each.
+- Copies, slices, shifts and concatenation do the same to every group.
+- Reading or writing one element touches every group.
+
+Measured in C on 64 elements, in instructions, for the value bit and companion
+of today, for whole fields, and for groups:
+
+| | Today | Fields | Groups |
+| --- | --- | --- | --- |
+| `and` | 835 | 143 | 25 |
+| `not` | 267 | 44 | 8 |
+| `+` | 24 | 50 | 14 |
+| `<` | 18 | 36 | 8 |
+| `*` | 24 | 703 | 14 |
+| to a number | 1 | 219 | 1 |
+| read an element | 26 | 20 | 17 |
+| write an element | 82 | 71 | 31 |
+
+Under 16 elements, reading or writing a single one costs more than today.
 
 ## Readouts
 
@@ -130,8 +151,8 @@ information.
    - Arrays of one-bit elements take that storage. *Done.*
    - Arrays of enums with fields of 2, 4, 8 bits and more
      (`WIDEST_PACKED_FIELD`). *Done.*
-4. **One field per logic element** in place of the value plane and its
-   companion. Both engines and the runtime share this memory and change
+4. **One code per element of a vector**, its bits grouped, in place of the value
+   plane and its companion. Both engines and the runtime share this memory and change
    together. It has to settle one thing the companion gets wrong now: hardware
    operators on a packed vector use the tables of std's default logic type
    (`DEFAULT_LOGIC_TYPE`), whatever the element is. No vector of another type
