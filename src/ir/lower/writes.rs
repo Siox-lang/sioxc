@@ -310,19 +310,23 @@ impl<'a> Lowering<'a> {
                         .filter(|update| update.target == signal)
                         .map(move |update| {
                             let guard = match &update.cond {
-                                Some(cond) => self.source_binary(
-                                    BinOp::And,
-                                    &block.condition,
-                                    cond,
-                                    update.span.unwrap_or(span),
-                                ),
+                                Some(cond) => {
+                                    let span = update.span.unwrap_or(span);
+                                    let arena = &mut *self.source_values.borrow_mut();
+                                    let kind = ProcessValueKind::Binary {
+                                        operation: ProcessBinaryOp::And,
+                                        left: arena.append(&block.condition, span, None),
+                                        right: arena.append(cond, span, None),
+                                    };
+                                    arena.link(kind, span)
+                                }
                                 None => block.condition.clone(),
                             };
                             (guard, update.expr.clone())
                         })
                 })
-                .fold(Expr::Current(signal), |acc, (guard, expr)| {
-                    self.source_select(&guard, &expr, &acc, span)
+                .fold(self.write_seed(signal, true), |acc, (guard, expr)| {
+                    self.write_link(&guard, &expr, &acc, span)
                 });
             // Then this block's own updates: each expression is a complete
             // next value, so a later one supersedes exactly when it fires.
@@ -331,7 +335,7 @@ impl<'a> Lowering<'a> {
                 .filter(|update| update.target == signal)
                 .fold(seed, |acc, update| match &update.cond {
                     Some(cond) => {
-                        self.source_select(cond, &update.expr, &acc, update.span.unwrap_or(span))
+                        self.write_link(cond, &update.expr, &acc, update.span.unwrap_or(span))
                     }
                     None => update.expr.clone(),
                 });
@@ -340,17 +344,55 @@ impl<'a> Lowering<'a> {
         // elements it does not name. That is what lets independent concurrent
         // slice assignments compose instead of forcing zero against one
         // another. One of an unresolved signal leaves them as they are.
-        let seed = self.unwritten(signal);
+        let seed = self.write_seed(signal, false);
         self.hardware
             .drivers
             .iter()
             .filter(|driver| driver.target == signal && driver.ctx == self.cur_ctx)
             .fold(seed, |acc, driver| match &driver.cond {
                 Some(cond) => {
-                    self.source_select(cond, &driver.expr, &acc, driver.span.unwrap_or(span))
+                    self.write_link(cond, &driver.expr, &acc, driver.span.unwrap_or(span))
                 }
                 None => driver.expr.clone(),
             })
+    }
+
+    /// `value` where `cond` holds and what the writes `before` it left
+    /// elsewhere, the same node for every later write that asks.
+    fn write_link(
+        &self,
+        cond: &Expr,
+        value: &Expr,
+        before: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let arena = &mut *self.source_values.borrow_mut();
+        let kind = ProcessValueKind::Select {
+            condition: arena.append(cond, span, None),
+            then_value: arena.append(value, span, None),
+            else_value: arena.append(before, span, None),
+        };
+        arena.link(kind, span)
+    }
+
+    /// What `signal` holds before its first write in a clocked block
+    /// (`sequential`) or a continuous one, as one node.
+    fn write_seed(&self, signal: SignalId, sequential: bool) -> Expr {
+        let key = (signal, sequential);
+        if let Some(seed) = self.source_values.borrow().seeds.get(&key) {
+            return seed.clone();
+        }
+        let seed = if sequential {
+            Expr::Current(signal)
+        } else {
+            self.unwritten(signal)
+        };
+        let span = self.out.signals[signal.0 as usize].declaration_span;
+        let arena = &mut *self.source_values.borrow_mut();
+        let seed = arena.append(&seed, span, None);
+        let seed = arena.reference(seed);
+        arena.seeds.insert(key, seed.clone());
+        seed
     }
 
     /// Whether an element of the packed `signal` has values that its value bit

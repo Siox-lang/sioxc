@@ -185,22 +185,29 @@ fn elements_under_their_own_conditions_keep_unknowns() {
     });
 }
 
-/// A write's unknowns contain those of the writes before it. Built again for
-/// each condition, 24 elements gave 5.5 MB of code and 64 more than the memory
-/// of the machine.
+/// The bytes of code for that loop over `width` elements.
+fn guarded_code(width: usize) -> usize {
+    let source = SourceInput::memory("guarded_elements.siox", guarded_elements(width));
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std"))
+        .compile(CompileRequest::new(source, Emit::LlvmIr));
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let Some(siox::compiler::Artifact::Text(llvm)) = compilation.artifact else {
+        panic!("LLVM IR expected");
+    };
+    llvm.len()
+}
+
+/// A write builds on the write before it: one step more, not the whole chain
+/// again. Four times the elements gave thirty times the code, and before that
+/// more than the memory of the machine.
 #[test]
-fn elements_under_their_own_conditions_share_unknowns() {
+fn the_code_of_guarded_elements_grows_with_their_count() {
     deep(|| {
-        let source = SourceInput::memory("guarded_elements.siox", guarded_elements(24));
-        let compilation = Compiler::new("std").compile(CompileRequest::new(source, Emit::LlvmIr));
-        assert!(
-            compilation.succeeded(),
-            "{}",
-            compilation.render_diagnostics()
-        );
-        let Some(siox::compiler::Artifact::Text(llvm)) = compilation.artifact else {
-            panic!("LLVM IR expected");
-        };
-        assert!(llvm.len() < 2_000_000, "{} bytes of code", llvm.len());
+        let (few, many) = (guarded_code(16), guarded_code(64));
+        assert!(many < few * 5, "{few} bytes, then {many}");
     });
 }
