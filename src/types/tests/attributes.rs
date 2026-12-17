@@ -85,8 +85,8 @@ fn a_bound_value_must_match_the_declared_type() {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        crate::syntax::attributes::attach(std::slice::from_mut(&mut module), &mut sink);
         let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
+        crate::resolve::attributes::attach(std::slice::from_mut(&mut module), &resolved, &mut sink);
         check(std::slice::from_ref(&module), &resolved, &mut sink);
         sink.diagnostics()
             .iter()

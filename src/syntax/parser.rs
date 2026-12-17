@@ -42,6 +42,7 @@ fn report_retired_array_suffix(
     span: Span,
     base: Option<&str>,
     indices: &[Option<String>],
+    applicability: Applicability,
 ) {
     let replacement = base.map(|base| {
         indices
@@ -59,7 +60,24 @@ fn report_retired_array_suffix(
     .at(span)
     .help("an array type is `[T; N]`, `[T; lo..hi]` or unconstrained `[T]`, nested outside-in");
     if let Some(replacement) = replacement {
-        diagnostic = diagnostic.suggest(span, replacement, Applicability::MachineApplicable);
+        diagnostic = diagnostic.suggest(span, replacement, applicability);
+    }
+    if applicability == Applicability::MaybeIncorrect {
+        diagnostic = diagnostic
+            .note("if the element name is a packed vector family, put its width in angle brackets");
+    }
+    sink.emit(diagnostic);
+}
+
+#[cold]
+#[inline(never)]
+fn report_retired_vector_suffix(sink: &mut DiagnosticSink, span: Span, fixed: Option<String>) {
+    let mut diagnostic = Diagnostic::error("a vector's bounds go in angle brackets: `unsigned<8>`")
+        .with_code(crate::diag::codes::RETIRED_ARRAY_SUFFIX)
+        .at(span)
+        .help("write `unsigned<8>` for a width or `unsigned<7..0>` for a range");
+    if let Some(fixed) = fixed {
+        diagnostic = diagnostic.suggest(span, fixed, Applicability::MachineApplicable);
     }
     sink.emit(diagnostic);
 }
@@ -3223,20 +3241,11 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Pattern::Wildcard
             }
-            // `true`/`false` are `Bool`'s variants, as in expression position:
-            // left bare they named no variant, and a `match` on a `Bool`
-            // could not cover it (#256).
+            // Patterns and expressions select the registered Boolean enum.
             TokenKind::Ident if self.cur_text() == "true" || self.cur_text() == "false" => {
                 let variant = self.cur_text().to_string();
                 let t = self.bump();
-                let seg = |text: &str| Ident {
-                    text: text.to_string(),
-                    span: t.span,
-                };
-                Pattern::Path(Path {
-                    segments: vec![seg("Bool"), seg(&variant)],
-                    span: t.span,
-                })
+                Pattern::Path(Path::boolean_literal(variant, t.span))
             }
             // A radix bit pattern `x"A?"` / `o"7?"` (spec 3.22): a one-letter
             // prefix glued to a string; `?` masks one radix group (nibble/triad)
@@ -4363,20 +4372,11 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::Ident if self.cur_text() == "true" || self.cur_text() == "false" => {
-                // `true`/`false` are not primitives — they are the two variants
-                // of std's `enum Bool`. Desugar to the `Bool::<variant>` path so
-                // they resolve, type, and evaluate through the ordinary
-                // enum-variant machinery; std owns their values, not the parser.
+                // Std owns the variants and values; resolution selects the
+                // registered enum without looking up a user-spellable qualifier.
                 let variant = self.cur_text().to_string();
                 let t = self.bump();
-                let seg = |text: &str| Ident {
-                    text: text.to_string(),
-                    span: t.span,
-                };
-                Expr::Path(Path {
-                    segments: vec![seg("Bool"), seg(&variant)],
-                    span: t.span,
-                })
+                Expr::Path(Path::boolean_literal(variant, t.span))
             }
             // A one-letter prefix glued to a string is a bit-string literal:
             // `x"123ABC"` (hex) / `o"17"` (octal). The parser only recognizes
@@ -4643,9 +4643,21 @@ impl<'a> Parser<'a> {
             });
         }
         let base_end = self.prev_span();
+        let mut retired_vector = None;
         if matches!(&ty, Type::Path(path) if self.is_family(path)) && self.at(TokenKind::LBracket) {
-            ty = self.retired_vector_brackets(ty, start);
+            let (vector, fixed) = self.retired_vector_brackets(ty, start);
+            retired_vector = Some(fixed);
+            ty = vector;
         }
+        let applicability = match &ty {
+            Type::Path(path)
+                if !matches!(path.segments.as_slice(), [name]
+                if matches!(name.text.as_str(), "integer" | "natural" | "real" | "Char")) =>
+            {
+                Applicability::MaybeIncorrect
+            }
+            _ => Applicability::MachineApplicable,
+        };
         let mut indices = Vec::new();
         while self.at(TokenKind::LBracket) {
             self.bump();
@@ -4669,10 +4681,14 @@ impl<'a> Parser<'a> {
         if !indices.is_empty() {
             let indexed = self.cover_span(start, self.prev_span());
             // A macro body has no file text to rewrite: no fix there.
-            let base = self
-                .source_text(self.cover_span(start, base_end))
-                .map(str::to_string);
-            report_retired_array_suffix(self.sink, indexed, base.as_deref(), &indices);
+            let base = retired_vector.unwrap_or_else(|| {
+                self.source_text(self.cover_span(start, base_end))
+                    .map(str::to_string)
+            });
+            let base = self.editable_type_text(indexed).and(base.as_deref());
+            report_retired_array_suffix(self.sink, indexed, base, &indices, applicability);
+        } else if let Some(fixed) = retired_vector {
+            report_retired_vector_suffix(self.sink, type_span(&ty), fixed);
         }
         ty
     }
@@ -5254,32 +5270,33 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `unsigned[8]`, the retired spelling of `unsigned<8>`: an error with
-    /// its fix, read as the vector it meant.
+    /// Read the vector the old `unsigned[8]` spelling meant. Keep its fix
+    /// separate until we know whether subsequent array suffixes belong to it.
     #[inline(never)]
-    fn retired_vector_brackets(&mut self, family: Type, start: Span) -> Type {
+    fn retired_vector_brackets(&mut self, family: Type, start: Span) -> (Type, Option<String>) {
         self.bump();
         let index = self.parse_expr(false);
         self.expect(TokenKind::RBracket, "to close a vector's bounds");
         let span = self.cover_span(start, self.prev_span());
         let fixed = self
-            .source_text(crate::syntax::ast::expr_span(&index))
+            .editable_type_text(span)
+            .and_then(|_| self.source_text(crate::syntax::ast::expr_span(&index)))
             .map(|bounds| format!("{}<{bounds}>", crate::syntax::pretty::type_str(&family)));
-        let mut diagnostic =
-            Diagnostic::error("a vector's bounds go in angle brackets: `unsigned<8>`")
-                .with_code(crate::diag::codes::RETIRED_ARRAY_SUFFIX)
-                .at(span)
-                .help("write `unsigned<8>` for a width or `unsigned<7..0>` for a range");
-        if let Some(fixed) = fixed {
-            diagnostic = diagnostic.suggest(span, fixed, Applicability::MachineApplicable);
-        }
-        self.sink.emit(diagnostic);
-        Type::Indexed {
-            base: Box::new(family),
-            index: Some(Box::new(index)),
-            vector: true,
-            span,
-        }
+        (
+            Type::Indexed {
+                base: Box::new(family),
+                index: Some(Box::new(index)),
+                vector: true,
+                span,
+            },
+            fixed,
+        )
+    }
+
+    /// Whole-type replacement must not discard comments between tokens.
+    fn editable_type_text(&self, span: Span) -> Option<&str> {
+        self.source_text(span)
+            .filter(|text| !text.contains("/*") && !text.contains("//"))
     }
 
     /// The file text `span` covers, outside a macro body.
@@ -6397,6 +6414,69 @@ mod tests {
         fixed.replace_range(span.start as usize..span.end as usize, &edit.replacement);
         assert!(fixed.contains("'a'"));
         assert_eq!(parse(&fixed).1, 0);
+    }
+
+    #[test]
+    fn retired_array_suffix_preserves_packed_width_in_one_edit() {
+        for (old, expected, applicability) in [
+            (
+                "unsigned[8][4]",
+                "[unsigned<8>; 4]",
+                Applicability::MachineApplicable,
+            ),
+            (
+                "unsigned[8]",
+                "unsigned<8>",
+                Applicability::MachineApplicable,
+            ),
+            (
+                "integer[4]",
+                "[integer; 4]",
+                Applicability::MachineApplicable,
+            ),
+            (
+                "wire::Word[4]",
+                "[wire::Word; 4]",
+                Applicability::MaybeIncorrect,
+            ),
+        ] {
+            let source = format!("module sample; fn probe(data: {old}) {{}}");
+            let mut sink = DiagnosticSink::new();
+            crate::syntax::parse_module(FileId(0), &source, &mut sink);
+            assert_eq!(sink.error_count(), 1, "{:?}", sink.diagnostics());
+            let diagnostic = &sink.diagnostics()[0];
+            assert_eq!(
+                diagnostic.code,
+                Some(crate::diag::codes::RETIRED_ARRAY_SUFFIX)
+            );
+            let [suggestion] = diagnostic.suggestions.as_slice() else {
+                panic!("expected one atomic suggestion: {diagnostic:?}");
+            };
+            assert_eq!(suggestion.applicability, applicability);
+            let [edit] = suggestion.edits.as_slice() else {
+                panic!("expected one source replacement");
+            };
+            let range = edit.span.start as usize..edit.span.end as usize;
+            assert_eq!(&source[range.clone()], old);
+            assert_eq!(edit.replacement, expected);
+            let mut fixed = source.clone();
+            fixed.replace_range(range, &edit.replacement);
+            assert_eq!(parse(&fixed).1, 0, "{fixed}");
+        }
+    }
+
+    #[test]
+    fn retired_array_fix_does_not_remove_comments() {
+        let source = "module sample; fn probe(data: unsigned[8] /* lane count */ [4]) {}";
+        let mut sink = DiagnosticSink::new();
+        crate::syntax::parse_module(FileId(0), source, &mut sink);
+        assert_eq!(sink.error_count(), 1, "{:?}", sink.diagnostics());
+        let diagnostic = &sink.diagnostics()[0];
+        assert_eq!(
+            diagnostic.code,
+            Some(crate::diag::codes::RETIRED_ARRAY_SUFFIX)
+        );
+        assert!(diagnostic.suggestions.is_empty());
     }
 
     #[test]

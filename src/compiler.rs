@@ -881,7 +881,7 @@ impl Compiler {
             &identity,
             &module_crates,
         );
-        crate::syntax::attributes::attach(&mut result.modules, &mut result.diagnostics);
+        crate::resolve::attributes::attach(&mut result.modules, &resolved, &mut result.diagnostics);
         crate::resolve::rewrite_implicit_fields(&mut result.modules, &resolved);
         result.stats.definitions = Some(resolved.defs().len());
         crate::types::inline_loop_ranges(&mut result.modules, &resolved);
@@ -2064,8 +2064,8 @@ mod tests {
             ),
         ];
         let mut modules = modules;
-        syntax::attributes::attach(&mut modules, &mut sink);
         let resolved = resolve::resolve(&mut modules, &mut sink);
+        crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
         let crate::syntax::ast::Item::Entity(preferred) = &modules[0].items[0] else {
             panic!("expected preferred entity");
