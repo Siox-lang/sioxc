@@ -71,6 +71,7 @@ impl<'a> Lowering<'a> {
             inline_depth: std::cell::Cell::new(0),
             inlining_methods: std::cell::RefCell::new(Vec::new()),
             meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
+            code_elements: HashMap::new(),
             compare_companions: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
             depth_exceeded: std::cell::RefCell::new(Vec::new()),
@@ -927,6 +928,9 @@ impl<'a> Lowering<'a> {
                 }
                 if let Some(element) = self.out.array_element_enums.get(&outs[0].0).cloned() {
                     self.out.array_element_enums.insert(net.0, element);
+                }
+                if let Some(elements) = self.code_elements.get(&outs[0].0).cloned() {
+                    self.code_elements.insert(net.0, elements);
                 }
                 for &out in &outs {
                     let ctx = self.next_ctx();

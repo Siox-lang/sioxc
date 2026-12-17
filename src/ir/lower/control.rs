@@ -278,10 +278,12 @@ impl<'a> Lowering<'a> {
                 // Strict assignment width: a scalar signal target and a direct
                 // signal-reference value must have equal, both-known widths
                 // (spec 3.17 — no implicit resize). Arithmetic and conversions
-                // are exempt (see `ref_width`); array/struct targets aren't in
-                // `locals` so they fall through untouched.
+                // are exempt (see `ref_width`), and so are arrays, whose parts
+                // have widths of their own; other aggregate targets aren't in
+                // `locals`.
                 if let Some(tpath) = expr_path(target) {
-                    if let Some(&tid) = self.locals.get(&tpath) {
+                    let signal = self.locals.get(&tpath).copied();
+                    if let Some(tid) = signal.filter(|id| !self.code_elements.contains_key(&id.0)) {
                         let tw = self.out.signals[tid.0 as usize].width;
                         if let Some(sw) = self.ref_width(value) {
                             // Ranged kernel integers are constraints/subtypes

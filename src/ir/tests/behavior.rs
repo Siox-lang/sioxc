@@ -330,6 +330,29 @@ fn runtime_index_then_struct_field_reaches_the_scalar_leaf() {
     assert!(lower_src(source).validate().is_empty());
 }
 
+/// Elements of four bits each: their bits, their order, and their place in a
+/// value that holds nothing else.
+#[test]
+fn an_element_span_counts_elements_and_gives_bits() {
+    use crate::ir::ElementSpan;
+    let span = |left, right| ElementSpan {
+        left,
+        right,
+        field: 4,
+    };
+    let down = span(5, 3);
+    assert_eq!((down.count(), down.width(), down.bits()), (3, 12, (23, 12)));
+    assert!(!down.reversed());
+    assert_eq!(down.positions().collect::<Vec<_>>(), [5, 4, 3]);
+    assert_eq!(down.alone(), span(2, 0));
+    let up = span(3, 5);
+    assert_eq!((up.count(), up.width(), up.bits()), (3, 12, (23, 12)));
+    assert!(up.reversed());
+    assert_eq!(up.positions().collect::<Vec<_>>(), [3, 4, 5]);
+    assert_eq!(up.alone(), span(0, 2));
+    assert_eq!(ElementSpan::one(2, 4).bits(), (11, 8));
+}
+
 #[test]
 /// Packed vector indices use the declared labels and the corresponding
 /// storage offsets, which differ for a descending range.

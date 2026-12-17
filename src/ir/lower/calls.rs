@@ -106,16 +106,22 @@ impl<'a> Lowering<'a> {
         // The checker types an unsized conversion's argument as the target;
         // its layout still says it is an array of enum elements.
         let key = self.anonymous_array_key(arg).or_else(|| {
-            match self.source_operand_layout(arg, env)?.kind {
+            let name = match self.source_operand_layout(arg, env)?.kind {
                 LayoutKind::Array { element, .. } => match element.kind {
                     LayoutKind::Scalar {
                         domain: crate::ir::ScalarDomain::Enum(name),
                         ..
-                    } => Some(format!("{}[]", self.free_fns.canonical_type_key(&name))),
-                    _ => None,
+                    } => name,
+                    _ => return None,
                 },
-                _ => None,
-            }
+                LayoutKind::Packed {
+                    family,
+                    element_enum: Some(name),
+                    ..
+                } if family.is_empty() => name,
+                _ => return None,
+            };
+            Some(format!("{}[]", self.free_fns.canonical_type_key(&name)))
         })?;
         let f = self.conversion_impl(target, &key)?;
         self.inline_function(f, "from".to_string(), callee, args, env)
@@ -428,7 +434,7 @@ impl<'a> Lowering<'a> {
             let width = self.ast_width(arg);
             fenv.insert(
                 format!("{}::length", param.text),
-                Val::Scalar(Expr::Const(width as u64)),
+                Val::Scalar(Expr::Const(self.argument_length(arg, env, width))),
             );
             saved_widths.push((
                 param.text.clone(),
@@ -634,7 +640,11 @@ impl<'a> Lowering<'a> {
                 );
                 fenv.insert(
                     format!("{}::length", n.text),
-                    Val::Scalar(Expr::Const(self.ast_width(arg) as u64)),
+                    Val::Scalar(Expr::Const(self.argument_length(
+                        arg,
+                        env,
+                        self.ast_width(arg),
+                    ))),
                 );
             }
         }
@@ -1007,14 +1017,8 @@ impl<'a> Lowering<'a> {
                     n.text.clone(),
                     self.bind_source_value(value, ast::expr_span(a), None),
                 );
-                // An array's length is its element count; `ast_width` is
-                // one element's width (`v::length` sized a local `1`).
-                let length = match self.source_operand_layout(a, env).map(|layout| layout.kind) {
-                    Some(LayoutKind::Array {
-                        range: Some(range), ..
-                    }) => range.len().unwrap_or(0),
-                    _ => u64::from(literal_width.unwrap_or_else(|| self.ast_width(a))),
-                };
+                let width = literal_width.unwrap_or_else(|| self.ast_width(a));
+                let length = self.argument_length(a, env, width);
                 fenv.insert(
                     format!("{}::length", n.text),
                     Val::Scalar(Expr::Const(length)),
@@ -1120,13 +1124,7 @@ impl<'a> Lowering<'a> {
         if type_head_name(ret).is_some_and(|h| matches!(h, "real" | "integer")) {
             return v;
         }
-        let w = type_width(
-            ret,
-            &self.cur_env,
-            &self.free_fns,
-            &self.structs,
-            &self.const_ranges,
-        );
+        let w = self.declared_width(ret);
         if w == 0 || w == 64 {
             return v;
         }
@@ -1340,7 +1338,11 @@ impl<'a> Lowering<'a> {
         );
         fenv.insert(
             "self::length".to_string(),
-            Val::Scalar(Expr::Const(self.ast_width(base) as u64)),
+            Val::Scalar(Expr::Const(self.argument_length(
+                base,
+                env,
+                self.ast_width(base),
+            ))),
         );
         self.bind_range_attrs(&mut fenv, "self", base, env);
         // Family bindings to restore after the inline (nesting-safe).
@@ -1436,9 +1438,11 @@ impl<'a> Lowering<'a> {
                 );
                 fenv.insert(
                     format!("{}::length", n.text),
-                    Val::Scalar(Expr::Const(
-                        self.literal_aware_width(a, receiver_width) as u64
-                    )),
+                    Val::Scalar(Expr::Const(self.argument_length(
+                        a,
+                        env,
+                        self.literal_aware_width(a, receiver_width),
+                    ))),
                 );
                 self.bind_range_attrs(&mut fenv, &n.text, a, env);
                 // An integer literal for a parameter not declared `integer`
@@ -1629,13 +1633,7 @@ impl<'a> Lowering<'a> {
                     .and_then(|s| s.base.as_ref())
                 {
                     if matches!(base, ast::Type::Indexed { .. }) {
-                        let w = type_width(
-                            base,
-                            &self.cur_env,
-                            &self.free_fns,
-                            &self.structs,
-                            &self.const_ranges,
-                        );
+                        let w = self.declared_width(base);
                         let v = self.lower_scalar_env(args.first()?, env);
                         return Some(if w > 0 && w != 64 {
                             self.source_slice(&v, w - 1, 0, ast::expr_span(callee))
@@ -2015,6 +2013,24 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The `::length` of an argument of `width` bits: how many elements an
+    /// array has, where a vector's are its bits.
+    pub(super) fn argument_length(
+        &self,
+        argument: &ast::Expr,
+        env: &HashMap<String, Val>,
+        width: u32,
+    ) -> u64 {
+        let layout = self.source_operand_layout(argument, env);
+        let array = layout.filter(|layout| {
+            layout.is_packed_array() || matches!(layout.kind, LayoutKind::Array { .. })
+        });
+        match array {
+            Some(layout) => layout.length().unwrap_or(u64::from(width)),
+            None => u64::from(width),
+        }
+    }
+
     /// The structural default of a layout: an enum's default variant, zero
     /// otherwise, one leaf per element and field.
     pub(super) fn layout_default(&self, layout: &SourceLayout) -> Val {
@@ -2061,16 +2077,9 @@ impl<'a> Lowering<'a> {
                 Val::Scalar(Expr::Const(value))
             }
             LayoutKind::Packed {
-                element_enum: Some(element),
-                width,
+                element_enum: Some(_),
                 ..
-            } => {
-                let words = self.packed_default(element, *width);
-                Val::Scalar(match words.as_slice() {
-                    [word] => Expr::Const(*word),
-                    _ => Expr::WideConst(words),
-                })
-            }
+            } => Val::Scalar(words_const(self.packed_default(layout))),
             _ => Val::Scalar(Expr::Const(0)),
         }
     }
@@ -2417,18 +2426,21 @@ impl<'a> Lowering<'a> {
                         }
                         Some(())
                     };
-                    if let Some((left, right)) =
-                        self.source_packed_slice_bounds(&layout, index, env)
-                    {
-                        let mut replacement = self.lower_scalar_env(value, env);
-                        if left < right {
-                            replacement =
-                                self.packed_elements(&replacement, 0, right - left, *span);
-                        }
-                        let merged = self.merge_slice(
+                    let whole_codes = layout.is_packed_array() && layout.field() > 1;
+                    let slice = self.source_packed_slice_bounds(&layout, index, env);
+                    let part = match slice {
+                        Some(part) => part,
+                        None => self.constant_packed_index(&layout, index, env)?,
+                    };
+                    if slice.is_some() || whole_codes {
+                        let replacement = if whole_codes {
+                            self.lower_part_value(value, &layout, index, env)
+                        } else {
+                            self.lower_scalar_env(value, env)
+                        };
+                        let merged = self.merge_elements(
                             current,
-                            left.max(right),
-                            left.min(right),
+                            part,
                             replacement,
                             layout.packed_width()?,
                             *span,
@@ -2437,7 +2449,7 @@ impl<'a> Lowering<'a> {
                         store_packed(env, merged)?;
                         continue;
                     }
-                    let bit = self.constant_packed_index(&layout, index, env)?;
+                    let bit = part.left;
                     // The element holds whatever value is written, `'X'` as
                     // much as `'1'`: the value plane takes its bit, and the
                     // companion its discriminant (`merge_meta`).
@@ -2542,7 +2554,11 @@ impl<'a> Lowering<'a> {
                             );
                             fenv.insert(
                                 "self::length".to_string(),
-                                Val::Scalar(Expr::Const(self.ast_width(base) as u64)),
+                                Val::Scalar(Expr::Const(self.argument_length(
+                                    base,
+                                    env,
+                                    self.ast_width(base),
+                                ))),
                             );
                             self.bind_range_attrs(&mut fenv, "self", base, env);
                             let self_prev = self
@@ -2577,7 +2593,7 @@ impl<'a> Lowering<'a> {
                             let w = self.literal_aware_width(a, receiver_width);
                             fenv.insert(
                                 format!("{}::length", n.text),
-                                Val::Scalar(Expr::Const(w as u64)),
+                                Val::Scalar(Expr::Const(self.argument_length(a, env, w))),
                             );
                             self.bind_range_attrs(&mut fenv, &n.text, a, env);
                             let declared =
@@ -3356,11 +3372,12 @@ impl<'a> Lowering<'a> {
                 if let Some(layout) = layout {
                     self.bind_source_shape(l.name.text.clone(), layout);
                 }
+                let length = self.argument_length(value, scoped.as_ref(), self.ast_width(value));
                 let scoped = scoped.to_mut();
                 scoped.insert(l.name.text.clone(), lowered);
                 scoped.insert(
                     format!("{}::length", l.name.text),
-                    Val::Scalar(Expr::Const(self.ast_width(value) as u64)),
+                    Val::Scalar(Expr::Const(length)),
                 );
                 scoped.extend(attrs);
                 stmts = rest;

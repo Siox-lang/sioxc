@@ -454,9 +454,8 @@ impl<'a> Lowering<'a> {
                     // non-zero-based array seeds the right elements) and seeds
                     // an aggregate element through the struct path.
                     let plain_packed = |this: &Self| {
-                        this.persisted_layout(&l.name.text).is_some_and(|layout| {
-                            matches!(&layout.kind, LayoutKind::Packed { family, .. } if family.is_empty())
-                        })
+                        this.persisted_layout(&l.name.text)
+                            .is_some_and(SourceLayout::is_packed_array)
                     };
                     if let Some(ast::Expr::Array { elems, .. }) = &l.value {
                         let name = l.name.text.clone();
@@ -592,7 +591,8 @@ impl<'a> Lowering<'a> {
                                 // A file holds each element in bytes of its own.
                                 let width = self.out.signals[targets[0].0 as usize].width.max(1);
                                 let (count, element_width) = if plain_packed(self) {
-                                    (width as usize, 1)
+                                    let field = self.signal_field(targets[0]);
+                                    ((width / field) as usize, field)
                                 } else {
                                     (targets.len(), width)
                                 };
@@ -612,8 +612,12 @@ impl<'a> Lowering<'a> {
                                     );
                                 }
                                 if let (true, [id]) = (plain_packed(self), targets.as_slice()) {
+                                    let code = |bytes: &[u8]| {
+                                        let length = bytes.len();
+                                        file_integer_words(bytes, 0, length, element_width)[0]
+                                    };
                                     let elements: Vec<u64> =
-                                        bytes.iter().map(|&byte| u64::from(byte & 1)).collect();
+                                        bytes.chunks(element_bytes).map(code).collect();
                                     self.seed_element_words(*id, &elements);
                                     continue;
                                 }

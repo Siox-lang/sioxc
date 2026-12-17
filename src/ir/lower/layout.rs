@@ -105,6 +105,7 @@ impl<'a> Lowering<'a> {
             }
             LayoutKind::Packed {
                 width,
+                field,
                 family,
                 element_enum,
                 ..
@@ -118,8 +119,12 @@ impl<'a> Lowering<'a> {
                         self.sig_type.insert(id.0, family.clone());
                     }
                     if let Some(element) = element_enum {
-                        self.out.array_element_enums.insert(id.0, element.clone());
-                        self.out.signals[id.0 as usize].init = self.packed_default(element, *width);
+                        if *field == 1 {
+                            self.out.array_element_enums.insert(id.0, element.clone());
+                        } else {
+                            self.code_elements.insert(id.0, (element.clone(), *field));
+                        }
+                        self.out.signals[id.0 as usize].init = self.packed_default(layout);
                     }
                     // A newtype's own `impl Default` (`Score(42)` for
                     // `struct Score(unsigned<8>)`), as a testbench local of
@@ -180,16 +185,49 @@ impl<'a> Lowering<'a> {
     }
 
     /// The words of a packed array whose elements all have their default.
-    pub(super) fn packed_default(&self, element: &str, width: u32) -> Vec<u64> {
-        let defaults = &self.new_defaults;
-        if !crate::ir::design::element_default_bit(defaults, &self.logic_encodings, element) {
+    pub(super) fn packed_default(&self, layout: &SourceLayout) -> Vec<u64> {
+        let LayoutKind::Packed {
+            width,
+            field,
+            element_enum: Some(element),
+            ..
+        } = &layout.kind
+        else {
+            return vec![0];
+        };
+        // An element of a plain array is its enum's code, one of a vector the
+        // bit its encoding gives.
+        let code = if layout.is_packed_array() {
+            (self.new_defaults.get(element))
+                .or_else(|| self.enum_first_disc.get(element))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            let defaults = &self.new_defaults;
+            u64::from(crate::ir::design::element_default_bit(
+                defaults,
+                &self.logic_encodings,
+                element,
+            ))
+        };
+        if code == 0 {
             return vec![0];
         }
-        let mut words = vec![u64::MAX; width.div_ceil(64).max(1) as usize];
-        if let (Some(last), rest @ 1..) = (words.last_mut(), width % 64) {
-            *last = (1 << rest) - 1;
-        }
-        words
+        crate::ir::storage::joined(&vec![code; (width / field) as usize], *field)
+    }
+
+    /// The bits each element of the packed `signal` takes.
+    pub(super) fn signal_field(&self, signal: SignalId) -> u32 {
+        (self.code_elements.get(&signal.0)).map_or(1, |(_, field)| *field)
+    }
+
+    /// The enum of the elements of the packed `signal`.
+    pub(super) fn signal_element(&self, signal: SignalId) -> Option<&String> {
+        let codes = self
+            .code_elements
+            .get(&signal.0)
+            .map(|(element, _)| element);
+        codes.or_else(|| self.out.array_element_enums.get(&signal.0))
     }
 
     /// Build the language-neutral recursive layout persisted on `Design`.

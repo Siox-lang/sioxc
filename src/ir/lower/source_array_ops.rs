@@ -54,6 +54,20 @@ impl Lowering<'_> {
         target: &SourceLayout,
         span: crate::diag::Span,
     ) -> Option<Val> {
+        // An operator takes one element at a time, so those that share a
+        // register come apart for it.
+        if target.is_packed_array() && target.field() > 1 {
+            let apart = |value, layout: &SourceLayout| {
+                let spread = layout.spread();
+                (self.bind_value_layout(value, spread.clone(), span), spread)
+            };
+            let (lhs, lhs_layout) = apart(lhs, lhs_layout);
+            let rhs = rhs.map(|(value, layout)| apart(value, &layout));
+            let elements = target.spread();
+            let value =
+                self.source_array_operator_value(operator, lhs, &lhs_layout, rhs, &elements, span)?;
+            return Some(self.bind_value_layout(value, target.clone(), span));
+        }
         if let LayoutKind::Array {
             range: Some(range),
             element,

@@ -644,28 +644,48 @@ impl SourceValues {
     }
 }
 
-/// The plain arrays of one-bit elements in a layout: where each is, its range,
-/// and whether its elements share a register.
-fn bit_arrays(layout: &SourceLayout, path: String, out: &mut Vec<(String, LayoutRange, bool)>) {
+/// A plain array of an enum in a layout.
+struct EnumArray {
+    /// Where it is, as its leaf is named.
+    path: String,
+    range: LayoutRange,
+    /// The bits each element takes.
+    field: u32,
+    /// Whether its elements share a register.
+    joined: bool,
+}
+
+fn enum_arrays(layout: &SourceLayout, path: String, out: &mut Vec<EnumArray>) {
     match &layout.kind {
         LayoutKind::Packed {
+            field,
             family,
             range: Some(range),
             ..
-        } if family.is_empty() => out.push((path, *range, true)),
+        } if family.is_empty() => out.push(EnumArray {
+            path,
+            range: *range,
+            field: *field,
+            joined: true,
+        }),
         LayoutKind::Array {
             range: Some(range),
             element,
         } => match element.kind {
             LayoutKind::Scalar {
-                width: 1,
+                width,
                 domain: ScalarDomain::Enum(_),
                 ..
-            } => out.push((path, *range, false)),
+            } => out.push(EnumArray {
+                path,
+                range: *range,
+                field: width,
+                joined: false,
+            }),
             LayoutKind::Scalar { .. } => {}
             _ => {
                 for label in loop_range(range.left, range.right) {
-                    bit_arrays(element, format!("{path}[{label}]"), out);
+                    enum_arrays(element, format!("{path}[{label}]"), out);
                 }
             }
         },
@@ -673,7 +693,7 @@ fn bit_arrays(layout: &SourceLayout, path: String, out: &mut Vec<(String, Layout
             for field in fields {
                 let separator = if path.is_empty() { "" } else { "." };
                 let path = format!("{path}{separator}{}", field.name);
-                bit_arrays(&field.layout, path, out);
+                enum_arrays(&field.layout, path, out);
             }
         }
         _ => {}
@@ -908,7 +928,7 @@ impl Lowering<'_> {
     /// keeps apart, split.
     fn fit_packed_leaves(&self, value: Val, layout: &SourceLayout, span: crate::diag::Span) -> Val {
         let mut arrays = Vec::new();
-        bit_arrays(layout, String::new(), &mut arrays);
+        enum_arrays(layout, String::new(), &mut arrays);
         if arrays.is_empty() {
             return value;
         }
@@ -916,7 +936,13 @@ impl Lowering<'_> {
             Val::Scalar(whole) => vec![(String::new(), whole)],
             Val::Fields(fields) => fields,
         };
-        for (path, range, joined) in arrays {
+        for array in arrays {
+            let EnumArray {
+                path,
+                range,
+                field,
+                joined,
+            } = array;
             let names: Vec<String> = loop_range(range.left, range.right)
                 .into_iter()
                 .map(|label| format!("{path}[{label}]"))
@@ -925,14 +951,16 @@ impl Lowering<'_> {
             if let (false, Some(at)) = (joined, whole) {
                 let (_, whole) = fields.remove(at);
                 let positions = (0..names.len() as u32).rev();
-                let words = self.constant_bits(&whole, names.len() as u32);
+                let words = self.constant_bits(&whole, names.len() as u32 * field);
                 fields.extend(names.into_iter().zip(positions).map(|(name, position)| {
+                    let part = ElementSpan::one(position, field);
                     let element = match &words {
                         Some(words) => {
-                            let word = words.get(position as usize / 64).copied().unwrap_or(0);
-                            Expr::Const((word >> (position % 64)) & 1)
+                            let at = part.bits().1;
+                            let word = words.get(at as usize / 64).copied().unwrap_or(0);
+                            Expr::Const((word >> (at % 64)) & (u64::MAX >> (64 - field)))
                         }
-                        None => self.source_slice(&whole, position, position, span),
+                        None => self.packed_elements(&whole, part, span),
                     };
                     (name, element)
                 }));
@@ -947,7 +975,7 @@ impl Lowering<'_> {
                 }
                 let names: HashSet<String> = names.into_iter().collect();
                 fields.retain(|(name, _)| !names.contains(name));
-                fields.push((path, self.join_all(elements, span)));
+                fields.push((path, self.join_all(elements, field, span)));
             }
         }
         match fields.as_slice() {
@@ -959,7 +987,7 @@ impl Lowering<'_> {
     /// The low `width` bits of a value made of constants by the operations that
     /// join, pick and replace elements, as a function that fills an array
     /// returns it. `None` for any other value.
-    fn constant_bits(&self, value: &Expr, width: u32) -> Option<Vec<u64>> {
+    pub(super) fn constant_bits(&self, value: &Expr, width: u32) -> Option<Vec<u64>> {
         let count = width.div_ceil(64).max(1) as usize;
         let fit = |mut words: Vec<u64>| {
             words.resize(count, 0);
@@ -1027,25 +1055,23 @@ impl Lowering<'_> {
         }
     }
 
-    /// One-bit elements joined, the first one highest.
-    pub(super) fn join_all(&self, elements: Vec<Expr>, span: crate::diag::Span) -> Expr {
+    /// Elements of `field` bits joined, the first one highest.
+    pub(super) fn join_all(
+        &self,
+        elements: Vec<Expr>,
+        field: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
         let constant: Option<Vec<u64>> = elements
             .iter()
-            .map(|element| self.constant_expr(element).map(|bit| bit as u64 & 1))
+            .map(|element| self.constant_expr(element).map(|code| code as u64))
             .collect();
-        if let Some(bits) = constant.filter(|bits| !bits.is_empty()) {
-            let mut words = vec![0; bits.len().div_ceil(64)];
-            for (position, bit) in bits.iter().rev().enumerate() {
-                words[position / 64] |= bit << (position % 64);
-            }
-            return match words.as_slice() {
-                [word] => Expr::Const(*word),
-                _ => Expr::WideConst(words),
-            };
+        if let Some(codes) = constant.filter(|codes| !codes.is_empty()) {
+            return words_const(crate::ir::storage::joined(&codes, field));
         }
         elements
             .into_iter()
-            .reduce(|higher, next| self.join_elements(&higher, &next, 1, span))
+            .reduce(|higher, next| self.join_elements(&higher, &next, field, span))
             .unwrap_or(Expr::Unknown)
     }
 

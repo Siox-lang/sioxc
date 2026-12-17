@@ -34,6 +34,14 @@ impl<'a> Lowering<'a> {
         if !is_vector_ref {
             return None;
         }
+        // Codes have no complement: each element's `not` is its enum's.
+        let codes = |layout: SourceLayout| layout.is_packed_array() && layout.field() > 1;
+        if self
+            .source_operand_layout(rhs, &HashMap::new())
+            .is_some_and(codes)
+        {
+            return None;
+        }
         let w = self.ast_width(rhs);
         (w > 1).then(|| {
             // Over 64 bits, the same mask in whole words: the per-element
@@ -891,13 +899,10 @@ impl<'a> Lowering<'a> {
             let range = layout.index_range();
             let value = match attr {
                 "length" => match &layout.kind {
-                    LayoutKind::Array { range, .. } => range
-                        .and_then(LayoutRange::len)
-                        .and_then(|length| i64::try_from(length).ok()),
-                    _ => layout
-                        .bit_width()
-                        .and_then(|width| i64::try_from(width).ok()),
-                },
+                    LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
+                    _ => layout.bit_width(),
+                }
+                .and_then(|length| i64::try_from(length).ok()),
                 "left" => range.map(|range| range.left),
                 "right" => range.map(|range| range.right),
                 "low" => range.map(|range| range.left.min(range.right)),
@@ -927,10 +932,8 @@ impl<'a> Lowering<'a> {
             }
             if let Some(layout) = expr_path(base).and_then(|path| self.persisted_layout(&path)) {
                 let length = match &layout.kind {
-                    LayoutKind::Array { range, .. } => range.and_then(LayoutRange::len),
-                    LayoutKind::Packed { width, .. } | LayoutKind::Scalar { width, .. } => {
-                        Some(u64::from(*width))
-                    }
+                    LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
+                    LayoutKind::Scalar { width, .. } => Some(u64::from(*width)),
                     LayoutKind::Opaque { width, .. } => width.map(u64::from),
                     LayoutKind::Struct { .. } => None,
                 };
@@ -939,7 +942,8 @@ impl<'a> Lowering<'a> {
                 }
             }
             if let Some(sig) = self.base_signal(base) {
-                return Expr::Const(self.out.signals[sig.0 as usize].width as u64);
+                let width = self.out.signals[sig.0 as usize].width;
+                return Expr::Const(u64::from(width / self.signal_field(sig)));
             }
             // A computed vector (`(a clip b)::length`, `(a + b)::length`) is as
             // long as the checker typed it.
@@ -998,11 +1002,11 @@ impl<'a> Lowering<'a> {
             }
             return Expr::Unknown;
         }
-        if let Some((signal, left, right)) = self.packed_part(base) {
+        if let Some((signal, part)) = self.packed_part(base) {
             let span = ast::expr_span(base);
             return match attr {
-                "event" => self.part_event(signal, left.max(right), left.min(right), span),
-                "old" => self.packed_elements(&Expr::Old(signal), left, right, span),
+                "event" => self.part_event(signal, part, span),
+                "old" => self.packed_elements(&Expr::Old(signal), part, span),
                 _ => Expr::Unknown,
             };
         }
@@ -1055,9 +1059,9 @@ impl<'a> Lowering<'a> {
         Some(leaves)
     }
 
-    /// The elements of a packed signal, first and last, that an expression names
-    /// (`clks[2]`, `bus[7..4]`, or a parameter bound to either).
-    pub(super) fn packed_part(&self, base: &ast::Expr) -> Option<(SignalId, u32, u32)> {
+    /// The elements of a packed signal that an expression names (`clks[2]`,
+    /// `bus[7..4]`, or a parameter bound to either).
+    pub(super) fn packed_part(&self, base: &ast::Expr) -> Option<(SignalId, ElementSpan)> {
         if self.promotion_of(base).is_some() {
             return None;
         }
@@ -1073,7 +1077,8 @@ impl<'a> Lowering<'a> {
 
     /// Whether elements of a packed signal changed: the signal did, and one of
     /// them is not what it was.
-    fn part_event(&self, signal: SignalId, hi: u32, lo: u32, span: crate::diag::Span) -> Expr {
+    fn part_event(&self, signal: SignalId, part: ElementSpan, span: crate::diag::Span) -> Expr {
+        let (hi, lo) = part.bits();
         let changed = |hi, lo| {
             let now = self.source_slice(&Expr::Current(signal), hi, lo, span);
             let before = self.source_slice(&Expr::Old(signal), hi, lo, span);

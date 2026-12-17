@@ -19,6 +19,17 @@ pub(crate) fn field_bits(bits: u32) -> u32 {
 /// The widest field whose array is one packed signal. Wider elements are
 /// signals of their own.
 pub(crate) const WIDEST_PACKED_FIELD: u32 = 1;
+// TEMPORARY
+pub(crate) fn widest() -> u32 {
+    static W: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *W.get_or_init(|| {
+        std::env::var("SIOX_FIELD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(WIDEST_PACKED_FIELD)
+    })
+}
+// END TEMPORARY
 
 /// The bits `value` needs.
 pub(crate) fn bits_for(value: u64) -> u32 {
@@ -153,6 +164,18 @@ pub(crate) fn stored_as(encoding: &LogicEncoding, codes: &BTreeMap<u64, u64>) ->
     }
 }
 
+/// `codes` side by side in fields of `field` bits, low word first: the last
+/// one is the lowest, as an array's last element is.
+pub(crate) fn joined(codes: &[u64], field: u32) -> Vec<u64> {
+    let length = codes.len() * field as usize;
+    let mut words = vec![0u64; length.div_ceil(64).max(1)];
+    for (position, code) in codes.iter().rev().enumerate() {
+        let at = position * field as usize;
+        words[at / 64] |= (code & (u64::MAX >> (64 - field))) << (at % 64);
+    }
+    words
+}
+
 /// The source numbers of an enum's codes as one constant, low word first, and
 /// the bits each takes: the number of `code` is at bit `code * bits`.
 pub(crate) fn number_table(numbers: &HashMap<u64, u64>) -> (Vec<u64>, u32) {
@@ -170,6 +193,18 @@ pub(crate) fn number_table(numbers: &HashMap<u64, u64>) -> (Vec<u64>, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last code is the lowest, whatever word it falls in.
+    #[test]
+    fn joined_codes_run_down_to_the_lowest_bit() {
+        assert_eq!(joined(&[1, 0, 1, 1], 1), [0b1011]);
+        assert_eq!(joined(&[2, 0, 1], 2), [0b10_00_01]);
+        assert_eq!(joined(&[8, 3], 4), [0x83]);
+        let codes: Vec<u64> = (0..17).map(|code| code % 16).collect();
+        assert_eq!(joined(&codes, 4), [0x1234_5678_9abc_def0, 0]);
+        assert_eq!(joined(&[7, 5], 64), [5, 7]);
+        assert_eq!(joined(&[], 4), [0]);
+    }
 
     /// `levels` by number: `0`/`1` known, anything else unknown. Equal
     /// characters act alike; the first of each known level is the binary one.

@@ -206,7 +206,18 @@ impl<'a> Lowering<'a> {
     /// its own or its elements'.
     pub(super) fn resolves(&self, signal: u32) -> bool {
         let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
-        self.op_impls.contains("Resolve", &ty) || self.element_resolve(signal).is_some()
+        self.op_impls.contains("Resolve", &ty)
+            || self.element_resolve(signal).is_some()
+            || self.code_resolve(signal).is_some()
+    }
+
+    /// The element type whose `Resolve` folds each element of an array of
+    /// codes, as it does a signal of its own.
+    fn code_resolve(&self, signal: u32) -> Option<String> {
+        (self.code_elements.get(&signal))
+            .map(|(element, _)| element)
+            .filter(|element| self.op_impls.contains("Resolve", element))
+            .cloned()
     }
 
     /// Lead with the mistake (several sources driving one signal), not its
@@ -254,7 +265,7 @@ impl<'a> Lowering<'a> {
             d = d.at(declared.declaration_span);
         }
         // A kernel type has no recorded name: `` for `integer` (#154).
-        let element = self.out.array_element_enums.get(&signal.0);
+        let element = self.signal_element(signal);
         let ty = element.or_else(|| self.sig_type.get(&signal.0));
         let ty = ty.map_or("", String::as_str);
         let ty = match ty {
@@ -374,12 +385,16 @@ impl<'a> Lowering<'a> {
                 continue;
             }
 
+            if let Some(element) = self.code_resolve(*t) {
+                match self.resolve_code_contexts(SignalId(*t), ctxs, &element) {
+                    Some(value) => replaced.push((*t, value, labels, resolved_ctx)),
+                    None => self.report_no_resolve(&element, &path, declaration_span),
+                }
+                continue;
+            }
+
             // Each context: fold its drivers (later overrides) over a 'Z' base.
-            let neutral = self
-                .logic_encoding(&ty)
-                .and_then(LogicEncoding::high_impedance_value)
-                .or_else(|| self.new_defaults.get(&ty).copied())
-                .unwrap_or(0);
+            let neutral = self.neutral_code(&ty);
             let mut contributions = Vec::new();
             for idxs in ctxs.values() {
                 let mut acc = Expr::Const(neutral);
@@ -400,37 +415,11 @@ impl<'a> Lowering<'a> {
             let mut it = contributions.into_iter();
             let mut folded = it.next().unwrap();
             for c in it {
-                let resolved = self
-                    .logic_encoding(&ty)
-                    .and_then(|encoding| encoding.binary_ops.get("resolve"))
-                    .map(|table| {
-                        self.source_values.borrow_mut().binary_table(
-                            &folded,
-                            &c,
-                            table,
-                            declaration_span,
-                        )
-                    })
-                    .or_else(|| {
-                        self.inline_resolve(
-                            &ty,
-                            folded.clone(),
-                            c,
-                            declaration_span,
-                            self.out.source_layouts.get(&path),
-                        )
-                    });
-                match resolved {
+                let layout = self.out.source_layouts.get(&path);
+                match self.resolve_pair(&ty, folded.clone(), c, declaration_span, layout) {
                     Some(r) => folded = r,
                     None => {
-                        self.sink.emit(
-                            crate::diag::Diagnostic::error(format!(
-                                "could not inline `impl Resolve for {ty}` folding `{path}`"
-                            ))
-                            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-                            .at(declaration_span)
-                            .help("the Resolve implementation must have a finite hardware form"),
-                        );
+                        self.report_no_resolve(&ty, &path, declaration_span);
                         break;
                     }
                 }
@@ -451,6 +440,209 @@ impl<'a> Lowering<'a> {
                 part: Vec::new(),
             });
         }
+    }
+
+    fn report_no_resolve(&mut self, ty: &str, path: &str, span: crate::diag::Span) {
+        self.sink.emit(
+            crate::diag::Diagnostic::error(format!(
+                "could not inline `impl Resolve for {ty}` folding `{path}`"
+            ))
+            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+            .at(span)
+            .help("the Resolve implementation must have a finite hardware form"),
+        );
+    }
+
+    /// The code a driver of `ty` has where it drives nothing.
+    fn neutral_code(&self, ty: &str) -> u64 {
+        self.logic_encoding(ty)
+            .and_then(LogicEncoding::high_impedance_value)
+            .or_else(|| self.new_defaults.get(ty).copied())
+            .unwrap_or(0)
+    }
+
+    /// Two drivers of `ty` resolved: through a compact source-derived table for
+    /// a logic enum, or through the inlined impl for any other type.
+    fn resolve_pair(
+        &self,
+        ty: &str,
+        left: Expr,
+        right: Expr,
+        span: crate::diag::Span,
+        layout: Option<&SourceLayout>,
+    ) -> Option<Expr> {
+        let table =
+            (self.logic_encoding(ty)).and_then(|encoding| encoding.binary_ops.get("resolve"));
+        match table {
+            Some(table) => {
+                let mut arena = self.source_values.borrow_mut();
+                Some(arena.binary_table(&left, &right, table, span))
+            }
+            None => self.inline_resolve(ty, left, right, span, layout),
+        }
+    }
+
+    /// The value of an array of codes that several contexts drive. Each element
+    /// resolves among the contexts that write it, as a signal of its own does:
+    /// one that a single context writes takes what it writes.
+    fn resolve_code_contexts(
+        &self,
+        signal: SignalId,
+        contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
+        element: &str,
+    ) -> Option<Expr> {
+        let span = self.out.signals[signal.0 as usize].declaration_span;
+        let field = self.signal_field(signal);
+        let count = self.out.signals[signal.0 as usize].width / field;
+        let drivers = |indices: &[usize]| -> Vec<&Driver> {
+            (indices.iter())
+                .map(|&index| &self.hardware.drivers[index])
+                .collect()
+        };
+        let writers = |position: u32| -> Vec<u32> {
+            let (hi, lo) = ElementSpan::one(position, field).bits();
+            let writes = |driver: &&Driver| {
+                driver.part.is_empty() || driver.part.iter().any(|&(h, l)| l <= lo && hi <= h)
+            };
+            (contexts.iter())
+                .filter(|(_, indices)| drivers(indices).iter().any(writes))
+                .map(|(&context, _)| context)
+                .collect()
+        };
+        // From the first element to the last, as they are joined: the elements
+        // the same contexts write, together.
+        let mut parts: Vec<(ElementSpan, Vec<u32>)> = Vec::new();
+        for position in (0..count).rev() {
+            let writers = writers(position);
+            match parts.last_mut() {
+                Some((part, same)) if *same == writers && writers.len() < 2 => {
+                    part.right = position;
+                }
+                _ => parts.push((ElementSpan::one(position, field), writers)),
+            }
+        }
+        let neutral = Expr::Const(self.neutral_code(element));
+        let layout = self.named_source_layout(element, span);
+        let mut joined: Option<Expr> = None;
+        for (part, writers) in parts {
+            let (hi, lo) = part.bits();
+            let value = match writers.as_slice() {
+                [] | [_] => {
+                    let drivers = writers
+                        .first()
+                        .map_or(Vec::new(), |at| drivers(&contexts[at]));
+                    let whole = (drivers.iter()).fold(self.held(signal), |before, driver| {
+                        self.driven(driver, driver.expr.clone(), &before, span)
+                    });
+                    let mut arena = self.source_values.borrow_mut();
+                    arena.raw_slice(&whole, hi, lo, span)
+                }
+                writers => {
+                    let mut seen = HashMap::new();
+                    let mut resolved = None;
+                    for context in writers {
+                        let contribution = (drivers(&contexts[context]).iter())
+                            .filter(|driver| {
+                                let part = &driver.part;
+                                part.is_empty() || part.iter().any(|&(h, l)| l <= lo && hi <= h)
+                            })
+                            .fold(neutral.clone(), |before, driver| {
+                                let written = self.contribution(
+                                    &driver.expr,
+                                    (hi, lo),
+                                    &neutral,
+                                    span,
+                                    &mut seen,
+                                );
+                                self.driven(driver, written, &before, span)
+                            });
+                        resolved = Some(match resolved {
+                            None => contribution,
+                            Some(left) => self.resolve_pair(
+                                element,
+                                left,
+                                contribution,
+                                span,
+                                layout.as_ref(),
+                            )?,
+                        });
+                    }
+                    resolved?
+                }
+            };
+            joined = Some(match joined {
+                None => value,
+                Some(higher) => self.join_elements(&higher, &value, part.width(), span),
+            });
+        }
+        joined
+    }
+
+    /// `value` where `driver` applies, else `before`.
+    fn driven(&self, driver: &Driver, value: Expr, before: &Expr, span: crate::diag::Span) -> Expr {
+        match &driver.cond {
+            None => value,
+            Some(condition) => {
+                self.source_select(condition, &value, before, driver.span.unwrap_or(span))
+            }
+        }
+    }
+
+    /// The bits `hi..=lo` that a driver's value gives an element: `neutral`
+    /// where the writes it is made of leave what the signal held.
+    fn contribution(
+        &self,
+        value: &Expr,
+        (hi, lo): (u32, u32),
+        neutral: &Expr,
+        span: crate::diag::Span,
+        seen: &mut HashMap<ProcessValueId, Expr>,
+    ) -> Expr {
+        let Expr::Canonical { value: id, .. } = value else {
+            return (self.source_values.borrow_mut()).raw_slice(value, hi, lo, span);
+        };
+        if let Some(known) = seen.get(id) {
+            return known.clone();
+        }
+        let arena = self.source_values.borrow();
+        let held = arena.holds.contains(id);
+        let fixed = arena.slice_merges.get(id).cloned();
+        let dynamic = arena.dynamic_merges.get(id).cloned();
+        let choice = match &arena.ir.values[id.0 as usize].kind {
+            ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => Some([*condition, *then_value, *else_value].map(|id| arena.reference(id))),
+            _ => None,
+        };
+        drop(arena);
+        let mut below = |value: &Expr| self.contribution(value, (hi, lo), neutral, span, seen);
+        let part = if held {
+            neutral.clone()
+        } else if let Some(merge) = fixed.filter(|merge| merge.hi < lo || hi < merge.lo) {
+            below(&merge.base)
+        } else if let Some(merge) = dynamic {
+            let before = below(&merge.base);
+            let at = Expr::Const(u64::from(lo));
+            let hit = self.source_binary(BinOp::Eq, &merge.position, &at, span);
+            let written = (self.source_values.borrow_mut()).raw_slice(
+                &merge.value,
+                merge.region_width - 1,
+                0,
+                span,
+            );
+            self.source_select(&hit, &written, &before, span)
+        } else if let Some([condition, then_value, else_value]) = choice {
+            let (then_value, else_value) = (below(&then_value), below(&else_value));
+            self.source_select(&condition, &then_value, &else_value, span)
+        } else {
+            self.source_values
+                .borrow_mut()
+                .raw_slice(value, hi, lo, span)
+        };
+        seen.insert(*id, part.clone());
+        part
     }
 
     /// Fold the drivers contributing to one signal through its type's `Resolve`

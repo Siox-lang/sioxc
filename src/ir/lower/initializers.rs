@@ -398,8 +398,8 @@ impl<'a> Lowering<'a> {
     ) {
         if let Some(&id) = self.locals.get(prefix) {
             // From the highest position down, so from the first label.
-            let width = self.out.signals[id.0 as usize].width;
-            let positions = (0..width).rev().zip(elems);
+            let count = self.out.signals[id.0 as usize].width / self.signal_field(id);
+            let positions = (0..count).rev().zip(elems);
             let elements: Vec<(u32, &ast::Expr)> = positions.collect();
             if !self.seed_packed(id, &elements) {
                 self.report_non_constant_init(prefix, span);
@@ -515,7 +515,7 @@ impl<'a> Lowering<'a> {
     /// Seed elements of a packed signal, each at its position. `false` when
     /// one is not constant.
     fn seed_packed(&mut self, id: SignalId, elements: &[(u32, &ast::Expr)]) -> bool {
-        let element = self.out.array_element_enums.get(&id.0).cloned();
+        let element = self.signal_element(id).cloned();
         let mut codes = Vec::new();
         for &(position, value) in elements {
             let Some(code) = self.const_init_value(value, element.as_deref(), false) else {
@@ -538,15 +538,27 @@ impl<'a> Lowering<'a> {
 
     /// Seed the elements of a packed signal from the first one on.
     pub(super) fn seed_element_words(&mut self, id: SignalId, codes: &[u64]) {
-        let width = self.out.signals[id.0 as usize].width;
-        let positions = (0..width).rev().zip(codes.iter().copied());
+        let count = self.out.signals[id.0 as usize].width / self.signal_field(id);
+        let positions = (0..count).rev().zip(codes.iter().copied());
         let codes: Vec<(u32, u64)> = positions.collect();
         self.seed_packed_codes(id, &codes);
     }
 
-    /// Each element's value bit, and its discriminant in the companion where
-    /// that bit does not tell it.
+    /// Each element's code, or its value bit and its discriminant in the
+    /// companion where that bit does not tell it.
     fn seed_packed_codes(&mut self, id: SignalId, elements: &[(u32, u64)]) {
+        if self.code_elements.contains_key(&id.0) {
+            let field = self.signal_field(id);
+            let signal = &mut self.out.signals[id.0 as usize];
+            signal.init.resize(signal.width.div_ceil(64) as usize, 0);
+            for &(position, code) in elements {
+                let at = ElementSpan::one(position, field).bits().1;
+                let mask = u64::MAX >> (64 - field);
+                let word = &mut signal.init[at as usize / 64];
+                *word = *word & !(mask << (at % 64)) | (code & mask) << (at % 64);
+            }
+            return;
+        }
         let element = self.out.array_element_enums.get(&id.0).cloned();
         let encoding = element
             .as_deref()
@@ -581,6 +593,16 @@ impl<'a> Lowering<'a> {
     /// metadata. Array elements and struct fields must not silently use a
     /// value-only initializer while an equivalent scalar retains X/Z.
     pub(super) fn seed_constant_leaf(&mut self, id: SignalId, expression: &ast::Expr) -> bool {
+        if self.code_elements.contains_key(&id.0) {
+            let value = self.lower_for_signal(expression, id);
+            let width = self.out.signals[id.0 as usize].width;
+            let words = self.constant_bits(&value, width);
+            let constant = words.is_some();
+            if let Some(words) = words {
+                self.out.signals[id.0 as usize].init = words;
+            }
+            return constant;
+        }
         let signal = &self.out.signals[id.0 as usize];
         let Some(mut words) =
             self.const_init_words(expression, signal.enum_type.as_deref(), signal.char)

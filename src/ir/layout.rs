@@ -95,6 +95,16 @@ impl ElementSpan {
         self.left < self.right
     }
 
+    /// The same elements in a value of their own, in which they run as they
+    /// were declared.
+    pub fn alone(self) -> Self {
+        Self {
+            left: self.left.saturating_sub(self.left.min(self.right)),
+            right: self.right.saturating_sub(self.left.min(self.right)),
+            field: self.field,
+        }
+    }
+
     /// The positions from the first to the last.
     pub fn positions(self) -> impl DoubleEndedIterator<Item = u32> {
         let (low, high) = (self.left.min(self.right), self.left.max(self.right));
@@ -230,7 +240,7 @@ impl SourceLayout {
                     ..
                 },
                 Some(length),
-            ) if (1..=crate::ir::storage::WIDEST_PACKED_FIELD).contains(field)
+            ) if (1..=crate::ir::storage::widest()).contains(field)
                 && length.checked_mul(*field).is_some() =>
             {
                 LayoutKind::Packed {
@@ -255,6 +265,20 @@ impl SourceLayout {
             LayoutKind::Packed { field, .. } => *field,
             _ => 1,
         }
+    }
+
+    /// How many elements an array has.
+    pub fn length(&self) -> Option<u64> {
+        match &self.kind {
+            LayoutKind::Packed { width, field, .. } => Some(u64::from(width / field)),
+            LayoutKind::Array { range, .. } => (*range)?.len(),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a plain array (`[Bit; 8]`) in one signal.
+    pub fn is_packed_array(&self) -> bool {
+        matches!(&self.kind, LayoutKind::Packed { family, .. } if family.is_empty())
     }
 
     /// The same layout with the elements of every plain packed array apart, as

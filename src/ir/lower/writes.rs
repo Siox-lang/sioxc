@@ -67,10 +67,9 @@ impl<'a> Lowering<'a> {
                     let physical = positions
                         .iter()
                         .find_map(|&(label, position)| (label == logical).then_some(position))?;
-                    return Some(self.source_slice(
+                    return Some(self.packed_elements(
                         &Expr::Current(signal),
-                        physical,
-                        physical,
+                        ElementSpan::one(physical, self.signal_field(signal)),
                         ast::expr_span(index),
                     ));
                 }
@@ -86,12 +85,33 @@ impl<'a> Lowering<'a> {
                 } else {
                     self.source_binary(BinOp::Sub, &lowered_index, &right_label, span)
                 };
-                let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
+                let field = self.signal_field(signal);
+                let position = self.field_position(position, field, span);
                 let shifted =
                     self.source_binary(BinOp::Shr, &Expr::Current(signal), &position, span);
-                Some(self.source_slice(&shifted, 0, 0, span))
+                Some(self.source_slice(&shifted, field - 1, 0, span))
             }
         }
+    }
+
+    /// The lowest bit of the element at `position` in a packed value. Both are
+    /// kernel integers, whatever the width of what they are used with.
+    pub(super) fn field_position(
+        &self,
+        position: Expr,
+        field: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if let Expr::Const(position) = position {
+            return Expr::Const(position * u64::from(field));
+        }
+        let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
+        if field == 1 {
+            return position;
+        }
+        let field = Expr::Const(u64::from(field));
+        let lowest = self.source_binary(BinOp::Mul, &position, &field, span);
+        self.bind_source_scalar(lowest, span, crate::types::Ty::Integer)
     }
 
     /// A dynamic aggregate write (`mem[addr] = v`, `m[row][col] = v`, or
@@ -127,57 +147,31 @@ impl<'a> Lowering<'a> {
                     expr: self.coerce_to_target(signal, expr.clone()),
                     part: Vec::new(),
                 }),
-                DynamicWriteTarget::PackedBit {
+                DynamicWriteTarget::PackedElement {
                     signal,
                     position,
                     hit,
                 } => {
                     let width = self.out.signals[signal.0 as usize].width;
+                    let field = self.signal_field(signal);
                     let base = self.slice_write_base(signal, sequential, pending);
                     let fixed = match position {
-                        Expr::Const(bit) => u32::try_from(bit).ok(),
+                        Expr::Const(position) => u32::try_from(position).ok(),
                         _ => None,
                     };
-                    let element = self.out.array_element_enums.get(&signal.0);
-                    let encoding = element
-                        .and_then(|element| self.logic_encoding(element))
-                        .cloned();
-                    let expr = element
-                        .and_then(|element| self.element_code(value, element))
-                        .map_or_else(|| expr.clone(), Expr::Const);
-                    let value_bit = encoding
-                        .as_ref()
-                        .map(|encoding| {
-                            self.source_values.borrow_mut().value_bit(
-                                &expr,
-                                encoding,
-                                ast::expr_span(value),
-                            )
-                        })
-                        .unwrap_or_else(|| expr.clone());
-                    // The element holds the code written, whatever it is.
-                    let value_bit = match &encoding {
-                        Some(encoding) if self.holds_metavalues(signal) => {
-                            let span = ast::expr_span(value);
-                            let binary = self.source_values.borrow_mut().disc_in(
-                                &expr,
-                                &encoding.binary,
-                                span,
-                            );
-                            let meta = self.source_select(&binary, &Expr::Const(0), &expr, span);
-                            self.with_metavalues(&value_bit, meta, span)
-                        }
-                        _ => value_bit,
+                    let fixed = fixed.map(|position| ElementSpan::one(position, field));
+                    let expr = if self.code_elements.contains_key(&signal.0) {
+                        self.lower_signal_element(value, signal)
+                    } else {
+                        self.value_bit_element(value, &expr, signal)
                     };
                     let expr = match fixed {
-                        Some(bit) => {
-                            self.merge_slice(base, bit, bit, value_bit, width, target_span)
-                        }
+                        Some(part) => self.merge_elements(base, part, expr, width, target_span),
                         None => self.merge_dynamic_slice(
                             base,
-                            position,
-                            1,
-                            value_bit,
+                            self.field_position(position, field, target_span),
+                            field,
+                            expr,
                             width,
                             target_span,
                         ),
@@ -187,12 +181,35 @@ impl<'a> Lowering<'a> {
                         target: signal,
                         cond: self.source_write_guard(cond, hit.clone(), target_span),
                         expr,
-                        part: fixed.map(|bit| (bit, bit)).into_iter().collect(),
+                        part: fixed.map(ElementSpan::bits).into_iter().collect(),
                     });
                 }
             }
         }
         Some(updates)
+    }
+
+    /// `value`, lowered as `expr`, as an element of a packed `signal` that
+    /// keeps a value bit for each: the element holds the code written, whatever
+    /// it is.
+    fn value_bit_element(&self, value: &ast::Expr, expr: &Expr, signal: SignalId) -> Expr {
+        let element = self.out.array_element_enums.get(&signal.0);
+        let expr = element
+            .and_then(|element| self.element_code(value, element))
+            .map_or_else(|| expr.clone(), Expr::Const);
+        let Some(encoding) = element.and_then(|element| self.logic_encoding(element)) else {
+            return expr;
+        };
+        let span = ast::expr_span(value);
+        let mut arena = self.source_values.borrow_mut();
+        let value_bit = arena.value_bit(&expr, encoding, span);
+        if !self.holds_metavalues(signal) {
+            return value_bit;
+        }
+        let binary = arena.disc_in(&expr, &encoding.binary, span);
+        drop(arena);
+        let meta = self.source_select(&binary, &Expr::Const(0), &expr, span);
+        self.with_metavalues(&value_bit, meta, span)
     }
 
     /// A whole struct written to an array element chosen at runtime
@@ -453,9 +470,33 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The value written into a part of the packed `signal`: a character is
-    /// its element's, with the companion a metavalue needs.
-    pub(super) fn lower_packed_part(&self, source: &ast::Expr, signal: SignalId) -> Expr {
+    /// `source` as one element of the packed `signal`, whose elements are whole
+    /// codes.
+    fn lower_signal_element(&self, source: &ast::Expr, signal: SignalId) -> Expr {
+        let element = self.signal_element(signal);
+        match element.and_then(|element| self.named_source_layout(element, ast::expr_span(source)))
+        {
+            Some(element) => self.lower_element(source, &HashMap::new(), &element),
+            None => Expr::Unknown,
+        }
+    }
+
+    /// The value written into the elements `index` names of the packed
+    /// `signal`: a character is its element's, with the companion a metavalue
+    /// needs.
+    pub(super) fn lower_packed_part(
+        &self,
+        source: &ast::Expr,
+        signal: SignalId,
+        index: &ast::Expr,
+    ) -> Expr {
+        if self.code_elements.contains_key(&signal.0) {
+            let path = &self.out.signals[signal.0 as usize].path;
+            return match self.out.source_layouts.get(path) {
+                Some(layout) => self.lower_part_value(source, layout, index, &HashMap::new()),
+                None => Expr::Unknown,
+            };
+        }
         let code = (self.out.array_element_enums.get(&signal.0)).and_then(|element| {
             let code = self.element_code(source, element)?;
             let encoding = self.logic_encoding(element)?;
@@ -523,7 +564,7 @@ impl<'a> Lowering<'a> {
                     let position = positions
                         .into_iter()
                         .find_map(|(label, position)| (label == logical).then_some(position))?;
-                    out.push(DynamicWriteTarget::PackedBit {
+                    out.push(DynamicWriteTarget::PackedElement {
                         signal,
                         position: Expr::Const(u64::from(position)),
                         hit: hit.unwrap_or(Expr::Const(1)),
@@ -547,7 +588,7 @@ impl<'a> Lowering<'a> {
                     self.source_binary(BinOp::Sub, &lowered_index, &right_label, span)
                 };
                 let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
-                out.push(DynamicWriteTarget::PackedBit {
+                out.push(DynamicWriteTarget::PackedElement {
                     signal,
                     position,
                     hit: hit.unwrap_or(Expr::Const(1)),
@@ -558,14 +599,14 @@ impl<'a> Lowering<'a> {
     }
 
     /// A slice-assignment target `y[hi..lo]`: the base signal and the
-    /// positions of its first and last element as written.
-    pub(super) fn slice_target(&self, target: &ast::Expr) -> Option<(SignalId, u32, u32)> {
+    /// elements it names.
+    pub(super) fn slice_target(&self, target: &ast::Expr) -> Option<(SignalId, ElementSpan)> {
         let ast::Expr::Index { base, index, .. } = target else {
             return None;
         };
-        let (left, right) = self.storage_slice_bounds(base, index)?;
+        let part = self.storage_slice_bounds(base, index)?;
         let signal = *self.locals.get(&expr_path(base)?)?;
-        Some((signal, left, right))
+        Some((signal, part))
     }
 
     /// What a write of a slice (`y[3..0] = a;`) leaves in its signal, and the
@@ -578,16 +619,15 @@ impl<'a> Lowering<'a> {
         pending: &[NextUpdate],
         span: crate::diag::Span,
     ) -> Option<(SignalId, Expr, (u32, u32))> {
-        let (signal, left, right) = self.slice_target(target)?;
-        let mut value = self.lower_packed_part(value, signal);
-        let (hi, lo) = (left.max(right), left.min(right));
-        if left < right {
-            value = self.packed_elements(&value, 0, hi - lo, span);
-        }
+        let (signal, part) = self.slice_target(target)?;
+        let ast::Expr::Index { index, .. } = target else {
+            return None;
+        };
+        let value = self.lower_packed_part(value, signal, index);
         let width = self.out.signals[signal.0 as usize].width;
         let base = self.slice_write_base(signal, sequential, pending);
-        let merged = self.merge_slice(base, hi, lo, value, width, span);
-        Some((signal, merged, (hi, lo)))
+        let merged = self.merge_elements(base, part, value, width, span);
+        Some((signal, merged, part.bits()))
     }
 
     /// A partial (bit-slice) write as a read-modify-write over `base`:

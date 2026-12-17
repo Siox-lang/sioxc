@@ -95,15 +95,17 @@ impl<'a> Lowering<'a> {
                 _ => contested.push((hi, lo, here)),
             }
         }
-        let range = match self.out.source_layouts.get(path).map(|layout| &layout.kind) {
-            Some(LayoutKind::Packed { range, .. }) => *range,
-            _ => None,
+        let (range, field) = match self.out.source_layouts.get(path).map(|layout| &layout.kind) {
+            Some(LayoutKind::Packed { range, field, .. }) => (*range, *field),
+            _ => (None, 1),
         };
-        let name = |hi: u32, lo: u32| match range {
+        let name = |hi: u32, lo: u32| match (range, hi / field, lo / field) {
             _ if (hi, lo) == (top, 0) => path.clone(),
-            Some(range) if hi == lo => format!("{path}[{}]", range.label_at(lo)),
-            Some(range) => format!("{path}[{}..{}]", range.label_at(hi), range.label_at(lo)),
-            None => path.clone(),
+            (Some(range), hi, lo) if hi == lo => format!("{path}[{}]", range.label_at(lo)),
+            (Some(range), hi, lo) => {
+                format!("{path}[{}..{}]", range.label_at(hi), range.label_at(lo))
+            }
+            (None, ..) => path.clone(),
         };
         (contested.into_iter())
             .map(|(hi, lo, contexts)| (name(hi, lo), contexts))

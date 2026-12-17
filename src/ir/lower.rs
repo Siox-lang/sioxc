@@ -372,6 +372,11 @@ struct Lowering<'a> {
     /// Left non-hoisting between those windows, so any other caller keeps the
     /// fully inlined lowering.
     meta_temps: std::cell::RefCell<MetaTemps>,
+    /// Packed signal -> the enum of its elements and the bits each takes, for a
+    /// plain array of elements wider than a bit. They are whole codes, so
+    /// nothing about them is in a companion. `array_element_enums` has the
+    /// signals that hold a value bit per element.
+    code_elements: HashMap<u32, (String, u32)>,
     /// A computed comparison operand's companion (`(a or b) != a`): the
     /// operand's canonical value -> (companion signal, elements). The
     /// metavalue rule reads only signal companions when it is resolved.
@@ -417,7 +422,7 @@ struct Lowering<'a> {
     /// signal (the `ClockLike` edge methods are defined this way in std).
     self_signal: std::cell::Cell<Option<SignalId>>,
     /// The same for a receiver that is an element of a packed signal.
-    self_part: std::cell::Cell<Option<(SignalId, u32, u32)>>,
+    self_part: std::cell::Cell<Option<(SignalId, ElementSpan)>>,
     /// Type-family of each generic-fn parameter during inlining (param name ->
     /// the concrete argument's family), so operator dispatch in the body uses
     /// the caller's type (e.g. signed's signed `Ord`, not the kernel compare).
@@ -602,11 +607,11 @@ enum DynamicWriteTarget {
         /// Condition selecting this leaf.
         hit: Expr,
     },
-    /// One checked bit position inside a packed storage leaf.
-    PackedBit {
-        /// Packed signal the bit lives in.
+    /// One checked element of a packed storage leaf.
+    PackedElement {
+        /// Packed signal the element lives in.
         signal: SignalId,
-        /// Constant or runtime physical bit position within that signal.
+        /// Constant or runtime position of the element within that signal.
         position: Expr,
         /// Condition selecting this packed leaf through enclosing arrays.
         hit: Expr,

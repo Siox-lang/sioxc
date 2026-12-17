@@ -233,10 +233,9 @@ impl<'a> Lowering<'a> {
             ast::Expr::Index { base, index, .. }
                 if self.storage_slice_bounds(base, index).is_some() =>
             {
-                let (a, b) = self.storage_slice_bounds(base, index).unwrap();
+                let part = self.storage_slice_bounds(base, index).unwrap();
                 let lowered = self.lower_expr(base);
-                let span = ast::expr_span(e);
-                self.packed_elements(&lowered, a, b, span)
+                self.packed_elements(&lowered, part, ast::expr_span(e))
             }
             // A struct-field (`s.data`) or constant array-element (`a[2]`) access
             // resolves to its flattened signal; a *dynamic* array index
@@ -480,7 +479,14 @@ impl<'a> Lowering<'a> {
         value: &ast::Expr,
         span: crate::diag::Span,
     ) {
-        let want: u32 = parts.iter().map(|p| self.concat_part_width(p)).sum();
+        // Parts of an array of codes are codes too.
+        let codes = (self.source_operand_layout(value, &HashMap::new()))
+            .is_some_and(|layout| layout.is_packed_array() && layout.field() > 1);
+        let width = |part: &ast::Expr| match codes {
+            true => self.ast_width(part),
+            false => self.concat_part_width(part),
+        };
+        let want: u32 = parts.iter().map(width).sum();
         let Some(have) = self.ref_width(value) else {
             return;
         };
@@ -531,26 +537,26 @@ impl<'a> Lowering<'a> {
                 // width is the element's (a 4-bit disc), not one value bit — so
                 // `s: Logic = v[i]` matches, and a metavalue reconstructs.
                 // A range is a vector at any width: `v[0..0]` is one bit (#199).
+                let signal = expr_path(base).and_then(|path| self.locals.get(&path).copied());
+                let field = signal.map_or(1, |signal| self.signal_field(signal));
                 if a == b
+                    && field == 1
                     && !matches!(
                         index.as_ref(),
                         ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
                     )
-                    && expr_path(base)
-                        .and_then(|p| self.locals.get(&p))
-                        .is_some_and(|&id| self.out.signals[id.0 as usize].width > 1)
+                    && signal.is_some_and(|id| self.out.signals[id.0 as usize].width > 1)
                 {
                     // The element enum's own width: a plain enum packed by a
                     // synthesized encoding (`State`, 2 bits) is narrower
                     // than `Logic`'s 4 (#561).
-                    let element = expr_path(base)
-                        .and_then(|p| self.locals.get(&p))
+                    let element = signal
                         .and_then(|id| self.out.array_element_enums.get(&id.0))
                         .and_then(|element| self.enum_reprs.get(element))
                         .copied();
                     return Some(element.unwrap_or(4));
                 }
-                Some((a.max(b) - a.min(b) + 1) as u32)
+                Some((a.max(b) - a.min(b) + 1) as u32 * field)
             }
             ast::Expr::Index { .. } => {
                 // A constant element index (`v[2]`) reads its element signal.
@@ -632,7 +638,11 @@ impl<'a> Lowering<'a> {
                 rhs,
                 span,
             } => match self.expr_types.get(span) {
-                Some(crate::types::Ty::Array { len, .. }) if *len > 0 => *len,
+                Some(crate::types::Ty::Array {
+                    len,
+                    family: Some(_),
+                    ..
+                }) if *len > 0 => *len,
                 _ => self.ast_width(lhs).max(self.ast_width(rhs)),
             },
             // A conversion is as wide as its target (64 for kernel integer).
@@ -684,15 +694,7 @@ impl<'a> Lowering<'a> {
                         .operand_type_name(base)
                         .and_then(|ty| self.find_method(&ty, &field.text, None))
                         .and_then(|f| f.ret.as_ref())
-                        .map(|ret| {
-                            type_width(
-                                ret,
-                                &self.cur_env,
-                                &self.free_fns,
-                                &self.structs,
-                                &self.const_ranges,
-                            )
-                        });
+                        .map(|ret| self.declared_width(ret));
                     match declared {
                         Some(0) => self.ast_width(base),
                         Some(width) => width,
@@ -707,15 +709,7 @@ impl<'a> Lowering<'a> {
                     .free_fns
                     .get(callee)
                     .and_then(|f| f.ret.as_ref())
-                    .map(|ret| {
-                        type_width(
-                            ret,
-                            &self.cur_env,
-                            &self.free_fns,
-                            &self.structs,
-                            &self.const_ranges,
-                        )
-                    })
+                    .map(|ret| self.declared_width(ret))
                     .filter(|w| *w > 0)
                     .unwrap_or(64),
             },
@@ -724,7 +718,8 @@ impl<'a> Lowering<'a> {
             }
             ast::Expr::Index { base, index, .. } if self.slice_bounds(base, index).is_some() => {
                 let (a, b) = self.slice_bounds(base, index).unwrap();
-                (a.max(b) - a.min(b) + 1) as u32
+                let layout = self.source_operand_layout(base, &HashMap::new());
+                (a.max(b) - a.min(b) + 1) as u32 * layout.map_or(1, |layout| layout.field())
             }
             ast::Expr::Int { text, .. } => {
                 (u64::BITS - parse_int(text).unwrap_or(0).leading_zeros()).max(1)
@@ -757,6 +752,21 @@ impl<'a> Lowering<'a> {
     ) -> Option<Expr> {
         if !matches!(op, ast::BinOp::Eq | ast::BinOp::Ne) {
             return None;
+        }
+        // Elements that share a register compare as it does.
+        let codes = |expression: &ast::Expr| {
+            (self.source_operand_layout(expression, env))
+                .filter(|layout| layout.is_packed_array() && layout.field() > 1)
+        };
+        let (left, right) = (codes(lhs), codes(rhs));
+        if let Some(layout) = left.as_ref().or(right.as_ref()) {
+            let operand = |expression, own: &Option<SourceLayout>| {
+                self.lower_element(expression, env, own.as_ref().unwrap_or(layout))
+            };
+            let op = lower_binop(op.clone())?;
+            let span = ast::expr_span(lhs).to(ast::expr_span(rhs));
+            let (left, right) = (operand(lhs, &left), operand(rhs, &right));
+            return Some(self.source_binary(op, &left, &right, span));
         }
         let array = |expression: &ast::Expr| {
             let layout = self.source_operand_layout(expression, env)?;
@@ -1103,8 +1113,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Map a vector's declared index labels onto its zero-based storage bits.
-    /// The right label is bit 0 and the left the MSB, whichever way the range
+    /// Map a vector's declared index labels onto its zero-based positions.
+    /// The right label is the lowest and the left the highest, whichever way the range
     /// runs: `unsigned<15..8>` stores label 8 in bit 0, `unsigned<0..7>`
     /// label 7 (VHDL; #853).
     pub(super) fn packed_positions(&self, path: &str) -> Option<Vec<(i64, u32)>> {
@@ -1118,9 +1128,9 @@ impl<'a> Lowering<'a> {
         let low = left.min(right);
         let high = left.max(right);
         let signal = *self.locals.get(path)?;
-        let width = self.out.signals[signal.0 as usize].width;
+        let count = self.out.signals[signal.0 as usize].width / self.signal_field(signal);
         let span = i128::from(high) - i128::from(low) + 1;
-        if span != i128::from(width) {
+        if span != i128::from(count) {
             return None;
         }
         let range = crate::ir::LayoutRange { left, right };
@@ -1138,9 +1148,9 @@ impl<'a> Lowering<'a> {
         let (left, right) = self.declared_range(ty, &self.cur_env)?;
         let low = left.min(right);
         let high = left.max(right);
-        let width = self.block_local_width(ty);
+        let count = self.block_local_width(ty) / self.source_layout(ty, &self.cur_env).field();
         let span = i128::from(high) - i128::from(low) + 1;
-        if span != i128::from(width) {
+        if span != i128::from(count) {
             return None;
         }
         let range = crate::ir::LayoutRange { left, right };
@@ -1163,12 +1173,16 @@ impl<'a> Lowering<'a> {
         let ast::Expr::Index { base, index, .. } = e else {
             return None;
         };
-        if expr_path(base).is_some()
-            || matches!(
-                index.as_ref(),
-                ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-            )
-            || self.eval_const(index, &self.cur_env).is_some()
+        if expr_path(base).is_some() {
+            return None;
+        }
+        if let Some(element) = self.computed_element(base, index) {
+            return Some(element);
+        }
+        if matches!(
+            index.as_ref(),
+            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+        ) || self.eval_const(index, &self.cur_env).is_some()
         {
             return None;
         }
@@ -1201,11 +1215,24 @@ impl<'a> Lowering<'a> {
         Some(self.source_slice(&shifted, 0, 0, span))
     }
 
+    /// An element or a slice of a computed array of codes (`f()[i]`).
+    fn computed_element(&self, base: &ast::Expr, index: &ast::Expr) -> Option<Expr> {
+        let env = HashMap::new();
+        let layout = (self.source_operand_layout(base, &env))
+            .filter(|layout| layout.is_packed_array() && layout.field() > 1)?;
+        let value = self.lower_element(base, &env, &layout);
+        match self.source_packed_access(value, &layout, index, &env)? {
+            Val::Scalar(value) => Some(value),
+            _ => None,
+        }
+    }
+
     pub(super) fn storage_slice_bounds(
         &self,
         base: &ast::Expr,
         index: &ast::Expr,
-    ) -> Option<(u32, u32)> {
+    ) -> Option<ElementSpan> {
+        let mut field = 1;
         let named = expr_path(base).and_then(|path| {
             // An unpacked array's elements are signals of their own, not
             // bits of one: `arr[0..1]` is no bit slice (#314).
@@ -1225,6 +1252,7 @@ impl<'a> Lowering<'a> {
                 .and_then(SourceLayout::index_range)
                 .map(|range| (range.left, range.right))
                 .or_else(|| self.persisted_range(&path))?;
+            field = layout.map_or(1, SourceLayout::field);
             Some((self.slice_bounds(base, index)?, range))
         });
         let ((a, b), (left, right)) = if let Some(named) = named {
@@ -1280,7 +1308,11 @@ impl<'a> Lowering<'a> {
             return None;
         }
         let range = crate::ir::LayoutRange { left, right };
-        Some((range.bit_position(a)?, range.bit_position(b)?))
+        Some(ElementSpan {
+            left: range.bit_position(a)?,
+            right: range.bit_position(b)?,
+            field,
+        })
     }
 
     /// `m[r][c]` on a newtype over an array (`struct Matrix<T, R, C>([[T; C]; R])`)
