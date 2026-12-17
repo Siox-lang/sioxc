@@ -55,3 +55,253 @@ impl T {
     assert!(report.contains("|TB 32 12 3 2\n"), "{report}");
     assert!(report.contains("|HW 32 12 3\n"), "{report}");
 }
+
+/// Loops over a packed word's elements, which the compiler turns into
+/// operations on whole words. Each is checked against the same element
+/// function computed in the testbench, one element at a time.
+#[cfg(feature = "llvm")]
+mod whole_words {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+
+    fn compile(name: &str, source: &str, emit: Emit) -> (std::path::PathBuf, siox::ir::Design) {
+        let dir = std::env::temp_dir().join(format!("siox_words_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory(dir.join(format!("{name}.siox")), source),
+                emit,
+            )
+            .with_output(dir.join("out")),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{name}: {} {:?}",
+            compilation.render_diagnostics(),
+            compilation.failure
+        );
+        (dir, compilation.design.expect("a design"))
+    }
+
+    /// Simulate `body`, which drives `y` from `a`, `b` and `v`, and compare
+    /// each element with `expected`, an expression over `was` (what `y` held)
+    /// and the same inputs.
+    fn check(name: &str, element: &str, length: usize, body: &str, expected: &str) {
+        let last = length - 1;
+        let (zero, one) = if element == "Bool" {
+            ("false", "true")
+        } else {
+            ("'0'", "'1'")
+        };
+        let vector = if element == "Logic" {
+            format!("unsigned<{length}>")
+        } else {
+            format!("[{element}; {length}]")
+        };
+        // Unknown elements too, where there are any.
+        let third = if element == "Logic" { "'X'" } else { zero };
+        let fourth = if element == "Logic" { "'Z'" } else { one };
+        let source = format!(
+            r#"module g;
+use std::logic::{{Bit, Logic, ClockLike}};
+use std::bits::unsigned;
+fn pick(x: {element}, z: {element}) -> {element} {{ return if x == {one} {{ z }} else {{ not z }}; }}
+fn turn(x: {element}) -> {element} {{ match x {{ {one} => return {zero}, _ => return {one} }} }}
+fn all(x: {vector}) -> {vector} {{ let r: {vector}; for k in 0..{last} {{ r[k] = not x[k]; }} return r; }}
+fn some(n: integer) -> {element} {{
+    let m: integer = (n * n + n / 7) % 11;
+    return if m < 4 {{ {zero} }} else if m < 8 {{ {one} }} else if m < 10 {{ {third} }} else {{ {fourth} }};
+}}
+entity E {{ clk: Bit in, v: {element} in, a: {vector} in, b: {vector} in, y: {vector} out }}
+impl E {{ {body} }}
+#[test] entity T {{}}
+impl T {{
+    let clk: Bit; let v: {element}; let a: {vector}; let b: {vector}; let y: {vector};
+    let e: E = {{ .clk = clk, .v = v, .a = a, .b = b, .y = y }};
+    run: process {{
+        let wrong: integer = 0; let was: {vector} = y;
+        for n in 1..12 {{
+            for k in 0..{last} {{ a[k] = some(n * 5 + k * 3); b[k] = some(n * 7 + k); }}
+            v = some(n + 2);
+            await 1ns; was = y; clk = '1'; await 1ns;
+            for k in 0..{last} {{ if y[k] != ({expected}) {{ wrong = wrong + 1; }} }}
+            clk = '0'; await 1ns;
+        }}
+        print!("| {{}}", wrong);
+    }}
+}}
+"#
+        );
+        let source = source.replace("ONE", one).replace("ZERO", zero);
+        let source = source.replace("LAST", &last.to_string());
+        let (dir, _) = compile(name, &source, Emit::TestExecutable);
+        let output = std::process::Command::new(dir.join("out"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("| 0\n"), "{name} {vector}: {text}");
+    }
+
+    #[test]
+    fn elements_alike() {
+        for (name, body, expected) in [
+            ("not", "for k in 0..LAST { y[k] = not a[k]; }", "not a[k]"),
+            (
+                "xor",
+                "for k in 0..LAST { y[k] = a[k] xor b[k]; }",
+                "a[k] xor b[k]",
+            ),
+            (
+                "function",
+                "for k in 0..LAST { y[k] = pick(a[k], turn(b[k])); }",
+                "pick(a[k], turn(b[k]))",
+            ),
+            ("whole", "y = all(a);", "not a[k]"),
+            (
+                "enable",
+                "for k in 0..LAST { y[k] = if v == ONE { a[k] } else { b[k] }; }",
+                "if v == ONE { a[k] } else { b[k] }",
+            ),
+        ] {
+            check(name, "Bit", 64, body, expected);
+            check(name, "Bool", 65, body, expected);
+            check(name, "Logic", 9, body, expected);
+        }
+        for length in [1, 2, 3, 63, 200] {
+            let body = "for k in 0..LAST { y[k] = a[k] and not b[k]; }";
+            check("length", "Bit", length, body, "a[k] and not b[k]");
+        }
+    }
+
+    #[test]
+    fn elements_moved() {
+        for (element, length) in [("Bit", 64), ("Bool", 37), ("Logic", 7)] {
+            check(
+                "turned",
+                element,
+                length,
+                "for k in 0..LAST { y[k] = a[LAST - k]; }",
+                "a[LAST - k]",
+            );
+            check(
+                "shifted",
+                element,
+                length,
+                "process { y[0] = v; for k in 1..LAST { y[k] = not a[k - 1]; } }",
+                "if k == 0 { v } else { not a[if k == 0 { 0 } else { k - 1 }] }",
+            );
+        }
+        // One out of each four, and one for each four.
+        check(
+            "spread",
+            "Bit",
+            64,
+            "process { y = b; for k in 0..15 { y[k] = a[4 * k + 1]; } }",
+            "if k < 16 { a[(4 * k + 1) % 64] } else { b[k] }",
+        );
+        check(
+            "groups",
+            "Bit",
+            64,
+            "for k in 0..LAST { y[k] = a[k] and b[k / 8]; }",
+            "a[k] and b[k / 8]",
+        );
+    }
+
+    #[test]
+    fn elements_not_alike() {
+        for element in ["Bit", "Logic"] {
+            check(
+                "part",
+                element,
+                24,
+                "process { y = b; for k in 5..17 { y[k] = not a[k]; } }",
+                "if k < 5 or k > 17 { b[k] } else { not a[k] }",
+            );
+            check(
+                "mixed",
+                element,
+                24,
+                "for k in 0..LAST { y[k] = if k % 3 == 0 { a[k] } else { a[k] xor b[k] }; }",
+                "if k % 3 == 0 { a[k] } else { a[k] xor b[k] }",
+            );
+        }
+    }
+
+    /// Writes under a guard keep what they do not write.
+    #[test]
+    fn clocked_elements() {
+        for (element, length) in [("Bit", 64), ("Bool", 70), ("Logic", 6)] {
+            for (name, body, expected) in [
+                ("plain", "y[k] = a[k] xor b[k];", "a[k] xor b[k]"),
+                (
+                    "each",
+                    "if b[k] == ONE { y[k] = a[k]; }",
+                    "if b[k] == ONE { a[k] } else { was[k] }",
+                ),
+                (
+                    "either",
+                    "if b[k] == ONE { y[k] = a[k]; } else { y[k] = not y[k]; }",
+                    "if b[k] == ONE { a[k] } else { not was[k] }",
+                ),
+            ] {
+                let body = format!("if clk.rising() {{ for k in 0..LAST {{ {body} }} }}");
+                check(name, element, length, &body, expected);
+            }
+            check(
+                "guarded",
+                element,
+                length,
+                "if clk.rising() { if v == ONE { for k in 0..LAST { y[k] = not a[k]; } } }",
+                "if v == ONE { not a[k] } else { was[k] }",
+            );
+            check(
+                "previous",
+                element,
+                length,
+                "if clk.rising() { y[0] = v; for k in 1..LAST { y[k] = y[k - 1] xor a[k]; } }",
+                "if k == 0 { v } else { was[if k == 0 { 0 } else { k - 1 }] xor a[k] }",
+            );
+        }
+    }
+
+    /// How many values the design computes `y` from.
+    fn size(element: &str, length: usize) -> usize {
+        let vector = format!("[{element}; {length}]");
+        let source = format!(
+            "module g;\nuse std::logic::Bit;\n\
+             entity E {{ a: {vector} in, b: {vector} in, y: {vector} out }}\n\
+             impl E {{ for k in 0..{} {{ y[k] = a[k] and not b[k]; }} }}\n",
+            length - 1
+        );
+        let (dir, design) = compile(&format!("size{length}"), &source, Emit::LlvmIr);
+        let _ = std::fs::remove_dir_all(dir);
+        let mut seen = std::collections::HashSet::new();
+        let mut pending: Vec<_> = design
+            .drivers
+            .iter()
+            .map(|driver| match &driver.expr {
+                siox::ir::Expr::Canonical { value, .. } => *value,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        while let Some(value) = pending.pop() {
+            if seen.insert(value) {
+                let kind = &design.process_ir.values[value.0 as usize].kind;
+                siox::ir::for_each_process_value_dependency(kind, |value| pending.push(value));
+            }
+        }
+        seen.len()
+    }
+
+    /// The design does not grow with the array.
+    #[test]
+    fn one_operation_for_all_elements() {
+        for element in ["Bit", "Bool"] {
+            let few = size(element, 8);
+            assert_eq!(few, size(element, 64));
+            assert!(few < 10, "{few} values");
+        }
+    }
+}

@@ -34,6 +34,7 @@ use crate::syntax::Module;
 
 mod derive;
 pub(crate) mod design;
+mod element_loops;
 pub(crate) mod expr;
 mod functions;
 pub(crate) mod layout;
@@ -47,6 +48,7 @@ pub(crate) mod storage;
 
 pub(crate) use derive::derive_scheduler_forms;
 pub use design::*;
+pub(crate) use element_loops::merge_element_loops;
 pub use expr::*;
 pub use functions::{FunctionIndex, Intrinsic};
 pub use layout::*;

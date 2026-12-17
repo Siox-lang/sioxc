@@ -1,0 +1,912 @@
+//! Loops that do the same to every element of a packed word, as operations on
+//! the whole word.
+//!
+//! A packed array is one word, so `y[k] = f(a[k])`, unrolled, writes that word
+//! once per element: take one element out of `a`, compute `f` of it, clear its
+//! place in `y` and put it there. LLVM never sees that 64 of those are one `f`
+//! of 64 bits.
+//!
+//! This pass traces each *bit* of the written word to the bits it depends on,
+//! as `and`/`xor` gates, through every write, guard and inlined function on the
+//! way. Seen from the bit it is for, `a[k]` in `y[k]` is always zero bits away,
+//! so elements that are alike become the same expression over whole words,
+//! whatever their type, width, order or number ([`words`]). Each expression is
+//! computed once, and a mask picks the bits it is for.
+//!
+//! What cannot be traced (an adder, a call into C) is read as it stands, so the
+//! result is never wrong, only no cheaper, and it is used only where it costs
+//! less than the writes it replaces. Elements that depend on each other give an
+//! expression each and so keep their own writes.
+
+use std::collections::{HashMap, HashSet};
+use std::mem::Discriminant;
+
+use super::process::{
+    any_process_value_dependency, for_each_process_value_dependency, integer_words_width,
+};
+use super::*;
+use crate::types::Ty;
+use ProcessBinaryOp as Op;
+use ProcessValueKind as Kind;
+
+mod gates;
+mod words;
+
+use gates::{Bit, Functions, Gates};
+
+/// Rewrite the element loops of every hardware process, and the scheduler's
+/// view of them.
+pub(crate) fn merge_element_loops(design: &mut Design) -> Result<(), derive::SchedulerError> {
+    let loops = written_by_element(design);
+    if loops.is_empty() {
+        return Ok(());
+    }
+    let writers = writers(&design.process_ir);
+    let mut processes = std::mem::take(&mut design.process_ir.processes);
+    let mut arena = Arena::new(design);
+    let mut changed = false;
+    for writes in &loops {
+        let alone = writers[&writes.target].is_some();
+        if let Some((value, guarded)) = arena.merge(writes, alone) {
+            writes.replace(&mut processes[writes.process], value, guarded);
+            changed = true;
+        }
+    }
+    design.process_ir.processes = processes;
+    if changed {
+        derive_scheduler_forms(design)?;
+    }
+    Ok(())
+}
+
+/// One assignment of a hardware process.
+struct Write {
+    block: usize,
+    guard: Option<ProcessValueId>,
+    /// The signal, as this assignment names it.
+    place: ProcessValueId,
+    value: ProcessValueId,
+}
+
+/// What one process writes to one signal, in order.
+struct Writes {
+    process: usize,
+    /// The first block whose writes have no guard of their own.
+    start: usize,
+    event: bool,
+    target: SignalId,
+    all: Vec<Write>,
+}
+
+impl Writes {
+    /// `value` in the place of every write, under the guard of the last one or
+    /// under none.
+    fn replace(&self, process: &mut ProcessCfg, value: ProcessValueId, guarded: bool) {
+        let place = |instruction: &ProcessInstruction| match instruction {
+            ProcessInstruction::Assign { target, .. } => Some(*target),
+            _ => None,
+        };
+        let last = self.all.last().expect("a signal is listed for its writes");
+        let mut merged = None;
+        let places: HashSet<_> = self.all.iter().map(|write| write.place).collect();
+        for block in self.all.iter().map(|write| write.block) {
+            process.blocks[block].instructions.retain(|instruction| {
+                let place = place(instruction);
+                if place == Some(last.place) {
+                    merged = Some(instruction.clone());
+                }
+                !place.is_some_and(|place| places.contains(&place))
+            });
+        }
+        let mut merged = merged.expect("the last write is in its block");
+        if let ProcessInstruction::Assign { value: written, .. } = &mut merged {
+            *written = value;
+        }
+        let block = if guarded { last.block } else { self.start };
+        process.blocks[block].instructions.insert(0, merged);
+    }
+}
+
+/// The signals that hardware processes write more than one part of at a time.
+fn written_by_element(design: &Design) -> Vec<Writes> {
+    let ir = &design.process_ir;
+    let mut loops = Vec::new();
+    for (index, process) in ir.processes.iter().enumerate() {
+        let (start, event) = match process.region {
+            ProcessRegion::Procedural => continue,
+            ProcessRegion::Combinational => (process.entry.0 as usize, false),
+            ProcessRegion::Event { body, .. } => (body.0 as usize, true),
+        };
+        let mut order = Vec::new();
+        let mut writes: HashMap<SignalId, Vec<Write>> = HashMap::new();
+        let mut visit = |block: usize, guard| {
+            for instruction in &process.blocks[block].instructions {
+                let ProcessInstruction::Assign { target, value, .. } = instruction else {
+                    continue;
+                };
+                let Kind::Signal { signals, .. } = &ir.values[target.0 as usize].kind else {
+                    continue;
+                };
+                let [signal] = signals[..] else { continue };
+                let all = writes.entry(signal).or_insert_with(|| {
+                    order.push(signal);
+                    Vec::new()
+                });
+                all.push(Write {
+                    block,
+                    guard,
+                    place: *target,
+                    value: *value,
+                });
+            }
+        };
+        // The shape `derive` accepts: a line of blocks, some with one guarded
+        // block beside them.
+        let mut next = Some(start);
+        while let Some(block) = next {
+            visit(block, None);
+            next = match process.blocks[block].terminator {
+                ProcessTerminator::Goto(next) => Some(next.0 as usize),
+                ProcessTerminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    visit(then_block.0 as usize, Some(condition));
+                    Some(else_block.0 as usize)
+                }
+                _ => None,
+            };
+        }
+        for target in order {
+            let mut all = writes.remove(&target).expect("listed when first written");
+            let signal = &design.signals[target.0 as usize];
+            let plain = signal.range.is_none() && !signal.real && !signal.char;
+            if signal.width > 1 && plain && all.iter().rev().any(|write| inserts(ir, write.value)) {
+                all.shrink_to_fit();
+                loops.push(Writes {
+                    process: index,
+                    start,
+                    event,
+                    target,
+                    all,
+                });
+            }
+        }
+    }
+    loops
+}
+
+/// Whether a value puts two or more parts in a word, one after the other.
+fn inserts(ir: &ProcessIr, value: ProcessValueId) -> bool {
+    let kind = |id: ProcessValueId| &ir.values[id.0 as usize].kind;
+    let mut pending = vec![value];
+    let mut found = 0;
+    // Enough to see past an operator on the results of two functions.
+    for _ in 0..32 {
+        let Some(value) = pending.pop() else { break };
+        match *kind(value) {
+            Kind::InlineCall { operand, .. }
+            | Kind::RawResize { operand }
+            | Kind::BitSlice { base: operand, .. }
+            | Kind::Unary { operand, .. } => pending.push(operand),
+            Kind::Select {
+                then_value,
+                else_value,
+                ..
+            } => pending.extend([else_value, then_value]),
+            Kind::Binary {
+                ref operation,
+                left,
+                right,
+            } => match operation {
+                Op::Or
+                    if matches!(
+                        kind(right),
+                        Kind::Binary {
+                            operation: Op::Shl,
+                            ..
+                        }
+                    ) =>
+                {
+                    found += 1;
+                    if found == 2 {
+                        return true;
+                    }
+                    pending.push(left);
+                }
+                Op::And | Op::Or | Op::Xor => pending.extend([right, left]),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Every signal a process writes, with the process if it is the only one.
+fn writers(ir: &ProcessIr) -> HashMap<SignalId, Option<usize>> {
+    let mut writers = HashMap::new();
+    for (index, process) in ir.processes.iter().enumerate() {
+        for instruction in process.blocks.iter().flat_map(|block| &block.instructions) {
+            let (ProcessInstruction::Assign { target, .. }
+            | ProcessInstruction::Schedule { target, .. }) = instruction
+            else {
+                continue;
+            };
+            // A place read inside an index counts too, which is only careful.
+            for signal in ir.signal_reads(*target).unwrap_or_default() {
+                writers
+                    .entry(signal)
+                    .and_modify(|writer| {
+                        if *writer != Some(index) {
+                            *writer = None;
+                        }
+                    })
+                    .or_insert(Some(index));
+            }
+        }
+    }
+    writers
+}
+
+/// Equal for values that are computed the same way from the same ones.
+#[derive(PartialEq, Eq, Hash)]
+enum Key {
+    /// Equal to nothing else.
+    Only(ProcessValueId),
+    Number(Vec<u64>),
+    Signal(SignalId, ProcessSignalState),
+    Slice(ProcessValueId, u32, u32),
+    Call(ProcessValueId),
+    Resize(ProcessValueId),
+    Not(ProcessValueId),
+    Binary(Discriminant<Op>, ProcessValueId, ProcessValueId),
+    Select([ProcessValueId; 3]),
+}
+
+/// The value arena, where equal values have one name.
+struct Arena<'d> {
+    signals: &'d [Signal],
+    tables: &'d [LookupTable],
+    ir: &'d mut ProcessIr,
+    /// Whether computing a value can fail or have an effect.
+    acts: Vec<bool>,
+    /// The first value equal to each, once asked for.
+    same: Vec<Option<ProcessValueId>>,
+    first: HashMap<(Key, Option<u32>, Option<u32>, bool), ProcessValueId>,
+}
+
+impl<'d> Arena<'d> {
+    fn new(design: &'d mut Design) -> Self {
+        let mut arena = Self {
+            signals: &design.signals,
+            tables: &design.lookup_tables,
+            acts: Vec::with_capacity(design.process_ir.values.len()),
+            same: Vec::new(),
+            ir: &mut design.process_ir,
+            first: HashMap::new(),
+        };
+        arena.grow();
+        arena
+    }
+
+    /// Know the values added since.
+    fn grow(&mut self) {
+        for value in &self.ir.values[self.acts.len()..] {
+            let acts = matches!(
+                value.kind,
+                Kind::CheckedIndex { .. } | Kind::ForeignCall { .. } | Kind::HostCall { .. }
+            ) || any_process_value_dependency(&value.kind, |operand| {
+                self.acts[operand.0 as usize]
+            });
+            self.acts.push(acts);
+        }
+        self.same.resize(self.acts.len(), None);
+    }
+
+    fn kind(&self, id: ProcessValueId) -> &Kind {
+        &self.ir.values[id.0 as usize].kind
+    }
+
+    fn width(&self, id: ProcessValueId) -> Option<u32> {
+        self.ir.values[id.0 as usize].bit_width
+    }
+
+    fn acts(&self, id: ProcessValueId) -> bool {
+        self.acts[id.0 as usize]
+    }
+
+    /// The name of a value whose operands are named, once [`Self::name`]d.
+    fn same(&self, id: ProcessValueId) -> ProcessValueId {
+        self.same[id.0 as usize].unwrap_or(id)
+    }
+
+    /// Name a value and all it is computed from.
+    fn name(&mut self, id: ProcessValueId) -> ProcessValueId {
+        let mut pending = vec![id];
+        while let Some(&id) = pending.last() {
+            let known = pending.len();
+            if self.same[id.0 as usize].is_none() {
+                for_each_process_value_dependency(self.kind(id), |operand| {
+                    if self.same[operand.0 as usize].is_none() {
+                        pending.push(operand);
+                    }
+                });
+            }
+            if pending.len() > known {
+                continue;
+            }
+            pending.pop();
+            if self.same[id.0 as usize].is_none() {
+                let key = (
+                    self.key(id),
+                    self.width(id),
+                    self.compared_width(id),
+                    self.signed(id),
+                );
+                let first = *self.first.entry(key).or_insert(id);
+                self.same[id.0 as usize] = Some(first);
+            }
+        }
+        self.same(id)
+    }
+
+    fn key(&self, id: ProcessValueId) -> Key {
+        match *self.kind(id) {
+            Kind::Number(ProcessNumber::Integer(ref words)) => Key::Number(words.clone()),
+            Kind::Signal { ref signals, state } if signals.len() == 1 => {
+                Key::Signal(signals[0], state)
+            }
+            Kind::BitSlice { base, high, low } => Key::Slice(self.same(base), high, low),
+            Kind::InlineCall { operand, .. } => Key::Call(self.same(operand)),
+            Kind::RawResize { operand } => Key::Resize(self.same(operand)),
+            Kind::Unary {
+                operation: ProcessUnaryOp::Not,
+                operand,
+            } => Key::Not(self.same(operand)),
+            Kind::Binary {
+                ref operation,
+                left,
+                right,
+            } if !matches!(operation, Op::Custom(_)) => Key::Binary(
+                std::mem::discriminant(operation),
+                self.same(left),
+                self.same(right),
+            ),
+            Kind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => Key::Select([condition, then_value, else_value].map(|id| self.same(id))),
+            _ => Key::Only(id),
+        }
+    }
+
+    fn layout(&self, id: ProcessValueId) -> Option<&LayoutKind> {
+        let layout = self.ir.value_layouts.get(id.0 as usize)?.as_ref()?;
+        Some(&layout.kind)
+    }
+
+    /// Whether the value itself says that a wider reader extends its sign.
+    fn signed(&self, id: ProcessValueId) -> bool {
+        let family = |family: &str| family.rsplit("::").next() == Some("signed");
+        let by_layout = match self.layout(id) {
+            Some(LayoutKind::Scalar { domain, .. }) => *domain == ScalarDomain::Integer,
+            Some(LayoutKind::Packed { family: name, .. }) => family(name),
+            _ => false,
+        };
+        let by_type = match &self.ir.values[id.0 as usize].ty {
+            Some(Ty::Integer) => true,
+            Some(Ty::Array {
+                family: Some(name), ..
+            }) => family(name),
+            _ => false,
+        };
+        let by_signal = match self.kind(id) {
+            Kind::Signal { signals, .. } => signals
+                .iter()
+                .any(|signal| self.signals[signal.0 as usize].integer),
+            _ => false,
+        };
+        by_layout || by_type || by_signal
+    }
+
+    /// The width a comparison with this value is cut to, if it is a vector.
+    fn compared_width(&self, id: ProcessValueId) -> Option<u32> {
+        let value = &self.ir.values[id.0 as usize];
+        if matches!(
+            value.ty,
+            Some(Ty::Array {
+                family: Some(_),
+                ..
+            })
+        ) {
+            return value.bit_width;
+        }
+        if let Kind::InlineCall { operand, .. } = value.kind {
+            if self.layout(id).is_none() {
+                return match self.layout(operand) {
+                    Some(LayoutKind::Packed { width, .. }) => Some(*width),
+                    _ => self.compared_width(operand),
+                };
+            }
+        }
+        match self.layout(id) {
+            Some(LayoutKind::Packed { width, .. }) => Some(*width),
+            _ => None,
+        }
+    }
+
+    /// A constant no wider than a word, as a number of bits.
+    fn small(&self, id: ProcessValueId) -> Option<u32> {
+        match self.kind(id) {
+            Kind::Number(ProcessNumber::Integer(words)) => {
+                let (low, high) = words.split_first()?;
+                let low = u32::try_from(*low).ok()?;
+                high.iter().all(|word| *word == 0).then_some(low)
+            }
+            _ => None,
+        }
+    }
+
+    /// Add a value, or find the one it is equal to.
+    fn push(&mut self, kind: Kind, width: u32) -> ProcessValueId {
+        let mut span = None;
+        any_process_value_dependency(&kind, |operand| {
+            span = Some(self.ir.values[operand.0 as usize].span);
+            !matches!(self.kind(operand), Kind::Number(_))
+        });
+        let span = span.unwrap_or(self.ir.values[0].span);
+        self.append(
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(width),
+                kind,
+            },
+            None,
+        )
+    }
+
+    fn append(&mut self, value: ProcessValue, layout: Option<SourceLayout>) -> ProcessValueId {
+        let id = ProcessValueId(self.ir.values.len() as u32);
+        self.ir.values.push(value);
+        if !self.ir.value_layouts.is_empty() {
+            self.ir.value_layouts.push(layout);
+        }
+        self.grow();
+        let same = self.name(id);
+        if same != id {
+            self.ir.values.pop();
+            if !self.ir.value_layouts.is_empty() {
+                self.ir.value_layouts.pop();
+            }
+            self.acts.pop();
+            self.same.pop();
+        }
+        same
+    }
+
+    fn constant(&mut self, words: &[u64]) -> ProcessValueId {
+        let length = words
+            .iter()
+            .rposition(|word| *word != 0)
+            .map_or(1, |at| at + 1);
+        let words = words[..length].to_vec();
+        let width = integer_words_width(&words).expect("a constant has a width");
+        self.push(Kind::Number(ProcessNumber::Integer(words)), width)
+    }
+
+    /// One value for all that `writes` do, and whether it keeps the guard of
+    /// the last, if that takes fewer operations.
+    fn merge(&mut self, writes: &Writes, alone: bool) -> Option<(ProcessValueId, bool)> {
+        // An unguarded write hides those before it.
+        let all = &writes.all;
+        let live = all.iter().rposition(|write| write.guard.is_none());
+        let (hidden, live) = all.split_at(live.unwrap_or(0));
+        for write in hidden {
+            if self.acts(write.value) || write.guard.is_some_and(|guard| self.acts(guard)) {
+                return None;
+            }
+        }
+        let guards: Vec<_> = live
+            .iter()
+            .map(|write| write.guard.map(|guard| self.name(guard)))
+            .collect();
+        let last = live.last()?;
+        let alike = guards.iter().all(|guard| *guard == guards[0]);
+        let root = if alike {
+            self.name(last.value)
+        } else if writes.event && !alone {
+            // Another process may write in the same step what this one keeps.
+            return None;
+        } else {
+            let mut value = self.name(last.place);
+            for (write, guard) in live.iter().zip(&guards) {
+                let then_value = self.name(write.value);
+                value = match *guard {
+                    Some(condition) if self.width(then_value) == self.width(value) => {
+                        let kind = Kind::Select {
+                            condition,
+                            then_value,
+                            else_value: value,
+                        };
+                        self.push(kind, self.width(value)?)
+                    }
+                    Some(_) => return None,
+                    None => then_value,
+                };
+            }
+            value
+        };
+        let width = self.width(root)?;
+        if width != self.signals[writes.target.0 as usize].width {
+            return None;
+        }
+        let holds = guards[0].filter(|_| alike);
+        let bits = Trace::bits(self, root, width, holds)?;
+        let word = words::merge(self, root, &bits, width)?;
+        // The target sees the same type of value it did.
+        let mut value = self.ir.values[last.value.0 as usize].clone();
+        value.kind = Kind::RawResize { operand: word };
+        let layout = self.ir.value_layouts.get(last.value.0 as usize).cloned();
+        Some((self.append(value, layout.flatten()), holds.is_some()))
+    }
+}
+
+/// One bit of a value that is read as it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Source {
+    word: ProcessValueId,
+    bit: u32,
+}
+
+/// What each bit of a value depends on.
+struct Trace<'a, 'd> {
+    arena: &'a Arena<'d>,
+    gates: Gates<Source>,
+    /// A guard that holds wherever the value is used.
+    holds: Option<ProcessValueId>,
+    known: HashMap<(ProcessValueId, u32), Option<Bit>>,
+    depth: u32,
+    /// Steps left: a value whose bits each depend on all before is left alone.
+    fuel: u32,
+}
+
+impl<'a, 'd> Trace<'a, 'd> {
+    fn bits(
+        arena: &'a Arena<'d>,
+        value: ProcessValueId,
+        width: u32,
+        holds: Option<ProcessValueId>,
+    ) -> Option<(Gates<Source>, Vec<Bit>)> {
+        let mut trace = Self {
+            arena,
+            gates: Gates::new(),
+            holds,
+            known: HashMap::new(),
+            depth: 0,
+            fuel: 4096 + 256 * width,
+        };
+        let mut bits: Vec<_> = (0..width)
+            .map(|at| trace.bit(value, at))
+            .collect::<Option<_>>()?;
+        if trace.fuel == 0 {
+            return None;
+        }
+        let mut functions = Functions::new();
+        for bit in &mut bits {
+            *bit = functions.simplified(&mut trace.gates, *bit);
+        }
+        Some((trace.gates, bits))
+    }
+
+    /// Bit `at` of a value, as a reader of any width finds it.
+    fn bit(&mut self, value: ProcessValueId, at: u32) -> Option<Bit> {
+        let (value, at) = self.passed_on(self.arena.same(value), at);
+        if let Some(known) = self.known.get(&(value, at)) {
+            return *known;
+        }
+        self.fuel = self.fuel.saturating_sub(1);
+        if self.fuel == 0 {
+            return None;
+        }
+        self.depth += 1;
+        let traced = (self.depth < 200)
+            .then(|| self.computed(value, at))
+            .flatten();
+        self.depth -= 1;
+        let bit = traced.or_else(|| {
+            let own = self.arena.width(value).is_some_and(|width| at < width);
+            (own && !self.arena.acts(value)).then(|| {
+                self.gates.leaf(Source {
+                    word: value,
+                    bit: at,
+                })
+            })
+        });
+        self.known.insert((value, at), bit);
+        bit
+    }
+
+    /// The value that a bit comes from unchanged: past the writes of other
+    /// elements, and whatever only moves bits.
+    fn passed_on(&self, mut value: ProcessValueId, mut at: u32) -> (ProcessValueId, u32) {
+        loop {
+            let next = match *self.arena.kind(value) {
+                _ if self.extended(value, at) => return (value, at),
+                Kind::InlineCall { operand, .. } => (operand, at),
+                Kind::RawResize { operand } => {
+                    let width = self.arena.width(value).min(self.arena.width(operand));
+                    if width.is_none_or(|width| at >= width) {
+                        return (value, at);
+                    }
+                    (operand, at)
+                }
+                Kind::BitSlice { base, high, low } => {
+                    let inside = self.arena.width(base).is_some_and(|width| low + at < width);
+                    if at > high - low || !inside {
+                        return (value, at);
+                    }
+                    (base, low + at)
+                }
+                Kind::Binary {
+                    operation: ref operation @ (Op::Shl | Op::Shr),
+                    left,
+                    right,
+                } => match (operation, self.arena.small(right)) {
+                    (Op::Shr, Some(by)) => (left, at + by),
+                    (_, Some(by)) if at >= by => (left, at - by),
+                    _ => return (value, at),
+                },
+                Kind::Binary { .. } => match self.kept(value, at) {
+                    Some(kept) => (kept, at),
+                    None => return (value, at),
+                },
+                Kind::Select {
+                    condition,
+                    then_value,
+                    else_value,
+                } => {
+                    if self.holds == Some(self.arena.same(condition)) {
+                        (then_value, at)
+                    } else if self.leaves(then_value, at, else_value) {
+                        (else_value, at)
+                    } else {
+                        return (value, at);
+                    }
+                }
+                _ => return (value, at),
+            };
+            (value, at) = (self.arena.same(next.0), next.1);
+        }
+    }
+
+    /// Whether `at` is above a value's own bits, and copies its sign there.
+    fn extended(&self, value: ProcessValueId, at: u32) -> bool {
+        self.arena.width(value).is_none_or(|width| at >= width) && self.arena.signed(value)
+    }
+
+    /// The operand an `and`, `or` or `xor` passes bit `at` of, the other being
+    /// a constant there.
+    fn kept(&self, value: ProcessValueId, at: u32) -> Option<ProcessValueId> {
+        let Kind::Binary {
+            ref operation,
+            left,
+            right,
+        } = *self.arena.kind(value)
+        else {
+            return None;
+        };
+        let neutral = match operation {
+            Op::And => true,
+            Op::Or | Op::Xor => false,
+            _ => return None,
+        };
+        if self.constant(right, at, 8) == Some(neutral) {
+            Some(left)
+        } else if self.constant(left, at, 8) == Some(neutral) {
+            Some(right)
+        } else {
+            None
+        }
+    }
+
+    /// Whether bit `at` of a guarded write is that of the value it writes to.
+    fn leaves(&self, written: ProcessValueId, at: u32, other: ProcessValueId) -> bool {
+        let other = self.arena.same(other);
+        let mut value = self.arena.same(written);
+        while value != other {
+            if self.extended(value, at) {
+                return false;
+            }
+            let Some(kept) = self.kept(value, at) else {
+                return false;
+            };
+            value = self.arena.same(kept);
+        }
+        true
+    }
+
+    /// A bit that is the same whatever the signals hold, if that is cheap to
+    /// see.
+    fn constant(&self, value: ProcessValueId, at: u32, depth: u32) -> Option<bool> {
+        if depth == 0 || self.extended(value, at) {
+            return None;
+        }
+        let width = self.arena.width(value)?;
+        let known = |value, at| self.constant(value, at, depth - 1);
+        match *self.arena.kind(value) {
+            Kind::Number(ProcessNumber::Integer(ref words)) => Some(word_bit(words, at)),
+            Kind::Signal { .. } => (at >= width).then_some(false),
+            Kind::BitSlice { high, low, .. } => (at > high - low).then_some(false),
+            Kind::RawResize { operand } if at < width && self.arena.width(operand)? > at => {
+                known(operand, at)
+            }
+            Kind::Binary {
+                ref operation,
+                left,
+                right,
+            } => match operation {
+                Op::And if known(right, at) == Some(false) => Some(false),
+                Op::And if known(left, at) == Some(false) => Some(false),
+                Op::Shl => {
+                    let by = self.arena.small(right)?;
+                    at.checked_sub(by).map_or(Some(false), |at| known(left, at))
+                }
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => (at > 0).then_some(false),
+                _ => None,
+            },
+            Kind::Select {
+                then_value,
+                else_value,
+                ..
+            } => known(then_value, at).filter(|bit| known(else_value, at) == Some(*bit)),
+            _ => None,
+        }
+    }
+
+    /// Bit `at` of a value from the bits it is computed from; `None` if the
+    /// value has to be read as it stands.
+    fn computed(&mut self, value: ProcessValueId, at: u32) -> Option<Bit> {
+        if self.extended(value, at) {
+            return None;
+        }
+        let above = self.arena.width(value)? <= at;
+        match *self.arena.kind(value) {
+            Kind::Number(ProcessNumber::Integer(ref words)) => {
+                Some(Bit::constant(word_bit(words, at)))
+            }
+            Kind::Signal { .. } if above => Some(Bit::ZERO),
+            Kind::BitSlice { high, low, .. } if at > high - low => Some(Bit::ZERO),
+            Kind::RawResize { operand } => {
+                // An `integer` made `signed` keeps its sign; the rest get zeros.
+                let cleared = above || !self.arena.signed(operand);
+                cleared.then_some(Bit::ZERO)
+            }
+            Kind::TableLookup { .. } if above => Some(Bit::ZERO),
+            Kind::TableLookup { table, index } => {
+                let width = self.arena.width(index).filter(|width| *width <= 6)?;
+                let index: Vec<_> = (0..width)
+                    .map(|at| self.bit(index, at))
+                    .collect::<Option<_>>()?;
+                let entries = &self.arena.tables[table.0].values;
+                let entry = |index: usize| {
+                    entries
+                        .get(index)
+                        .is_some_and(|entry| word_bit(&[*entry], at))
+                };
+                Some(self.gates.table(&index, &entry))
+            }
+            Kind::Unary {
+                operation: ProcessUnaryOp::Not,
+                ..
+            } if above => Some(Bit::ZERO),
+            Kind::Unary {
+                operation: ProcessUnaryOp::Not,
+                operand,
+            } => Some(self.bit(operand, at)?.not()),
+            Kind::Binary {
+                operation: Op::Shl,
+                right,
+                ..
+            } => (at < self.arena.small(right)?).then_some(Bit::ZERO),
+            Kind::Binary {
+                ref operation,
+                left,
+                right,
+            } => match operation {
+                Op::And | Op::Or | Op::Xor => {
+                    let bits = [left, right].map(|operand| self.bit(operand, at));
+                    match (operation, bits) {
+                        (Op::And, [Some(Bit::ZERO), _] | [_, Some(Bit::ZERO)]) => Some(Bit::ZERO),
+                        (Op::And, [left, right]) => Some(self.gates.and(left?, right?)),
+                        (Op::Or, [left, right]) => Some(self.gates.or(left?, right?)),
+                        (_, [left, right]) => Some(self.gates.xor(left?, right?)),
+                    }
+                }
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                    if at > 0 {
+                        return Some(Bit::ZERO);
+                    }
+                    self.compared(operation, left, right)
+                }
+                _ => None,
+            },
+            Kind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                if self.arena.width(condition) != Some(1) {
+                    return None;
+                }
+                let condition = self.bit(condition, 0)?;
+                if condition == Bit::ONE {
+                    return self.bit(then_value, at);
+                }
+                if condition == Bit::ZERO {
+                    return self.bit(else_value, at);
+                }
+                let then = self.bit(then_value, at)?;
+                let other = self.bit(else_value, at)?;
+                Some(self.gates.select(condition, then, other))
+            }
+            _ => None,
+        }
+    }
+
+    fn compared(
+        &mut self,
+        operation: &Op,
+        left: ProcessValueId,
+        right: ProcessValueId,
+    ) -> Option<Bit> {
+        let arena = self.arena;
+        let width = arena
+            .compared_width(left)
+            .or_else(|| arena.compared_width(right))
+            .or_else(|| Some(arena.width(left)?.max(arena.width(right)?)))
+            .filter(|width| *width <= 64)?;
+        let mut pairs = Vec::new();
+        for at in 0..width {
+            pairs.push((self.bit(left, at)?, self.bit(right, at)?));
+        }
+        let gates = &mut self.gates;
+        let (swapped, inverted) = match operation {
+            Op::Eq | Op::Ne => {
+                let equal: Vec<_> = pairs
+                    .iter()
+                    .map(|(left, right)| gates.xor(*left, *right).not())
+                    .collect();
+                let equal = gates.all_of(&equal);
+                return Some(if matches!(operation, Op::Eq) {
+                    equal
+                } else {
+                    equal.not()
+                });
+            }
+            Op::Lt => (false, false),
+            Op::Ge => (false, true),
+            Op::Gt => (true, false),
+            _ => (true, true),
+        };
+        let less = pairs.into_iter().fold(Bit::ZERO, |less, (left, right)| {
+            let (left, right) = if swapped {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            let differ = gates.xor(left, right);
+            gates.select(differ, right, less)
+        });
+        Some(if inverted { less.not() } else { less })
+    }
+}
+
+fn word_bit(words: &[u64], at: u32) -> bool {
+    words
+        .get(at as usize / 64)
+        .is_some_and(|word| word >> (at % 64) & 1 != 0)
+}

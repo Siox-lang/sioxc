@@ -1097,6 +1097,16 @@ impl Compiler {
         if request.emit == Emit::Metadata || result.diagnostics.has_errors() {
             return result;
         }
+        // A debugger steps through a loop as it is written.
+        if let Some(design) = result.design.as_mut().filter(|_| !request.debug) {
+            if let Err(error) = crate::ir::merge_element_loops(design) {
+                result.failure = Some(CompileFailure::new(
+                    FailureKind::Validation,
+                    format!("cannot derive hardware scheduling forms from Process IR: {error}"),
+                ));
+                return result;
+            }
+        }
 
         match request.emit {
             Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug),
