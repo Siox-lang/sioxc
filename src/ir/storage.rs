@@ -20,6 +20,79 @@ pub(crate) fn field_bits(bits: u32) -> u32 {
 /// signals of their own.
 pub(crate) const WIDEST_PACKED_FIELD: u32 = 64;
 
+/// The bits of a logic element's code.
+pub const CODE_BITS: u32 = 4;
+
+/// Whether a companion has the bits of its elements' codes grouped: those that
+/// are not in the value plane, a group for each, one bit per element. Otherwise
+/// it has a field of [`CODE_BITS`] per element, which says nothing of a `'0'`
+/// or `'1'` but that the value plane has it.
+pub const GROUPED: bool = false;
+
+/// Bits of a companion that stay together when elements move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompanionPart {
+    /// The lowest one's place in the companion of the whole value.
+    pub whole: u32,
+    /// Its place in the companion of the elements alone.
+    pub alone: u32,
+    pub width: u32,
+}
+
+/// The width of a companion of `elements`.
+pub fn companion_width(elements: u32) -> Option<u32> {
+    elements.checked_mul(if GROUPED { CODE_BITS - 1 } else { CODE_BITS })
+}
+
+/// Where the companion of `total` elements has what belongs to the `width`
+/// elements from `offset` on: all there is to read or write for a slice, an
+/// element, or a field of a struct.
+pub fn companion_parts(
+    total: u32,
+    offset: u32,
+    width: u32,
+) -> impl DoubleEndedIterator<Item = CompanionPart> + Clone {
+    parts(GROUPED, total, offset, width)
+}
+
+fn parts(
+    grouped: bool,
+    total: u32,
+    offset: u32,
+    width: u32,
+) -> impl DoubleEndedIterator<Item = CompanionPart> + Clone {
+    let groups = if grouped { CODE_BITS - 1 } else { 1 };
+    let bits = if grouped { 1 } else { CODE_BITS };
+    (0..groups).map(move |group| CompanionPart {
+        whole: (group * total + offset) * bits,
+        alone: group * width * bits,
+        width: width * bits,
+    })
+}
+
+/// The words of the companion that holds `codes`, the first at the lowest bit.
+/// A binary code is zero in it: the value plane has those.
+pub fn companion_words(codes: &[u64], binary: &[u64]) -> Vec<u64> {
+    words_of(GROUPED, codes, binary)
+}
+
+fn words_of(grouped: bool, codes: &[u64], binary: &[u64]) -> Vec<u64> {
+    let total = codes.len() as u32;
+    let bits = total as usize * (if grouped { CODE_BITS - 1 } else { CODE_BITS }) as usize;
+    let mut words = vec![0; bits.div_ceil(64).max(1)];
+    for (element, code) in (0..).zip(codes) {
+        let code = if binary.contains(code) { 0 } else { *code };
+        // The value plane has the lowest bit of a grouped code.
+        let mut left = if grouped { code >> 1 } else { code };
+        for part in parts(grouped, total, element, 1) {
+            let mask = (1 << part.width) - 1;
+            words[part.whole as usize / 64] |= (left & mask) << (part.whole % 64);
+            left >>= part.width;
+        }
+    }
+    words
+}
+
 /// The bits `value` needs.
 pub(crate) fn bits_for(value: u64) -> u32 {
     (u64::BITS - value.leading_zeros()).max(1)
@@ -232,6 +305,31 @@ mod tests {
             )]
             .into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    /// What the parts of some elements name is the companion those have alone,
+    /// whichever way a companion is laid out.
+    fn parts_are_the_companion_of_the_elements_alone() {
+        let bit = |words: &[u64], at: u32| words[at as usize / 64] >> (at % 64) & 1;
+        let codes: Vec<u64> = (0..70)
+            .map(|at| [0, 1, 2, 3, 8, 9, 10, 12, 14][at * at % 9])
+            .collect();
+        for grouped in [false, true] {
+            let whole = words_of(grouped, &codes, &[0, 1]);
+            for (offset, width) in [(0, 70), (0, 1), (69, 1), (3, 64), (60, 10)] {
+                let some = &codes[offset as usize..(offset + width) as usize];
+                let alone = words_of(grouped, some, &[0, 1]);
+                let mut covered = 0;
+                for part in parts(grouped, 70, offset, width) {
+                    for at in 0..part.width {
+                        assert_eq!(bit(&whole, part.whole + at), bit(&alone, part.alone + at));
+                    }
+                    covered += part.width;
+                }
+                assert_eq!(covered, width * if grouped { 3 } else { 4 });
+            }
         }
     }
 
