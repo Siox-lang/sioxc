@@ -255,6 +255,10 @@ impl<'a> Checker<'a> {
                 let desugared = qualifier.span == path.span;
                 match self.enum_operand_name(ty) {
                     Some(expected) if qualifier_key == expected => {}
+                    // stage-1 seam: removed by the checker slice
+                    // (the parser spells a bare `true` as a Boolean-literal path).
+                    Some(expected)
+                        if path.is_boolean_literal() && expected.rsplit("::").next() == Some("Bool") => {}
                     Some(expected)
                         if desugared && expected.rsplit("::").next() == Some(qualifier.text.as_str()) => {}
                     Some(expected) => self.error_with_help(
