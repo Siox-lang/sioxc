@@ -22,7 +22,7 @@ pub(crate) fn bits_for(value: u64) -> u32 {
 }
 
 /// Each variant's code by its source number, for a logic enum of up to 16
-/// values that has unknown ones. `None` leaves the source numbers as codes.
+/// values that has unknown ones. `None` leaves it to [`counted_codes`].
 ///
 /// The two binary values are 0 and 1, so a vector of them is its own bits
 /// spread out. The field's top bit is set on the unknown values only, so one
@@ -83,6 +83,17 @@ pub(crate) fn logic_codes(encoding: &LogicEncoding) -> Option<BTreeMap<u64, u64>
         codes.insert(number, code);
     }
     Some(codes)
+}
+
+/// Each variant's code by its source number: 0, 1, 2, ... in the order of the
+/// numbers. So an enum takes the bits its count of values needs, whatever the
+/// numbers are, and one numbered from 0 without gaps keeps them.
+pub(crate) fn counted_codes(numbers: impl IntoIterator<Item = u64>) -> BTreeMap<u64, u64> {
+    let mut numbers: Vec<u64> = numbers.into_iter().collect();
+    // Negative ones are the high half of `u64`.
+    numbers.sort_unstable_by_key(|&number| number as i64);
+    numbers.dedup();
+    numbers.into_iter().zip(0..).collect()
 }
 
 /// Whether every operator treats two values as one operand. Resolution does
@@ -238,10 +249,25 @@ mod tests {
     }
 
     #[test]
-    fn an_enum_without_unknowns_keeps_its_numbers() {
+    fn the_count_of_values_sizes_an_enum_without_unknowns() {
         let mut two = encoding("01X");
         two.unknown.clear();
         assert_eq!(logic_codes(&two), None);
+        for (numbers, width) in [
+            (vec![12], 1),
+            (vec![200, 0], 1),
+            (vec![30, 10, 20], 2),
+            ((0..16).map(|number| number * 1000).collect(), 4),
+            ((1..=17).collect(), 5),
+            (vec![7, -5i64 as u64, 1], 2),
+        ] {
+            let codes = counted_codes(numbers.iter().copied());
+            let mut sorted = numbers;
+            sorted.sort_unstable_by_key(|&number| number as i64);
+            let in_order: Vec<u64> = sorted.iter().map(|number| codes[number]).collect();
+            assert_eq!(in_order, (0..sorted.len() as u64).collect::<Vec<_>>());
+            assert_eq!(bits_for(codes.len() as u64 - 1), width, "{sorted:?}");
+        }
     }
 
     #[test]

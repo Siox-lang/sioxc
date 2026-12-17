@@ -401,6 +401,11 @@ fn eval_integer(
             let name = call_fn_key(callee)?;
             // Kernel conversions are value-transparent in const context.
             if name == "integer" || name == "Char" {
+                if let Some(ast::Expr::Path(path)) = args.first() {
+                    if let Some(number) = fns.variant_number(path) {
+                        return Some(number);
+                    }
+                }
                 return eval_integer(args.first()?, env, fns, exact, depth + 1);
             }
             let f = fns.get(callee)?;

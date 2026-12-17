@@ -1282,12 +1282,11 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
     );
 }
 
-/// A derived enum width has to hold every *value*, not one code per
-/// variant. `Hi = 9` in a two-variant enum needs four bits; counting
-/// variants alone gave one, silently truncating the value to 1. The old
-/// `: unsigned<4>` repr annotation used to paper over this.
+/// An enum is as wide as its count of variants needs, whatever numbers they
+/// have. `Hi = 9` is stored as code 1, and 9 is kept as its number: without
+/// that, one bit silently truncated the value to 1.
 #[test]
-fn enum_width_covers_explicit_discriminants() {
+fn enum_width_is_by_its_count_of_variants() {
     let d = lower_src(
         "module m;\n\
              enum Code { Lo = 1, Hi = 9 }\n\
@@ -1297,7 +1296,8 @@ fn enum_width_covers_explicit_discriminants() {
              impl H { let c: Code; let dut: E = { .c = c }; }\n",
     );
     let sig = d.signals.iter().find(|s| s.path == "H.dut.c").unwrap();
-    assert_eq!(sig.width, 4, "width must hold the largest discriminant");
+    assert_eq!(sig.width, 1, "two variants take one bit");
+    assert_eq!(d.enum_numbers["Code"], HashMap::from([(0, 1), (1, 9)]));
 }
 
 #[test]

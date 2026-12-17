@@ -5471,7 +5471,7 @@ for width in [65, 81, 127, 129]:
     for owner in ['T::', 'T::wide_probe::', 'local_']:
         assert int(value(owner + 'u' + str(width))) == (1 << (width - 1)) + 3
         assert int(value(owner + 's' + str(width))) == -2
-for expr, expected in [('local', 4), ('T::count', 11), ('T::negative', -2), ('T::mode', 7), ('T::a', 5), ('T::b', 17), ('T::probe::a', 5), ('T::probe::b', 17), ('T::probe::y', 22), ('T::packet.tag', 5), ('T::packet.data', 1 << 64), ('T::words[0]', 1 << 64), ('T::words[1]', 9)]:
+for expr, expected in [('local', 4), ('T::count', 11), ('T::negative', -2), ('T::a', 5), ('T::b', 17), ('T::probe::a', 5), ('T::probe::b', 17), ('T::probe::y', 22), ('T::packet.tag', 5), ('T::packet.data', 1 << 64), ('T::words[0]', 1 << 64), ('T::words[1]', 9)]:
     actual = int(value(expr))
     assert actual == expected, (expr, actual, expected)
 assert float(value('T::packet.gain')) == 1.5

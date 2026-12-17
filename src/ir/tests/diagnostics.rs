@@ -501,11 +501,10 @@ fn generic_trait_functions_access_applied_view_backing_fields() {
 /// always initialized.
 fn enum_signal_inits_to_first_variant() {
     // Derived `new()` default: an uninitialized enum signal powers on
-    // holding its *first* variant. With a non-zero-based first
-    // discriminant, that is a valid member — a bare `0` would not be.
+    // holding its *first* variant, whatever its number.
     let d = lower_src(
         "module m;\n\
-             enum Phase { Idle = 2, Run = 3, Done = 4 }\n\
+             enum Phase { Idle = 4, Run = 3, Done = 2 }\n\
              enum Step  { A, B, C }\n\
              entity T {}\n\
              impl T { let p: Phase; let s: Step; }\n",
@@ -520,7 +519,8 @@ fn enum_signal_inits_to_first_variant() {
             .copied()
             .unwrap_or(0)
     };
-    assert_eq!(init(".p"), 2, "Phase defaults to Idle = 2, not 0");
+    let idle = code_of(&d, "Phase", "Idle");
+    assert_eq!(init(".p"), idle, "Phase defaults to its first variant");
     assert_eq!(init(".s"), 0, "0-based Step still defaults to A = 0");
 }
 
@@ -539,7 +539,8 @@ fn explicit_enum_init_overrides_first_variant() {
         .iter()
         .find(|s| s.path.ends_with(".p"))
         .expect("no .p");
-    assert_eq!(p.init, vec![3], "explicit initializer Run = 3 wins");
+    let run = code_of(&d, "Phase", "Run");
+    assert_eq!(p.init, vec![run], "the explicit initializer wins");
 }
 
 #[test]
@@ -550,7 +551,7 @@ fn nullary_constructor_lowers_to_default() {
     // signal init, now writable.
     let d = lower_src(
         "module m;\n\
-             enum Phase { Idle = 2, Run = 3 }\n\
+             enum Phase { Idle = 3, Run = 2 }\n\
              entity E { y: Phase out, z: unsigned<8> out }\n\
              impl E { y = Phase(); z = unsigned<8>(); }\n",
     );
@@ -570,7 +571,8 @@ fn nullary_constructor_lowers_to_default() {
             other => panic!("{suffix} not a const: {other:?}"),
         }
     };
-    assert_eq!(drv(".y"), 2, "Phase() == first variant Idle = 2");
+    let idle = code_of(&d, "Phase", "Idle");
+    assert_eq!(drv(".y"), idle, "Phase() is the first variant");
     assert_eq!(drv(".z"), 0, "unsigned<8>() == 0");
 }
 
@@ -582,7 +584,7 @@ fn nullary_constructor_defaults_struct_fields() {
     // field as well as a direct one.
     let d = lower_src(
         "module m;\n\
-             enum Phase { Idle = 2, Run = 3 }\n\
+             enum Phase { Idle = 3, Run = 2 }\n\
              struct Header { flag: Bit, ph: Phase }\n\
              struct Packet { header: Header, data: unsigned<8> }\n\
              entity E { o: Packet out }\n\
@@ -606,8 +608,8 @@ fn nullary_constructor_defaults_struct_fields() {
     };
     assert_eq!(
         drv(".o.header.ph"),
-        2,
-        "enum field → first variant Idle = 2"
+        code_of(&d, "Phase", "Idle"),
+        "enum field → first variant"
     );
     assert_eq!(drv(".o.header.flag"), 0, "composed Bit field → 0");
     assert_eq!(drv(".o.data"), 0, "numeric field → 0");

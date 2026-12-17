@@ -523,6 +523,8 @@ struct Checker<'a> {
     enum_variants: HashMap<String, Vec<String>>,
     /// Enum name -> only its own declared variants (pre-inheritance).
     own_variants: HashMap<String, Vec<String>>,
+    /// The numbers the source writes beside an enum's own variants, in order.
+    own_numbers: HashMap<String, Vec<Option<Expr>>>,
     /// Enum name -> the head name after `:` (a base enum or numeric repr).
     enum_bases: HashMap<String, String>,
     /// Explicit `impl From<Source> for Target` conversion routes. Keeping the

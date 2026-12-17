@@ -73,6 +73,7 @@ pub fn lower_in(
     // constant never entered the tables and every read of it reported the
     // name as unknown.
     l.enum_variants = enum_discriminants(modules, &l.free_fns);
+    l.free_fns.set_enum_numbers(l.enum_variants.clone());
     l.enum_first_disc = enum_first_discriminants(modules, &l.free_fns);
     // The type tables that read only the source come before `collect` too:
     // a module constant's aggregate is laid out by them, and folded with

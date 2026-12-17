@@ -3,7 +3,7 @@
 use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
-use crate::ir::storage::{bits_for, logic_codes, stored_as};
+use crate::ir::storage::{bits_for, counted_codes, logic_codes, stored_as};
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
 /// limits bind many large but unchained companions (aggregate writes), whose
@@ -13,23 +13,29 @@ use crate::ir::storage::{bits_for, logic_codes, stored_as};
 const BIND_COMPANION_ABOVE: usize = 8192;
 
 impl<'a> Lowering<'a> {
-    /// Read the logic encodings and store each logic enum as the codes
-    /// [`logic_codes`] gives it. From here on a variant's value is its code;
-    /// [`Design::enum_numbers`] keeps the way back to the source's number.
+    /// Read the logic encodings and store each enum as codes: a logic enum as
+    /// those [`logic_codes`] gives it, any other as [`counted_codes`]. From
+    /// here on a variant's value is its code; [`Design::enum_numbers`] keeps
+    /// the way back to the source's number.
     ///
     /// An enum and its newtypes (`Logic` over `ULogic`) convert as they are,
     /// so the base's codes are theirs too.
-    pub(super) fn store_logic_codes(&mut self) {
+    pub(super) fn store_codes(&mut self) {
         let mut encodings = self.compute_logic_encodings();
+        let numbers: HashMap<String, Vec<u64>> = (self.enum_variants.iter())
+            .map(|(name, variants)| (name.clone(), variants.values().copied().collect()))
+            .collect();
         for (name, variants) in &mut self.enum_variants {
             let mut root = name;
             let mut seen = std::collections::HashSet::new();
             while let Some(base) = self.enum_bases.get(root).filter(|_| seen.insert(root)) {
                 root = base;
             }
-            let Some(codes) = encodings.get(root).and_then(logic_codes) else {
-                continue;
-            };
+            let codes = encodings.get(root).and_then(logic_codes);
+            let codes = codes.unwrap_or_else(|| {
+                let numbers = numbers.get(root).into_iter().flatten();
+                counted_codes(numbers.copied())
+            });
             for value in variants.values_mut() {
                 *value = codes[value];
             }

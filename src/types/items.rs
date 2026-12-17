@@ -33,6 +33,8 @@ impl<'a> Checker<'a> {
                 // read and counted on from like any other (#421).
                 let mut seen: HashMap<i128, &str> = HashMap::new();
                 let mut next = Some(0i128);
+                let mut lowest: Option<(i128, &str)> = None;
+                let mut highest = lowest;
                 for v in &e.variants {
                     let n = match &v.value {
                         Some(val) => match Self::fit_literal(val).or_else(|| self.const_int(val)) {
@@ -98,19 +100,28 @@ impl<'a> Checker<'a> {
                         );
                         continue;
                     }
-                    // Discriminants are unsigned: the enum's width is what
-                    // its largest one needs. A negative one was dropped in
-                    // lowering and numbered from zero instead (#166).
-                    if n < 0 {
+                    // One 64-bit number per variant, signed or not: no reader
+                    // could tell -1 from `u64::MAX` in an enum that has both.
+                    if lowest.is_none_or(|(low, _)| n < low) {
+                        lowest = Some((n, &v.name.text));
+                    }
+                    if highest.is_none_or(|(high, _)| n > high) {
+                        highest = Some((n, &v.name.text));
+                    }
+                    let clash = lowest.zip(highest).filter(|((low, _), (high, _))| {
+                        *low < i128::from(i64::MIN) || *low < 0 && *high > i128::from(i64::MAX)
+                    });
+                    if let Some(((low, low_name), (high, high_name))) = clash {
                         self.error(
                             codes::TYPE_MISMATCH,
                             val.map(expr_span).unwrap_or(v.name.span),
                             format!(
-                                "`{}::{}` has the negative discriminant {n}; an enum's \
-                                 discriminants start at 0",
-                                e.name.text, v.name.text
+                                "`{}` has discriminants from {low} (`{low_name}`) to {high} \
+                                 (`{high_name}`), which no 64-bit number holds together",
+                                e.name.text
                             ),
                         );
+                        next = None;
                         continue;
                     }
                     if let Some(prev) = seen.insert(n, v.name.text.as_str()) {

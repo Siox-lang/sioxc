@@ -773,8 +773,52 @@ impl<'a> Checker<'a> {
                     .as_ref()?;
                 self.const_int_at(value, depth + 1)
             }
+            // `integer(State::Done)` is the number the source declares.
+            Expr::Call { callee, args, .. } => match (callee.as_ref(), args.as_slice()) {
+                (Expr::Path(target), [value]) if matches!(target.segments.as_slice(), [name] if name.text == "integer") => {
+                    self.variant_number(value, depth + 1)
+                        .or_else(|| self.const_int_at(value, depth + 1))
+                }
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// The number of the variant that `e` names, itself or as a constant,
+    /// unless an `impl From` of its enum says what `integer(e)` is.
+    fn variant_number(&self, e: &Expr, depth: u8) -> Option<i128> {
+        if depth > 32 {
+            return None;
+        }
+        let Expr::Path(path) = e else {
+            return None;
+        };
+        if let Some(constant) = self.const_def(path) {
+            return self.variant_number(self.const_values.get(&constant)?, depth + 1);
+        }
+        let variant = self.resolved.def(self.resolved.resolved(path.span)?)?;
+        if variant.kind != DefKind::EnumVariant {
+            return None;
+        }
+        let key = self.definition_key(variant.parent?)?;
+        if (self.conversion_sigs).contains(&("integer".to_string(), key.clone())) {
+            return None;
+        }
+        let names = self.own_variants.get(&key)?;
+        let mut number = -1i128;
+        for (name, written) in names.iter().zip(self.own_numbers.get(&key)?) {
+            number = match written {
+                Some(value) => {
+                    Self::fit_literal(value).or_else(|| self.const_int_at(value, depth + 1))?
+                }
+                None => number.checked_add(1)?,
+            };
+            if *name == variant.name {
+                return Some(number);
+            }
+        }
+        None
     }
 
     /// The literal a constant aggregate is declared with, through nested

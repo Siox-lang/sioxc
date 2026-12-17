@@ -195,6 +195,7 @@ fn process_functions<'a>(
 ) -> crate::ir::FunctionIndex<'a> {
     let mut functions = crate::ir::FunctionIndex::new(resolved);
     functions.set_vectors(crate::ir::array_families(modules, &functions));
+    functions.set_enum_numbers(crate::ir::enum_discriminants(modules, &functions));
     let trait_declarations = modules
         .iter()
         .flat_map(|module| &module.items)

@@ -287,7 +287,7 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
             FileId(0),
         ),
         (
-            "module b; pub enum Base { Low = 1, High = 9 } pub enum State(Base);",
+            "module b; pub enum Base { Low = 1, Mid = 4, High = 9 } pub enum State(Base);",
             FileId(1),
         ),
         (
@@ -319,18 +319,14 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
             .find(|signal| signal.path.ends_with(suffix))
             .expect("missing enum signal")
     };
-    assert_eq!(signal(".left").width, 3);
+    assert_eq!(signal(".left").width, 1);
     assert_eq!(signal(".left").enum_type.as_deref(), Some("a::State"));
-    assert_eq!(signal(".right").width, 4);
+    assert_eq!(signal(".right").width, 2);
     assert_eq!(signal(".right").enum_type.as_deref(), Some("b::State"));
-    assert_eq!(
-        design.enum_syms["a::State"].get(&7).map(String::as_str),
-        Some("Run")
-    );
-    assert_eq!(
-        design.enum_syms["b::State"].get(&9).map(String::as_str),
-        Some("High")
-    );
+    let run = code_of(&design, "a::State", "Run");
+    let high = code_of(&design, "b::State", "High");
+    assert_eq!(design.enum_number("a::State", run), 7);
+    assert_eq!(design.enum_number("b::State", high), 9);
     let driven = |suffix: &str| {
         let target = design
             .signals
@@ -343,8 +339,8 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
             .find(|driver| driver.target == SignalId(target))
             .map(|driver| driver.expr.clone())
     };
-    assert!(matches!(driven(".left"), Some(Expr::Const(7))));
-    assert!(matches!(driven(".right"), Some(Expr::Const(9))));
+    assert!(matches!(driven(".left"), Some(Expr::Const(code)) if code == run));
+    assert!(matches!(driven(".right"), Some(Expr::Const(code)) if code == high));
 }
 
 #[test]

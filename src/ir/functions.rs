@@ -61,12 +61,29 @@ pub struct FunctionIndex<'a> {
     namesakes: std::sync::OnceLock<[HashMap<String, Vec<Option<String>>>; 2]>,
     /// The newtypes over arrays (`unsigned`), by nominal key.
     vectors: std::collections::HashSet<String>,
+    /// Each enum's variants by name, as the numbers the source gives them.
+    enum_numbers: HashMap<String, HashMap<String, u64>>,
 }
 
 impl<'a> FunctionIndex<'a> {
     /// Record the newtypes over arrays, as `array_families` finds them.
     pub fn set_vectors(&mut self, vectors: std::collections::HashSet<String>) {
         self.vectors = vectors;
+    }
+
+    /// Record the numbers of the enums, as `enum_discriminants` finds them.
+    pub fn set_enum_numbers(&mut self, numbers: HashMap<String, HashMap<String, u64>>) {
+        self.enum_numbers = numbers;
+    }
+
+    /// The number the source gives the variant `path` names, unless an
+    /// `impl From` of its enum says what `integer(path)` is.
+    pub fn variant_number(&self, path: &ast::Path) -> Option<i64> {
+        let (enumeration, variant) = self.enum_variant_key(path)?;
+        if self.get_conversion("integer", &enumeration).is_some() {
+            return None;
+        }
+        Some(*self.enum_numbers.get(&enumeration)?.get(&variant)? as i64)
     }
 
     /// Whether running `function` on plain integers gives what it declares:
@@ -96,6 +113,7 @@ impl<'a> FunctionIndex<'a> {
             intrinsics: std::collections::HashSet::new(),
             namesakes: std::sync::OnceLock::new(),
             vectors: Default::default(),
+            enum_numbers: HashMap::new(),
         }
     }
 

@@ -329,3 +329,73 @@ fn arrays_print_as_lists() {
     ];
     assert_eq!(run("lists", source), expected);
 }
+
+/// A number an enum gives its variant sizes an array, a vector and an entity.
+#[test]
+fn numbers_of_variants_are_sizes() {
+    let source = "module p;\nuse std::logic::Bit;\nuse std::bits::unsigned;\n\
+         enum Three { A = 10, B = 20, C }\n\
+         enum Signed { L = -3, M, H = 6 }\n\
+         const SIZE: integer = integer(Three::C);\n\
+         const MIDDLE: Three = Three::B;\n\
+         const SUM: integer = integer(MIDDLE) + integer(Signed::M);\n\
+         entity E<W: integer> { y: [Bit; SIZE] out, z: unsigned<W> out }\n\
+         impl<W: integer> E<W> {\n\
+         \x20   for i in 0..SIZE-1 { y[i] = if i == integer(Three::A) { '1' } else { '0' }; }\n\
+         \x20   z = W;\n\
+         }\n\
+         #[test] entity Tb {}\n\
+         impl Tb {\n\
+         \x20   let y: [Bit; SIZE]; let z: unsigned<SUM>; let e: E<SUM> = { .y = y, .z = z };\n\
+         \x20   check: process {\n\
+         \x20       let t: [Bit; integer(Three::B)];\n\
+         \x20       await 1ns; print!(\"| {} {} {} {}\", y, z, SIZE, t::length);\n\
+         \x20   }\n\
+         }\n";
+    assert_eq!(run("sizes", source), ["000000000010000000000 18 21 20"]);
+}
+
+/// An enum is stored by its count of values. The numbers the source gives them
+/// show only where it asks for a number, in hardware and in a testbench.
+#[test]
+fn numbers_with_gaps_come_back() {
+    let source = "module p;\nuse std::logic::Bit;\n\
+         enum Two { A = 0, B = 200 }\n\
+         enum Three { A = 10, B = 20, C = 30 }\n\
+         enum Letter { 'a' = 9, 'b' = 4, 'c' = 6 }\n\
+         struct Letters([Letter]);\n\
+         const SIZE: integer = integer(Three::B);\n\
+         fn next(x: Three) -> Three {\n\
+         \x20   return match x { Three::A => Three::B, Three::B => Three::C, Three::C => Three::A };\n\
+         }\n\
+         entity E { a: Three in, v: [Two; 4] in, i: integer<0..3> in, y: Three out, n: integer out, w: [Two; 4] out, m: integer out, l: Letters<3> out, is: Bool out }\n\
+         impl E { y = next(a); n = integer(a); w = v; m = integer(v[i]); l = \"cab\"; is = a == 20; }\n\
+         #[test] entity Tb {}\n\
+         impl Tb {\n\
+         \x20   let a: Three; let v: [Two; 4]; let i: integer<0..3>; let y: Three; let n: integer;\n\
+         \x20   let w: [Two; 4]; let m: integer; let l: Letters<3>; let is: Bool;\n\
+         \x20   let e: E = { .a = a, .v = v, .i = i, .y = y, .n = n, .w = w, .m = m, .l = l, .is = is };\n\
+         \x20   check: process {\n\
+         \x20       await 1ns; print!(\"| {} {} {} {} {} {}\", y, n, w, m, l, is);\n\
+         \x20       a = Three::B; v[2] = Two::B; i = 2; await 1ns;\n\
+         \x20       print!(\"| {} {} {} {} {} {}\", y, n, w, m, l, is);\n\
+         \x20       let c: Letter = 'b'; let s: [Bit; SIZE];\n\
+         \x20       print!(\"| {} {} {} {}\", integer(y), integer(v[2]), integer(c), s::length);\n\
+         \x20   }\n\
+         }\n";
+    let expected = [
+        "B 10 [A, A, A, A] 0 cab false",
+        "C 20 [A, A, B, A] 200 cab true",
+        "30 200 4 20",
+    ];
+    assert_eq!(run("numbers", source), expected);
+    let mut request = CompileRequest::new(SourceInput::memory("numbers.siox", source), Emit::Ir);
+    request.output = None;
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(request);
+    let design = compilation.design.expect("a design");
+    for (name, width) in [("a", 2), ("v", 4), ("w", 4), ("y", 2)] {
+        let path = format!("Tb.e.{name}");
+        let signal = design.signals.iter().find(|signal| signal.path == path);
+        assert_eq!(signal.map(|signal| signal.width), Some(width), "{name}");
+    }
+}

@@ -525,3 +525,18 @@ Two older bugs of packed vectors went with it:
 A port or constant with another range connects by position now, as an assignment
 does; it used to match labels. Waveforms still show each element; the table
 `sx_wave_signal_fields` says which bit of its signal one is.
+
+### 2026-12-17 — Claude — every value enum stored by its count (feat/packed-storage)
+
+An enum's signals, variables and elements hold an index by its count of variants,
+whatever numbers the source gives them: `enum Two { A = 0, B = 200 }` takes one
+bit and 200 is in a table. This is the owner's model, for value enums; one whose
+variants carry data keeps its layout, with its tag such an enum.
+
+`store_logic_codes` is `store_codes` and covers every enum, so
+`Design::enum_numbers` can have an entry for any. Read a variant's number through
+`enum_number`, and write one through `enum_code`; a `== 20` beside an enum too.
+
+Enum numbers may be negative now (`Q = -5`), which #166 rejected because the
+width came from the largest. `integer(Enum::Variant)` folds in the checker, the
+elaborator and lowering, so it can size an array or an entity.

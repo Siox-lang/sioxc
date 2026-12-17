@@ -21,8 +21,18 @@ ever holds `'0'` and `'1'` needs one bit an element, and keeps it.
 
 ## Codes
 
-The code stored for a variant is the compiler's choice and is not part of the
-language. `integer(State::Done)` still gives the number the source declares.
+A signal, a variable and an array hold which variant of its enum a value is, as
+an index: the code. Copies, `==` and `match` need no more. The number the source
+declares for a variant (`enum A { P = 1, Q = -5 }`) is looked up only where the
+source asks for it, as `integer(x)`, in one constant table per enum. So the
+count of variants sizes a field, never their numbers, and those can be negative
+or have gaps.
+
+This is for enums whose variants are values. One whose variants carry data is a
+struct of a tag and the data, and only its tag is such an enum.
+
+A variant's code is the compiler's choice and not part of the language. It is
+0, 1, 2, ... in the order of the numbers, but for logic enums.
 
 For a logic enum (`impl LogicEncoding`, up to 16 values, some unknown) the
 codes come from std's contract and operator tables, never from a symbol:
@@ -36,7 +46,7 @@ codes come from std's contract and operator tables, never from a symbol:
 
 As std declares `Logic` today, that happens to give `'0'` 0, `'1'` 1, `'L'` 2,
 `'H'` 3, `'X'` 8, `'U'` 9, `'Z'` 10, `'W'` 12, `'-'` 14. Another declaration, or
-another type, gets its own. Other enums keep their source numbers as codes.
+another type, gets its own.
 
 `src/ir/storage.rs` is the one place that decides both. `Design::enum_numbers`
 holds the way back, for explicit conversions and for `sx_set`/`sx_read`, through

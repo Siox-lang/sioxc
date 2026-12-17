@@ -332,7 +332,7 @@ impl<'a> Lowering<'a> {
             self.free_fns
                 .insert_associated_default(format!("{ty}::{}", f.name.text), f);
         }
-        self.store_logic_codes();
+        self.store_codes();
         // Constants are order-independent. Keep the narrow signed value table
         // for widths/generate conditions, and a separate exact literal table
         // for signal values so a 128-bit constant never passes through i64.
