@@ -3,9 +3,9 @@
 
 use super::*;
 
-/// What a waveform shows under one name: a signal, or the element of one that
-/// starts at a bit of it.
-pub(super) type WaveItem = (usize, Option<u32>);
+/// What a waveform shows under one name: a signal, or an element of one, by its
+/// lowest bit and its width.
+pub(super) type WaveItem = (usize, Option<(u32, u32)>);
 
 #[derive(Default)]
 pub(super) struct WaveScope {
@@ -13,16 +13,18 @@ pub(super) struct WaveScope {
     pub(super) signals: Vec<(WaveItem, String)>,
 }
 
-/// The enum and the elements, as label and bit, of an array that keeps them in
-/// one signal. A waveform shows each as a signal of its own.
+/// An element a waveform shows: its label, its lowest bit and its width.
+type WaveElement = (i64, (u32, u32));
+
+/// The enum and the elements of an array that keeps them in one signal. A
+/// waveform shows each as a signal of its own.
 fn wave_elements<'d>(
     design: &'d Design,
     signal: &siox::ir::Signal,
-) -> Option<(&'d str, Vec<(i64, u32)>)> {
+) -> Option<(&'d str, Vec<WaveElement>)> {
     let LayoutKind::Packed {
         width,
-        // TODO(wide fields): `(label, bit)` is per element of one bit.
-        field: 1,
+        field,
         family,
         range: Some(range),
         element_enum: Some(name),
@@ -33,14 +35,9 @@ fn wave_elements<'d>(
     if !family.is_empty() || !design.enum_syms.contains_key(name) {
         return None;
     }
-    let elements = (0..*width).map(|position| {
-        let offset = i64::from(position);
-        let label = if range.ascending() {
-            range.left + offset
-        } else {
-            range.left - offset
-        };
-        (label, width - 1 - position)
+    let elements = (0..width / field).rev().map(|position| {
+        let (_, low) = siox::ir::ElementSpan::one(position, *field).bits();
+        (range.label_at(position), (low, *field))
     });
     Some((name, elements.collect()))
 }
@@ -106,7 +103,7 @@ pub(super) fn emit_wave_scope_header(
         } else {
             signal.width.max(1)
         };
-        let field = field.map_or(String::new(), |field| format!("_{field}"));
+        let field = field.map_or(String::new(), |(low, _)| format!("_{low}"));
         out.push_str(&format!(
             "$var {kind} {width} v{id}{field} {signal_name} $end\n"
         ));
@@ -141,8 +138,9 @@ pub(super) fn collect_wave_scopes(
 /// and `4 = packed Logic with a discriminant companion plane`. Symbol ranges
 /// map either enum discriminants to names or Logic discriminants to one VCD
 /// character. A field other than `u32::MAX` is the lowest bit of the element
-/// of a signal an entry stands for. Companion and temporary metavalue planes are deliberately not
-/// visible as independent waveform signals.
+/// of a signal an entry stands for, and the entry's width is the element's.
+/// Companion and temporary metavalue planes are deliberately not visible as
+/// independent waveform signals.
 pub(super) fn emit_wave_metadata<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -162,7 +160,10 @@ pub(super) fn emit_wave_metadata<'ctx>(
         .flat_map(|(id, signal)| match wave_elements(design, signal) {
             None => vec![((id, None), signal, signal.path.clone())],
             Some((_, elements)) => (elements.into_iter())
-                .map(|(label, bit)| ((id, Some(bit)), signal, format!("{}[{label}]", signal.path)))
+                .map(|(label, bits)| {
+                    let path = format!("{}[{label}]", signal.path);
+                    ((id, Some(bits)), signal, path)
+                })
                 .collect(),
         })
         .collect::<Vec<_>>();
@@ -211,12 +212,8 @@ pub(super) fn emit_wave_metadata<'ctx>(
     for &(item, signal, _) in &visible {
         let (id, field) = item;
         ids.push(id as u32);
-        widths.push(if field.is_some() {
-            1
-        } else {
-            signal.width.max(1)
-        });
-        fields.push(field.unwrap_or(u32::MAX));
+        widths.push(field.map_or(signal.width.max(1), |(_, width)| width));
+        fields.push(field.map_or(u32::MAX, |(low, _)| low));
         let (scope, label) = signal_scope_map
             .get(&item)
             .expect("visible waveform signal belongs to a scope");

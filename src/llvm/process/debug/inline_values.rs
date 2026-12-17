@@ -879,7 +879,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
                                 .ok()?
                                 .into()
                         };
-                        return Some(if inspection == u64::from(width) {
+                        return Some(if !needs_mirror(layout) {
                             SourceReturn::Direct(native)
                         } else {
                             SourceReturn::Register {
@@ -945,8 +945,8 @@ fn return_fields<'ctx>(
     layout: &SourceLayout,
     fields: &mut Vec<BasicTypeEnum<'ctx>>,
 ) -> Option<()> {
-    if let Some((count, element)) = shared_elements(layout) {
-        for _ in 0..count {
+    if let Some((elements, element)) = shared_elements(layout) {
+        for _ in 0..elements.count() {
             return_fields(context, &element, fields)?;
         }
         return Some(());
@@ -1022,13 +1022,14 @@ fn register_bits<'ctx>(
         offsets: &mut (u32, u32),
         result: &mut IntValue<'ctx>,
     ) -> Option<()> {
-        if let Some((count, element)) = shared_elements(layout) {
+        if let Some((elements, element)) = shared_elements(layout) {
             let start = offsets.0;
-            for position in (0..count).rev() {
-                offsets.0 = start.checked_add(position)?;
+            for position in elements.positions() {
+                let (_, low) = ElementSpan::one(position, elements.field).bits();
+                offsets.0 = start.checked_add(low)?;
                 fields(builder, value, &element, normalize, offsets, result)?;
             }
-            offsets.0 = start.checked_add(count)?;
+            offsets.0 = start.checked_add(elements.width())?;
             return Some(());
         }
         match &layout.kind {
@@ -2174,11 +2175,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             let Some(bits) = inspection_bits(layout) else {
                 return false;
             };
-            let aggregate = matches!(
-                layout.kind,
-                LayoutKind::Struct { .. } | LayoutKind::Array { .. }
-            );
-            if aggregate {
+            if is_aggregate(layout) {
                 bits <= 128 && return_alignment(layout).is_none()
             } else {
                 bits > 64 || wide_native || return_alignment(layout).is_none()

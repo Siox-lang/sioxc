@@ -13,7 +13,7 @@ use inkwell::module::FlagBehavior;
 use inkwell::targets::TargetData;
 use inkwell::values::{AsValueRef, BasicValue, GlobalValue};
 use siox::diag::{FileId, SourceMap, Span};
-use siox::ir::ScalarDomain;
+use siox::ir::{ElementSpan, ScalarDomain};
 
 mod inline_values;
 mod logic;
@@ -100,7 +100,7 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
 
 struct Mirror<'ctx> {
     source: GlobalValue<'ctx>,
-    source_byte: u64,
+    source_bit: u64,
     buffer: GlobalValue<'ctx>,
     layout: SourceLayout,
 }
@@ -733,7 +733,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                         "cur",
                         &format!("sx.signal.{}", id.0),
                         layout,
-                        offset / 8,
+                        offset,
                     ),
                     None,
                 )
@@ -842,7 +842,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         source: &str,
         name: &str,
         layout: &SourceLayout,
-        source_byte: u64,
+        source_bit: u64,
     ) -> String {
         let mirror_name = format!("{name}.debug");
         let bytes = u32::try_from(inspection_bits(layout).expect("concrete inspection layout") / 8)
@@ -850,7 +850,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         let buffer = self.inspection_buffer(module, &mirror_name, bytes);
         self.mirrors.borrow_mut().push(Mirror {
             source: module.get_global(source).expect("declared state"),
-            source_byte,
+            source_bit,
             buffer,
             layout: layout.clone(),
         });
@@ -893,12 +893,13 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         logical: &mut u32,
         byte: &mut u32,
     ) {
-        if let Some((width, element)) = shared_elements(layout) {
-            for position in (0..width).rev() {
-                let mut at = *logical + position;
+        if let Some((elements, element)) = shared_elements(layout) {
+            for position in elements.positions() {
+                let (_, low) = ElementSpan::one(position, elements.field).bits();
+                let mut at = *logical + low;
                 self.copy_fields(builder, buffer, value, &element, &mut at, byte);
             }
-            *logical += width;
+            *logical += elements.width();
             return;
         }
         match &layout.kind {
@@ -1234,16 +1235,20 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             builder.position_at_end(self.context.append_basic_block(function, "refresh"));
             for mirror in self.mirrors.borrow().iter() {
                 let width = mirror.layout.packed_width().unwrap();
+                // A signal of a bitpacked design can start inside a byte, and
+                // share its last one.
+                let shift = (mirror.source_bit % 8) as u32;
+                let loaded = (width + shift).div_ceil(8) * 8;
                 let ty = self
                     .context
-                    .custom_width_int_type(std::num::NonZeroU32::new(width).unwrap())
+                    .custom_width_int_type(std::num::NonZeroU32::new(loaded).unwrap())
                     .unwrap();
                 let pointer = unsafe {
                     builder
                         .build_in_bounds_gep(
                             self.context.i8_type(),
                             mirror.source.as_pointer_value(),
-                            &[self.context.i64_type().const_int(mirror.source_byte, false)],
+                            &[(self.context.i64_type()).const_int(mirror.source_bit / 8, false)],
                             "debug.source",
                         )
                         .unwrap()
@@ -1253,7 +1258,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                     .unwrap()
                     .set_alignment(1)
                     .unwrap();
-                let value = load.into_int_value();
+                let value = extract_region(&builder, load.into_int_value(), shift, width).unwrap();
                 self.copy_fields(
                     &builder,
                     mirror.buffer.as_pointer_value(),
@@ -1291,21 +1296,38 @@ fn contains(extent: Span, span: Span) -> bool {
     extent.file == span.file && extent.start <= span.start && span.start < extent.end
 }
 
-/// The count and the layout of the elements of an array that keeps them in one
-/// register, the first one highest. The debugger shows each under its label,
-/// as it does the elements of any other array.
-fn shared_elements(layout: &SourceLayout) -> Option<(u32, SourceLayout)> {
+/// The places, from the first to the last, and the layout of the elements of an
+/// array that keeps them in one register. The debugger shows each under its
+/// label, as it does the elements of any other array.
+fn shared_elements(layout: &SourceLayout) -> Option<(ElementSpan, SourceLayout)> {
     match (&layout.kind, layout.spread().kind) {
-        (LayoutKind::Packed { width, .. }, LayoutKind::Array { element, .. }) => {
-            Some((*width, *element))
+        (LayoutKind::Packed { width, field, .. }, LayoutKind::Array { element, .. }) => {
+            let elements = ElementSpan {
+                left: (width / field).checked_sub(1)?,
+                right: 0,
+                field: *field,
+            };
+            Some((elements, *element))
         }
         _ => None,
     }
 }
 
+/// Whether a register in `layout` holds elements the last one first, which no
+/// debug type of the register itself can say.
+fn has_shared_elements(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Struct { fields, .. } => {
+            (fields.iter()).any(|field| has_shared_elements(&field.layout))
+        }
+        LayoutKind::Array { element, .. } => has_shared_elements(element),
+        _ => shared_elements(layout).is_some_and(|(elements, _)| elements.count() > 1),
+    }
+}
+
 fn inspection_bits(layout: &SourceLayout) -> Option<u64> {
-    if let Some((count, element)) = shared_elements(layout) {
-        return u64::from(count).checked_mul(inspection_bits(&element)?);
+    if let Some((elements, element)) = shared_elements(layout) {
+        return u64::from(elements.count()).checked_mul(inspection_bits(&element)?);
     }
     match &layout.kind {
         LayoutKind::Struct { fields, .. } => fields.iter().try_fold(0u64, |total, field| {
@@ -1328,6 +1350,7 @@ fn is_aggregate(layout: &SourceLayout) -> bool {
 
 fn needs_mirror(layout: &SourceLayout) -> bool {
     (is_aggregate(layout) && inspection_bits(layout) != layout.bit_width())
+        || has_shared_elements(layout)
         // DWARF addresses expose whole bytes, but LLVM iN stores do not
         // specify the unused bits of the final byte. Normalize both signs.
         || layout

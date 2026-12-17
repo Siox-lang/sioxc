@@ -5456,7 +5456,10 @@ def symbols(v, labels):
 for expr in ['T::states$logic', 'T::logic_probe::states$logic', 'T::logic_probe::echo$logic', 'local_states$logic']:
     assert symbols(value(expr), range(8, -1, -1)) == '01XZUWLH-', (expr, str(value(expr)))
 assert symbols(value('T::ascending'), [-2, -1, 0]) == '0X1'
-assert ''.join(str(value("'T::logic_probe::ascending[" + str(i) + "]'")).strip("'") for i in [-2, -1, 0]) == '0X1'
+# A port's array is one variable, or one for each element.
+try: port = symbols(value('T::logic_probe::ascending'), [-2, -1, 0])
+except gdb.error: port = ''.join(str(value("'T::logic_probe::ascending[" + str(i) + "]'")).strip("'") for i in [-2, -1, 0])
+assert port == '0X1'
 for expr in ['T::logic_packet$logic', 'local_packet$logic']:
     packet = value(expr)
     # `unsigned<3>` descends (`2..0`, #853): a descending vector inspects
@@ -5761,4 +5764,183 @@ fn debug_logic_copiers_are_shared_by_shape() {
         distinct.len(),
         "identical copiers built more than once"
     );
+}
+
+/// The debugger names the variant of every element of an enum's array, under
+/// its label, whatever an element takes: one bit or two bytes, in a signal, a
+/// port, a struct, a local, a parameter and a returned value.
+#[test]
+fn enum_arrays_show_their_variants_in_the_debugger() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    if Command::new("gdb").arg("--version").output().is_err() {
+        return;
+    }
+    let directory = std::env::temp_dir().join(format!("siox_debug_arrays_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("arrays.siox");
+    let variants = |name: &str, count: usize| {
+        (0..count)
+            .map(|k| format!("{name}{k}, "))
+            .collect::<String>()
+    };
+    let text = r#"module arrays;
+use std::logic::{Bit, Logic};
+enum Three { A = 5, B = -3, C = 900 }
+enum Some { SOME }
+enum Many { MANY }
+struct Pack { pub flag: Bit, pub t: [Three; 3], pub l: [Logic; 2], pub s: [Some; 2], pub m: [Many; 2] }
+entity E { flag: Bit in, b: [Bool; 3] in, t: [Three; 5] in, l: [Logic; 3..0] in, s: [Some; 3] in, m: [Many; 3] in, p: Pack in, u: [Three; 5] out }
+impl E { u = t; }
+#[inline(never)]
+fn same(t: [Three; 5], s: [Some; 3]) -> [Three; 5] {
+    return t; // in same
+}
+#[inline(never)]
+fn bytes(s: [Some; 3]) -> [Some; 3] {
+    return s; // in bytes
+}
+#[test] entity T {}
+impl T {
+    let flag: Bit = '1';
+    let b: [Bool; 3] = [true, false, false];
+    let t: [Three; 5] = [Three::B, Three::A, Three::C, Three::A, Three::B];
+    let l: [Logic; 3..0] = ['1', 'Z', 'X', '0'];
+    let s: [Some; 3] = [Some::S16, Some::S0, Some::S5];
+    let m: [Many; 3] = [Many::M299, Many::M0, Many::M258];
+    let p: Pack = { .flag = '1', .t = [Three::C, Three::B, Three::A], .l = ['H', '-'],
+        .s = [Some::S9, Some::S2], .m = [Many::M256, Many::M1] };
+    let n: [[Three; 2]; 2] = [[Three::A, Three::B], [Three::C, Three::A]];
+    let u: [Three; 5];
+    let e: E = { .flag = flag, .b = b, .t = t, .l = l, .s = s, .m = m, .p = p, .u = u };
+    run: process {
+        let lt: [Three; 5] = t; let ll: [Logic; 3..0] = l; let lb: [Bool; 3] = b; let lp: Pack = p;
+        await 1ns;
+        let t2: [Three; 5] = same(t, s);
+        let s2: [Some; 3] = bytes(s);
+        await 1ns; // stopped
+        assert!(lt == t and ll == l and lb == b and t2 == t and s2 == s);
+        assert!(lp.l == p.l and lp.m == p.m);
+    }
+}
+"#
+    .replace("SOME", &variants("S", 17))
+    .replace("MANY", &variants("M", 300));
+    let compilation = Compiler::new("std").compile(
+        CompileRequest::new(
+            SourceInput::memory(&source, text.clone()),
+            Emit::TestExecutable,
+        )
+        .with_debug(true)
+        .with_output(directory.join("arrays")),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    std::fs::write(&source, &text).unwrap();
+    let line = |marker| text.lines().position(|line| line.contains(marker)).unwrap() + 1;
+    // An array reads as one, as the named fields of a descending one, or as a
+    // signal for each element.
+    let python = format!(
+        r#"import gdb
+def elements(name, view, labels):
+    if view is None:
+        owner, _, leaf = name.rpartition('::')
+        found = [gdb.parse_and_eval("'%s::%s[%d]'" % (owner, leaf, label)) for label in labels]
+    elif view.type.strip_typedefs().code == gdb.TYPE_CODE_ARRAY:
+        found = [view[label] for label in labels]
+    else:
+        found = [view['[%d]' % label] for label in labels]
+    print('=', name, *[str(value).strip("'") for value in found])
+def show(name, *labels):
+    try: view = gdb.parse_and_eval(name)
+    except gdb.error: view = None
+    elements(name, view, labels)
+for line in [{same}, {bytes}, {stopped}]: gdb.Breakpoint({source:?} + ':%d' % line)
+class Finish(gdb.FinishBreakpoint):
+    def stop(self): return True
+gdb.execute('run')
+for name, labels in [('t', range(5)), ('s', range(3))]:
+    show(name, *labels)
+    if name == 't': show('s', 0, 1, 2)
+    finish = Finish()
+    gdb.execute('continue')
+    elements('returned', finish.return_value, labels)
+    gdb.execute('continue')
+for owner in ['T::', 'T::e::']:
+    show(owner + 'b', 0, 1, 2)
+    show(owner + 't', 0, 1, 2, 3, 4)
+    show(owner + 'l', 3, 2, 1, 0)
+    show(owner + 's', 0, 1, 2)
+    show(owner + 'm', 0, 1, 2)
+for owner in ['T::p.', 'T::e::p::', 'lp.']:
+    show(owner + 't', 0, 1, 2)
+    for field in ['l', 's', 'm']: show(owner + field, 0, 1)
+show('T::e::u', 0, 1, 2, 3, 4)
+show('T::n[0]', 0, 1)
+show('T::n[1]', 0, 1)
+show('lb', 0, 1, 2)
+show('lt', 0, 1, 2, 3, 4)
+show('ll', 3, 2, 1, 0)
+gdb.execute('continue')
+assert int(gdb.parse_and_eval('$_exitcode')) == 0
+"#,
+        source = source.to_string_lossy(),
+        same = line("in same"),
+        bytes = line("in bytes"),
+        stopped = line("stopped"),
+    );
+    let output = success(
+        Command::new("gdb")
+            .args(["-nx", "-q", "--batch"])
+            .arg(directory.join("arrays"))
+            .args(["-ex", &format!("python {python}")])
+            .output()
+            .unwrap(),
+    );
+    let shown = String::from_utf8_lossy(&output.stdout);
+    let shown = (shown.lines())
+        .filter_map(|line| line.strip_prefix("= "))
+        .collect::<Vec<_>>();
+    let mut expected = vec![
+        "t B A C A B".to_string(),
+        "s S16 S0 S5".to_string(),
+        "returned B A C A B".to_string(),
+        "s S16 S0 S5".to_string(),
+        "returned S16 S0 S5".to_string(),
+    ];
+    for owner in ["T::", "T::e::"] {
+        for array in [
+            "b true false false",
+            "t B A C A B",
+            "l 1 Z X 0",
+            "s S16 S0 S5",
+            "m M299 M0 M258",
+        ] {
+            expected.push(format!("{owner}{array}"));
+        }
+    }
+    for owner in ["T::p.", "T::e::p::", "lp."] {
+        for array in ["t C B A", "l H -", "s S9 S2", "m M256 M1"] {
+            expected.push(format!("{owner}{array}"));
+        }
+    }
+    for array in [
+        "T::e::u B A C A B",
+        "T::n[0] A B",
+        "T::n[1] C A",
+        "lb true false false",
+        "lt B A C A B",
+        "ll 1 Z X 0",
+    ] {
+        expected.push(array.into());
+    }
+    assert_eq!(
+        shown,
+        expected,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::remove_dir_all(directory).unwrap();
 }

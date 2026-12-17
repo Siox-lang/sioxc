@@ -238,7 +238,9 @@ void sx_wave_begin_test(void) {
     memset(sx_seen, 0, sx_wave_signal_count);
 }
 
-/* The first word of a signal, or the one element a descriptor stands for. */
+/* The first word of a signal, or the one element a descriptor stands for. An
+ * element takes 1, 2, 4, ... 64 bits from a multiple of its width, so it never
+ * lies across two words. */
 static uint64_t sx_wave_value(uint32_t descriptor) {
     uint32_t signal = sx_wave_signal_ids[descriptor];
     uint32_t field = sx_wave_signal_fields[descriptor];
