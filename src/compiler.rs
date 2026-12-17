@@ -883,6 +883,7 @@ impl Compiler {
         );
         crate::resolve::rewrite_implicit_fields(&mut result.modules, &resolved);
         result.stats.definitions = Some(resolved.defs().len());
+        crate::resolve::normalize_aliases(&mut result.modules, &resolved, &mut result.diagnostics);
         crate::resolve::attributes::attach(&mut result.modules, &resolved, &mut result.diagnostics);
         crate::resolve::attributes::fold_reads(
             &mut result.modules,
