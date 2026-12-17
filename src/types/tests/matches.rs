@@ -20,9 +20,10 @@ fn a_numeric_match_reports_the_range_it_leaves_out() {
                  impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
         );
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         let found = sink
             .diagnostics()
             .iter()
@@ -50,9 +51,10 @@ fn a_numeric_match_covering_its_domain_is_quiet() {
                  impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
         );
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         let warned = sink
             .diagnostics()
             .iter()
@@ -259,9 +261,10 @@ fn a_character_pattern_needs_a_character_valued_enum() {
     let count = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| {

@@ -63,9 +63,10 @@ fn an_entity_cannot_be_instantiated_outside_a_generate() {
     let count = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| d.code == Some(codes::INSTANCE_PLACEMENT))
@@ -142,9 +143,10 @@ fn a_statement_with_no_effect_is_reported() {
     let no_effect = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| d.code == Some(codes::NO_EFFECT_STATEMENT))
