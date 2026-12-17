@@ -588,7 +588,7 @@ fn nullary_constructor_defaults_struct_fields() {
              struct Header { flag: Bit, ph: Phase }\n\
              struct Packet { header: Header, data: unsigned<8> }\n\
              entity E { o: Packet out }\n\
-             impl E { o = Packet::new(); }\n",
+             impl E { o = Packet::default(); }\n",
     );
     let drv = |suffix: &str| -> u64 {
         let sig = d

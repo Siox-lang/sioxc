@@ -34,7 +34,7 @@ impl<'a> Lowering<'a> {
     /// `p.y` — so the field loop used to `continue` past it and the inner
     /// values were dropped without a word, while a sibling scalar field on the
     /// same literal seeded correctly.
-    /// Whether `value` is a call at all — `Pair::new()` or `Pair()`, once it is
+    /// Whether `value` is a call at all — `Pair::default()` or `Pair()`, once it is
     /// known to name no declared function, is a default construction rather
     /// than an initializer that failed to fold.
     pub(super) fn is_default_construction(value: &ast::Expr) -> bool {
@@ -43,7 +43,7 @@ impl<'a> Lowering<'a> {
 
     /// Whether `value` is a call to a function this compilation declares —
     /// which separates "a body too complex to fold" from a default
-    /// construction like `Pair::new()`, whose name resolves to no function at
+    /// construction like `Pair::default()`, whose name resolves to no function at
     /// all and whose structural zeros are the right answer.
     pub(super) fn resolves_to_declared_fn(&self, value: &ast::Expr) -> bool {
         let ast::Expr::Call { callee, .. } = value else {
@@ -65,7 +65,7 @@ impl<'a> Lowering<'a> {
     /// diagnostic, while the same call written as a separate assignment was
     /// right.
     ///
-    /// `None` when the callee is not a known function (`Pair::new()` and
+    /// `None` when the callee is not a known function (`Pair::default()` and
     /// `Pair()` are the structural default, not a call to fold) or its body is
     /// anything but a single returned literal — the caller reports those.
     pub(super) fn struct_literal_from_call(
