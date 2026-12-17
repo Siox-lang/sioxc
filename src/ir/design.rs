@@ -261,12 +261,6 @@ pub struct Driver {
     pub cond: Option<Expr>,
     /// The value driven onto `target`.
     pub expr: Expr,
-    /// Explicit discriminant-plane expression retained while lowering a write
-    /// whose value expression alone cannot describe its metavalues (notably a
-    /// bit-string literal and a dynamic packed-element write). The metavalue
-    /// propagation pass consumes this and emits the ordinary companion driver;
-    /// finalized IR always has `None` here.
-    pub meta: Option<Expr>,
     /// Driver context (spec 3.14): one per source process, bare concurrent
     /// statement, or port connection.
     /// Within a context later drivers override; a signal driven from several
@@ -328,9 +322,6 @@ pub struct NextUpdate {
     pub cond: Option<Expr>,
     /// The next-state value, computed from pre-commit state.
     pub expr: Expr,
-    /// Clocked counterpart of [`Driver::meta`], consumed by metavalue
-    /// propagation before the IR reaches a simulator backend.
-    pub meta: Option<Expr>,
     /// The assignment this update came from — see [`Driver::span`].
     pub span: Option<crate::diag::Span>,
     /// The bits it writes — see [`Driver::part`].

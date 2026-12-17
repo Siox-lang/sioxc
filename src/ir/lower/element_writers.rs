@@ -129,19 +129,16 @@ impl<'a> Lowering<'a> {
             self.out.resolved_process_labels.insert(signal.0, labels);
         }
 
-        // What each writer leaves behind, in source order: the guard, the next
-        // value and its companion. A later one is complete over the earlier
-        // ones of its context.
-        type Write = (Option<Expr>, Expr, Option<Expr>);
+        // What each writer leaves behind, in source order: the guard and the
+        // next value. A later one is complete over the earlier ones of its
+        // context.
+        type Write = (Option<Expr>, Expr);
         let mut writes: BTreeMap<(u32, bool), Vec<Write>> = BTreeMap::new();
         self.hardware.drivers.retain(|driver| {
             let keep = driver.target != signal;
             if !keep {
-                writes.entry((driver.ctx, false)).or_default().push((
-                    driver.cond.clone(),
-                    driver.expr.clone(),
-                    driver.meta.clone(),
-                ));
+                let write = (driver.cond.clone(), driver.expr.clone());
+                writes.entry((driver.ctx, false)).or_default().push(write);
             }
             keep
         });
@@ -171,11 +168,8 @@ impl<'a> Lowering<'a> {
                         )),
                         (None, _) => Some(block.condition.clone()),
                     };
-                    writes.entry((block.ctx, true)).or_default().push((
-                        guard,
-                        update.expr.clone(),
-                        update.meta.clone(),
-                    ));
+                    let write = (guard, update.expr.clone());
+                    writes.entry((block.ctx, true)).or_default().push(write);
                 }
                 keep
             });
@@ -183,28 +177,26 @@ impl<'a> Lowering<'a> {
         blocks.retain(|block| !block.updates.is_empty());
         self.hardware.event_blocks = blocks;
 
-        self.arm_meta_temps(ctx, span, None);
-        let current = || {
-            let companion = self.out.meta_of.get(&signal.0);
-            (
-                Expr::Current(signal),
-                companion.map_or(Expr::Const(0), |&id| Expr::Current(SignalId(id))),
-            )
+        let width = self.out.signals[signal.0 as usize].width;
+        // `base` with the elements `hi..=lo` of `written`.
+        let merge = |base: Expr, written: &Expr, (hi, lo): (u32, u32)| {
+            let part = self.written_part(written, hi, lo, span);
+            self.merge_slice(base, hi, lo, part, width, span)
         };
-        let combine = |clocked: bool, base: (Expr, Expr)| {
+        let combine = |clocked: bool, base: Expr| {
             let mut whole = base;
             for (key, parts) in writers.iter().filter(|(key, _)| key.1 == clocked) {
                 let seed = if clocked {
-                    current()
+                    Expr::Current(signal)
                 } else {
-                    self.unwritten_planes(signal)
+                    self.unwritten(signal)
                 };
-                let written = writes[key].iter().fold(seed, |before, write| {
-                    self.written_planes(signal, write, &before, span)
-                });
-                for &(hi, lo) in parts {
-                    whole = self.merge_planes(signal, whole, &written, (hi, lo), span);
-                }
+                let written =
+                    (writes[key].iter()).fold(seed, |before, (guard, value)| match guard {
+                        None => value.clone(),
+                        Some(guard) => self.source_select(guard, value, &before, span),
+                    });
+                whole = (parts.iter()).fold(whole, |whole, &bits| merge(whole, &written, bits));
             }
             whole
         };
@@ -217,91 +209,40 @@ impl<'a> Lowering<'a> {
                 .flat_map(|(_, parts)| parts.iter().copied())
         };
         let driver = has(false).then(|| {
-            let base = parts(true).fold(self.unwritten_planes(signal), |base, bits| {
-                self.merge_planes(signal, base, &self.held_planes(signal), bits, span)
+            let base = parts(true).fold(self.unwritten(signal), |base, bits| {
+                merge(base, &self.held(signal), bits)
             });
             combine(false, base)
         });
-        let update = has(true).then(|| combine(true, current()));
-        let planes = self.out.meta_of.contains_key(&signal.0);
+        let update = has(true).then(|| combine(true, Expr::Current(signal)));
         let condition = events
             .into_iter()
             .reduce(|any, event| self.source_binary(BinOp::Or, &any, &event, span));
-        self.flush_meta_temps();
         let mut part = Vec::new();
         parts(false).for_each(|bits| add_bits(&mut part, bits));
-        if let Some((expr, meta)) = driver {
+        if let Some(expr) = driver {
             self.hardware.drivers.push(Driver {
                 target: signal,
                 cond: None,
                 expr,
-                meta: planes.then_some(meta),
                 ctx,
                 span: None,
                 part,
             });
         }
-        if let (Some((expr, meta)), Some(condition)) = (update, condition) {
+        if let (Some(expr), Some(condition)) = (update, condition) {
             self.hardware.event_blocks.push(EventBlock {
                 condition,
                 updates: vec![NextUpdate {
                     target: signal,
                     cond: None,
                     expr,
-                    meta: planes.then_some(meta),
                     span: None,
                     part: Vec::new(),
                 }],
                 ctx,
             });
         }
-    }
-
-    /// `signal`'s value and companion after one write.
-    fn written_planes(
-        &self,
-        signal: SignalId,
-        (guard, expr, meta): &(Option<Expr>, Expr, Option<Expr>),
-        before: &(Expr, Expr),
-        span: crate::diag::Span,
-    ) -> (Expr, Expr) {
-        let meta = if self.out.meta_of.contains_key(&signal.0) {
-            let derived = || {
-                let width = self.out.signals[signal.0 as usize].width;
-                self.lower_meta_ir(expr, width, &mut self.meta_temps.borrow_mut())
-            };
-            meta.clone().or_else(derived).unwrap_or(Expr::Const(0))
-        } else {
-            Expr::Const(0)
-        };
-        match guard {
-            None => (expr.clone(), meta),
-            Some(guard) => (
-                self.source_select(guard, expr, &before.0, span),
-                self.source_select(guard, &meta, &before.1, span),
-            ),
-        }
-    }
-
-    /// `base` with the elements `hi..=lo` of `written`.
-    fn merge_planes(
-        &self,
-        signal: SignalId,
-        base: (Expr, Expr),
-        written: &(Expr, Expr),
-        (hi, lo): (u32, u32),
-        span: crate::diag::Span,
-    ) -> (Expr, Expr) {
-        let width = self.out.signals[signal.0 as usize].width;
-        let part = self.written_part(&written.0, hi, lo, span);
-        let value = self.merge_slice(base.0, hi, lo, part, width, span);
-        if !self.out.meta_of.contains_key(&signal.0) {
-            return (value, base.1);
-        }
-        let (hi, lo) = (hi * 4 + 3, lo * 4);
-        let part = self.written_part(&written.1, hi, lo, span);
-        let meta = self.merge_slice(base.1, hi, lo, part, width * 4, span);
-        (value, meta)
     }
 
     /// The bits `hi..=lo` of `value`: what was written there, where that is

@@ -530,11 +530,6 @@ impl Design {
         for d in &self.drivers {
             let ctx = format!("the driver for {}", name(d.target));
             target(d.target, &ctx, &mut issues);
-            if d.meta.is_some() {
-                issues.push(format!(
-                    "{ctx}: still carries unexpanded metavalue metadata"
-                ));
-            }
             if let Some(c) = &d.cond {
                 check_expr(
                     c,
@@ -572,11 +567,6 @@ impl Design {
             for u in &eb.updates {
                 let ctx = format!("{block}, update of {}", name(u.target));
                 target(u.target, &ctx, &mut issues);
-                if u.meta.is_some() {
-                    issues.push(format!(
-                        "{ctx}: still carries unexpanded metavalue metadata"
-                    ));
-                }
                 if let Some(c) = &u.cond {
                     check_expr(
                         c,

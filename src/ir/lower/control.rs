@@ -245,7 +245,6 @@ impl<'a> Lowering<'a> {
                                     target,
                                     cond: cond.clone(),
                                     expr: expression,
-                                    meta: None,
                                     ctx: self.cur_ctx,
                                     part: Vec::new(),
                                 });
@@ -267,7 +266,6 @@ impl<'a> Lowering<'a> {
                             target: update.target,
                             cond: update.cond,
                             expr: update.expr,
-                            meta: update.meta,
                             ctx: self.cur_ctx,
                             part: update.part,
                         });
@@ -323,7 +321,6 @@ impl<'a> Lowering<'a> {
                             target,
                             cond: cond.clone(),
                             expr: expression,
-                            meta: None,
                             ctx: self.cur_ctx,
                             part: Vec::new(),
                         });
@@ -358,7 +355,6 @@ impl<'a> Lowering<'a> {
                         target,
                         cond,
                         expr,
-                        meta: self.bit_string_meta(value),
                         ctx: self.cur_ctx,
                         part: Vec::new(),
                     });
@@ -369,7 +365,6 @@ impl<'a> Lowering<'a> {
                             target: u.target,
                             cond: u.cond,
                             expr: u.expr,
-                            meta: u.meta,
                             ctx: self.cur_ctx,
                             part: u.part,
                         });
@@ -381,7 +376,6 @@ impl<'a> Lowering<'a> {
                             target: u.target,
                             cond: u.cond,
                             expr: u.expr,
-                            meta: u.meta,
                             ctx: self.cur_ctx,
                             part: u.part,
                         });
@@ -393,33 +387,7 @@ impl<'a> Lowering<'a> {
                     let v = self.lower_packed_part(value, sig);
                     let width = self.out.signals[sig.0 as usize].width;
                     let base = self.slice_write_base(sig, false, &[]);
-                    let merged = self.merge_slice(base, hi, lo, v.clone(), width, *span);
-                    let meta = if self.holds_metavalues(sig) {
-                        let companion = SignalId(self.driven_companion(sig));
-                        let meta_width = self.out.signals[companion.0 as usize].width;
-                        // Armed after `driven_companion`, which creates a
-                        // signal: the ids these hoists are promised start at
-                        // the current signal count.
-                        self.arm_meta_temps(
-                            self.cur_ctx,
-                            self.out.signals[sig.0 as usize].declaration_span,
-                            cond.clone(),
-                        );
-                        let meta_base = self.slice_meta_write_base(sig, companion, false, &[]);
-                        let slice_width = hi.saturating_sub(lo) + 1;
-                        let meta_value = self.partial_write_meta(value, &v, slice_width, sig);
-                        self.flush_meta_temps();
-                        Some(self.merge_slice(
-                            meta_base,
-                            hi * 4 + 3,
-                            lo * 4,
-                            meta_value,
-                            meta_width,
-                            *span,
-                        ))
-                    } else {
-                        None
-                    };
+                    let merged = self.merge_slice(base, hi, lo, v, width, *span);
                     // `merged` already folds in every driver this context has
                     // for `sig`, so it may *replace* the last one — but only
                     // when that one is unconditional and this write is too.
@@ -434,7 +402,6 @@ impl<'a> Lowering<'a> {
                         Some(i) if cond.is_none() && self.hardware.drivers[i].cond.is_none() => {
                             let last = &mut self.hardware.drivers[i];
                             last.expr = merged;
-                            last.meta = meta;
                             if !last.part.is_empty() {
                                 element_writers::add_bits(&mut last.part, (hi, lo));
                             }
@@ -444,7 +411,6 @@ impl<'a> Lowering<'a> {
                             target: sig,
                             cond,
                             expr: merged,
-                            meta,
                             ctx: self.cur_ctx,
                             part: vec![(hi, lo)],
                         }),
@@ -478,7 +444,6 @@ impl<'a> Lowering<'a> {
                             target: t,
                             cond: cond.clone(),
                             expr,
-                            meta: None,
                             ctx: self.cur_ctx,
                             part: Vec::new(),
                         });
@@ -1279,7 +1244,6 @@ impl<'a> Lowering<'a> {
                                     target: sig,
                                     cond: cond.clone(),
                                     expr,
-                                    meta: None,
                                     part: Vec::new(),
                                 }))
                             }
@@ -1307,7 +1271,6 @@ impl<'a> Lowering<'a> {
                                 target: sig,
                                 cond: cond.clone(),
                                 expr,
-                                meta: None,
                                 part: Vec::new(),
                             });
                         }
@@ -1319,7 +1282,6 @@ impl<'a> Lowering<'a> {
                                 target: sig,
                                 cond: cond.clone(),
                                 expr,
-                                meta: None,
                                 part: Vec::new(),
                             });
                         }
@@ -1332,7 +1294,6 @@ impl<'a> Lowering<'a> {
                             target,
                             cond: cond.clone(),
                             expr,
-                            meta: self.bit_string_meta(value),
                             part: Vec::new(),
                         });
                     } else if let Some(ups) = self.dynamic_write(target, value, &cond, true, out) {
@@ -1347,36 +1308,12 @@ impl<'a> Lowering<'a> {
                         let v = self.lower_packed_part(value, sig);
                         let width = self.out.signals[sig.0 as usize].width;
                         let base = self.slice_write_base(sig, true, out);
-                        let expr = self.merge_slice(base, hi, lo, v.clone(), width, *span);
-                        let meta = if self.holds_metavalues(sig) {
-                            let companion = SignalId(self.driven_companion(sig));
-                            let meta_width = self.out.signals[companion.0 as usize].width;
-                            self.arm_meta_temps(
-                                self.cur_ctx,
-                                self.out.signals[sig.0 as usize].declaration_span,
-                                cond.clone(),
-                            );
-                            let meta_base = self.slice_meta_write_base(sig, companion, true, out);
-                            let slice_width = hi.saturating_sub(lo) + 1;
-                            let meta_value = self.partial_write_meta(value, &v, slice_width, sig);
-                            self.flush_meta_temps();
-                            Some(self.merge_slice(
-                                meta_base,
-                                hi * 4 + 3,
-                                lo * 4,
-                                meta_value,
-                                meta_width,
-                                *span,
-                            ))
-                        } else {
-                            None
-                        };
+                        let expr = self.merge_slice(base, hi, lo, v, width, *span);
                         out.push(NextUpdate {
                             span: self.cur_span,
                             target: sig,
                             cond: cond.clone(),
                             expr,
-                            meta,
                             part: vec![(hi, lo)],
                         });
                     } else if let ast::Expr::Concat { parts, span: cspan } = target {
@@ -1405,7 +1342,6 @@ impl<'a> Lowering<'a> {
                                 target: t,
                                 cond: cond.clone(),
                                 expr,
-                                meta: None,
                                 part: Vec::new(),
                             });
                             off -= w;

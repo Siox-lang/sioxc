@@ -462,7 +462,6 @@ impl Lowering<'_> {
                 match &access.storage {
                     Storage::Signal(signal) => {
                         let mut replacement = self.coerce_to_target(*signal, value.clone());
-                        let mut meta = self.bit_string_meta(source);
                         let mut part = Vec::new();
                         if let Some(bits) = &access.bits {
                             let width = self.out.signals[signal.0 as usize].width;
@@ -485,44 +484,6 @@ impl Lowering<'_> {
                                 );
                                 base = self.bind_source_expression(base, ast::expr_span(target));
                             }
-                            if self.holds_metavalues(*signal) {
-                                let companion = SignalId(self.driven_companion(*signal));
-                                let meta_width = self.out.signals[companion.0 as usize].width;
-                                self.arm_meta_temps(
-                                    self.cur_ctx,
-                                    ast::expr_span(source),
-                                    fire.clone(),
-                                );
-                                let replacement_meta = self.partial_write_meta(
-                                    source,
-                                    &replacement,
-                                    bits.len() as u32,
-                                    *signal,
-                                );
-                                let mut base = self.slice_meta_write_base(
-                                    *signal, companion, sequential, &previous,
-                                );
-                                for (source, &bit) in bits.iter().enumerate() {
-                                    let projection = self.source_values.borrow_mut().raw_slice(
-                                        &replacement_meta,
-                                        source as u32 * 4 + 3,
-                                        source as u32 * 4,
-                                        ast::expr_span(target),
-                                    );
-                                    base = self.merge_slice(
-                                        base,
-                                        bit * 4 + 3,
-                                        bit * 4,
-                                        projection,
-                                        meta_width,
-                                        ast::expr_span(target),
-                                    );
-                                    base =
-                                        self.bind_source_expression(base, ast::expr_span(target));
-                                }
-                                self.flush_meta_temps();
-                                meta = Some(base);
-                            }
                             replacement = base;
                             for &bit in bits {
                                 element_writers::add_bits(&mut part, (bit, bit));
@@ -533,7 +494,6 @@ impl Lowering<'_> {
                             target: *signal,
                             cond: fire,
                             expr: replacement,
-                            meta,
                             part,
                         });
                     }

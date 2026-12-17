@@ -284,6 +284,15 @@ impl<'a> Lowering<'a> {
                 .or_default()
                 .push(i);
         }
+        // Drivers that disagree give an unknown, whatever each of them holds.
+        // What they read needs its companion now: without it, a disabled
+        // tristate output's "ZZZZ" folds as "0000".
+        for (&target, contexts) in &by_target {
+            if contexts.len() > 1 && self.element_resolve(target).is_some() {
+                self.driven_companion(SignalId(target));
+            }
+        }
+        self.discover_companions();
         let mut replaced = Vec::new();
         for (t, ctxs) in &by_target {
             // Metavalue companions are an implementation plane of their parent
@@ -340,28 +349,6 @@ impl<'a> Lowering<'a> {
             // A forwarded array Resolve operates per element and preserves the
             // separate value/discriminant planes.
             if let Some(element) = element_resolve {
-                // A context that forwards another vector (`Current(port)`, a
-                // child's output wired here) reads that vector's companion,
-                // which propagation would create only later: read as clean, a
-                // disabled tristate output's "ZZZZ" folded as "0000" and
-                // turned an enabled one's '1's into 'X'. Create it now; the
-                // propagation pass fills it from the source's own writes.
-                let target_width = self.out.signals[*t as usize].width;
-                let forwarded: Vec<SignalId> = ctxs
-                    .values()
-                    .flatten()
-                    .filter_map(|&index| match self.hardware.drivers[index].expr {
-                        Expr::Current(source)
-                            if self.out.signals[source.0 as usize].width == target_width =>
-                        {
-                            Some(source)
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                for source in forwarded {
-                    self.driven_companion(source);
-                }
                 let width = self.out.signals[*t as usize].width;
                 // Folding unrolls per element, so an operand it repeats is
                 // hoisted rather than deep-copied `width` times. Nothing
@@ -370,7 +357,8 @@ impl<'a> Lowering<'a> {
                 let folded = self.resolve_vector_contexts(ctxs, width, &element);
                 self.flush_meta_temps();
                 if let Some((value, meta)) = folded {
-                    replaced.push((*t, value, Some(meta), labels, resolved_ctx));
+                    let value = self.with_metavalues(&value, meta, declaration_span);
+                    replaced.push((*t, value, labels, resolved_ctx));
                 } else {
                     self.sink.emit(
                         crate::diag::Diagnostic::error(format!(
@@ -447,9 +435,9 @@ impl<'a> Lowering<'a> {
                     }
                 }
             }
-            replaced.push((*t, folded, None, labels, resolved_ctx));
+            replaced.push((*t, folded, labels, resolved_ctx));
         }
-        for (t, expr, meta, labels, ctx) in replaced {
+        for (t, expr, labels, ctx) in replaced {
             self.hardware.drivers.retain(|d| d.target.0 != t);
             if !labels.is_empty() {
                 self.out.resolved_process_labels.insert(t, labels);
@@ -459,7 +447,6 @@ impl<'a> Lowering<'a> {
                 target: SignalId(t),
                 cond: None,
                 expr,
-                meta,
                 ctx,
                 part: Vec::new(),
             });
@@ -492,20 +479,16 @@ impl<'a> Lowering<'a> {
             for &index in indices {
                 let driver = &self.hardware.drivers[index];
                 let next_value = driver.expr.clone();
-                let next_meta = driver
-                    .meta
-                    .clone()
-                    .or_else(|| {
-                        let mut temps = self.meta_temps.borrow_mut();
-                        let outer = temps.cond.clone();
-                        let outer_guard = temps.guard;
-                        self.set_meta_guard(&mut temps, driver.cond.clone());
-                        let metadata = self.lower_meta_ir(&driver.expr, width, &mut temps);
-                        temps.cond = outer;
-                        temps.guard = outer_guard;
-                        metadata
-                    })
-                    .unwrap_or(Expr::Const(0));
+                let next_meta = {
+                    let mut temps = self.meta_temps.borrow_mut();
+                    let outer = temps.cond.clone();
+                    let outer_guard = temps.guard;
+                    self.set_meta_guard(&mut temps, driver.cond.clone());
+                    let metadata = self.lower_meta_ir(&driver.expr, width, &mut temps);
+                    temps.cond = outer;
+                    temps.guard = outer_guard;
+                    metadata.unwrap_or(Expr::Const(0))
+                };
                 match &driver.cond {
                     None => {
                         value = next_value;

@@ -395,9 +395,6 @@ pub(super) fn compact_lookup_writes(
                 compact(cond);
             }
             compact(&mut driver.expr);
-            if let Some(meta) = &mut driver.meta {
-                compact(meta);
-            }
         }
         for block in event_blocks {
             compact(&mut block.condition);
@@ -406,9 +403,6 @@ pub(super) fn compact_lookup_writes(
                     compact(cond);
                 }
                 compact(&mut update.expr);
-                if let Some(meta) = &mut update.meta {
-                    compact(meta);
-                }
             }
         }
     }

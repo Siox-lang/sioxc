@@ -124,6 +124,7 @@ impl SourceValues {
         if self.explicit_meta.contains_key(&value)
             || self.merge_meta.contains_key(&value)
             || self.slice_merges.contains_key(&value)
+            || self.dynamic_merges.contains_key(&value)
             || self.disjoint_joins.contains(&value)
         {
             let input = ElementInput(self.reference(value));

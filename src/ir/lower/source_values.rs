@@ -24,6 +24,20 @@ pub(super) struct SliceMerge {
     pub(super) width: u32,
 }
 
+/// A write of `region_width` elements from a position only known at run time.
+#[derive(Clone)]
+pub(super) struct DynamicMerge {
+    /// The vector before the write.
+    pub(super) base: Expr,
+    /// The elements written.
+    pub(super) value: Expr,
+    /// The lowest element's storage position.
+    pub(super) position: Expr,
+    pub(super) region_width: u32,
+    /// The vector's width.
+    pub(super) width: u32,
+}
+
 /// One element written into a packed vector inside a hardware function
 /// (`r[k] = 'X'`). The value plane is the ordinary bit merge; the companion
 /// is the base's with element `bit`'s nibble replaced, so the element holds
@@ -64,6 +78,8 @@ pub(super) struct SourceValues {
     /// companion is the base's with those elements' replaced, not what the
     /// masking `and`/`or` would make of it.
     pub(super) slice_merges: HashMap<ProcessValueId, SliceMerge>,
+    /// The same where the elements are known only at run time (`v[i] = x`).
+    pub(super) dynamic_merges: HashMap<ProcessValueId, DynamicMerge>,
     /// `or`s joining a concatenation's non-overlapping parts, whose companion
     /// is the parts' together, not the logic `or` table's (`'Z' or '0'` is
     /// `'X'`). Consumed by metavalue propagation, before any remap.
@@ -640,7 +656,6 @@ impl HardwareDraft {
                     .cond
                     .iter_mut()
                     .chain(std::iter::once(&mut write.expr))
-                    .chain(write.meta.iter_mut())
             })
             .chain(self.event_blocks.iter_mut().flat_map(|block| {
                 std::iter::once(&mut block.condition).chain(block.updates.iter_mut().flat_map(
@@ -649,7 +664,6 @@ impl HardwareDraft {
                             .cond
                             .iter_mut()
                             .chain(std::iter::once(&mut write.expr))
-                            .chain(write.meta.iter_mut())
                     },
                 ))
             }))
@@ -1150,7 +1164,6 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: arena.reference(root),
-            meta: None,
             ctx: 0,
             span: Some(span),
             part: Vec::new(),
@@ -1214,7 +1227,6 @@ mod tests {
             target: SignalId(1),
             cond: None,
             expr: arena.reference(mapped[scalar.0 as usize]),
-            meta: None,
             ctx: 0,
             span: Some(span),
             part: Vec::new(),
@@ -1376,7 +1388,6 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: arena.reference(mapped[root.0 as usize]),
-            meta: None,
             ctx: 0,
             span: Some(span),
             part: Vec::new(),
@@ -1449,7 +1460,6 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: arena.reference(value),
-            meta: None,
             ctx: 0,
             part: Vec::new(),
         });

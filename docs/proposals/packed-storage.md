@@ -94,12 +94,10 @@ present one. It has no settled meaning for a scalar either: after `c` changes,
    - Arrays take that storage, with dynamic indexes that touch one register.
 4. **One field per logic element** in place of the value plane and its
    companion. Both engines and the runtime share this memory and change
-   together. It has to settle two things the companion gets wrong now:
-   - In a clocked block, `y = a; y[0] = 'Z';` loses `a`'s unknowns in the other
-     elements, because the companion is put together before `a` has one.
-   - Hardware operators on a packed vector use the tables of std's default
-     logic type (`DEFAULT_LOGIC_TYPE`), whatever the element is. No vector of
-     another type reaches them today.
+   together. It has to settle one thing the companion gets wrong now: hardware
+   operators on a packed vector use the tables of std's default logic type
+   (`DEFAULT_LOGIC_TYPE`), whatever the element is. No vector of another type
+   reaches them today.
 5. **Wide vectors as LLVM vectors** of 64-bit words, which use the SIMD
    registers every target has.
 6. **Arrays of vectors and structs** by the same rule: an `unsigned<8>` element

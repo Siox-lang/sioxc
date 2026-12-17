@@ -610,7 +610,6 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: root,
-            meta: None,
             ctx: 0,
             span: Some(index_span),
             part: Vec::new(),

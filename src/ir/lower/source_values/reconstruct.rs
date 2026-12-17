@@ -507,7 +507,6 @@ pub(super) mod tests {
                     target: SignalId(2),
                     cond: None,
                     expr,
-                    meta: None,
                     ctx: 0,
                     span: Some(span),
                     part: Vec::new(),

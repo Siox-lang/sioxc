@@ -549,6 +549,23 @@ impl<'a> Lowering<'a> {
                         let merge = self.source_values.borrow().slice_merges[value].clone();
                         Some(self.slice_merged_meta(&merge, temps))
                     }
+                    None if self
+                        .source_values
+                        .borrow()
+                        .dynamic_merges
+                        .contains_key(value) =>
+                    {
+                        let merge = self.source_values.borrow().dynamic_merges[value].clone();
+                        Some(self.dynamic_merged_meta(&merge, temps))
+                    }
+                    // A companion of what a signal holds is held as well.
+                    None if self.source_values.borrow().holds.contains(value) => {
+                        match self.source_node(*value) {
+                            Expr::Current(signal) => (self.out.meta_of.get(&signal.0))
+                                .map(|&companion| self.held(SignalId(companion))),
+                            _ => None,
+                        }
+                    }
                     None if self.source_values.borrow().disjoint_joins.contains(value) => {
                         match self.source_node(*value) {
                             Expr::Binary {
@@ -773,6 +790,30 @@ impl<'a> Lowering<'a> {
             anchor,
         );
         self.source_binary(BinOp::Or, &kept, &placed, anchor)
+    }
+
+    /// [`Self::slice_merged_meta`] where the elements are chosen at run time.
+    fn dynamic_merged_meta(
+        &self,
+        merge: &super::source_values::DynamicMerge,
+        temps: &mut MetaTemps,
+    ) -> Expr {
+        let anchor = temps.anchor;
+        let base = self
+            .lower_meta_ir(&merge.base, merge.width, temps)
+            .unwrap_or(Expr::Const(0));
+        let value = self
+            .lower_meta_ir(&merge.value, merge.region_width, temps)
+            .unwrap_or(Expr::Const(0));
+        let position = self.source_binary(BinOp::Mul, &merge.position, &Expr::Const(4), anchor);
+        self.merge_dynamic_slice(
+            base,
+            position,
+            merge.region_width * 4,
+            value,
+            merge.width * 4,
+            anchor,
+        )
     }
 
     /// The companion of an element write: the base's, with the element's
@@ -1089,11 +1130,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Propagate metavalues through operators: drive each vector target's
-    /// companion from [`Self::lower_meta_ir`] of its value. Runs after drivers are
-    /// lowered.
-    pub(super) fn propagate_metavalues(&mut self) {
-        // First discover the complete set of signals that need companions.
+    /// Give every signal that can hold a metavalue its companion.
+    pub(super) fn discover_companions(&mut self) {
         // A newly discovered companion can make a downstream copy discoverable,
         // so this is a fixed point over the finite set of value signals. No
         // companion drivers are added during discovery: that keeps companion
@@ -1109,7 +1147,7 @@ impl<'a> Lowering<'a> {
                     continue;
                 }
                 let n = self.out.signals[d.target.0 as usize].width;
-                if n != 0 && (d.meta.is_some() || self.source_meta_exists(&d.expr, &mut presence)) {
+                if n != 0 && self.source_meta_exists(&d.expr, &mut presence) {
                     discovered.push(d.target);
                 }
             }
@@ -1121,10 +1159,7 @@ impl<'a> Lowering<'a> {
                         continue;
                     }
                     let n = self.out.signals[update.target.0 as usize].width;
-                    if n != 0
-                        && (update.meta.is_some()
-                            || self.source_meta_exists(&update.expr, &mut presence))
-                    {
+                    if n != 0 && self.source_meta_exists(&update.expr, &mut presence) {
                         discovered.push(update.target);
                     }
                 }
@@ -1138,8 +1173,15 @@ impl<'a> Lowering<'a> {
                 self.driven_companion(target);
             }
         }
+    }
 
-        // Then emit exactly one companion write beside every write of a signal
+    /// Propagate metavalues through operators: drive each vector target's
+    /// companion from [`Self::lower_meta_ir`] of its value. Runs after drivers are
+    /// lowered.
+    pub(super) fn propagate_metavalues(&mut self) {
+        self.discover_companions();
+
+        // Emit exactly one companion write beside every write of a signal
         // that has a companion. Clean writes deliberately emit zero: without
         // that write a later clean override changed the value plane while an
         // earlier `X`/`Z` remained stale in the discriminant plane.
@@ -1158,9 +1200,8 @@ impl<'a> Lowering<'a> {
             .unwrap_or_else(|| crate::diag::Span::new(crate::diag::FileId(0), 0..0));
         let mut temps = MetaTemps::new(self.out.signals.len() as u32, 0, anchor);
         let mut drivers = Vec::with_capacity(self.hardware.drivers.len() * 2);
-        for mut driver in std::mem::take(&mut self.hardware.drivers) {
+        for driver in std::mem::take(&mut self.hardware.drivers) {
             if companion_ids.contains(&driver.target.0) {
-                driver.meta = None;
                 drivers.push(driver);
                 continue;
             }
@@ -1170,10 +1211,7 @@ impl<'a> Lowering<'a> {
             self.set_meta_guard(&mut temps, driver.cond.clone());
             let meta = companion.map(|_| {
                 let width = self.out.signals[driver.target.0 as usize].width;
-                driver
-                    .meta
-                    .take()
-                    .or_else(|| self.lower_meta_ir(&driver.expr, width, &mut temps))
+                self.lower_meta_ir(&driver.expr, width, &mut temps)
                     .unwrap_or(Expr::Const(0))
             });
             let cond = driver.cond.clone();
@@ -1187,7 +1225,6 @@ impl<'a> Lowering<'a> {
                     target: SignalId(companion),
                     cond,
                     expr,
-                    meta: None,
                     ctx,
                     span,
                     part,
@@ -1201,9 +1238,8 @@ impl<'a> Lowering<'a> {
             let block_condition = self.hardware.event_blocks[block_index].condition.clone();
             let mut updates =
                 Vec::with_capacity(self.hardware.event_blocks[block_index].updates.len() * 2);
-            for mut update in std::mem::take(&mut self.hardware.event_blocks[block_index].updates) {
+            for update in std::mem::take(&mut self.hardware.event_blocks[block_index].updates) {
                 if companion_ids.contains(&update.target.0) {
-                    update.meta = None;
                     updates.push(update);
                     continue;
                 }
@@ -1221,10 +1257,7 @@ impl<'a> Lowering<'a> {
                 self.set_meta_guard(&mut temps, guard);
                 let meta = companion.map(|_| {
                     let width = self.out.signals[update.target.0 as usize].width;
-                    update
-                        .meta
-                        .take()
-                        .or_else(|| self.lower_meta_ir(&update.expr, width, &mut temps))
+                    self.lower_meta_ir(&update.expr, width, &mut temps)
                         .unwrap_or(Expr::Const(0))
                 });
                 let cond = update.cond.clone();
@@ -1235,7 +1268,6 @@ impl<'a> Lowering<'a> {
                         target: SignalId(companion),
                         cond,
                         expr,
-                        meta: None,
                         span,
                         part: Vec::new(),
                     });
@@ -1339,7 +1371,6 @@ impl<'a> Lowering<'a> {
                 target: SignalId(temp.id),
                 cond: temp.cond,
                 expr: temp.expr,
-                meta: None,
                 ctx: temp.ctx,
                 span: None,
                 part: Vec::new(),

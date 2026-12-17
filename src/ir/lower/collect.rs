@@ -645,7 +645,6 @@ impl<'a> Lowering<'a> {
                                                     target: signal,
                                                     cond: None,
                                                     expr: expression,
-                                                    meta: None,
                                                     ctx,
                                                     part: Vec::new(),
                                                 });
@@ -690,7 +689,6 @@ impl<'a> Lowering<'a> {
                                                 target: *signal,
                                                 cond: None,
                                                 expr: expression.clone(),
-                                                meta: None,
                                                 ctx,
                                                 part: Vec::new(),
                                             });
@@ -728,7 +726,6 @@ impl<'a> Lowering<'a> {
                                                 target: signal,
                                                 cond: None,
                                                 expr: expression,
-                                                meta: None,
                                                 ctx,
                                                 part: Vec::new(),
                                             });
@@ -763,7 +760,6 @@ impl<'a> Lowering<'a> {
                                                 target: signal,
                                                 cond: None,
                                                 expr: expression,
-                                                meta: None,
                                                 ctx,
                                                 part: Vec::new(),
                                             });
@@ -939,7 +935,6 @@ impl<'a> Lowering<'a> {
                         target: net,
                         cond: None,
                         expr: Expr::Current(out),
-                        meta: None,
                         ctx,
                         part: Vec::new(),
                     });
@@ -960,7 +955,6 @@ impl<'a> Lowering<'a> {
                         target: i,
                         cond: None,
                         expr: Expr::Current(o),
-                        meta: None,
                         ctx,
                         part: Vec::new(),
                     });

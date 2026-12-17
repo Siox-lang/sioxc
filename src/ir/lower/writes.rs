@@ -125,7 +125,6 @@ impl<'a> Lowering<'a> {
                     target: signal,
                     cond: self.source_write_guard(cond, hit, target_span),
                     expr: self.coerce_to_target(signal, expr.clone()),
-                    meta: None,
                     part: Vec::new(),
                 }),
                 DynamicWriteTarget::PackedBit {
@@ -156,57 +155,19 @@ impl<'a> Lowering<'a> {
                             )
                         })
                         .unwrap_or_else(|| expr.clone());
-                    let meta = if self.holds_metavalues(signal) {
-                        let companion = SignalId(self.driven_companion(signal));
-                        let meta_width = self.out.signals[companion.0 as usize].width;
-                        self.arm_meta_temps(
-                            self.cur_ctx,
-                            self.out.signals[signal.0 as usize].declaration_span,
-                            cond.clone(),
-                        );
-                        let meta_base =
-                            self.slice_meta_write_base(signal, companion, sequential, pending);
-                        self.flush_meta_temps();
-                        let span = ast::expr_span(value);
-                        let meta_value = encoding.as_ref().map(|encoding| {
+                    // The element holds the code written, whatever it is.
+                    let value_bit = match &encoding {
+                        Some(encoding) if self.holds_metavalues(signal) => {
+                            let span = ast::expr_span(value);
                             let binary = self.source_values.borrow_mut().disc_in(
                                 &expr,
                                 &encoding.binary,
                                 span,
                             );
-                            self.source_select(&binary, &Expr::Const(0), &expr, span)
-                        })?;
-                        Some(match fixed {
-                            Some(bit) => {
-                                let (hi, lo) = (bit * 4 + 3, bit * 4);
-                                self.merge_slice(
-                                    meta_base,
-                                    hi,
-                                    lo,
-                                    meta_value,
-                                    meta_width,
-                                    target_span,
-                                )
-                            }
-                            None => {
-                                let position = self.source_binary(
-                                    BinOp::Mul,
-                                    &position,
-                                    &Expr::Const(4),
-                                    span,
-                                );
-                                self.merge_dynamic_slice(
-                                    meta_base,
-                                    position,
-                                    4,
-                                    meta_value,
-                                    meta_width,
-                                    target_span,
-                                )
-                            }
-                        })
-                    } else {
-                        None
+                            let meta = self.source_select(&binary, &Expr::Const(0), &expr, span);
+                            self.with_metavalues(&value_bit, meta, span)
+                        }
+                        _ => value_bit,
                     };
                     let expr = match fixed {
                         Some(bit) => {
@@ -226,7 +187,6 @@ impl<'a> Lowering<'a> {
                         target: signal,
                         cond: self.source_write_guard(cond, hit.clone(), target_span),
                         expr,
-                        meta,
                         part: fixed.map(|bit| (bit, bit)).into_iter().collect(),
                     });
                 }
@@ -302,90 +262,11 @@ impl<'a> Lowering<'a> {
                     target: signal,
                     cond: Some(self.source_and(cond.clone(), hit.clone(), ast::expr_span(target))),
                     expr: self.coerce_to_target(signal, expr.clone()),
-                    meta: None,
                     part: Vec::new(),
                 });
             }
         }
         (!updates.is_empty()).then_some(updates)
-    }
-
-    /// The discriminant plane that preceding writes in this context have
-    /// produced. It mirrors [`Self::slice_write_base`] but reads the metadata
-    /// retained on each value write instead of relying on independently ordered
-    /// companion writes.
-    pub(super) fn slice_meta_write_base(
-        &self,
-        signal: SignalId,
-        companion: SignalId,
-        sequential: bool,
-        pending: &[NextUpdate],
-    ) -> Expr {
-        let span = self
-            .cur_span
-            .unwrap_or(self.out.signals[signal.0 as usize].declaration_span);
-        let write_meta = |expr: &Expr, explicit: &Option<Expr>| {
-            explicit
-                .clone()
-                .or_else(|| {
-                    let mut temps = self.meta_temps.borrow_mut();
-                    self.lower_meta_ir(expr, self.out.signals[signal.0 as usize].width, &mut temps)
-                })
-                .unwrap_or(Expr::Const(0))
-        };
-        if sequential {
-            let seed = self
-                .hardware
-                .event_blocks
-                .iter()
-                .flat_map(|block| {
-                    block
-                        .updates
-                        .iter()
-                        .filter(|update| update.target == signal)
-                        .map(move |update| {
-                            let guard = match &update.cond {
-                                Some(cond) => self.source_binary(
-                                    BinOp::And,
-                                    &block.condition,
-                                    cond,
-                                    update.span.unwrap_or(span),
-                                ),
-                                None => block.condition.clone(),
-                            };
-                            (guard, write_meta(&update.expr, &update.meta))
-                        })
-                })
-                .fold(Expr::Current(companion), |acc, (guard, expr)| {
-                    self.source_select(&guard, &expr, &acc, span)
-                });
-            return pending
-                .iter()
-                .filter(|update| update.target == signal)
-                .fold(seed, |acc, update| match &update.cond {
-                    Some(cond) => self.source_select(
-                        cond,
-                        &write_meta(&update.expr, &update.meta),
-                        &acc,
-                        update.span.unwrap_or(span),
-                    ),
-                    None => write_meta(&update.expr, &update.meta),
-                });
-        }
-        let (_, seed) = self.unwritten_planes(signal);
-        self.hardware
-            .drivers
-            .iter()
-            .filter(|driver| driver.target == signal && driver.ctx == self.cur_ctx)
-            .fold(seed, |acc, driver| match &driver.cond {
-                Some(cond) => self.source_select(
-                    cond,
-                    &write_meta(&driver.expr, &driver.meta),
-                    &acc,
-                    driver.span.unwrap_or(span),
-                ),
-                None => write_meta(&driver.expr, &driver.meta),
-            })
     }
 
     /// What `signal` already holds where this write appears — the base a
@@ -459,7 +340,7 @@ impl<'a> Lowering<'a> {
         // elements it does not name. That is what lets independent concurrent
         // slice assignments compose instead of forcing zero against one
         // another. One of an unresolved signal leaves them as they are.
-        let (seed, _) = self.unwritten_planes(signal);
+        let seed = self.unwritten(signal);
         self.hardware
             .drivers
             .iter()
@@ -482,58 +363,44 @@ impl<'a> Lowering<'a> {
             })
     }
 
-    /// What a continuous driver leaves on the elements it does not write, as a
-    /// value and its companion: nothing (`Z`) where drivers resolve, or else
-    /// what the signal holds, as an element with a signal of its own keeps.
-    pub(super) fn unwritten_planes(&self, signal: SignalId) -> (Expr, Expr) {
-        self.resolved_neutral_planes(signal)
-            .unwrap_or_else(|| self.held_planes(signal))
+    /// What a continuous driver leaves on the elements it does not write:
+    /// nothing (`Z`) where drivers resolve, or else what the signal holds, as
+    /// an element with a signal of its own keeps.
+    pub(super) fn unwritten(&self, signal: SignalId) -> Expr {
+        self.resolved_neutral(signal)
+            .unwrap_or_else(|| self.held(signal))
     }
 
-    pub(super) fn held_planes(&self, signal: SignalId) -> (Expr, Expr) {
+    /// What a signal holds, read where a continuous write leaves it.
+    pub(super) fn held(&self, signal: SignalId) -> Expr {
         let span = self.out.signals[signal.0 as usize].declaration_span;
         let mut arena = self.source_values.borrow_mut();
-        let mut hold = |signal| {
-            let value = arena.signal(signal, ProcessSignalState::Current, span);
-            if let Expr::Canonical { value, .. } = &value {
-                arena.holds.insert(*value);
-            }
-            value
-        };
-        let meta = match self.out.meta_of.get(&signal.0) {
-            Some(&companion) => hold(SignalId(companion)),
-            None => Expr::Const(0),
-        };
-        (hold(signal), meta)
+        let value = arena.signal(signal, ProcessSignalState::Current, span);
+        if let Expr::Canonical { value, .. } = &value {
+            arena.holds.insert(*value);
+        }
+        value
     }
 
-    /// Value and discriminant planes for a packed resolved signal's neutral
-    /// driver contribution. The identity comes from the source-owned
-    /// `LogicEncoding`/`Resolve` contracts; no logic symbol or enum position is
-    /// hardcoded in the compiler.
-    fn resolved_neutral_planes(&self, signal: SignalId) -> Option<(Expr, Expr)> {
+    /// A packed resolved signal's neutral driver contribution. The identity
+    /// comes from the source-owned `LogicEncoding`/`Resolve` contracts; no
+    /// logic symbol or enum position is hardcoded in the compiler.
+    fn resolved_neutral(&self, signal: SignalId) -> Option<Expr> {
         let element = self.out.array_element_enums.get(&signal.0)?;
         let encoding = self.logic_encoding(element)?;
         encoding.binary_ops.get("resolve")?;
         let neutral = encoding.high_impedance_value()?;
         let width = self.out.signals.get(signal.0 as usize)?.width;
         let span = self.out.signals[signal.0 as usize].declaration_span;
-        let value = self.source_values.borrow_mut().repeat_plane(
-            &Expr::Const(encoding.value_bit(neutral)?),
-            width,
-            1,
-            span,
-        );
-        let meta_disc = if encoding.binary.contains(&neutral) {
-            0
-        } else {
-            neutral
+        let repeat = |code: u64, stride: u32| {
+            let mut arena = self.source_values.borrow_mut();
+            arena.repeat_plane(&Expr::Const(code), width, stride, span)
         };
-        let meta =
-            self.source_values
-                .borrow_mut()
-                .repeat_plane(&Expr::Const(meta_disc), width, 4, span);
-        Some((value, meta))
+        let value = repeat(encoding.value_bit(neutral)?, 1);
+        if encoding.binary.contains(&neutral) {
+            return Some(value);
+        }
+        Some(self.with_metavalues(&value, repeat(neutral, 4), span))
     }
 
     /// The code of a character literal as the enum `element`.
@@ -544,40 +411,21 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The value bits written into a part of the packed `signal`: a character
-    /// is its element's.
+    /// The value written into a part of the packed `signal`: a character is
+    /// its element's, with the companion a metavalue needs.
     pub(super) fn lower_packed_part(&self, source: &ast::Expr, signal: SignalId) -> Expr {
-        (self.out.array_element_enums.get(&signal.0))
-            .and_then(|element| Some((self.element_code(source, element)?, element)))
-            .and_then(|(code, element)| self.logic_encoding(element)?.value_bit(code))
-            .map_or_else(|| self.lower_expr(source), Expr::Const)
-    }
-
-    /// Discriminant plane carried by the value written into a packed slice.
-    /// Bit strings retain every explicit symbol, scalar logic literals use the
-    /// target element's encoding, and computed values defer to ordinary
-    /// metavalue propagation.
-    pub(super) fn partial_write_meta(
-        &self,
-        source: &ast::Expr,
-        value: &Expr,
-        width: u32,
-        signal: SignalId,
-    ) -> Expr {
-        if let Some(meta) = self.bit_string_meta(source) {
-            return meta;
-        }
-        if width == 1 {
-            let element = self.out.array_element_enums.get(&signal.0);
-            if let Some(code) = element.and_then(|element| self.element_code(source, element)) {
-                let metavalue = (element.and_then(|element| self.logic_encoding(element)))
-                    .is_some_and(|encoding| !encoding.binary.contains(&code));
-                return Expr::Const(if metavalue { code } else { 0 });
+        let code = (self.out.array_element_enums.get(&signal.0)).and_then(|element| {
+            let code = self.element_code(source, element)?;
+            let encoding = self.logic_encoding(element)?;
+            Some((code, encoding.value_bit(code)?, encoding))
+        });
+        match code {
+            None => self.lower_expr(source),
+            Some((code, bit, encoding)) if encoding.binary.contains(&code) => Expr::Const(bit),
+            Some((code, bit, _)) => {
+                self.with_metavalues(&Expr::Const(bit), Expr::Const(code), ast::expr_span(source))
             }
         }
-        let mut temps = self.meta_temps.borrow_mut();
-        self.lower_meta_ir(value, width, &mut temps)
-            .unwrap_or(Expr::Const(0))
     }
 
     /// The signals a dynamic write may target, with the guard selecting each.
@@ -739,7 +587,7 @@ impl<'a> Lowering<'a> {
     /// Insert one runtime-selected region without enumerating packed bits.
     /// Masks are exact-width, including companion frames wider than one ABI
     /// word. The checked position retains the source access's bounds failure.
-    fn merge_dynamic_slice(
+    pub(super) fn merge_dynamic_slice(
         &self,
         base: Expr,
         position: Expr,
@@ -761,7 +609,22 @@ impl<'a> Lowering<'a> {
         let kept = self.source_binary(BinOp::And, &base, &keep, span);
         let masked = self.source_binary(BinOp::And, &value, &ones(region_width), span);
         let inserted = self.source_binary(BinOp::Shl, &masked, &position, span);
-        self.source_binary(BinOp::Or, &kept, &inserted, span)
+        let merged = self.source_binary(BinOp::Or, &kept, &inserted, span);
+        // As in `merge_slice`: the companion is the base's, with the region's
+        // replaced.
+        if let Expr::Canonical { value: id, .. } = &merged {
+            self.source_values.borrow_mut().dynamic_merges.insert(
+                *id,
+                source_values::DynamicMerge {
+                    base,
+                    value,
+                    position,
+                    region_width,
+                    width,
+                },
+            );
+        }
+        merged
     }
 
     /// Expand a whole-struct assignment (`bus = Bus { .. }`, `mem[0] = E { .. }`)

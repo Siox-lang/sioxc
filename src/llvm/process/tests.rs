@@ -678,7 +678,6 @@ fn derived_hardware_keeps_shared_values_when_widening_arithmetic() {
         drivers: vec![Driver {
             target: SignalId(1),
             cond: None,
-            meta: None,
             ctx: 0,
             span: Some(span),
             expr: Expr::Canonical {

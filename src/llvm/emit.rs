@@ -3877,7 +3877,6 @@ mod tests {
                     target,
                     cond: None,
                     expr: expr.clone(),
-                    meta: None,
                     span: None,
                     part: Vec::new(),
                 })
@@ -3926,7 +3925,6 @@ mod tests {
             target: SignalId(0),
             cond: Some(expr.clone()),
             expr: Expr::Const(7),
-            meta: None,
             span: None,
             part: Vec::new(),
         });
@@ -3935,7 +3933,6 @@ mod tests {
             target: SignalId(1),
             cond: None,
             expr,
-            meta: None,
             span: None,
             part: Vec::new(),
         });
@@ -3970,7 +3967,6 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             event_blocks: vec![],
@@ -4035,7 +4031,6 @@ mod tests {
                     table: LookupTableId(0),
                     index: Box::new(Expr::Current(SignalId(0))),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             lookup_tables: vec![LookupTable {
@@ -4071,7 +4066,6 @@ mod tests {
                     target: SignalId(0),
                     cond: None,
                     expr: Expr::Const(7),
-                    meta: None,
                     part: Vec::new(),
                 },
                 Driver {
@@ -4084,7 +4078,6 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(0))),
                         rhs: Box::new(Expr::Current(SignalId(0))),
                     },
-                    meta: None,
                     part: Vec::new(),
                 },
             ],
@@ -4124,7 +4117,6 @@ mod tests {
                     hi: 7,
                     lo: 0,
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             ..Design::default()
@@ -4166,7 +4158,6 @@ mod tests {
                     lhs: Box::new(nibble()),
                     rhs: Box::new(nibble()),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             ..Design::default()
@@ -4209,7 +4200,6 @@ mod tests {
                     lhs: Box::new(equals_zero()),
                     rhs: Box::new(equals_zero()),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             ..Design::default()
@@ -4249,7 +4239,6 @@ mod tests {
                     lhs: Box::new(increment()),
                     rhs: Box::new(increment()),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             ..Design::default()
@@ -4292,7 +4281,6 @@ mod tests {
                     lhs: Box::new(choose()),
                     rhs: Box::new(choose()),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             ..Design::default()
@@ -4332,7 +4320,6 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(0))),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             ..Design::default()
@@ -4367,7 +4354,6 @@ mod tests {
                 target,
                 cond: None,
                 expr: Expr::Current(SignalId(0)),
-                meta: None,
                 part: Vec::new(),
             });
         }
@@ -4380,7 +4366,6 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::Current(SignalId(0)),
-                meta: None,
                 span: None,
                 part: Vec::new(),
             }],
@@ -4425,7 +4410,6 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::Const(1),
-                meta: None,
                 part: Vec::new(),
             }],
             event_blocks: vec![],
@@ -4534,7 +4518,6 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::WideConst(vec![1, 2, 3]),
-                meta: None,
                 part: Vec::new(),
             }],
             event_blocks: vec![],
@@ -4590,7 +4573,6 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(0))),
                         rhs: Box::new(Expr::Current(SignalId(1))),
                     },
-                    meta: None,
                     part: Vec::new(),
                 },
                 Driver {
@@ -4603,7 +4585,6 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(3))),
                         rhs: Box::new(Expr::Current(SignalId(4))),
                     },
-                    meta: None,
                     part: Vec::new(),
                 },
             ],
@@ -4656,7 +4637,6 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             event_blocks: vec![],
@@ -4711,7 +4691,6 @@ mod tests {
                     }),
                     rhs: Box::new(Expr::Const(0)),
                 },
-                meta: None,
                 part: Vec::new(),
             }],
             event_blocks: vec![],
@@ -4763,7 +4742,6 @@ mod tests {
                     target: SignalId(3),
                     cond: None,
                     expr: Expr::Current(SignalId(2)),
-                    meta: None,
                     ctx: 0,
                     part: Vec::new(),
                 }, // y=c
@@ -4772,7 +4750,6 @@ mod tests {
                     target: SignalId(2),
                     cond: None,
                     expr: Expr::Current(SignalId(1)),
-                    meta: None,
                     ctx: 0,
                     part: Vec::new(),
                 }, // c=b
@@ -4781,7 +4758,6 @@ mod tests {
                     target: SignalId(1),
                     cond: None,
                     expr: Expr::Current(SignalId(0)),
-                    meta: None,
                     ctx: 0,
                     part: Vec::new(),
                 }, // b=a

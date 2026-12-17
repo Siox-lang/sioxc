@@ -490,5 +490,18 @@ vector (`v[3..0]` and `v[7..4]`), which was E-P014; `[Logic; 8]` always allowed
 it. And the W-P010 loop warning no longer fires on a carry chain through the
 elements of an `unsigned`. E-P014 names the element both write (`E.v[4]`).
 
-Found on the way, on main too and not fixed here: a clocked slice write,
-`v[3..0] = a;`, stores `'0'` for an `'X'` in `a`. `v = { b, a };` keeps it.
+Found on the way, on main too and fixed in the next entry: a clocked slice
+write, `v[3..0] = a;`, stores `'0'` for an `'X'` in `a`.
+
+### 2026-12-17 — Claude — unknowns in partial writes (feat/packed-storage)
+
+A write of part of a vector lost the unknowns of its source, and of the
+elements it left alone, when they came from a signal that had no `$meta`
+companion yet at that point: 10 of 16 forms, continuous and clocked, such as
+`y[3..0] = a;` with `a` an input. The companion of a partial write was built
+while lowering it. It is now derived in `propagate_metavalues`, from
+`slice_merges` and the new `dynamic_merges`, when every companion is known.
+`discover_companions` also runs before drivers are resolved.
+
+So `Driver::meta` and `NextUpdate::meta` are gone. A value that has unknowns of
+its own carries them itself: `with_metavalues(value, meta)`.

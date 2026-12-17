@@ -796,7 +796,6 @@ impl<'a> Lowering<'a> {
                                 target,
                                 cond: None,
                                 expr: Expr::Current(child_id),
-                                meta: None,
                                 ctx,
                                 part: Vec::new(),
                             });
@@ -833,7 +832,6 @@ impl<'a> Lowering<'a> {
                             target: child_id,
                             cond: None,
                             expr,
-                            meta: None,
                             ctx,
                             part: Vec::new(),
                         });
@@ -865,7 +863,6 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr: expr.clone(),
-                                meta: None,
                                 ctx,
                                 part: Vec::new(),
                             });
@@ -889,7 +886,6 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr,
-                                meta: None,
                                 ctx,
                                 part: Vec::new(),
                             });
@@ -923,7 +919,6 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr,
-                                meta: None,
                                 ctx,
                                 part: Vec::new(),
                             });
@@ -983,7 +978,6 @@ impl<'a> Lowering<'a> {
                             target: parent_id,
                             cond: None,
                             expr: Expr::Current(child_id),
-                            meta: None,
                             ctx,
                             part: Vec::new(),
                         });
@@ -993,7 +987,6 @@ impl<'a> Lowering<'a> {
                             target: child_id,
                             cond: None,
                             expr: Expr::Current(parent_id),
-                            meta: None,
                             ctx,
                             part: Vec::new(),
                         });

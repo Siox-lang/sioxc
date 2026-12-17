@@ -171,10 +171,20 @@ impl<'a> Lowering<'a> {
         let Some(meta) = self.bit_string_meta(e) else {
             return value;
         };
+        self.with_metavalues(&value, meta, ast::expr_span(e))
+    }
+
+    /// `value` with `meta` as its companion, whatever its operands' say.
+    pub(super) fn with_metavalues(
+        &self,
+        value: &Expr,
+        meta: Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
         // Its own arena node, which the companion is recorded on: a bound
         // constant stays a bare constant.
         let mut arena = self.source_values.borrow_mut();
-        let id = arena.append(&value, ast::expr_span(e), None);
+        let id = arena.append(value, span, None);
         arena.set_explicit_meta(id, meta);
         arena.reference(id)
     }
