@@ -1428,7 +1428,7 @@ fn match_generic_layout(
             let LayoutKind::Array {
                 range: Some(range),
                 element,
-            } = &layout.kind
+            } = layout.spread().kind
             else {
                 return;
             };
@@ -1444,7 +1444,7 @@ fn match_generic_layout(
                     }
                 }
             }
-            match_generic_layout(base, element, params, out, context);
+            match_generic_layout(base, &element, params, out, context);
         }
         // `Matrix<T, K, C>` against a struct's layout: its fields bind the
         // struct's own parameters, which name these.
@@ -4080,10 +4080,9 @@ fn array_slice_elements(
         return None;
     };
     let base_value = value_ref(base, process, context);
-    if !matches!(
-        operand_source_layout(base_value, process, context)?.kind,
-        LayoutKind::Array { .. }
-    ) {
+    let layout = operand_source_layout(base_value, process, context)?;
+    let packed = is_plain_packed(&layout);
+    if !packed && !matches!(layout.kind, LayoutKind::Array { .. }) {
         return None;
     }
     let integer = Some(&crate::types::Ty::Integer);
@@ -4098,6 +4097,10 @@ fn array_slice_elements(
         reject_runtime_slice(target, index, span, process, context);
         return Some(Vec::new());
     };
+    // Elements in one register are written as one slice of it.
+    if packed {
+        return None;
+    }
     // A negative label is a negation of its magnitude, as the parser writes
     // it: an `Int` holds digits only, and `"-2"` read as `0`, so a slice of
     // `[integer; -2..0]` copied element 0 (#452, #444).
