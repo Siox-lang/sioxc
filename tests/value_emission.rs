@@ -287,7 +287,7 @@ fn any_bitwise_expression_costs_one_table() {
     assert!(operations.len() >= 4, "{operations:?}");
     let more = ["not x", "x and z", "x or z", "x implies z", "same(x, z)"];
     operations.extend(more.map(String::from));
-    for (width, budgets) in [(8, [100, 80]), (256, [245, 115])] {
+    for (width, budgets) in [(8, [80, 60]), (256, [205, 95])] {
         let copy = operation_cost("x", width);
         for operation in &operations {
             let cost = operation_cost(operation, width);
@@ -308,10 +308,10 @@ fn any_bitwise_expression_costs_one_table() {
 #[test]
 fn the_cheapest_operators_stay_cheap() {
     for (operation, width, budgets) in [
-        ("not x", 8, [25, 21]),
-        ("not x", 256, [25, 21]),
-        ("x + z", 8, [28, 28]),
-        ("x + z", 256, [115, 34]),
+        ("not x", 8, [16, 13]),
+        ("not x", 256, [16, 13]),
+        ("x + z", 8, [17, 13]),
+        ("x + z", 256, [95, 13]),
     ] {
         let copy = operation_cost("x", width);
         let cost = operation_cost(operation, width);

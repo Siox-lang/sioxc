@@ -75,6 +75,22 @@ impl SourceValues {
         self.raw_slice(&shifted, 3, 0, span)
     }
 
+    /// The number the source gives the variant that `code` holds.
+    pub(in crate::ir::lower) fn source_number(
+        &mut self,
+        code: &Expr,
+        numbers: &HashMap<u64, u64>,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if let Expr::Const(code) = code {
+            return Expr::Const(numbers.get(code).copied().unwrap_or(*code));
+        }
+        let (words, bits) = crate::ir::storage::number_table(numbers);
+        let offset = self.binary(BinOp::Mul, code, &Expr::Const(u64::from(bits)), span);
+        let shifted = self.binary(BinOp::Shr, &words_const(words), &offset, span);
+        self.raw_slice(&shifted, bits - 1, 0, span)
+    }
+
     pub(in crate::ir::lower) fn element_disc(
         &mut self,
         value: &Expr,

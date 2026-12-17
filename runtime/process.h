@@ -120,7 +120,8 @@ uint64_t sx_runtime_array_text(uint64_t handle, uint32_t kind, uint32_t width,
                                uint32_t debug);
 uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
                                uint64_t width);
-uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet);
+uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet,
+                                 const uint64_t *codes);
 uint64_t sx_runtime_string_from_utf8(const char *text);
 uint64_t sx_runtime_string_from_bytes(const char *text, uint64_t length);
 uint64_t sx_runtime_array_push(uint64_t handle, const uint64_t *words,

@@ -212,6 +212,7 @@ mod bitpack_tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -1989,6 +1990,15 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder.build_switch(sig, done, &cases).unwrap();
         for (id, (_, bb)) in cases.iter().enumerate() {
             self.builder.position_at_end(*bb);
+            let val = match self.enum_numbers_of(SignalId(id as u32)) {
+                Some((name, numbers)) => {
+                    let codes = numbers.iter().map(|(&code, &number)| (number, code));
+                    // A number without a variant stores a code without one.
+                    let none = self.design.enum_code(name, u64::MAX).unwrap_or(0);
+                    self.translate(val, codes, i64.const_int(none, false))
+                }
+                None => val,
+            };
             self.record_range_value(SignalId(id as u32), val, None, 0);
             // Mask to the signal's width, exactly like the interpreter's
             // `set` — outside writers (runtime or FFI) may hand
@@ -2029,8 +2039,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             Vec::new();
         for (id, (_, bb)) in cases.iter().enumerate() {
             self.builder.position_at_end(*bb);
-            let v = self.fit(self.load("cur", SignalId(id as u32)), i64);
-            incoming.push((v, *bb));
+            let mut v = self.fit(self.load("cur", SignalId(id as u32)), i64);
+            if let Some((_, numbers)) = self.enum_numbers_of(SignalId(id as u32)) {
+                let numbers = numbers.iter().map(|(&code, &number)| (code, number));
+                v = self.translate(v, numbers, v);
+            }
+            incoming.push((v, self.builder.get_insert_block().unwrap()));
             self.builder.build_unconditional_branch(ret).unwrap();
         }
         self.builder.position_at_end(ret);
@@ -2048,8 +2062,54 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.word_accessors();
     }
 
+    /// The enum of `signal` and its source numbers by code, if it is stored as
+    /// other codes than those.
+    fn enum_numbers_of(&self, signal: SignalId) -> Option<(&str, &HashMap<u64, u64>)> {
+        let name = self.design.signals[signal.0 as usize]
+            .enum_type
+            .as_deref()?;
+        Some((name, self.design.enum_numbers.get(name)?))
+    }
+
+    /// `value` replaced by its pair in `pairs`, or by `other` if it has none.
+    /// `sx_set` and `sx_read` exchange an enum as the number its source gives
+    /// the variant, whatever code it is stored as.
+    fn translate(
+        &self,
+        value: IntValue<'ctx>,
+        pairs: impl Iterator<Item = (u64, u64)>,
+        other: IntValue<'ctx>,
+    ) -> IntValue<'ctx> {
+        let i64 = self.ctx.i64_type();
+        let from = self.builder.get_insert_block().unwrap();
+        let function = from.get_parent().unwrap();
+        let join = self.ctx.append_basic_block(function, "translated");
+        let mut pairs: Vec<_> = pairs.collect();
+        pairs.sort_unstable();
+        let cases: Vec<_> = pairs
+            .iter()
+            .map(|&(key, _)| {
+                let block = self.ctx.append_basic_block(function, "variant");
+                (i64.const_int(key, false), block)
+            })
+            .collect();
+        self.builder.build_switch(value, join, &cases).unwrap();
+        for (_, block) in &cases {
+            self.builder.position_at_end(*block);
+            self.builder.build_unconditional_branch(join).unwrap();
+        }
+        self.builder.position_at_end(join);
+        let phi = self.builder.build_phi(i64, "v").unwrap();
+        phi.add_incoming(&[(&other, from)]);
+        for (&(_, result), (_, block)) in pairs.iter().zip(&cases) {
+            phi.add_incoming(&[(&i64.const_int(result, false), *block)]);
+        }
+        phi.as_basic_value().into_int_value()
+    }
+
     /// `sx_set_word` / `sx_read_word`: move one machine word of a signal across
-    /// the ABI, so a value too wide for `u64` crosses a word at a time.
+    /// the ABI, so a value too wide for `u64` crosses a word at a time. They
+    /// carry the state as it is stored: an enum is its code.
     ///
     /// Word `k` of a signal is bits `[k*64, (k+1)*64)`. Reading
     /// shifts that field down and truncates; writing clears the field and ORs
@@ -3919,6 +3979,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4361,6 +4422,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4393,6 +4455,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4427,6 +4490,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4466,6 +4530,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4533,6 +4598,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4583,6 +4649,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4636,6 +4703,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4704,6 +4772,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),

@@ -462,6 +462,20 @@ impl SourceValues {
 
     /// Storage-free locals still have a declared representation. Keep that
     /// boundary in the arena, including signed ranges and nominal families.
+    /// The enum a value bound to a layout holds.
+    pub(super) fn enum_of(&self, expression: &Expr) -> Option<String> {
+        let Expr::Canonical { value, .. } = expression else {
+            return None;
+        };
+        match &(self.ir.value_layouts.get(value.0 as usize)?.as_ref()?).kind {
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Enum(name),
+                ..
+            } => Some(name.clone()),
+            _ => None,
+        }
+    }
+
     fn bind_layout(
         &mut self,
         expression: &Expr,

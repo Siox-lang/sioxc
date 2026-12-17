@@ -377,6 +377,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: vec![LookupTable {
                 element_width: 4,
                 values: vec![7, 9],
@@ -1798,6 +1799,7 @@ signed main(void) {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),

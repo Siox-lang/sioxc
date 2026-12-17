@@ -433,15 +433,11 @@ impl<'a> Lowering<'a> {
                 let (mut l, mut r) = (self.lower_expr(lhs), self.lower_expr(rhs));
                 // A character literal's identity comes from its counterpart's
                 // type (`c == 'x'` with c: Char reads 'x' as Unicode).
-                if let ast::Expr::CharLit { ch, .. } = lhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, rhs) {
-                        l = v;
-                    }
+                if let Some(v) = self.typed_literal(lhs, rhs) {
+                    l = v;
                 }
-                if let ast::Expr::CharLit { ch, .. } = rhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, lhs) {
-                        r = v;
-                    }
+                if let Some(v) = self.typed_literal(rhs, lhs) {
+                    r = v;
                 }
                 let built = self.make_binary(
                     op.clone(),

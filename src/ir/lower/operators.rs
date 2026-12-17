@@ -23,17 +23,68 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Resolve a character literal against its counterpart's type (the
-    /// literal has no identity of its own): a `Char` counterpart reads it
-    /// through the Unicode table (code point); an enum counterpart reads it
-    /// as the matching variant. `None` keeps the default logic-literal form.
-    pub(super) fn typed_char_literal(&self, c: char, other: &ast::Expr) -> Option<Expr> {
-        let t = self.operand_type_name(other)?;
-        if t == "Char" {
-            return Some(Expr::Const(c as u32 as u64));
+    /// A literal beside an operand of another type takes that type's value: a
+    /// character through the Unicode table for a `Char` (code point) and as the
+    /// matching variant for an enum, a number (`l == 3`) as the variant the
+    /// source gives it. `None` keeps the default literal form.
+    pub(super) fn typed_literal(&self, literal: &ast::Expr, other: &ast::Expr) -> Option<Expr> {
+        match literal {
+            ast::Expr::CharLit { ch, .. } => {
+                let t = self.operand_type_name(other)?;
+                if t == "Char" {
+                    return Some(Expr::Const(*ch as u32 as u64));
+                }
+                let vars = self.enum_variants.get(&t)?;
+                vars.get(&format!("'{ch}'")).map(|&d| Expr::Const(d))
+            }
+            ast::Expr::Int { text, .. } => {
+                let enumeration = self.stored_enum(other, &HashMap::new())?;
+                let code = self.out.enum_code(&enumeration, parse_int(text)?)?;
+                Some(Expr::Const(code))
+            }
+            _ => None,
         }
-        let vars = self.enum_variants.get(&t)?;
-        vars.get(&format!("'{c}'")).map(|&d| Expr::Const(d))
+    }
+
+    /// The enum of `operand`, where it is stored as other codes than its
+    /// source numbers.
+    fn stored_enum(&self, operand: &ast::Expr, env: &HashMap<String, Val>) -> Option<String> {
+        if matches!(operand, ast::Expr::CharLit { .. } | ast::Expr::Int { .. }) {
+            return None;
+        }
+        let stored = |name: &String| self.out.enum_numbers.contains_key(name);
+        let layout = || match self.source_operand_layout(operand, env)?.kind {
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Enum(name),
+                ..
+            } => Some(name),
+            _ => None,
+        };
+        let checked = || match self.expr_types.get(&ast::expr_span(operand))? {
+            crate::types::Ty::Named(definition, ..) => self.free_fns.nominal_type_key(*definition),
+            _ => None,
+        };
+        (self.operand_type_name(operand).filter(stored))
+            .or_else(|| layout().filter(stored))
+            .or_else(|| checked().filter(stored))
+    }
+
+    /// `operand`'s lowered `value` as a number: an enum's is the one its
+    /// source gives the variant, not the code it is stored as.
+    pub(super) fn numeric_value(
+        &self,
+        operand: &ast::Expr,
+        value: Expr,
+        env: &HashMap<String, Val>,
+    ) -> Expr {
+        match self.stored_enum(operand, env) {
+            Some(name) => self.source_values.borrow_mut().source_number(
+                &value,
+                &self.out.enum_numbers[&name],
+                ast::expr_span(operand),
+            ),
+            None => value,
+        }
     }
 
     /// A char literal's value in enum `en` — its position in that enum's own

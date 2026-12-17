@@ -775,7 +775,7 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     (ProcessHostValueOp::ArrayText, [handle, kind, width, debug]) => {
                         scalar(*handle) && scalar(*kind) && scalar(*width) && scalar(*debug)
                     }
-                    (ProcessHostValueOp::ReadSymbols, [path, alphabet]) => {
+                    (ProcessHostValueOp::ReadSymbols, [path, alphabet, ..]) => {
                         process_string(design, *alphabet).is_some()
                             && (process_string(design, *path).is_some()
                                 || has(&supported, *path)

@@ -944,6 +944,7 @@ fn validate_accepts_good_and_flags_bad_ir() {
         enum_syms: HashMap::new(),
         new_defaults: Default::default(),
         logic_encodings: Default::default(),
+        enum_numbers: Default::default(),
         lookup_tables: Default::default(),
         base_dir: Default::default(),
         meta_of: Default::default(),

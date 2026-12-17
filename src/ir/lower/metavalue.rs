@@ -3,6 +3,7 @@
 use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
+use crate::ir::storage::{bits_for, logic_codes, stored_as};
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
 /// limits bind many large but unchained companions (aggregate writes), whose
@@ -12,17 +13,62 @@ use crate::ir::logic_planes::{every_code, Elementwise};
 const BIND_COMPANION_ABOVE: usize = 8192;
 
 impl<'a> Lowering<'a> {
+    /// Read the logic encodings and store each logic enum as the codes
+    /// [`logic_codes`] gives it. From here on a variant's value is its code;
+    /// [`Design::enum_numbers`] keeps the way back to the source's number.
+    ///
+    /// An enum and its newtypes (`Logic` over `ULogic`) convert as they are,
+    /// so the base's codes are theirs too.
+    pub(super) fn store_logic_codes(&mut self) {
+        let mut encodings = self.compute_logic_encodings();
+        for (name, variants) in &mut self.enum_variants {
+            let mut root = name;
+            let mut seen = std::collections::HashSet::new();
+            while let Some(base) = self.enum_bases.get(root).filter(|_| seen.insert(root)) {
+                root = base;
+            }
+            let Some(codes) = encodings.get(root).and_then(logic_codes) else {
+                continue;
+            };
+            for value in variants.values_mut() {
+                *value = codes[value];
+            }
+            if let Some(first) = self.enum_first_disc.get_mut(name) {
+                *first = codes[first];
+            }
+            // As wide as its codes, however large its numbers are.
+            let highest = codes.values().copied().max().unwrap_or(0);
+            self.enum_reprs.insert(name.clone(), bits_for(highest));
+            if codes.iter().any(|(number, code)| number != code) {
+                let numbers = codes.iter().map(|(&number, &code)| (code, number));
+                self.out
+                    .enum_numbers
+                    .insert(name.clone(), numbers.collect());
+            }
+        }
+        for (name, encoding) in &mut encodings {
+            if let Some(numbers) = self.out.enum_numbers.get(name) {
+                let codes = numbers.iter().map(|(&code, &number)| (number, code));
+                *encoding = stored_as(encoding, &codes.collect());
+            }
+        }
+        self.logic_encodings = encodings;
+    }
+
     /// Elaborate the std-owned `LogicEncoding` behaviour and ordinary logic
     /// operator implementations into data. VHDL's `std_logic_1164` keeps its
     /// value normalization and truth tables in the package; SIOX follows that
     /// dependency direction instead of teaching IR passes the enum order.
-    pub(super) fn compute_logic_encodings(&self) -> HashMap<String, LogicEncoding> {
+    fn compute_logic_encodings(&self) -> HashMap<String, LogicEncoding> {
         // A compiler hook trait keeps its short key (`is_compiler_trait`).
+        const CONTRACT: &str = "LogicEncoding";
         let mut out = HashMap::new();
-        for (trait_name, ty, methods) in self.op_impls.iter() {
-            if trait_name != "LogicEncoding" {
-                continue;
-            }
+        let mut contracts = (self.op_impls.iter())
+            .filter(|(name, ..)| *name == CONTRACT)
+            .map(|(_, ty, methods)| (ty, methods))
+            .collect::<Vec<_>>();
+        contracts.sort_by_key(|(ty, _)| *ty);
+        for (ty, methods) in contracts {
             let Some(variants) = self.enum_variants.get(ty) else {
                 continue;
             };
@@ -181,7 +227,11 @@ impl<'a> Lowering<'a> {
                 let Some(base) = self.enum_bases.get(current) else {
                     break;
                 };
-                out.insert(base.clone(), encoding.clone());
+                // Its own contract is the base's, whichever is read first.
+                if self.op_impls.contains(CONTRACT, base) {
+                    break;
+                }
+                out.entry(base.clone()).or_insert_with(|| encoding.clone());
                 current = base;
             }
         }

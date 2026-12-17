@@ -422,10 +422,11 @@ uint64_t sx_runtime_read_array(const char *path, uint64_t element_bytes) {
 
 /* `read<Logic[]>(path)`: a text file of a character enum's symbols, one
  * element per symbol, whitespace skipped (as VHDL textio reads a
- * std_logic_vector). An element holds its symbol's position in `alphabet`;
- * the compiler maps positions to the enum's values. */
-uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet) {
-    if (!path || !alphabet) {
+ * std_logic_vector). An element holds the code the compiler stores its symbol
+ * as: `codes` has one for each symbol of `alphabet`. */
+uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet,
+                                 const uint64_t *codes) {
+    if (!path || !alphabet || !codes) {
         sx_set_error("read<T[]>: invalid symbol read");
         return 0;
     }
@@ -459,7 +460,7 @@ uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet) {
             elements = grown;
             capacity *= 2;
         }
-        elements[count++] = (uint64_t)(symbol - alphabet);
+        elements[count++] = codes[symbol - alphabet];
     }
     fclose(file);
     uint64_t handle = elements ? sx_runtime_array_add(elements, count, 1) : 0;

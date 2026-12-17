@@ -43,6 +43,7 @@ mod lower_helpers;
 mod passes;
 pub(crate) mod process;
 pub(crate) mod query;
+pub(crate) mod storage;
 
 pub(crate) use derive::derive_scheduler_forms;
 pub use design::*;

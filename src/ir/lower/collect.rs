@@ -330,6 +330,7 @@ impl<'a> Lowering<'a> {
             self.free_fns
                 .insert_associated_default(format!("{ty}::{}", f.name.text), f);
         }
+        self.store_logic_codes();
         // Constants are order-independent. Keep the narrow signed value table
         // for widths/generate conditions, and a separate exact literal table
         // for signal values so a 128-bit constant never passes through i64.
@@ -1062,7 +1063,14 @@ impl<'a> Lowering<'a> {
             }
             // A leaf bound through its layout is canonical, not a bare
             // `Const`, and was left out: `[[M; 0]; 1] + 1` named nothing (#701).
-            if let Some(narrow) = self.constant_expr(&value) {
+            let enumeration = self.source_values.borrow().enum_of(&value);
+            let narrow = self.constant_expr(&value).and_then(|code| {
+                let Some(enumeration) = enumeration else {
+                    return Some(code);
+                };
+                self.constant_number(Some(&enumeration), code as u64)
+            });
+            if let Some(narrow) = narrow {
                 self.consts.insert(key.clone(), narrow);
             }
             self.const_values.insert(key, value);
@@ -1114,6 +1122,13 @@ impl<'a> Lowering<'a> {
         true
     }
 
+    /// A constant of `enumeration` as the number its source gives it, which is
+    /// what `consts` holds for `integer(X)`; `const_values` holds its code.
+    fn constant_number(&self, enumeration: Option<&str>, code: u64) -> Option<i64> {
+        let number = enumeration.map_or(code, |name| self.out.enum_number(name, code));
+        i64::try_from(number).ok()
+    }
+
     /// The constant forms written out in source: literals, tables, struct
     /// literals, aliases and table slices.
     fn fold_const_literal(
@@ -1135,7 +1150,7 @@ impl<'a> Lowering<'a> {
         if let ast::Expr::CharLit { ch, .. } = &constant.value {
             let ty = self.free_fns.type_head_key(&constant.ty);
             if let Expr::Const(disc) = self.resolve_char_literal(ty.as_deref(), Expr::Logic(*ch)) {
-                if let Ok(narrow) = i64::try_from(disc) {
+                if let Some(narrow) = self.constant_number(ty.as_deref(), disc) {
                     self.consts.insert(name.to_string(), narrow);
                 }
                 self.const_values
@@ -1202,7 +1217,7 @@ impl<'a> Lowering<'a> {
                 };
                 for (offset, value) in values.iter().enumerate() {
                     if let (Expr::Const(word), Ok(offset)) = (value, i64::try_from(offset)) {
-                        if let Ok(narrow) = i64::try_from(*word) {
+                        if let Some(narrow) = self.constant_number(enumeration.as_deref(), *word) {
                             let label = if ascending {
                                 left + offset
                             } else {
@@ -1320,7 +1335,10 @@ impl<'a> Lowering<'a> {
             // work, which is what made it look supported.
             if path.segments.len() >= 2 {
                 if let Some(disc) = self.enum_variant_path(path) {
-                    self.consts.insert(name.to_string(), disc as i64);
+                    let ty = self.free_fns.type_head_key(&constant.ty);
+                    if let Some(narrow) = self.constant_number(ty.as_deref(), disc) {
+                        self.consts.insert(name.to_string(), narrow);
+                    }
                     self.const_values
                         .insert(name.to_string(), Expr::Const(disc));
                     return true;
@@ -1349,7 +1367,8 @@ impl<'a> Lowering<'a> {
                 }
                 Err(value) => {
                     if let Expr::Const(word) = &value {
-                        if let Ok(narrow) = i64::try_from(*word) {
+                        let ty = self.free_fns.type_head_key(&constant.ty);
+                        if let Some(narrow) = self.constant_number(ty.as_deref(), *word) {
                             self.consts.insert(name.to_string(), narrow);
                         }
                     }

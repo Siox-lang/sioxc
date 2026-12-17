@@ -1,0 +1,278 @@
+//! How the backend stores an enum: the field an element takes and the code
+//! each variant has in it.
+//!
+//! A field is 1, 2, 4, 8, ... bits wide, the smallest that holds every code,
+//! so fields side by side fill a register and none straddles two. A code is
+//! the compiler's own choice. The number the source gives a variant is read
+//! back only where the source asks for it (`integer(x)`); everything else
+//! names variants, which the lowering turns into codes.
+
+use std::collections::{BTreeMap, HashMap};
+
+use super::design::LogicEncoding;
+
+/// The bits a field takes that holds values of `bits` bits.
+pub(crate) fn field_bits(bits: u32) -> u32 {
+    bits.max(1).next_power_of_two()
+}
+
+/// The bits `value` needs.
+pub(crate) fn bits_for(value: u64) -> u32 {
+    (u64::BITS - value.leading_zeros()).max(1)
+}
+
+/// Each variant's code by its source number, for a logic enum of up to 16
+/// values that has unknown ones. `None` leaves the source numbers as codes.
+///
+/// The two binary values are 0 and 1, so a vector of them is its own bits
+/// spread out. The field's top bit is set on the unknown values only, so one
+/// mask finds them all. The low bit is the value of a known one; of an unknown
+/// one it tells apart the two kinds that std's operators do (`'U'`, and the
+/// rest, which act alike). The bits between tell apart what is then left.
+pub(crate) fn logic_codes(encoding: &LogicEncoding) -> Option<BTreeMap<u64, u64>> {
+    let count = encoding.value_bits.len();
+    if encoding.unknown.is_empty() || count > 16 {
+        return None;
+    }
+    let top = 1u64 << (field_bits(bits_for(count as u64 - 1)) - 1);
+    let number = |bit| encoding.binary_value(bit);
+    let mut numbers: Vec<u64> = encoding.value_bits.keys().copied().collect();
+    // The binary values and the unknown that operations give come first of
+    // their kinds, then source order.
+    let first = [number(false)?, number(true)?, encoding.canonical_unknown()?];
+    numbers.sort_by_key(|number| (!first.contains(number), *number));
+
+    let mut codes = BTreeMap::new();
+    let mut left_over = Vec::new();
+    // The first of each kind, and how many it has so far.
+    let mut kinds: Vec<(u64, u64)> = Vec::new();
+    let mut known = [0u64; 2];
+    for &number in &numbers {
+        let (base, kind, member, end) = if encoding.unknown.contains(&number) {
+            let kind = kinds
+                .iter()
+                .position(|(first, _)| act_alike(encoding, *first, number))
+                .unwrap_or_else(|| {
+                    kinds.push((number, 0));
+                    kinds.len() - 1
+                });
+            let member = &mut kinds[kind].1;
+            *member += 1;
+            (top, kind as u64, *member - 1, 2 * top)
+        } else {
+            let bit = encoding.value_bits[&number];
+            let member = &mut known[usize::from(bit)];
+            *member += 1;
+            (0, u64::from(bit), *member - 1, top)
+        };
+        let code = base + 2 * member + kind;
+        if kind < 2 && code < end {
+            codes.insert(number, code);
+        } else {
+            left_over.push(number);
+        }
+    }
+    for number in left_over {
+        let free = |code: &u64| !codes.values().any(|taken| taken == code);
+        let half = if encoding.unknown.contains(&number) {
+            top
+        } else {
+            0
+        };
+        let code = (half..2 * top).chain(0..half).find(free)?;
+        codes.insert(number, code);
+    }
+    Some(codes)
+}
+
+/// Whether every operator treats two values as one operand. Resolution does
+/// not count: it tells apart values that no expression does.
+fn act_alike(encoding: &LogicEncoding, one: u64, other: u64) -> bool {
+    let unary = encoding
+        .unary_ops
+        .values()
+        .all(|table| table.get(&one) == table.get(&other));
+    let operators = encoding.binary_ops.iter();
+    unary
+        && operators
+            .filter(|(symbol, _)| *symbol != "resolve")
+            .all(|(_, table)| {
+                encoding.value_bits.keys().all(|&with| {
+                    table.get(&(one, with)) == table.get(&(other, with))
+                        && table.get(&(with, one)) == table.get(&(with, other))
+                })
+            })
+}
+
+/// `encoding` over the codes its values are stored as. A table that gives
+/// something other than a value of the enum has no meaning over codes and is
+/// left out.
+pub(crate) fn stored_as(encoding: &LogicEncoding, codes: &BTreeMap<u64, u64>) -> LogicEncoding {
+    let code = |number: &u64| codes[number];
+    let all = |numbers: &std::collections::HashSet<u64>| numbers.iter().map(code).collect();
+    LogicEncoding {
+        value_bits: (encoding.value_bits.iter())
+            .map(|(number, bit)| (code(number), *bit))
+            .collect(),
+        binary: all(&encoding.binary),
+        unknown: all(&encoding.unknown),
+        high_impedance: all(&encoding.high_impedance),
+        x01: (encoding.x01.iter())
+            .map(|(number, x01)| (code(number), code(x01)))
+            .collect(),
+        binary_ops: (encoding.binary_ops.iter())
+            .filter_map(|(symbol, table)| {
+                let table = table.iter().map(|((left, right), result)| {
+                    Some(((code(left), code(right)), *codes.get(result)?))
+                });
+                Some((symbol.clone(), table.collect::<Option<_>>()?))
+            })
+            .collect(),
+        unary_ops: (encoding.unary_ops.iter())
+            .filter_map(|(symbol, table)| {
+                let table = (table.iter())
+                    .map(|(operand, result)| Some((code(operand), *codes.get(result)?)));
+                Some((symbol.clone(), table.collect::<Option<_>>()?))
+            })
+            .collect(),
+    }
+}
+
+/// The source numbers of an enum's codes as one constant, low word first, and
+/// the bits each takes: the number of `code` is at bit `code * bits`.
+pub(crate) fn number_table(numbers: &HashMap<u64, u64>) -> (Vec<u64>, u32) {
+    let highest = |values: &mut dyn Iterator<Item = u64>| values.max().unwrap_or(0);
+    let bits = field_bits(bits_for(highest(&mut numbers.values().copied())));
+    let length = (highest(&mut numbers.keys().copied()) + 1) * u64::from(bits);
+    let mut words = vec![0u64; length.div_ceil(64) as usize];
+    for (code, number) in numbers {
+        let at = code * u64::from(bits);
+        words[(at / 64) as usize] |= number << (at % 64);
+    }
+    (words, bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `levels` by number: `0`/`1` known, anything else unknown. Equal
+    /// characters act alike; the first of each known level is the binary one.
+    fn encoding(levels: &str) -> LogicEncoding {
+        let levels: Vec<char> = levels.chars().collect();
+        let numbers = || 0..levels.len() as u64;
+        let level = |number: u64| levels[number as usize];
+        let first = |wanted: char| numbers().find(|&number| level(number) == wanted).unwrap();
+        let unknown = |number: u64| !matches!(level(number), '0' | '1');
+        let normal = |number: u64| {
+            if unknown(number) {
+                first('X')
+            } else {
+                first(level(number))
+            }
+        };
+        let and = |left: u64, right: u64| match (level(left), level(right)) {
+            ('0', _) | (_, '0') => first('0'),
+            (one, other) if one == 'U' || other == 'U' => first('U'),
+            ('1', '1') => first('1'),
+            _ => first('X'),
+        };
+        LogicEncoding {
+            value_bits: numbers()
+                .map(|number| (number, level(number) == '1'))
+                .collect(),
+            binary: [first('0'), first('1')].into(),
+            unknown: numbers().filter(|&number| unknown(number)).collect(),
+            x01: numbers().map(|number| (number, normal(number))).collect(),
+            binary_ops: [(
+                "and".to_string(),
+                numbers()
+                    .flat_map(|left| numbers().map(move |right| (left, right)))
+                    .map(|(left, right)| ((left, right), and(left, right)))
+                    .collect(),
+            )]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_field_is_the_smallest_power_of_two() {
+        let fields: Vec<u32> = (1..=9).map(field_bits).collect();
+        assert_eq!(fields, [1, 2, 4, 4, 8, 8, 8, 8, 16]);
+        assert_eq!([0, 1, 2, 3, 4, 15, 16].map(bits_for), [1, 1, 2, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn the_top_bit_is_set_on_the_unknown_codes_only() {
+        // As std declares them: 0, 1, Z, X, U, W, L, H, -.
+        let encoding = encoding("01XXUX01X");
+        let codes = logic_codes(&encoding).unwrap();
+        assert_eq!((codes[&0], codes[&1]), (0, 1));
+        assert_eq!((codes[&6], codes[&7]), (2, 3), "weak values keep their bit");
+        for number in 0..9 {
+            let unknown = encoding.unknown.contains(&number);
+            assert_eq!(codes[&number] >> 3 == 1, unknown, "{number}");
+        }
+        let kind = |number: u64| codes[&number] & 1;
+        assert_eq!([2, 3, 5, 8].map(kind), [0; 4], "what acts alike");
+        assert_eq!(kind(4), 1);
+    }
+
+    #[test]
+    fn every_value_has_its_own_code_in_the_field() {
+        // Small fields, and more of one kind than its codes: no rule can hold
+        // for all of them, but the codes stay apart.
+        for levels in ["01X", "01XX", "X01", "U1X0", "01000X", "01UUUUUUX", "1XU0"] {
+            let encoding = encoding(levels);
+            let codes = logic_codes(&encoding).unwrap();
+            let mut taken: Vec<u64> = codes.values().copied().collect();
+            taken.sort_unstable();
+            taken.dedup();
+            assert_eq!(taken.len(), levels.len(), "{levels}: {codes:?}");
+            let field = field_bits(bits_for(levels.len() as u64 - 1));
+            assert!(taken.iter().all(|code| code >> field == 0), "{levels}");
+            assert_eq!(codes[&encoding.binary_value(false).unwrap()], 0);
+            assert_eq!(codes[&encoding.binary_value(true).unwrap()], 1);
+        }
+    }
+
+    #[test]
+    fn an_enum_without_unknowns_keeps_its_numbers() {
+        let mut two = encoding("01X");
+        two.unknown.clear();
+        assert_eq!(logic_codes(&two), None);
+    }
+
+    #[test]
+    fn tables_say_the_same_over_codes() {
+        let encoding = encoding("01XXUX01X");
+        let codes = logic_codes(&encoding).unwrap();
+        let stored = stored_as(&encoding, &codes);
+        for ((left, right), result) in &encoding.binary_ops["and"] {
+            let cell = (codes[left], codes[right]);
+            assert_eq!(stored.binary_ops["and"][&cell], codes[result]);
+        }
+        assert_eq!(
+            stored.canonical_unknown(),
+            encoding.canonical_unknown().map(|number| codes[&number])
+        );
+    }
+
+    #[test]
+    fn a_number_is_found_at_its_code() {
+        for numbers in [
+            HashMap::from([(0, 0), (1, 1), (8, 3), (14, 8)]),
+            HashMap::from([(0, 300), (1, 2), (3, 65_535)]),
+            HashMap::from([(0, u64::MAX), (1, 1)]),
+        ] {
+            let (words, bits) = number_table(&numbers);
+            for (code, number) in numbers {
+                let at = code * u64::from(bits);
+                let word = words[(at / 64) as usize] >> (at % 64);
+                let mask = u64::MAX >> (64 - bits);
+                assert_eq!(word & mask, number);
+            }
+        }
+    }
+}

@@ -1704,7 +1704,7 @@ impl<'a> Lowering<'a> {
         }
         // Conversions are a raw resize (zero-extend / truncate). Signed
         // widening is the library `std::bits::sext`, not the compiler's job.
-        let mut v = self.lower_scalar_env(arg, env);
+        let mut v = self.numeric_value(arg, self.lower_scalar_env(arg, env), env);
         // A bare character literal is a `Char` (the checker types it so), so
         // the kernel conversions read its code point: `integer('A')` is 65.
         // Left as the logic-literal placeholder it resolved against `Logic`,

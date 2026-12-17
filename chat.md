@@ -447,3 +447,23 @@ f(4)`) folds on plain integers, as there is no evaluator for lowered values.
 `and` and `or` are right there now, a result that wraps is not, and `not` of
 a vector, which silently gave 0, is refused (E-P021) unless its operand is 0
 or 1.
+
+### 2026-12-17 — Claude — packed storage, steps 1 and 2 (feat/packed-storage)
+
+On top of `fix/fold-constant-merged-if`. Owner's request: elements stored in
+1, 2, 4, 8… bit fields packed into whole registers, mapped back to enum
+values only on readout; plan in `docs/proposals/packed-storage.md`. Touching
+`src/ir/lower.rs`, `lower/collect.rs`, `lower/metavalue.rs`, the conversions
+in `lower/calls.rs` and `lower/source_processes.rs`, `src/ir/design.rs` and
+the companion readers in `src/llvm/process`. Step 1 adds `src/ir/storage.rs`,
+the one place that says how wide a field is and which code a variant has.
+Step 2 gives logic enums codes of the compiler's own choice: the two binary
+values are 0 and 1 and every unknown one has the top bit.
+
+Done and green. The codes come from a type's own `impl LogicEncoding`, so no
+type is named. Two things to know: `Design::enum_syms` is keyed by stored
+code, with `Design::enum_number`/`enum_code` for the source's number; and a
+growable array of a character enum now holds those codes too (it held
+positions among the symbols, which a `for` loop read as values).
+Still reading a hardware literal as std's `ULogic`, whatever the vector's
+element: `decode_bit_string_words`, next.

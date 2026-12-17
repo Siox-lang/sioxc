@@ -1114,16 +1114,8 @@ fn process_layout_for_type(
                             .contains_key(&info.name)
                             .then(|| info.name.clone())
                     })?;
-                let highest = context
-                    .design
-                    .enum_syms
-                    .get(&key)?
-                    .keys()
-                    .copied()
-                    .max()
-                    .unwrap_or(0);
                 LayoutKind::Scalar {
-                    width: (u64::BITS - highest.leading_zeros()).max(1),
+                    width: context.design.enum_width(&key)?,
                     domain: crate::ir::ScalarDomain::Enum(key.clone()),
                     nominal: Some(key),
                     value_range: None,
@@ -4672,7 +4664,6 @@ fn lower_call(
                 pushed
             };
             let pushed = runtime_array_copy(pushed, Some(&element), context);
-            let pushed = symbol_encode(pushed, &element, span, process, context).unwrap_or(pushed);
             let appended = push_value(
                 span,
                 ty,
@@ -7728,8 +7719,7 @@ fn assign_process_value(
         if after.is_none() && element_type.is_some() {
             let value = match element_type {
                 Some(element_type) if rest.is_none() => {
-                    let value = runtime_array_copy(value, Some(&element_type), context);
-                    symbol_encode(value, &element_type, span, process, context).unwrap_or(value)
+                    runtime_array_copy(value, Some(&element_type), context)
                 }
                 _ => value,
             };
@@ -10390,7 +10380,7 @@ fn lower_process_kernel_conversion(
         .expr_type(ast::expr_span(&args[0]))
         .filter(|ty| !matches!(ty, crate::types::Ty::Error))
         .cloned();
-    let operand = value_ref_with_type(&args[0], process, context, operand_type.as_ref());
+    let mut operand = value_ref_with_type(&args[0], process, context, operand_type.as_ref());
     // `real(x)` for a type with `impl From<S> for real` (`real(ufixed)`) is
     // that conversion, not the kernel reading of its word.
     if let Some(function) = operand_type
@@ -10423,6 +10413,7 @@ fn lower_process_kernel_conversion(
         let width = source_value_width(&kind, Some(&target), process, context);
         return Some(push_value(*span, Some(target), width, kind, context));
     }
+    operand = enum_number(operand, operand_type.as_ref(), *span, context);
     let operand_is_real = matches!(operand_type, Some(crate::types::Ty::Real))
         || process_value_is_real(operand, context);
     let natural_operand = matches!(operand_type, Some(crate::types::Ty::Natural));
@@ -11110,6 +11101,67 @@ fn lower_process_raw_resize(
     Some(push_converted(*span, target, width, kind, context))
 }
 
+/// `l == 3`: a number literal beside an enum stored as other codes is the
+/// variant the source numbers so.
+fn variant_numbered(
+    literal: &ast::Expr,
+    value: ProcessValueId,
+    other: ProcessValueId,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let ast::Expr::Int { text, span } = literal else {
+        return value;
+    };
+    let code = process_value_type(other, context)
+        .and_then(|ty| process_type_key(&ty, context))
+        .zip(crate::ir::lower_helpers::parse_int(text))
+        .and_then(|(name, number)| context.design.enum_code(&name, number));
+    let Some(code) = code else {
+        return value;
+    };
+    let ty = process_value_type(other, context);
+    let width = context.process_ir.values[other.0 as usize].bit_width;
+    let width = width.map(|width| width.max(crate::ir::storage::bits_for(code)));
+    let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![code]));
+    push_value(*span, ty, width, kind, context)
+}
+
+/// `operand` as a number: an enum stored as other codes gives the number its
+/// source gives the variant.
+fn enum_number(
+    operand: ProcessValueId,
+    ty: Option<&crate::types::Ty>,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let ty = ty.cloned().or_else(|| process_value_type(operand, context));
+    let Some(numbers) = ty
+        .and_then(|ty| process_type_key(&ty, context))
+        .and_then(|name| context.design.enum_numbers.get(&name))
+    else {
+        return operand;
+    };
+    let mut push = |width, kind| {
+        let ty = Some(crate::types::Ty::Integer);
+        push_value(span, ty, Some(width), kind, context)
+    };
+    let constant = |words| ProcessValueKind::Number(ProcessNumber::Integer(words));
+    let (words, bits) = crate::ir::storage::number_table(numbers);
+    let table_width = (words.len() as u32 * 64).max(64);
+    let code = push(64, ProcessValueKind::RawResize { operand });
+    let stride = push(64, constant(vec![u64::from(bits)]));
+    let binary = |operation, left, right| ProcessValueKind::Binary {
+        operation,
+        left,
+        right,
+    };
+    let offset = push(64, binary(ProcessBinaryOp::Mul, code, stride));
+    let table = push(table_width, constant(words));
+    let shifted = push(table_width, binary(ProcessBinaryOp::Shr, table, offset));
+    let entry = push(bits, ProcessValueKind::RawResize { operand: shifted });
+    push(64, ProcessValueKind::RawResize { operand: entry })
+}
+
 /// `unsigned<8>(3.7)`: a real converts to a vector by value, as hardware
 /// does, not as its f64 bit pattern (#568); `core::intrinsics::to_bits`
 /// reads the bits.
@@ -11126,6 +11178,12 @@ fn numeric_operand(
             ..
         }
     );
+    if vector {
+        let number = enum_number(operand, None, span, context);
+        if number != operand {
+            return number;
+        }
+    }
     if !vector || !process_value_is_real(operand, context) {
         return operand;
     }
@@ -12224,6 +12282,11 @@ fn lower_process_file_call(
         let kind = ProcessValueKind::String(alphabet);
         let width = source_value_width(&kind, Some(&ty), process, context);
         arguments.push(push_value(*span, Some(ty), width, kind, context));
+        for (_, code) in symbols {
+            let ty = Some(crate::types::Ty::Integer);
+            let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![code]));
+            arguments.push(push_value(*span, ty, Some(64), kind, context));
+        }
     }
     if operation == ProcessHostValueOp::ReadArray {
         // One element consumes ceil(width / 8) bytes, as a fixed read does.
@@ -12260,8 +12323,8 @@ fn lower_process_file_call(
     Some(push_value(*span, ty, width, kind, context))
 }
 
-/// A character enum's symbols with their discriminants, in code order: the
-/// code a runtime array (`read<[Logic]>`) holds per element is the position.
+/// A character enum's symbols with their codes, in the order of the numbers the
+/// source gives them, in which a message lists them.
 fn runtime_symbols(
     element: &crate::types::Ty,
     span: crate::diag::Span,
@@ -12276,94 +12339,8 @@ fn runtime_symbols(
         .iter()
         .map(|(discriminant, symbol)| Some((symbol.chars().nth(1)?, *discriminant)))
         .collect::<Option<Vec<_>>>()?;
-    symbols.sort_by_key(|(_, discriminant)| *discriminant);
+    symbols.sort_by_key(|(_, code)| context.design.enum_number(&name, *code));
     Some(symbols)
-}
-
-/// The element a symbol code stands for: a select over the enum's values,
-/// so its X/Z plane is the constant's.
-fn symbol_decode(
-    code: ProcessValueId,
-    element: &crate::types::Ty,
-    span: crate::diag::Span,
-    process: &ProcessCfg,
-    context: &mut LoweringContext<'_>,
-) -> Option<ProcessValueId> {
-    let symbols = runtime_symbols(element, span, context)?;
-    let constant = |discriminant: u64, context: &mut LoweringContext<'_>| {
-        let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![discriminant]));
-        let width = source_value_width(&kind, Some(element), process, context);
-        push_value(span, Some(element.clone()), width, kind, context)
-    };
-    let (_, last) = *symbols.last()?;
-    let mut result = constant(last, context);
-    for (code_number, (_, discriminant)) in symbols.iter().enumerate().rev().skip(1) {
-        let number = push_value(
-            span,
-            Some(crate::types::Ty::Integer),
-            Some(64),
-            ProcessValueKind::Number(ProcessNumber::Integer(vec![code_number as u64])),
-            context,
-        );
-        let condition = bool_binary(ProcessBinaryOp::Eq, code, number, span, context);
-        let then_value = constant(*discriminant, context);
-        let width = context.process_ir.values[then_value.0 as usize].bit_width;
-        result = push_value(
-            span,
-            Some(element.clone()),
-            width,
-            ProcessValueKind::Select {
-                condition,
-                then_value,
-                else_value: result,
-            },
-            context,
-        );
-    }
-    Some(result)
-}
-
-/// The symbol code of `value`, a character enum element: the position of
-/// the variant it equals.
-fn symbol_encode(
-    value: ProcessValueId,
-    element: &crate::types::Ty,
-    span: crate::diag::Span,
-    process: &ProcessCfg,
-    context: &mut LoweringContext<'_>,
-) -> Option<ProcessValueId> {
-    let symbols = runtime_symbols(element, span, context)?;
-    let code = |number: usize, context: &mut LoweringContext<'_>| {
-        push_value(
-            span,
-            Some(crate::types::Ty::Integer),
-            Some(64),
-            ProcessValueKind::Number(ProcessNumber::Integer(vec![number as u64])),
-            context,
-        )
-    };
-    let mut result = code(symbols.len() - 1, context);
-    for (code_number, (_, discriminant)) in symbols.iter().enumerate().rev().skip(1) {
-        let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![*discriminant]));
-        let width = context.process_ir.values[value.0 as usize]
-            .bit_width
-            .or_else(|| source_value_width(&kind, Some(element), process, context));
-        let variant = push_value(span, Some(element.clone()), width, kind, context);
-        let condition = bool_binary(ProcessBinaryOp::Eq, value, variant, span, context);
-        let then_value = code(code_number, context);
-        result = push_value(
-            span,
-            Some(crate::types::Ty::Integer),
-            Some(64),
-            ProcessValueKind::Select {
-                condition,
-                then_value,
-                else_value: result,
-            },
-            context,
-        );
-    }
-    Some(result)
 }
 
 /// A write through a runtime index into an array of design signals (a
@@ -12468,25 +12445,6 @@ fn runtime_element_place(
     target: ProcessValueId,
     context: &LoweringContext<'_>,
 ) -> Option<(ProcessValueId, Option<ProcessValueId>)> {
-    // A character enum element reads through `symbol_decode`, whose first
-    // condition compares the element's code.
-    if let ProcessValueKind::Select { condition, .. } =
-        &context.process_ir.values[target.0 as usize].kind
-    {
-        if let ProcessValueKind::Binary { left, .. } =
-            &context.process_ir.values[condition.0 as usize].kind
-        {
-            if matches!(
-                context.process_ir.values[left.0 as usize].kind,
-                ProcessValueKind::HostCall {
-                    operation: ProcessHostValueOp::StringIndex,
-                    ..
-                }
-            ) {
-                return Some((*left, None));
-            }
-        }
-    }
     let mut current = target;
     loop {
         match &context.process_ir.values[current.0 as usize].kind {
@@ -17350,20 +17308,6 @@ fn value_ref_with_type_inner(
                                 .cloned()
                         })
                         .or(Some(crate::types::Ty::Char));
-                    // A character enum element is held as its symbol's code.
-                    if let Some(element) = ty.as_ref() {
-                        if runtime_symbols(element, index_span, context).is_some() {
-                            let code = push_value(
-                                index_span,
-                                Some(crate::types::Ty::Integer),
-                                Some(64),
-                                kind,
-                                context,
-                            );
-                            return symbol_decode(code, element, index_span, process, context)
-                                .unwrap_or(code);
-                        }
-                    }
                     // `self.items.buf[i]` two generic structs deep: the
                     // checker has no element type, the base's layout has
                     // (a 128-bit struct read as a 64-bit word, #889).
@@ -17574,6 +17518,8 @@ fn value_ref_with_type_inner(
                 )
             };
             if matches!(op, ast::BinOp::Eq | ast::BinOp::Ne) {
+                right = variant_numbered(rhs, right, left, context);
+                left = variant_numbered(lhs, left, right, context);
                 // Text compares by its characters; another runtime array
                 // (`Vec<integer>`) by its type's `Eq` (std's `Vec` impl).
                 let text = |value: ProcessValueId, context: &LoweringContext<'_>| {
@@ -18852,14 +18798,10 @@ fn source_value_width(
                     return None;
                 };
                 let qualified = context.resolved.qualified_name(*definition)?;
-                let symbols = context.design.enum_syms.get(&qualified).or_else(|| {
-                    qualified
-                        .rsplit("::")
-                        .next()
-                        .and_then(|name| context.design.enum_syms.get(name))
-                })?;
-                let highest = symbols.keys().copied().max().unwrap_or(0);
-                Some((u64::BITS - highest.leading_zeros()).max(1))
+                context.design.enum_width(&qualified).or_else(|| {
+                    let leaf = qualified.rsplit("::").next()?;
+                    context.design.enum_width(leaf)
+                })
             })
             .or_else(|| {
                 let mut widths = context

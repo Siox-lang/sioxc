@@ -20,6 +20,14 @@ const CLK_PRELUDE: &str = "\n\
         trait ClockLike { fn rising() -> Bool; fn falling() -> Bool; fn edge() -> Bool; }\n\
         impl ClockLike for Bit { fn rising() -> Bool { return self::event and self::old == '0' and self == '1'; } fn falling() -> Bool { return self::event and self::old == '1' and self == '0'; } fn edge() -> Bool { return self::event; } }\n";
 
+/// The code `design` stores for the variant `symbol` of `name`. Codes are the
+/// compiler's choice, so a test looks one up.
+fn code_of(design: &Design, name: &str, symbol: &str) -> u64 {
+    let mut variants = design.enum_syms[name].iter();
+    let variant = variants.find(|(_, variant)| *variant == symbol);
+    *variant.expect("a variant of that name").0
+}
+
 /// A match naming every variant of its scrutinee is as complete as one
 /// ending in `_`, so a signal every arm assigns is not a latch. Only the
 /// wildcard half was implemented, so the natural spelling of an exhaustive

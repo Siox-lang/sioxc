@@ -848,8 +848,8 @@ fn possible_latch_lint() {
 /// than numbers.
 fn enum_signals_carry_symbols() {
     // A Logic-typed signal records its enum type, and the design exports the
-    // discriminant -> symbol map (with std's char-variant names) so
-    // consumers can print `'X'` instead of `3`.
+    // code -> symbol map (with std's char-variant names) so consumers can
+    // print `'X'` instead of a number, and the number the source gives it.
     let d = lower_src(
         "module m;\n\
              enum Logic { '0', '1', 'Z', 'X' }\n\
@@ -862,10 +862,7 @@ fn enum_signals_carry_symbols() {
     let sig = |p: &str| d.signals.iter().find(|s| s.path == p).unwrap();
     assert_eq!(sig("Top.e.a").enum_type.as_deref(), Some("Logic"));
     assert_eq!(sig("Top.e.s").enum_type.as_deref(), Some("State"));
-    assert_eq!(
-        d.enum_syms["Logic"].get(&3).map(String::as_str),
-        Some("'X'")
-    );
+    assert_eq!(d.enum_number("Logic", code_of(&d, "Logic", "'X'")), 3);
     assert_eq!(
         d.enum_syms["State"].get(&0).map(String::as_str),
         Some("Idle")

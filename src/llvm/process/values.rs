@@ -1432,12 +1432,32 @@ pub(super) fn process_value<'ctx>(
                     return fit(builder, context.i64_type().const_zero(), width);
                 }
                 ProcessHostValueOp::ReadSymbols => {
-                    let [path, alphabet] = arguments.as_slice() else {
+                    let [path, alphabet, codes @ ..] = arguments.as_slice() else {
                         return None;
                     };
+                    let codes = codes
+                        .iter()
+                        .map(
+                            |code| match &design.process_ir.values[code.0 as usize].kind {
+                                ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
+                                    Some(i64.const_int(*words.first()?, false))
+                                }
+                                _ => None,
+                            },
+                        )
+                        .collect::<Option<Vec<_>>>()?;
+                    let name = format!("sx.host.codes.{}", alphabet.0);
+                    let codes = module.get_global(&name).unwrap_or_else(|| {
+                        let table = i64.const_array(&codes);
+                        let global = module.add_global(table.get_type(), None, &name);
+                        global.set_initializer(&table);
+                        global.set_constant(true);
+                        global.set_linkage(Linkage::Private);
+                        global
+                    });
                     (
                         "sx_runtime_read_symbols",
-                        i64.fn_type(&[pointer.into(), pointer.into()], false),
+                        i64.fn_type(&[pointer.into(), pointer.into(), pointer.into()], false),
                         vec![
                             host_path(
                                 context,
@@ -1451,6 +1471,7 @@ pub(super) fn process_value<'ctx>(
                             )?
                             .into(),
                             string_argument(*alphabet, cache)?,
+                            codes.as_pointer_value().into(),
                         ],
                     )
                 }
