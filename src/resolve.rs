@@ -1848,7 +1848,20 @@ impl<'a> Resolver<'a> {
                     continue;
                 };
                 let name = &trait_.name.text;
-                if let Err(error) = declarations.arguments(&trait_.params, &im.trait_args) {
+                // stage-1 seam: removed by the checker slice. Main's core
+                // declares the `From`/`Into` hooks without parameters; such a
+                // compiler hook takes its argument undeclared.
+                let undeclared_hook = trait_.params.params.is_empty()
+                    && im
+                        .trait_
+                        .as_ref()
+                        .and_then(|path| self.out.resolved(path.span))
+                        .is_some_and(|id| self.out.lang_of(id).is_some());
+                if let Some(error) = declarations
+                    .arguments(&trait_.params, &im.trait_args)
+                    .err()
+                    .filter(|_| !undeclared_hook)
+                {
                     use declarations::ArgumentError;
                     let (message, span, parameter) = match error {
                         ArgumentError::Count { expected, actual } => (
