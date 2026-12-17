@@ -11,8 +11,7 @@ struct LlvmPlanes<'b, 'ctx> {
 
 impl<'b, 'ctx> LlvmPlanes<'b, 'ctx> {
     fn new(context: &'ctx Context, builder: &'b Builder<'ctx>, elements: u32) -> Option<Self> {
-        let width = std::num::NonZeroU32::new(elements.checked_mul(4)?)?;
-        let ty = context.custom_width_int_type(width).ok()?;
+        let ty = companion_type(context, elements)?;
         Some(Self { builder, ty })
     }
 
@@ -251,7 +250,7 @@ pub(super) fn elementwise_meta<'ctx>(
             index_sites,
             cache,
         )?;
-        let meta = fit(builder, meta, width.checked_mul(4)?)?;
+        let meta = resize_companion(builder, meta, width)?;
         inputs.push((fit(builder, value, width)?, meta));
     }
     let mut planes = LlvmPlanes::new(context, builder, width)?;

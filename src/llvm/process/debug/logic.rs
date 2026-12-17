@@ -181,7 +181,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                     module,
                     builder,
                     design,
-                    width.checked_mul(4).unwrap(),
+                    companion_width(width).unwrap(),
                 )
             });
             self.copy_logic_fields(
@@ -342,7 +342,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                     let position = *logical + position;
                     let bit = extract_region(builder, value, position, 1).unwrap();
                     let meta = metadata
-                        .map(|value| extract_region(builder, value, position * 4, 4).unwrap());
+                        .map(|value| extract_companion(builder, value, position, 1).unwrap());
                     let discriminant =
                         packed_discriminant(self.context, builder, encoding, bit, meta, 8).unwrap();
                     let pointer = unsafe {

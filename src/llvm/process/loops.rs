@@ -234,7 +234,7 @@ pub(super) fn emit_array_loop<'ctx>(
     )?;
     if let Some(metadata) = metadata {
         let width = local_meta_width(design, process, local)?;
-        let first = extract_region(builder, metadata, 0, width)?;
+        let first = extract_companion(builder, metadata, 0, element_width)?;
         store_state(
             module,
             builder,
@@ -311,18 +311,8 @@ pub(super) fn emit_array_loop<'ctx>(
             &loop_iterable_meta_name(process, block),
             meta_width,
         )?;
-        let metadata_offset = fit(builder, cursor, meta_width)?;
         let local_width = local_meta_width(design, process, local)?;
-        let offset = builder
-            .build_int_mul(
-                metadata_offset,
-                metadata_offset
-                    .get_type()
-                    .const_int(u64::from(local_width), false),
-                "process.array.metadata.offset",
-            )
-            .ok()?;
-        let selected = extract_dynamic_region(builder, snapshot, offset, local_width)?;
+        let selected = extract_dynamic_companion(builder, snapshot, offset, element_width)?;
         store_state(
             module,
             builder,

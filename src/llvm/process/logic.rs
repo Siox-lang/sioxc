@@ -128,10 +128,8 @@ fn process_packed_meta_uncached<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     let (width, encoding) = packed_logic_layout(design, layout)?;
-    let meta_width = width.checked_mul(4)?;
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(meta_width)?)
-        .ok()?;
+    let meta_width = companion_width(width)?;
+    let ty = companion_type(context, width)?;
     let value = design.process_ir.values.get(id.0 as usize)?;
     let scalar_logic = width == 1 && process_scalar_logic_encoding(design, id).is_some();
     if scalar_logic {
@@ -177,7 +175,7 @@ fn process_packed_meta_uncached<'ctx>(
             else {
                 return None;
             };
-            packed_string_meta(context, builder, design, text, width, element, encoding)
+            packed_string_meta(context, design, text, width, element, encoding)
         }
         ProcessValueKind::Storage(storage) => {
             (storage_meta_width(design, *storage) == Some(meta_width)).then(|| {
@@ -221,7 +219,6 @@ fn process_packed_meta_uncached<'ctx>(
             for signal in signals {
                 let signal_width = design.signal_width(*signal)?;
                 if let Some(companion) = design.meta_of.get(&signal.0).copied() {
-                    let companion_width = signal_width.checked_mul(4)?;
                     let companion = cached_signal_value(
                         context,
                         module,
@@ -229,16 +226,10 @@ fn process_packed_meta_uncached<'ctx>(
                         design,
                         &[SignalId(companion)],
                         *state,
-                        companion_width,
+                        companion_width(signal_width)?,
                         cache,
                     )?;
-                    result = insert_region(
-                        builder,
-                        result,
-                        companion,
-                        offset.checked_mul(4)?,
-                        companion_width,
-                    )?;
+                    result = insert_companion(builder, result, companion, offset)?;
                 }
                 offset = offset.checked_add(signal_width)?;
             }
@@ -278,7 +269,7 @@ fn process_packed_meta_uncached<'ctx>(
                     operand_width,
                     operand_encoding,
                 )?;
-                let poisoned = packed_unknown_meta(context, builder, width, encoding)?;
+                let poisoned = packed_unknown_meta(context, width, encoding)?;
                 builder
                     .build_select(unknown, poisoned, ty.const_zero(), "pv.meta.arithmetic")
                     .ok()
@@ -351,7 +342,7 @@ fn process_packed_meta_uncached<'ctx>(
                 let unknown = builder
                     .build_or(left_unknown, right_unknown, "pv.meta.arithmetic.unknown")
                     .ok()?;
-                let poisoned = packed_unknown_meta(context, builder, width, encoding)?;
+                let poisoned = packed_unknown_meta(context, width, encoding)?;
                 builder
                     .build_select(unknown, poisoned, ty.const_zero(), "pv.meta.arithmetic")
                     .ok()
@@ -370,7 +361,7 @@ fn process_packed_meta_uncached<'ctx>(
                     index_sites,
                     cache,
                 )?;
-                let left = fit(builder, left, meta_width)?;
+                let left = resize_companion(builder, left, width)?;
                 let shift_width = design.process_ir.values.get(right.0 as usize)?.bit_width?;
                 let shift = process_value_at(
                     context,
@@ -384,38 +375,7 @@ fn process_packed_meta_uncached<'ctx>(
                     index_sites,
                     cache,
                 )?;
-                // Widened before scaling, as an element index is.
-                let shift = fit(builder, shift, meta_width)?;
-                let shift = builder
-                    .build_int_mul(
-                        shift,
-                        shift.get_type().const_int(4, false),
-                        "pv.meta.shift.amount",
-                    )
-                    .ok()?;
-                let shifted = match operation {
-                    ProcessBinaryOp::Shl => {
-                        builder.build_left_shift(left, shift, "pv.meta.shl").ok()?
-                    }
-                    ProcessBinaryOp::Shr => builder
-                        .build_right_shift(left, shift, false, "pv.meta.shr")
-                        .ok()?,
-                    _ => unreachable!(),
-                };
-                // Shifted out entirely (`u4 << 4`): every element is a shifted-in
-                // '0', and an LLVM shift by the full width is poison.
-                let whole = builder
-                    .build_int_compare(
-                        IntPredicate::UGE,
-                        shift,
-                        shift.get_type().const_int(u64::from(meta_width), false),
-                        "pv.meta.shift.whole",
-                    )
-                    .ok()?;
-                builder
-                    .build_select(whole, shifted.get_type().const_zero(), shifted, "")
-                    .ok()
-                    .map(|value| value.into_int_value())
+                shift_companion(builder, left, operation, shift)
             }
             ProcessBinaryOp::ArithmeticShr => {
                 let left_layout = packed_arithmetic_operand_layout(design, layout, *left)?;
@@ -431,89 +391,28 @@ fn process_packed_meta_uncached<'ctx>(
                     index_sites,
                     cache,
                 )?;
-                let source_sign =
-                    extract_region(builder, left, left_width.checked_sub(1)?.checked_mul(4)?, 4)?;
-                let mut left = fit(builder, left, meta_width)?;
-                for position in left_width..width {
-                    left = insert_region(builder, left, source_sign, position.checked_mul(4)?, 4)?;
+                // A narrower operand is in the top first, so its sign fills
+                // what it lacks.
+                let mut left = resize_companion(builder, left, width)?;
+                if let Some(lacks @ 1..) = width.checked_sub(left_width) {
+                    let lacks = context.i32_type().const_int(u64::from(lacks), false);
+                    left = shift_companion(builder, left, &ProcessBinaryOp::Shl, lacks)?;
+                    left = shift_companion(builder, left, operation, lacks)?;
                 }
-                let Some(shift) = process_constant_i64(design, *right) else {
-                    // A run-time amount: shift right by four bits an element,
-                    // fill the vacated top with the sign's nibble, and fill
-                    // everything once the amount reaches the width.
-                    let shift_width = design.process_ir.values.get(right.0 as usize)?.bit_width?;
-                    let amount = process_value_at(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        *right,
-                        shift_width,
-                        false,
-                        active,
-                        index_sites,
-                        cache,
-                    )?;
-                    let whole = builder
-                        .build_int_compare(
-                            IntPredicate::UGE,
-                            amount,
-                            amount.get_type().const_int(u64::from(width), false),
-                            "pv.meta.ashr.whole",
-                        )
-                        .ok()?;
-                    let amount = builder
-                        .build_select(whole, amount.get_type().const_zero(), amount, "")
-                        .ok()?
-                        .into_int_value();
-                    let amount = fit(builder, amount, meta_width)?;
-                    let ty = left.get_type();
-                    let bits = builder
-                        .build_int_mul(amount, ty.const_int(4, false), "pv.meta.ashr.bits")
-                        .ok()?;
-                    let sign = extract_region(builder, left, (width - 1).checked_mul(4)?, 4)?;
-                    let sign = fit(builder, sign, meta_width)?;
-                    let ones = ty.const_int_from_string(
-                        &"1".repeat(width as usize),
-                        inkwell::types::StringRadix::Hexadecimal,
-                    )?;
-                    let fill = builder
-                        .build_int_mul(sign, ones, "pv.meta.ashr.fill")
-                        .ok()?;
-                    let kept = builder
-                        .build_right_shift(ty.const_all_ones(), bits, false, "")
-                        .ok()?;
-                    let vacated = builder.build_not(kept, "").ok()?;
-                    let shifted = builder
-                        .build_right_shift(left, bits, false, "pv.meta.ashr")
-                        .ok()?;
-                    let top = builder.build_and(fill, vacated, "").ok()?;
-                    let result = builder.build_or(shifted, top, "").ok()?;
-                    return builder
-                        .build_select(whole, fill, result, "")
-                        .ok()
-                        .map(|value| value.into_int_value());
-                };
-                let shift = u32::try_from(shift).ok()?;
-                let selected = shift.min(width);
-                let mut result = if selected == 0 {
-                    left
-                } else {
-                    builder
-                        .build_right_shift(
-                            left,
-                            left.get_type()
-                                .const_int(u64::from(selected.checked_mul(4)?), false),
-                            false,
-                            "pv.meta.ashr",
-                        )
-                        .ok()?
-                };
-                let sign = extract_region(builder, left, width.checked_sub(1)?.checked_mul(4)?, 4)?;
-                for position in width.checked_sub(selected)?..width {
-                    result = insert_region(builder, result, sign, position.checked_mul(4)?, 4)?;
-                }
-                Some(result)
+                let shift_width = design.process_ir.values.get(right.0 as usize)?.bit_width?;
+                let shift = process_value_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *right,
+                    shift_width,
+                    false,
+                    active,
+                    index_sites,
+                    cache,
+                )?;
+                shift_companion(builder, left, operation, shift)
             }
             _ => None,
         },
@@ -531,17 +430,13 @@ fn process_packed_meta_uncached<'ctx>(
                 index_sites,
                 cache,
             )?;
-            if base_meta.get_type().get_bit_width() != base_width.checked_mul(4)? {
+            if base_meta.get_type().get_bit_width() != companion_width(base_width)? {
                 return None;
             }
-            // Four bits of the companion for each of the value.
-            let span = ElementSpan {
-                field: 4,
-                ..packed_span(base_layout, *left, *right)?
-            };
-            let part = extract_region(builder, base_meta, span.bits().1, span.width())?;
+            let span = packed_span(base_layout, *left, *right)?;
+            let part = extract_companion(builder, base_meta, span.bits().1, span.width())?;
             if span.reversed() {
-                reverse_elements(builder, part, span.field)
+                reverse_companion(builder, part, span.field)
             } else {
                 Some(part)
             }
@@ -557,7 +452,7 @@ fn process_packed_meta_uncached<'ctx>(
                 *base,
                 *index,
                 base_layout,
-                4,
+                CODE_BITS,
                 active,
                 index_sites,
                 cache,
@@ -660,11 +555,10 @@ fn process_packed_meta_uncached<'ctx>(
                 return None;
             };
             let mut result = ty.const_zero();
-            let mut offset = meta_width;
+            let mut offset = width;
             for part in parts {
                 let part_width = concat_part_width(design, *part, false)?;
-                let part_meta_width = part_width.checked_mul(4)?;
-                offset = offset.checked_sub(part_meta_width)?;
+                offset = offset.checked_sub(part_width)?;
                 let part_layout = SourceLayout {
                     span: design.process_ir.values.get(part.0 as usize)?.span,
                     kind: LayoutKind::Packed {
@@ -689,7 +583,7 @@ fn process_packed_meta_uncached<'ctx>(
                     index_sites,
                     cache,
                 )?;
-                result = insert_region(builder, result, metadata, offset, part_meta_width)?;
+                result = insert_companion(builder, result, metadata, offset)?;
             }
             (offset == 0).then_some(result)
         }
@@ -707,7 +601,7 @@ fn process_packed_meta_uncached<'ctx>(
                 index_sites,
                 cache,
             )?;
-            let fitted = fit(builder, operand, meta_width)?;
+            let fitted = resize_companion(builder, operand, width)?;
             (operand_width != 0).then_some(fitted)
         }
         _ => None,
@@ -797,9 +691,9 @@ pub(super) fn compact_discriminant<'ctx>(
     value: IntValue<'ctx>,
 ) -> Option<IntValue<'ctx>> {
     let nibble = context
-        .custom_width_int_type(std::num::NonZeroU32::new(4)?)
+        .custom_width_int_type(std::num::NonZeroU32::new(CODE_BITS)?)
         .ok()?;
-    let value = fit(builder, value, 4)?;
+    let value = fit(builder, value, CODE_BITS)?;
     let mut binary = context.bool_type().const_zero();
     for discriminant in &encoding.binary {
         let member = builder

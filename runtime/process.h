@@ -3,6 +3,26 @@
 
 #include <stdint.h>
 
+/* How the compiler lays out a companion: so many groups after each other, each
+ * with so many bits for every element. The first of an element's is this bit of
+ * its code; the value plane has the ones below. */
+extern const uint32_t sx_companion_groups;
+extern const uint32_t sx_companion_group_bits;
+extern const uint32_t sx_companion_first_bit;
+
+/* How many bits of a companion are one element's. */
+static inline uint32_t sx_companion_bits(void) {
+    return sx_companion_groups * sx_companion_group_bits;
+}
+
+/* Where the companion of `total` elements has bit `index` of `element`'s. */
+static inline uint32_t sx_companion_bit(uint32_t total, uint32_t element,
+                                        uint32_t index) {
+    uint32_t group = index / sx_companion_group_bits;
+    return (group * total + element) * sx_companion_group_bits +
+           index % sx_companion_group_bits;
+}
+
 /* Run one immutable Process IR test descriptor. Zero means success. */
 int sx_runtime_run_test(uint32_t test);
 

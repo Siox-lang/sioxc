@@ -37,26 +37,12 @@ pub(super) fn write_static_place<'ctx>(
             if let Some(meta_width) = local_meta_width(design, process, local) {
                 let name = local_meta_name(process, local);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let region_width = place.width.checked_mul(4)?;
-                let metadata = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated local metadata region")
-                            .const_zero()
-                    });
-                let metadata = match place.reverse {
-                    Some(field) => reverse_elements(builder, metadata, field.checked_mul(4)?)?,
-                    None => metadata,
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let region = match place.reverse {
+                    Some(field) => reverse_companion(builder, region, field)?,
+                    None => region,
                 };
-                let updated = insert_region(
-                    builder,
-                    current,
-                    metadata,
-                    place.offset.checked_mul(4)?,
-                    region_width,
-                )?;
+                let updated = insert_companion(builder, current, region, place.offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
             }
             Some(())
@@ -111,26 +97,12 @@ pub(super) fn write_static_place<'ctx>(
                     .ok()?
                     .into_int_value();
                 store_state(module, builder, &old_name, meta_width, snapshot)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated storage metadata region")
-                            .const_zero()
-                    });
+                let region = place_companion(context, builder, metadata, place.width)?;
                 let region = match place.reverse {
-                    Some(field) => reverse_elements(builder, region, field.checked_mul(4)?)?,
+                    Some(field) => reverse_companion(builder, region, field)?,
                     None => region,
                 };
-                let updated = insert_region(
-                    builder,
-                    current,
-                    region,
-                    place.offset.checked_mul(4)?,
-                    region_width,
-                )?;
+                let updated = insert_companion(builder, current, region, place.offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });
@@ -189,6 +161,20 @@ pub(super) fn write_static_place<'ctx>(
             }
             Some(())
         }
+    }
+}
+
+/// The companion that a write of `width` elements stores: without one they are
+/// all known.
+fn place_companion<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    metadata: Option<IntValue<'ctx>>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    match metadata {
+        Some(metadata) => resize_companion(builder, metadata, width),
+        None => Some(companion_type(context, width)?.const_zero()),
     }
 }
 
@@ -279,18 +265,9 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
             let metadata = if let Some((mut meta_value, mut meta_mask)) = metadata {
                 let meta_width = storage_meta_width(design, storage)?;
                 if let Some(field) = place.reverse {
-                    let field = field.checked_mul(4)?;
-                    meta_value = reverse_elements(builder, meta_value, field)?;
-                    meta_mask = reverse_elements(builder, meta_mask, field)?;
+                    meta_value = reverse_companion(builder, meta_value, field)?;
+                    meta_mask = reverse_companion(builder, meta_mask, field)?;
                 }
-                let meta_offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        meta_offset,
-                        meta_offset.get_type().const_int(4, false),
-                        "process.schedule.meta.offset",
-                    )
-                    .ok()?;
                 let current = state_value(
                     context,
                     module,
@@ -298,20 +275,9 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                     &storage_meta_name(storage),
                     meta_width,
                 )?;
-                let root_value = insert_dynamic_region(
-                    builder,
-                    current.get_type().const_zero(),
-                    meta_value,
-                    meta_offset,
-                    place.width.checked_mul(4)?,
-                )?;
-                let root_mask = insert_dynamic_region(
-                    builder,
-                    current.get_type().const_zero(),
-                    meta_mask,
-                    meta_offset,
-                    place.width.checked_mul(4)?,
-                )?;
+                let zero = current.get_type().const_zero();
+                let root_value = insert_dynamic_companion(builder, zero, meta_value, offset)?;
+                let root_mask = insert_dynamic_companion(builder, zero, meta_mask, offset)?;
                 let kept = builder
                     .build_and(
                         current,
@@ -448,27 +414,8 @@ pub(super) fn write_dynamic_place<'ctx>(
             if let Some(meta_width) = local_meta_width(design, process, local) {
                 let name = local_meta_name(process, local);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated local metadata region")
-                            .const_zero()
-                    });
-                // Widened before scaling, or a narrow offset wraps (`1 * 4`
-                // in one bit is 0).
-                let offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        offset,
-                        offset.get_type().const_int(4, false),
-                        "process.place.meta.offset",
-                    )
-                    .ok()?;
-                let updated =
-                    insert_dynamic_region(builder, current, region, meta_offset, region_width)?;
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let updated = insert_dynamic_companion(builder, current, region, offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
             }
             Some(())
@@ -523,27 +470,8 @@ pub(super) fn write_dynamic_place<'ctx>(
                     .ok()?
                     .into_int_value();
                 store_state(module, builder, &old_name, meta_width, snapshot)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated storage metadata region")
-                            .const_zero()
-                    });
-                // Widened before scaling, or a narrow offset wraps (`1 * 4`
-                // in one bit is 0).
-                let offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        offset,
-                        offset.get_type().const_int(4, false),
-                        "process.place.meta.offset",
-                    )
-                    .ok()?;
-                let updated =
-                    insert_dynamic_region(builder, current, region, meta_offset, region_width)?;
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let updated = insert_dynamic_companion(builder, current, region, offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });

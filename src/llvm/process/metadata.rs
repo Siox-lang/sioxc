@@ -306,6 +306,20 @@ pub(super) fn emit_wave_metadata<'ctx>(
     public_string(context, module, "sx_wave_vcd_header", &header);
 }
 
+/// Where the runtime finds the bits of an element's code in a companion.
+fn emit_companion_layout<'ctx>(context: &'ctx Context, module: &Module<'ctx>) {
+    let groups = companion_parts(1, 0, 1);
+    let bits = groups.clone().map(|group| group.width).max();
+    let held: u32 = groups.clone().map(|group| group.width).sum();
+    for (name, value) in [
+        ("sx_companion_groups", groups.count() as u32),
+        ("sx_companion_group_bits", bits.unwrap_or(1)),
+        ("sx_companion_first_bit", CODE_BITS - held),
+    ] {
+        u32_global(context, module, name, value);
+    }
+}
+
 /// Embed only source locations referenced by Process runtime operations.
 ///
 /// The fixed runtime performs a `(file, offset)` lookup and never reads source
@@ -561,6 +575,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     emit_state_helpers(context, module, design, supported_values, activity_values);
     emit_wave_metadata(context, module, design);
     emit_source_locations(context, module, design, sources);
+    emit_companion_layout(context, module);
     u32_global(
         context,
         module,

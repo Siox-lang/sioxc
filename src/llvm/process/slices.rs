@@ -148,7 +148,6 @@ pub(super) fn character_code(design: &Design, element: &str, character: char) ->
 
 pub(super) fn packed_string_meta<'ctx>(
     context: &'ctx Context,
-    builder: &Builder<'ctx>,
     design: &Design,
     text: &str,
     width: u32,
@@ -159,55 +158,29 @@ pub(super) fn packed_string_meta<'ctx>(
     if u32::try_from(characters.len()).ok()? != width {
         return None;
     }
-    let meta_width = width.checked_mul(4)?;
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(meta_width)?)
-        .ok()?;
-    let nibble = context
-        .custom_width_int_type(std::num::NonZeroU32::new(4)?)
-        .ok()?;
-    let mut result = ty.const_zero();
-    for (position, character) in characters.into_iter().enumerate() {
-        let discriminant = character_code(design, element, character)?;
-        if encoding.binary.contains(&discriminant) {
-            continue;
-        }
-        let source_position = u32::try_from(position).ok()?;
-        let element_position = width.checked_sub(source_position.checked_add(1)?)?;
-        result = insert_region(
-            builder,
-            result,
-            nibble.const_int(discriminant, false),
-            element_position.checked_mul(4)?,
-            4,
-        )?;
-    }
-    Some(result)
+    // The last character is the lowest element.
+    let codes = (characters.into_iter().rev())
+        .map(|character| character_code(design, element, character))
+        .collect::<Option<Vec<_>>>()?;
+    constant_companion(context, &codes, encoding)
 }
 
 pub(super) fn packed_unknown_meta<'ctx>(
     context: &'ctx Context,
-    builder: &Builder<'ctx>,
     elements: u32,
     encoding: &siox::ir::LogicEncoding,
 ) -> Option<IntValue<'ctx>> {
-    let width = elements.checked_mul(4)?;
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
-        .ok()?;
-    let nibble = context
-        .custom_width_int_type(std::num::NonZeroU32::new(4)?)
-        .ok()?;
-    let unknown = encoding.canonical_unknown()?;
-    let mut result = ty.const_zero();
-    for position in 0..elements {
-        result = insert_region(
-            builder,
-            result,
-            nibble.const_int(unknown, false),
-            position.checked_mul(4)?,
-            4,
-        )?;
-    }
-    Some(result)
+    let codes = vec![encoding.canonical_unknown()?; elements as usize];
+    constant_companion(context, &codes, encoding)
+}
+
+/// The companion that holds `codes`, the first one's element the lowest.
+fn constant_companion<'ctx>(
+    context: &'ctx Context,
+    codes: &[u64],
+    encoding: &siox::ir::LogicEncoding,
+) -> Option<IntValue<'ctx>> {
+    let ty = companion_type(context, u32::try_from(codes.len()).ok()?)?;
+    let binary = encoding.binary.iter().copied().collect::<Vec<_>>();
+    Some(ty.const_int_arbitrary_precision(&companion_words(codes, &binary)))
 }

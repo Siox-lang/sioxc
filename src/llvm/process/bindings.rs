@@ -260,7 +260,7 @@ fn bitwise_operand_layout(design: &Design, operand: ProcessValueId) -> Option<&S
     }
 }
 
-/// Metadata regions use the same offsets as value regions, scaled by four.
+/// Metadata regions are those of the elements at the same offsets.
 /// Non-packed fields are padding: scalar enums already store discriminants in
 /// the value frame. Allocate a plane only when a recursive packed leaf needs it.
 pub(super) fn layout_has_packed_metadata(design: &Design, layout: &SourceLayout) -> bool {
@@ -283,7 +283,7 @@ pub(super) fn layout_has_packed_metadata(design: &Design, layout: &SourceLayout)
 }
 
 pub(super) fn layout_meta_width(design: &Design, layout: &SourceLayout) -> Option<u32> {
-    layout_has_packed_metadata(design, layout).then(|| layout_width(layout)?.checked_mul(4))?
+    layout_has_packed_metadata(design, layout).then(|| companion_width(layout_width(layout)?))?
 }
 
 /// Initialization CFGs own all explicit initializer writes for their root.
