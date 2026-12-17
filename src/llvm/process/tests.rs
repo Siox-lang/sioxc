@@ -685,6 +685,7 @@ fn derived_hardware_keeps_shared_values_when_widening_arithmetic() {
                 value: previous,
                 reads: std::sync::Arc::from([SignalId(0)]),
             },
+            part: Vec::new(),
         }],
         process_ir: ir,
         ..Design::default()

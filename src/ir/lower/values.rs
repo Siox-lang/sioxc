@@ -999,6 +999,14 @@ impl<'a> Lowering<'a> {
             }
             return Expr::Unknown;
         }
+        if let Some((signal, hi, lo)) = self.packed_part(base) {
+            let span = ast::expr_span(base);
+            return match attr {
+                "event" => self.part_event(signal, hi, lo, span),
+                "old" => self.source_slice(&Expr::Old(signal), hi, lo, span),
+                _ => Expr::Unknown,
+            };
+        }
         let Some(sig) = self.base_signal(base) else {
             // An aggregate has no signal of its own — elaboration flattens it
             // into one leaf per field or element. `'old` still lands on a leaf
@@ -1046,6 +1054,42 @@ impl<'a> Lowering<'a> {
         }
         leaves.sort_by_key(|id| id.0);
         Some(leaves)
+    }
+
+    /// The elements `hi..=lo` of a packed signal that an expression names
+    /// (`clks[2]`, `bus[7..4]`, or a parameter bound to either).
+    pub(super) fn packed_part(&self, base: &ast::Expr) -> Option<(SignalId, u32, u32)> {
+        if self.promotion_of(base).is_some() {
+            return None;
+        }
+        if expr_path(base).as_deref() == Some("self") {
+            return self.self_part.get();
+        }
+        let root = access_steps(base).and_then(|(root, _)| self.call_argument(&root));
+        match root {
+            Some(_) => self.source_call_part(base),
+            None => self.slice_target(base),
+        }
+    }
+
+    /// Whether elements of a packed signal changed: the signal did, and one of
+    /// them is not what it was.
+    fn part_event(&self, signal: SignalId, hi: u32, lo: u32, span: crate::diag::Span) -> Expr {
+        let changed = |hi, lo| {
+            let now = self.source_slice(&Expr::Current(signal), hi, lo, span);
+            let before = self.source_slice(&Expr::Old(signal), hi, lo, span);
+            self.source_binary(BinOp::Ne, &now, &before, span)
+        };
+        // A single element is read with its metavalue.
+        let changed = if self.holds_metavalues(signal) {
+            (lo..=hi)
+                .map(|bit| changed(bit, bit))
+                .reduce(|any, next| self.source_binary(BinOp::Or, &any, &next, span))
+                .unwrap_or(Expr::Const(0))
+        } else {
+            changed(hi, lo)
+        };
+        self.source_binary(BinOp::And, &Expr::Event(signal), &changed, span)
     }
 
     /// The signal at the base of an access expression.

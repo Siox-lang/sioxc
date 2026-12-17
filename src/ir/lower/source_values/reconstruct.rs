@@ -17,6 +17,7 @@ impl SourceValues {
             ir: mut old,
             explicit_meta,
             raw_bits,
+            holds,
             ..
         } = std::mem::take(self);
         let mut mapped = Vec::with_capacity(old.values.len());
@@ -273,6 +274,7 @@ impl SourceValues {
             self.remap_expression(&mut meta, &mapped);
             self.set_explicit_meta(mapped[value.0 as usize], meta);
         }
+        self.holds = holds.iter().map(|id| mapped[id.0 as usize]).collect();
         mapped
     }
 
@@ -508,6 +510,7 @@ pub(super) mod tests {
                     meta: None,
                     ctx: 0,
                     span: Some(span),
+                    part: Vec::new(),
                 });
             }
             arena.retain_reachable(&mut draft);

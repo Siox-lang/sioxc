@@ -64,6 +64,7 @@ fn process_forms(
                     meta: None,
                     ctx: assignment.driver_context,
                     span: Some(assignment.span),
+                    part: Vec::new(),
                 });
             }
         }
@@ -130,6 +131,7 @@ fn process_forms(
                         expr: assignment.value,
                         meta: None,
                         span: Some(assignment.span),
+                        part: Vec::new(),
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -705,6 +707,7 @@ mod tests {
                 meta: None,
                 ctx: 77,
                 span: Some(span),
+                part: Vec::new(),
             }],
             process_ir,
             ..Design::default()

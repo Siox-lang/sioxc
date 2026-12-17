@@ -1179,6 +1179,8 @@ impl<'a> Lowering<'a> {
             let cond = driver.cond.clone();
             let ctx = driver.ctx;
             let span = driver.span;
+            let part = driver.part.iter().map(|&(hi, lo)| (hi * 4 + 3, lo * 4));
+            let part = part.collect();
             drivers.push(driver);
             if let (Some(companion), Some(expr)) = (companion, meta) {
                 drivers.push(Driver {
@@ -1188,6 +1190,7 @@ impl<'a> Lowering<'a> {
                     meta: None,
                     ctx,
                     span,
+                    part,
                 });
             }
         }
@@ -1234,6 +1237,7 @@ impl<'a> Lowering<'a> {
                         expr,
                         meta: None,
                         span,
+                        part: Vec::new(),
                     });
                 }
             }
@@ -1338,6 +1342,7 @@ impl<'a> Lowering<'a> {
                 meta: None,
                 ctx: temp.ctx,
                 span: None,
+                part: Vec::new(),
             });
         }
     }

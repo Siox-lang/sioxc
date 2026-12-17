@@ -46,7 +46,7 @@ fn overlapping_top_level_element_writes_still_conflict() {
     let (ok, text) = run("overlap", OVERLAP);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("`Tb.dut.b` is driven by 2 conflicting sources"),
+        text.contains("`Tb.dut.b[0]` is driven by 2 conflicting sources"),
         "{text}"
     );
 }

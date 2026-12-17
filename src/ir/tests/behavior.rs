@@ -521,6 +521,7 @@ fn range_sites_indexes_only_blamable_assignments() {
         meta: None,
         ctx: 0,
         span: at,
+        part: Vec::new(),
     };
     let design = Design {
         // 0 is ranged, 1 is not.
@@ -546,6 +547,7 @@ fn range_sites_indexes_only_blamable_assignments() {
                     expr: Expr::Const(0),
                     meta: None,
                     span: Some(span(400)),
+                    part: Vec::new(),
                 },
                 NextUpdate {
                     target: SignalId(1),
@@ -553,6 +555,7 @@ fn range_sites_indexes_only_blamable_assignments() {
                     expr: Expr::Const(0),
                     meta: None,
                     span: Some(span(500)),
+                    part: Vec::new(),
                 },
             ],
             ctx: 0,
@@ -933,6 +936,7 @@ fn validate_accepts_good_and_flags_bad_ir() {
             },
             meta: None,
             ctx: 0,
+            part: Vec::new(),
         }],
         event_blocks: vec![],
         process_ir: Default::default(),
@@ -997,6 +1001,7 @@ fn packed_logic_tables_are_interned_as_compact_lookups() {
                 meta: None,
                 ctx: 0,
                 span: None,
+                part: Vec::new(),
             },
             Driver {
                 target: SignalId(3),
@@ -1005,6 +1010,7 @@ fn packed_logic_tables_are_interned_as_compact_lookups() {
                 meta: None,
                 ctx: 0,
                 span: None,
+                part: Vec::new(),
             },
         ],
         ..Design::default()

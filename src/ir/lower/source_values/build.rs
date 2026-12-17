@@ -613,6 +613,7 @@ mod tests {
             meta: None,
             ctx: 0,
             span: Some(index_span),
+            part: Vec::new(),
         });
         values.retain_reachable(&mut draft);
         assert_eq!(values.ir.value_layouts[base.0 as usize], Some(layout));

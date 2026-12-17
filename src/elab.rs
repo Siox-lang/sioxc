@@ -606,6 +606,19 @@ fn elaborate_roots(
                 _ => None,
             })
             .collect(),
+        family_elements: modules
+            .iter()
+            .flat_map(|m| &m.items)
+            .filter_map(|item| match item {
+                Item::Struct(s) => match &s.base {
+                    Some(Type::Indexed {
+                        base, index: None, ..
+                    }) => Some((s.name.text.clone(), concrete_ty(base, &HashMap::new()))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
         struct_fields: modules
             .iter()
             .flat_map(|m| &m.items)
@@ -700,6 +713,9 @@ struct Elaborator<'a> {
     /// Newtypes over an array (`unsigned`, `struct Byte([Bit; 8])`): vector
     /// families, whose elements are bits like `Logic`'s (#776).
     vector_families: HashSet<String>,
+    /// The element type of each family that takes its width where it is used:
+    /// `Logic` for `struct unsigned([Logic])`.
+    family_elements: HashMap<String, EType>,
     /// Names of user enums and newtypes: types as definite as a record
     /// (#719).
     enums: HashSet<String>,
@@ -1754,8 +1770,13 @@ impl<'a> Elaborator<'a> {
                         }
                         Some(concrete_ty(ty, &env))
                     };
-                    let Some(found) = project_signal(&c.signal, parent_signals, &nominal, &field)
-                    else {
+                    let Some(found) = project_signal(
+                        &c.signal,
+                        parent_signals,
+                        &nominal,
+                        &field,
+                        &self.family_elements,
+                    ) else {
                         continue;
                     };
                     projected = found;
@@ -2122,14 +2143,13 @@ fn eval(e: &Expr, env: &HashMap<String, i128>) -> ParamValue {
 
 /// Resolve a port/signal type to a structured [`EType`] with `env` substituted.
 /// The type of a connected element or slice (`wires[0]`, `bus[0..3]`) of a
-/// declared signal. A field (`pkt.data`) or an index read through a family
-/// vector (`v[3]` of an `unsigned<8>`, whose element names the family) is
-/// not projected.
+/// declared signal.
 fn project_signal(
     signal: &str,
     signals: &HashMap<String, EType>,
     nominal: &dyn Fn(&str) -> bool,
     field: &dyn Fn(&str, &str) -> Option<EType>,
+    families: &HashMap<String, EType>,
 ) -> Option<EType> {
     let first = signal.find(['[', '.'])?;
     let mut current = signals.get(&signal[..first])?.clone();
@@ -2142,7 +2162,7 @@ fn project_signal(
             if inner.contains('[') {
                 return None;
             }
-            current = project_once(&current, inner, nominal)?;
+            current = project_once(&current, inner, nominal, families)?;
             rest = after;
         } else if let Some(after) = rest.strip_prefix('.') {
             let end = after.find(['[', '.']).unwrap_or(after.len());
@@ -2159,7 +2179,12 @@ fn project_signal(
 }
 
 /// One index or slice (`0`, `2..5`) of an array type.
-fn project_once(ty: &EType, inner: &str, nominal: &dyn Fn(&str) -> bool) -> Option<EType> {
+fn project_once(
+    ty: &EType,
+    inner: &str,
+    nominal: &dyn Fn(&str) -> bool,
+    families: &HashMap<String, EType>,
+) -> Option<EType> {
     let EType::Array { elem, .. } = ty else {
         return None;
     };
@@ -2178,6 +2203,9 @@ fn project_once(ty: &EType, inner: &str, nominal: &dyn Fn(&str) -> bool) -> Opti
             inner.trim().parse::<i64>().ok()?;
             match elem.as_ref() {
                 EType::Array { .. } => Some(elem.as_ref().clone()),
+                // A vector's element names its family (`unsigned<8>`): the
+                // type of `v[3]` is what the family is declared over.
+                EType::Named(name) if families.contains_key(name) => families.get(name).cloned(),
                 EType::Named(name)
                     if matches!(
                         name.as_str(),
@@ -2194,8 +2222,7 @@ fn project_once(ty: &EType, inner: &str, nominal: &dyn Fn(&str) -> bool) -> Opti
                     Some(elem.as_ref().clone())
                 }
                 // An element of an array of records, enums or newtypes
-                // (`pts[0]` of `[Other; 2]`) is that type; only a bit vector's
-                // element name is its family, not its element (#719).
+                // (`pts[0]` of `[Other; 2]`) is that type (#719).
                 EType::Named(name) if nominal(name) => Some(elem.as_ref().clone()),
                 _ => None,
             }

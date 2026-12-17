@@ -89,6 +89,7 @@ impl<'a> Lowering<'a> {
             cur_instance_path: String::new(),
             unelaborated_instance_uses: std::cell::RefCell::new(Vec::new()),
             self_signal: std::cell::Cell::new(None),
+            self_part: std::cell::Cell::new(None),
             param_types: std::cell::RefCell::new(HashMap::new()),
             param_integers: std::cell::RefCell::new(HashSet::new()),
             param_widths: std::cell::RefCell::new(HashMap::new()),
@@ -108,7 +109,7 @@ impl<'a> Lowering<'a> {
             plain_out_ports: Vec::new(),
             undriven_lets: Vec::new(),
             unbuilt: std::collections::HashSet::new(),
-            element_writes: HashMap::new(),
+            element_of: HashMap::new(),
             unused_lets: Vec::new(),
             out: Design::default(),
             hardware: HardwareDraft::default(),
@@ -646,6 +647,7 @@ impl<'a> Lowering<'a> {
                                                     expr: expression,
                                                     meta: None,
                                                     ctx,
+                                                    part: Vec::new(),
                                                 });
                                             }
                                         }
@@ -690,6 +692,7 @@ impl<'a> Lowering<'a> {
                                                 expr: expression.clone(),
                                                 meta: None,
                                                 ctx,
+                                                part: Vec::new(),
                                             });
                                         }
                                         continue;
@@ -727,6 +730,7 @@ impl<'a> Lowering<'a> {
                                                 expr: expression,
                                                 meta: None,
                                                 ctx,
+                                                part: Vec::new(),
                                             });
                                         }
                                     } else if let ast::Expr::Array { elems, .. } = &value {
@@ -761,6 +765,7 @@ impl<'a> Lowering<'a> {
                                                 expr: expression,
                                                 meta: None,
                                                 ctx,
+                                                part: Vec::new(),
                                             });
                                         }
                                     }
@@ -936,6 +941,7 @@ impl<'a> Lowering<'a> {
                         expr: Expr::Current(out),
                         meta: None,
                         ctx,
+                        part: Vec::new(),
                     });
                 }
                 self.out.testbench_nets.insert(path, net);
@@ -956,6 +962,7 @@ impl<'a> Lowering<'a> {
                         expr: Expr::Current(o),
                         meta: None,
                         ctx,
+                        part: Vec::new(),
                     });
                 }
             }

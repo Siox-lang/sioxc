@@ -11,6 +11,8 @@ mod calls;
 mod collect;
 mod control;
 mod diagnostics;
+mod element_order;
+mod element_writers;
 mod expressions;
 mod hardware;
 mod initializers;
@@ -192,6 +194,7 @@ pub fn lower_in(
     l.report_unsupported_exprs();
     l.lint_possible_latches();
     l.prepare_test_input_metavalues(modules, hier);
+    l.combine_element_writers();
     l.report_clocked_conflicts();
     l.resolve_driver_contexts();
     l.propagate_metavalues();
@@ -200,6 +203,7 @@ pub fn lower_in(
     // operate on the same dependency-ordered canonical arena.
     hardware::canonicalize_draft(hier, &l.out, &mut l.hardware, l.source_values.get_mut());
     l.reconstruct_reads();
+    l.separate_fed_elements();
     l.lint_combinational_loops();
     l.lint_undriven_outputs();
     l.lint_unused_signals();
@@ -411,6 +415,8 @@ struct Lowering<'a> {
     /// `self::event`/`self::old` sysattr in the body resolves to the receiver's
     /// signal (the `ClockLike` edge methods are defined this way in std).
     self_signal: std::cell::Cell<Option<SignalId>>,
+    /// The same for a receiver that is an element of a packed signal.
+    self_part: std::cell::Cell<Option<(SignalId, u32, u32)>>,
     /// Type-family of each generic-fn parameter during inlining (param name ->
     /// the concrete argument's family), so operator dispatch in the body uses
     /// the caller's type (e.g. signed's signed `Ord`, not the kernel compare).
@@ -485,11 +491,8 @@ struct Lowering<'a> {
     /// a signal of that branch (`tap.seen`, `syntax::generate`) exists but is
     /// never built, so it is not a forgotten assignment.
     unbuilt: std::collections::HashSet<u32>,
-    /// Top-level constant element writes to an unresolved vector, by signal:
-    /// the driver context they share and the bit ranges they cover. Each
-    /// drives only its elements (VHDL's longest static prefix), so disjoint
-    /// ones are one driver, not several conflicting ones (#775).
-    element_writes: HashMap<u32, (u32, Vec<(u32, u32)>)>,
+    /// The vector each signal of [`Self::separate_fed_elements`] is part of.
+    element_of: HashMap<u32, u32>,
     /// Internal component locals eligible for W-P003. Test/top locals are
     /// externally observed by the runner and deliberately excluded.
     unused_lets: Vec<SignalId>,

@@ -469,3 +469,26 @@ A hardware literal now spells its own vector's elements: the type checker
 records them (`Typed::literal_elements`) and `bit_string_words` reads them,
 where every string was decoded as std's `ULogic`. A clocked partial write still
 loses the unknowns it writes over (on main too); see step 4 of the proposal.
+
+### 2026-12-17 — Claude — packed storage, step 3, first part (feat/packed-storage)
+
+Elements of one packed signal now have writers, an order, held values and
+events of their own, as elements that are separate signals do. Touching
+`src/ir/design.rs` (`part` on `Driver` and `NextUpdate`: the bits a write
+covers, empty for all), `src/ir/lower/` (`body.rs`, `control.rs`, `writes.rs`,
+`source_places.rs`, `values.rs`, `resolution.rs`, `diagnostics.rs`,
+`source_values.rs`), `src/elab.rs` (an element of a vector family has the
+element's type in a port connection), and two new passes,
+`element_writers.rs` and `element_order.rs`. No layout changes yet: arrays of
+`Bool`, `Bit` and enums still have a signal per element, and take the packed
+form next.
+
+Three behaviours change for existing vectors. One over an unresolved element
+(`struct W([Bool])`) keeps the elements a path does not write, where it reset
+them to the initial value. Two processes may clock separate elements of one
+vector (`v[3..0]` and `v[7..4]`), which was E-P014; `[Logic; 8]` always allowed
+it. And the W-P010 loop warning no longer fires on a carry chain through the
+elements of an `unsigned`. E-P014 names the element both write (`E.v[4]`).
+
+Found on the way, on main too and not fixed here: a clocked slice write,
+`v[3..0] = a;`, stores `'0'` for an `'X'` in `a`. `v = { b, a };` keeps it.

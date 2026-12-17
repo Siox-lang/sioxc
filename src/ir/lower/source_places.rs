@@ -77,6 +77,25 @@ impl Lowering<'_> {
         Some(signal)
     }
 
+    /// The bits of a packed signal that a call argument, or an element of one,
+    /// names.
+    pub(super) fn source_call_part(&self, expression: &ast::Expr) -> Option<(SignalId, u32, u32)> {
+        let place = self.source_place(expression)?;
+        let [(_, accesses)] = place.leaves.as_slice() else {
+            return None;
+        };
+        let [access] = accesses.as_slice() else {
+            return None;
+        };
+        let (Storage::Signal(signal), Some(bits), None) =
+            (&access.storage, &access.bits, &access.guard)
+        else {
+            return None;
+        };
+        let (lo, hi) = (*bits.iter().min()?, *bits.iter().max()?);
+        ((hi - lo + 1) as usize == bits.len()).then_some((*signal, hi, lo))
+    }
+
     pub(super) fn source_call_covered_targets(
         &self,
         expression: &ast::Expr,
@@ -444,6 +463,7 @@ impl Lowering<'_> {
                     Storage::Signal(signal) => {
                         let mut replacement = self.coerce_to_target(*signal, value.clone());
                         let mut meta = self.bit_string_meta(source);
+                        let mut part = Vec::new();
                         if let Some(bits) = &access.bits {
                             let width = self.out.signals[signal.0 as usize].width;
                             let mut previous = pending.to_vec();
@@ -465,7 +485,7 @@ impl Lowering<'_> {
                                 );
                                 base = self.bind_source_expression(base, ast::expr_span(target));
                             }
-                            if self.out.array_element_enums.contains_key(&signal.0) {
+                            if self.holds_metavalues(*signal) {
                                 let companion = SignalId(self.driven_companion(*signal));
                                 let meta_width = self.out.signals[companion.0 as usize].width;
                                 self.arm_meta_temps(
@@ -504,6 +524,9 @@ impl Lowering<'_> {
                                 meta = Some(base);
                             }
                             replacement = base;
+                            for &bit in bits {
+                                element_writers::add_bits(&mut part, (bit, bit));
+                            }
                         }
                         updates.push(NextUpdate {
                             span: self.cur_span,
@@ -511,6 +534,7 @@ impl Lowering<'_> {
                             cond: fire,
                             expr: replacement,
                             meta,
+                            part,
                         });
                     }
                     Storage::Local { scope, name, field } => {

@@ -3879,6 +3879,7 @@ mod tests {
                     expr: expr.clone(),
                     meta: None,
                     span: None,
+                    part: Vec::new(),
                 })
                 .collect(),
         });
@@ -3927,6 +3928,7 @@ mod tests {
             expr: Expr::Const(7),
             meta: None,
             span: None,
+            part: Vec::new(),
         });
         design.drivers.push(Driver {
             ctx: 0,
@@ -3935,6 +3937,7 @@ mod tests {
             expr,
             meta: None,
             span: None,
+            part: Vec::new(),
         });
         let llvm = emit_module_ir(&design).unwrap();
         let helper = llvm
@@ -3968,6 +3971,7 @@ mod tests {
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4032,6 +4036,7 @@ mod tests {
                     index: Box::new(Expr::Current(SignalId(0))),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             lookup_tables: vec![LookupTable {
                 element_width: 4,
@@ -4067,6 +4072,7 @@ mod tests {
                     cond: None,
                     expr: Expr::Const(7),
                     meta: None,
+                    part: Vec::new(),
                 },
                 Driver {
                     span: None,
@@ -4079,6 +4085,7 @@ mod tests {
                         rhs: Box::new(Expr::Current(SignalId(0))),
                     },
                     meta: None,
+                    part: Vec::new(),
                 },
             ],
             ..Design::default()
@@ -4118,6 +4125,7 @@ mod tests {
                     lo: 0,
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4159,6 +4167,7 @@ mod tests {
                     rhs: Box::new(nibble()),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4201,6 +4210,7 @@ mod tests {
                     rhs: Box::new(equals_zero()),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4240,6 +4250,7 @@ mod tests {
                     rhs: Box::new(increment()),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4282,6 +4293,7 @@ mod tests {
                     rhs: Box::new(choose()),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4321,6 +4333,7 @@ mod tests {
                     rhs: Box::new(Expr::Current(SignalId(0))),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4355,6 +4368,7 @@ mod tests {
                 cond: None,
                 expr: Expr::Current(SignalId(0)),
                 meta: None,
+                part: Vec::new(),
             });
         }
         // Any event update makes settle emit its post-commit combinational
@@ -4368,6 +4382,7 @@ mod tests {
                 expr: Expr::Current(SignalId(0)),
                 meta: None,
                 span: None,
+                part: Vec::new(),
             }],
             ctx: 1,
         }];
@@ -4411,6 +4426,7 @@ mod tests {
                 cond: None,
                 expr: Expr::Const(1),
                 meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4519,6 +4535,7 @@ mod tests {
                 cond: None,
                 expr: Expr::WideConst(vec![1, 2, 3]),
                 meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4574,6 +4591,7 @@ mod tests {
                         rhs: Box::new(Expr::Current(SignalId(1))),
                     },
                     meta: None,
+                    part: Vec::new(),
                 },
                 Driver {
                     span: None,
@@ -4586,6 +4604,7 @@ mod tests {
                         rhs: Box::new(Expr::Current(SignalId(4))),
                     },
                     meta: None,
+                    part: Vec::new(),
                 },
             ],
             event_blocks: vec![],
@@ -4638,6 +4657,7 @@ mod tests {
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4692,6 +4712,7 @@ mod tests {
                     rhs: Box::new(Expr::Const(0)),
                 },
                 meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4744,6 +4765,7 @@ mod tests {
                     expr: Expr::Current(SignalId(2)),
                     meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // y=c
                 Driver {
                     span: None,
@@ -4752,6 +4774,7 @@ mod tests {
                     expr: Expr::Current(SignalId(1)),
                     meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // c=b
                 Driver {
                     span: None,
@@ -4760,6 +4783,7 @@ mod tests {
                     expr: Expr::Current(SignalId(0)),
                     meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // b=a
             ],
             event_blocks: vec![],

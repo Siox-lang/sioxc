@@ -59,14 +59,39 @@ Printing, waveforms, the debugger and explicit conversions map a code to its
 symbol or number. Comparing with a named value does not: the name becomes its
 code when the design is compiled.
 
+## Elements of one signal
+
+Elements that share a signal still behave as signals of their own. What each
+write says about the bits it covers (`Driver::part`, `NextUpdate::part`) makes
+that possible:
+
+- **Writers.** Two processes, instances or statements that write different
+  elements do not conflict. `element_writers.rs` joins them into one driver and
+  one event block. Only an element that two of them write is an error, and the
+  message names it: `E.y[3]`. An index known only at run time covers them all.
+- **Order.** `c[i]` may depend on `c[i - 1]`. Elements that feed one another
+  get a signal of their own for the calculation (`element_order.rs`), so a
+  carry chain settles in one pass and is not reported as a loop.
+- **Holding.** An element no path writes keeps its value, unless drivers of its
+  type resolve: a vector of `Logic` lets go of it (`'Z'`), as it always has.
+- **Events.** `y[3]::event` is an event of the signal in which that element
+  changed, and `y[3]::old` is that element of the old value.
+
+One difference is left. A continuous `o = y[3]::old;` with no `::event` in it
+is worked out again when any element changes, and by then the old value is the
+present one. It has no settled meaning for a scalar either: after `c` changes,
+`o = c::old` keeps the value before and `p = c::old xor d` uses the one after.
+
 ## Steps
 
 1. **One storage module** for field sizes and codes. *Done.*
 2. **Codes for logic enums** in the present layout, a value bit and a 4-bit
    companion per element. *Done.*
 3. **Arrays of `Bool`, `Bit` and enums in fields.** Each element is a signal of
-   its own now, one byte each. Includes dynamic indexes, and per-element
-   drivers and events.
+   its own now, one byte each. Two parts:
+   - Elements of one packed signal do what separate signals do. *Done*, see
+     below.
+   - Arrays take that storage, with dynamic indexes that touch one register.
 4. **One field per logic element** in place of the value plane and its
    companion. Both engines and the runtime share this memory and change
    together. It has to settle two things the companion gets wrong now:

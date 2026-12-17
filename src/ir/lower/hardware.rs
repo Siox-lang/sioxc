@@ -682,6 +682,7 @@ mod tests {
                 meta: None,
                 ctx: 7,
                 span: Some(assignment_span),
+                part: Vec::new(),
             });
         }
         draft.event_blocks.push(EventBlock {
@@ -693,6 +694,7 @@ mod tests {
                 expr: Expr::Old(SignalId(0)),
                 meta: None,
                 span: None,
+                part: Vec::new(),
             }],
         });
         canonicalize_draft(&hierarchy, &design, &mut draft, &mut values);

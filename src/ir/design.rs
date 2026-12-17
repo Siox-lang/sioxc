@@ -278,6 +278,11 @@ pub struct Driver {
     /// A dynamic range failure anchors its report here in preference to the
     /// signal's declaration.
     pub span: Option<crate::diag::Span>,
+    /// The bits of a packed signal this driver writes, as `(high, low)`
+    /// ranges; empty when it writes the whole signal. Only lowering reads it,
+    /// to tell writers of separate elements from conflicting ones; finalized
+    /// IR always has none here.
+    pub part: Vec<(u32, u32)>,
 }
 
 /// An event-controlled block: on `condition`, queue `next(target) = expr`
@@ -328,4 +333,6 @@ pub struct NextUpdate {
     pub meta: Option<Expr>,
     /// The assignment this update came from — see [`Driver::span`].
     pub span: Option<crate::diag::Span>,
+    /// The bits it writes — see [`Driver::part`].
+    pub part: Vec<(u32, u32)>,
 }

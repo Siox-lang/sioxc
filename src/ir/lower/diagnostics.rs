@@ -18,19 +18,15 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|write| write.target.0)
             .collect();
+        let parts = self.partly_driven();
         let mut deps: HashMap<u32, Vec<u32>> = HashMap::new();
         for write in &self.hardware.drivers {
             let mut reads = Vec::new();
-            if let Some(condition) = &write.cond {
-                read_set(condition, &mut reads);
+            for value in write.cond.iter().chain([&write.expr]) {
+                self.continuous_reads(value, &parts, &mut reads);
             }
-            read_set(&write.expr, &mut reads);
-            let e = deps.entry(write.target.0).or_default();
-            for r in reads {
-                if comb_targets.contains(&r.0) {
-                    e.push(r.0);
-                }
-            }
+            reads.retain(|read| comb_targets.contains(read));
+            deps.entry(write.target.0).or_default().extend(reads);
         }
         // A signal on a cycle can reach itself. Report each such signal once.
         let reaches_self = |start: u32| -> bool {
@@ -51,7 +47,7 @@ impl<'a> Lowering<'a> {
         let mut looped: BTreeSet<u32> = BTreeSet::new();
         for &t in &comb_targets {
             if reaches_self(t) {
-                looped.insert(t);
+                looped.insert(self.element_of.get(&t).copied().unwrap_or(t));
             }
         }
         for t in looped {

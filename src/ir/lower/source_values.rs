@@ -71,6 +71,9 @@ pub(super) struct SourceValues {
     /// Physical bit projections used to compute companion planes, not source
     /// element reads. Keep this intent until read reconstruction has finished.
     raw_bits: HashSet<ProcessValueId>,
+    /// Reads of what a signal holds where a continuous write of other elements
+    /// leaves it: not a dependency of the signal on itself.
+    pub(super) holds: HashSet<ProcessValueId>,
     /// What a value gives per element, by its element count.
     pub(super) elementwise: HashMap<(ProcessValueId, u32), Elementwise<ElementInput>>,
     meta_epoch: usize,
@@ -101,6 +104,17 @@ impl SourceValues {
             None,
         );
         self.reference(value)
+    }
+
+    /// Replace leaves by constants, and the signals read through them.
+    pub(super) fn set_constants(&mut self, constants: Vec<(ProcessValueId, Vec<u64>)>) {
+        for (id, words) in constants {
+            self.ir.values[id.0 as usize].kind =
+                ProcessValueKind::Number(ProcessNumber::Integer(words));
+        }
+        self.reads.clear();
+        self.record_reads(0);
+        self.clear_analysis();
     }
 
     pub(super) fn reference(&self, id: ProcessValueId) -> Expr {
@@ -1139,6 +1153,7 @@ mod tests {
             meta: None,
             ctx: 0,
             span: Some(span),
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(arena.ir.values.len(), 5);
@@ -1202,6 +1217,7 @@ mod tests {
             meta: None,
             ctx: 0,
             span: Some(span),
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(arena.ir.values.len(), 3);
@@ -1363,6 +1379,7 @@ mod tests {
             meta: None,
             ctx: 0,
             span: Some(span),
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(
@@ -1434,6 +1451,7 @@ mod tests {
             expr: arena.reference(value),
             meta: None,
             ctx: 0,
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(arena.ir.values.len(), 2);

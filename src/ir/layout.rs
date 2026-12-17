@@ -40,6 +40,15 @@ impl LayoutRange {
             .contains(&label)
             .then(|| u32::try_from(label.abs_diff(self.right)).ok())?
     }
+
+    /// The label of the element at a bit position.
+    pub fn label_at(self, bit: u32) -> i64 {
+        if self.ascending() {
+            self.right - i64::from(bit)
+        } else {
+            self.right + i64::from(bit)
+        }
+    }
 }
 
 /// The representation semantics of one scalar storage leaf. Nominal identity

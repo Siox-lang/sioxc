@@ -1324,7 +1324,9 @@ impl<'a> Lowering<'a> {
         self.inline_depth.set(self.inline_depth.get() + 1);
         // Bind `self` to the receiver's signal so a `self::event`/`self::old`
         // sysattr in the body (the std `ClockLike` edge methods) resolves to it.
+        let part = self.packed_part(base);
         let saved_self = self.self_signal.replace(self.base_signal(base));
+        let saved_part = self.self_part.replace(part);
         let mut fenv: HashMap<String, Val> = HashMap::new();
         let mut shapes = HashMap::new();
         if let Some(layout) = self.source_operand_layout(base, env) {
@@ -1516,6 +1518,7 @@ impl<'a> Lowering<'a> {
             };
         }
         self.self_signal.set(saved_self);
+        self.self_part.set(saved_part);
         for name in added_integers {
             self.param_integers.borrow_mut().remove(&name);
         }
