@@ -911,6 +911,13 @@ impl<'a> Lowering<'a> {
             start: span.end,
             ..*span
         };
+        // Nor does the value convert, as it does to be read as that vector.
+        let mut value = value.clone();
+        match &mut value {
+            ast::Expr::Path(path) => path.span = *span,
+            ast::Expr::Field { span: at, .. } | ast::Expr::Index { span: at, .. } => *at = *span,
+            _ => {}
+        }
         Some(
             parts
                 .iter()

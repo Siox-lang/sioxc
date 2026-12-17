@@ -395,3 +395,36 @@ fn a_table_of_numbered_values_starts_a_register() {
         }";
     assert_eq!(run("table", source), ["P Q R P", "P Q R Q"]);
 }
+
+/// Vectors and arrays of their element type turn into each other, and a
+/// concatenation takes an array apart by its elements.
+#[test]
+fn arrays_meet_vectors() {
+    let source = "module meet; use std::logic::{Bit, Logic, ClockLike}; use std::bits::unsigned;
+        entity Meet { clk: Bit in, u: unsigned<4> in, o: unsigned<4> out, z: unsigned<4> out,
+                      a0: Logic out, b3: Logic out, e1: Logic out, x: Logic out, y: Logic out,
+                      p: Logic out, q: Logic out }
+        impl Meet {
+          let a: [Logic; 4]; let b: [Logic; 4]; let c: [Logic; 2]; let d: [Logic; 4];
+          let e: [Logic; 4];
+          a = u; b = u.into(); o = a; z = unsigned(b);
+          c[0] = a[0]; c[1] = a[1]; { x, y } = c;
+          process { if clk.rising() { { p, q } = c; d = u.into(); e = d; } }
+          a0 = a[0]; b3 = b[3]; e1 = d[1];
+        }
+        #[test] entity Tb {}
+        impl Tb {
+          let clk: Bit; let u: unsigned<4>; let o: unsigned<4>; let z: unsigned<4>;
+          let a0: Logic; let b3: Logic; let e1: Logic; let x: Logic; let y: Logic; let p: Logic;
+          let q: Logic;
+          let m: Meet = { .clk = clk, .u = u, .o = o, .z = z, .a0 = a0, .b3 = b3, .e1 = e1,
+                          .x = x, .y = y, .p = p, .q = q };
+          run: process {
+            u = \"Z10X\"; await 1ns; clk = '1'; await 1ns;
+            print!(\"| {}{}{} {}{} {}{} {}{}\", a0, b3, e1, o[3], z[0], x, y, p, q);
+            u = 6; clk = '0'; await 1ns; clk = '1'; await 1ns;
+            print!(\"| {}{}{} {} {} {}{} {}{}\", a0, b3, e1, o, z, x, y, p, q);
+          }
+        }";
+    assert_eq!(run("meet", source), ["ZX1 ZX 1Z 1Z", "001 6 6 10 10"]);
+}

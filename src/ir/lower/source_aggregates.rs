@@ -298,10 +298,11 @@ impl Lowering<'_> {
                         bang: false,
                         ..
                     } if matches!(callee.as_ref(), ast::Expr::Field { .. })
-                        && matches!(
-                            layout.kind,
-                            LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) =>
+                        && (layout.field() > 1
+                            || matches!(
+                                layout.kind,
+                                LayoutKind::Array { .. } | LayoutKind::Struct { .. }
+                            )) =>
                     {
                         self.lower_method_call_with_layout(callee, args, env, Some(layout.clone()))
                             .unwrap_or_else(|| self.lower_val_env(expression, env))
@@ -668,7 +669,8 @@ impl Lowering<'_> {
     }
 
     /// Whether what `value` is depends on the elements of the array `layout`
-    /// it is stored in: a literal, or an expression that may hold one.
+    /// it is stored in: a literal, an expression that may hold one, or a method
+    /// whose result has no length of its own (`u.into()`).
     pub(super) fn reads_shape(value: &ast::Expr, layout: &SourceLayout) -> bool {
         let contextual = matches!(
             value,
@@ -682,6 +684,9 @@ impl Lowering<'_> {
         );
         match value {
             ast::Expr::Array { .. } => matches!(layout.kind, LayoutKind::Packed { .. }),
+            ast::Expr::Call { callee, .. } if matches!(**callee, ast::Expr::Field { .. }) => {
+                layout.field() > 1
+            }
             _ => contextual && layout.field() > 1,
         }
     }

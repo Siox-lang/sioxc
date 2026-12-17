@@ -526,10 +526,12 @@ impl<'a> Lowering<'a> {
         }
         match e {
             ast::Expr::Path(_) | ast::Expr::Field { .. } => {
-                let p = expr_path(e)?;
-                self.locals
-                    .get(&p)
-                    .map(|&id| self.out.signals[id.0 as usize].width)
+                let id = *self.locals.get(&expr_path(e)?)?;
+                // An array that converts here (`u = v`) gives a value of the
+                // target's type, not its own codes.
+                let converts = self.conversions.contains_key(&ast::expr_span(e));
+                (!converts || !self.code_elements.contains_key(&id.0))
+                    .then(|| self.out.signals[id.0 as usize].width)
             }
             ast::Expr::Index { base, index, .. } if self.slice_bounds(base, index).is_some() => {
                 let (a, b) = self.slice_bounds(base, index)?;
