@@ -4712,9 +4712,10 @@ impl<'a> Parser<'a> {
     /// immediately followed by its own `<...>` is unambiguously a nested type
     /// application in a surrounding generic argument list.
     fn generic_arg_starts_nested_type(&self) -> bool {
-        // `Vec<[integer; 4]>`: an array type.
+        // `Vec<[integer; 4]>`, `Vec<[T]>`: an array type. `Foo<[1, 2]>`,
+        // `Foo<[a, b]>`: an array value.
         if self.at(TokenKind::LBracket) {
-            return true;
+            return self.type_shape_end(self.pos).is_some();
         }
         if !self.at(TokenKind::Ident) {
             return false;
@@ -4753,6 +4754,67 @@ impl<'a> Parser<'a> {
             cursor += 1;
         }
         self.kind_at(position) == &TokenKind::Lt
+    }
+
+    /// The token index just past a type-shaped run starting at `i`, or `None`
+    /// when the tokens there cannot be a type. Type-shaped: a path with
+    /// optional `<...>` arguments (and retired `[..]` suffixes, kept so they
+    /// still report E-P042), a tuple `(A, B)`, an array `[T; N]` or `[T]`. So
+    /// `[1, 2]`, `[a, b]` and `[[1], [2]]` are not, while `[T]` and
+    /// `[[T; 2]; 3]` are. A bare `[a]` reads as the open array type `[a]`.
+    fn type_shape_end(&self, mut i: usize) -> Option<usize> {
+        let skip_brackets = |mut i: usize| {
+            let mut depth = 0usize;
+            loop {
+                match self.kind_at(i) {
+                    TokenKind::LBracket => depth += 1,
+                    TokenKind::RBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i + 1);
+                        }
+                    }
+                    TokenKind::Eof => return None,
+                    _ => {}
+                }
+                i += 1;
+            }
+        };
+        match self.kind_at(i) {
+            TokenKind::Ident => {
+                i += 1;
+                while self.kind_at(i) == &TokenKind::ColonColon
+                    && self.kind_at(i + 1) == &TokenKind::Ident
+                {
+                    i += 2;
+                }
+                if self.kind_at(i) == &TokenKind::Lt {
+                    i = self.matched_angle_end(i)?;
+                }
+                while self.kind_at(i) == &TokenKind::LBracket {
+                    i = skip_brackets(i)?;
+                }
+                Some(i)
+            }
+            TokenKind::LParen => loop {
+                i = self.type_shape_end(i + 1)?;
+                match self.kind_at(i) {
+                    TokenKind::Comma => {}
+                    TokenKind::RParen => return Some(i + 1),
+                    _ => return None,
+                }
+            },
+            TokenKind::LBracket => {
+                let end = self.type_shape_end(i + 1)?;
+                match self.kind_at(end) {
+                    TokenKind::RBracket => Some(end + 1),
+                    // The size or range after `;` is a value: skip it.
+                    TokenKind::Semi => skip_brackets(i),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// One generic argument value: a postfix expression, optionally extended
