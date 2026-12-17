@@ -858,12 +858,22 @@ impl Expander<'_> {
             Parser::from_macro_tokens(&args.tokens, &mut *self.sink, self.operators, false, span);
         parser.share_cfg(&self.cfg);
         let value = parser.cfg_predicate_value();
-        // Use the ordinary literal marker so neither a visible `Bool` nor
-        // the name of the registered provider can affect cfg expansion.
-        *expression = Expr::Path(Path::boolean_literal(
-            if value { "true" } else { "false" }.to_owned(),
+        let segment = |text: &str| Ident {
+            text: text.to_string(),
             span,
-        ));
+        };
+        // Fully qualified, so a local `Bool` cannot capture it (#892).
+        // stage-1 seam: removed by the checker slice (which expands to the
+        // Boolean-literal marker and updates the `--emit expanded` text).
+        *expression = Expr::Path(Path {
+            segments: vec![
+                segment("core"),
+                segment("primitive"),
+                segment("Bool"),
+                segment(if value { "true" } else { "false" }),
+            ],
+            span,
+        });
         true
     }
 
