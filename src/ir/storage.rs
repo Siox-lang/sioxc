@@ -19,17 +19,6 @@ pub(crate) fn field_bits(bits: u32) -> u32 {
 /// The widest field whose array is one packed signal. Wider elements are
 /// signals of their own.
 pub(crate) const WIDEST_PACKED_FIELD: u32 = 1;
-// TEMPORARY
-pub(crate) fn widest() -> u32 {
-    static W: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *W.get_or_init(|| {
-        std::env::var("SIOX_FIELD")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(WIDEST_PACKED_FIELD)
-    })
-}
-// END TEMPORARY
 
 /// The bits `value` needs.
 pub(crate) fn bits_for(value: u64) -> u32 {

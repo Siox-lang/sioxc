@@ -224,9 +224,10 @@ impl<'a> Lowering<'a> {
             }
             None => self.bind_source_value(value, ast::expr_span(expression), None),
         };
-        if let (Val::Scalar(Expr::Canonical { value, .. }), Some(meta)) =
-            (&value, self.bit_string_meta(expression))
-        {
+        // Codes hold a string's metavalues themselves.
+        let codes = (layout.as_ref()).is_some_and(|layout| layout.field() > 1);
+        let meta = (!codes).then(|| self.bit_string_meta(expression)).flatten();
+        if let (Val::Scalar(Expr::Canonical { value, .. }), Some(meta)) = (&value, meta) {
             self.source_values
                 .borrow_mut()
                 .set_explicit_meta(*value, meta);

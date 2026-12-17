@@ -704,7 +704,7 @@ impl Lowering<'_> {
                 if matches!(
                     layout.kind,
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                ) =>
+                ) || (layout.field() > 1 && Self::reads_shape(expression, layout)) =>
             {
                 self.lower_shaped_source(expression, env, layout)
             }

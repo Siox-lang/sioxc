@@ -240,7 +240,7 @@ impl SourceLayout {
                     ..
                 },
                 Some(length),
-            ) if (1..=crate::ir::storage::widest()).contains(field)
+            ) if (1..=crate::ir::storage::WIDEST_PACKED_FIELD).contains(field)
                 && length.checked_mul(*field).is_some() =>
             {
                 LayoutKind::Packed {

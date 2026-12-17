@@ -142,12 +142,19 @@ const CASES: &[Case] = &[
     },
 ];
 
-/// Concatenations, which join logic values only.
-const CONCATENATIONS: &[Case] = &[Case {
-    items: "",
-    body: "y = { a[0], a[1..3], b[4], b[5..7] };",
-    expected: |a, b, _| [a[0], a[1], a[2], a[3], b[4], b[5], b[6], b[7]],
-}];
+/// Concatenations and strings, which hold logic values only.
+const LOGIC_CASES: &[Case] = &[
+    Case {
+        items: "",
+        body: "y = { a[0], a[1..3], b[4], b[5..7] };",
+        expected: |a, b, _| [a[0], a[1], a[2], a[3], b[4], b[5], b[6], b[7]],
+    },
+    Case {
+        items: "fn same(v: [E; 4]) -> [E; 4] { return v; }",
+        body: "y[0..3] = same(\"1X0Z\"); y[4..7] = a[0..3];",
+        expected: |a, _, _| [3, 1, 2, 4, a[0], a[1], a[2], a[3]],
+    },
+];
 
 /// `elements` with `value` at `position`.
 fn with(elements: &Elements, position: usize, value: usize) -> Elements {
@@ -309,7 +316,7 @@ fn arrays_of_seventeen_values() {
 
 #[test]
 fn arrays_of_logic() {
-    check("Logic", "", "UX01ZWLH-", &every(&[CASES, CONCATENATIONS]));
+    check("Logic", "", "UX01ZWLH-", &every(&[CASES, LOGIC_CASES]));
 }
 
 /// Two drivers of an array are resolved element by element: one that lets an
