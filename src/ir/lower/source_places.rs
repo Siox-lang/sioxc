@@ -477,6 +477,7 @@ impl Lowering<'_> {
                                     source,
                                     &replacement,
                                     bits.len() as u32,
+                                    *signal,
                                 );
                                 let mut base = self.slice_meta_write_base(
                                     *signal, companion, sequential, &previous,

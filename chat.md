@@ -465,5 +465,7 @@ type is named. Two things to know: `Design::enum_syms` is keyed by stored
 code, with `Design::enum_number`/`enum_code` for the source's number; and a
 growable array of a character enum now holds those codes too (it held
 positions among the symbols, which a `for` loop read as values).
-Still reading a hardware literal as std's `ULogic`, whatever the vector's
-element: `decode_bit_string_words`, next.
+A hardware literal now spells its own vector's elements: the type checker
+records them (`Typed::literal_elements`) and `bit_string_words` reads them,
+where every string was decoded as std's `ULogic`. A clocked partial write still
+loses the unknowns it writes over (on main too); see step 4 of the proposal.

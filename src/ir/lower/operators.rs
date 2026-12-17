@@ -109,70 +109,52 @@ impl<'a> Lowering<'a> {
         self.enum_variant(&enumeration, &variant)
     }
 
-    /// Decode a bit-string literal into `(value, discs)`, MSB-first: `value` is
-    /// the per-element 0/1 bit (element *i* at bit *i*); `discs` is the full
-    /// per-element `std_ulogic` discriminant packed 4 bits each (element *i* at
-    /// nibble *i*), so a metavalue's exact value survives. A hex string (`x"…"`)
-    /// is pure 2-value. This is the front-end half of X/Z vector support (see
-    /// "X/Z propagation through vectors" in `siox-paper/docs/simulation.md`); `discs` is
-    /// stored in the element-container companion.
-    pub(super) fn decode_bit_string(&self, base: char, digits: &str) -> (u64, u64) {
-        let (value, discs) = self.decode_bit_string_words(base, digits);
-        (
-            value.first().copied().unwrap_or(0),
-            discs.first().copied().unwrap_or(0),
-        )
+    /// The logic enum a string literal's characters name: the element of the
+    /// vector it is stored into, as the type checker found it, else std's
+    /// default.
+    fn literal_element(&self, span: crate::diag::Span) -> String {
+        (self.literal_elements.get(&span))
+            .and_then(|element| self.free_fns.nominal_type_key(*element))
+            .filter(|element| self.logic_encodings.contains_key(element))
+            .unwrap_or_else(|| DEFAULT_LOGIC_TYPE.into())
     }
 
-    /// Arbitrary-width counterpart of [`Self::decode_bit_string`]. Both
-    /// results are low-word-first, with one value bit and one discriminant
-    /// nibble per source element respectively.
-    pub(super) fn decode_bit_string_words(&self, base: char, digits: &str) -> (Vec<u64>, Vec<u64>) {
-        // Radix-expanded 2-value strings: hex is 4 bits/digit, octal 3.
-        if let Some(bits) = crate::syntax::is_radix_prefix(base)
-            .then(|| crate::syntax::bits_per_digit(base) as usize)
-        {
-            // `_` is a separator, not a digit: it contributes no bits and
-            // must not shift the ones after it.
-            let width = crate::syntax::radix_digits(digits)
-                .count()
-                .saturating_mul(bits);
-            let mut value = vec![0u64; width.div_ceil(64).max(1)];
-            let mut discs = vec![0u64; width.saturating_mul(4).div_ceil(64).max(1)];
-            for (digit_index, ch) in crate::syntax::radix_digits(digits).rev().enumerate() {
-                let digit = ch.to_digit(crate::syntax::radix_of(base)).unwrap_or(0);
-                for bit in 0..bits {
-                    let pos = digit_index * bits + bit;
-                    let value_bit = u64::from((digit & (1 << bit)) != 0);
-                    value[pos / 64] |= value_bit << (pos % 64);
-                    discs[(4 * pos) / 64] |= value_bit << ((4 * pos) % 64);
-                }
-            }
-            return (value, discs);
-        }
-        let n = digits.len();
-        let mut value = vec![0u64; n.div_ceil(64).max(1)];
-        let mut discs = vec![0u64; n.saturating_mul(4).div_ceil(64).max(1)];
-        for (i, ch) in digits.chars().enumerate() {
-            let pos = n - 1 - i; // MSB-first: first digit is the top bit
-            let disc = self.char_disc(ch, DEFAULT_LOGIC_TYPE).unwrap_or(0);
-            let bit = self
-                .logic_encoding(DEFAULT_LOGIC_TYPE)
-                .and_then(|encoding| encoding.value_bit(disc))
-                .unwrap_or(0);
-            value[pos / 64] |= bit << (pos % 64);
-            discs[(4 * pos) / 64] |= (disc & 0xF) << ((4 * pos) % 64);
-        }
-        (value, discs)
-    }
-
-    /// The `(base, digits)` of a bit-string-like value: an explicit radix
-    /// literal `x"…"`/`o"…"`, or a plain string (internal base `'b'`, per-char
-    /// binary) — a string of logic values reads as a logic array, no prefix.
-    pub(super) fn bit_string_parts(e: &ast::Expr) -> Option<(char, &str)> {
+    /// The words of a bit string (`x"AB"`, `"1X0Z"`), low word first: its value
+    /// bits, element *i* at bit *i*, and, where it spells a metavalue, its
+    /// elements' codes, 4 bits each. `None` for any other expression.
+    pub(super) fn bit_string_words(&self, e: &ast::Expr) -> Option<(Vec<u64>, Option<Vec<u64>>)> {
+        let words = |bits: usize| vec![0u64; bits.div_ceil(64).max(1)];
         match e {
-            ast::Expr::BitStrLit { base, digits, .. } => Some((*base, digits)),
-            ast::Expr::StrLit { text, .. } => Some(('b', text)),
+            ast::Expr::StrLit { text, span } => {
+                let element = self.literal_element(*span);
+                let encoding = self.logic_encoding(&element);
+                let elements = text.chars().count();
+                let (mut value, mut codes) = (words(elements), words(4 * elements));
+                let mut metavalue = false;
+                for (pos, ch) in text.chars().rev().enumerate() {
+                    let code = self.char_disc(ch, &element).unwrap_or(0);
+                    let bit = encoding.and_then(|encoding| encoding.value_bit(code));
+                    value[pos / 64] |= bit.unwrap_or(0) << (pos % 64);
+                    codes[pos / 16] |= (code & 0xF) << (4 * (pos % 16));
+                    metavalue |= encoding.is_some_and(|encoding| !encoding.binary.contains(&code));
+                }
+                Some((value, metavalue.then_some(codes)))
+            }
+            ast::Expr::BitStrLit { base, digits, .. } => {
+                // `_` is a separator, not a digit: it contributes no bits and
+                // must not shift the ones after it.
+                let digits = crate::syntax::radix_digits(digits);
+                let bits = crate::syntax::bits_per_digit(*base) as usize;
+                let mut value = words(digits.clone().count() * bits);
+                for (index, ch) in digits.rev().enumerate() {
+                    let digit = ch.to_digit(crate::syntax::radix_of(*base)).unwrap_or(0);
+                    for bit in 0..bits {
+                        let pos = index * bits + bit;
+                        value[pos / 64] |= u64::from(digit >> bit & 1) << (pos % 64);
+                    }
+                }
+                Some((value, None))
+            }
             _ => None,
         }
     }
@@ -256,27 +238,13 @@ impl<'a> Lowering<'a> {
     }
 
     pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<Expr> {
-        let (base, digits) = Self::bit_string_parts(e)?;
-        let (_, discs) = self.decode_bit_string_words(base, digits);
-        self.has_metavalue(&discs).then(|| words_const(discs))
+        self.bit_string_words(e)?.1.map(words_const)
     }
 
     /// The std-derived encoding for a logic type, which owns the value table
     /// rather than the backend.
     pub(super) fn logic_encoding(&self, ty: &str) -> Option<&LogicEncoding> {
         self.logic_encodings.get(ty)
-    }
-
-    /// Whether any discriminant in the set is a metavalue, so a companion plane
-    /// is needed.
-    pub(super) fn has_metavalue(&self, discs: &[u64]) -> bool {
-        let Some(encoding) = self.logic_encoding(DEFAULT_LOGIC_TYPE) else {
-            return false;
-        };
-        (0..discs.len() * 16).any(|element| {
-            let disc = (discs[element / 16] >> (4 * (element % 16))) & 0xF;
-            !encoding.binary.contains(&disc)
-        })
     }
 
     /// The discriminant of `'X'`, from std's encoding rather than a constant.

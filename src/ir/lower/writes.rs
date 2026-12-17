@@ -134,12 +134,13 @@ impl<'a> Lowering<'a> {
                 } => {
                     let width = self.out.signals[signal.0 as usize].width;
                     let base = self.slice_write_base(signal, sequential, pending);
-                    let encoding = self
-                        .out
-                        .array_element_enums
-                        .get(&signal.0)
+                    let element = self.out.array_element_enums.get(&signal.0);
+                    let encoding = element
                         .and_then(|element| self.logic_encoding(element))
                         .cloned();
+                    let expr = element
+                        .and_then(|element| self.element_code(value, element))
+                        .map_or_else(|| expr.clone(), Expr::Const);
                     let value_bit = encoding
                         .as_ref()
                         .map(|encoding| {
@@ -482,27 +483,43 @@ impl<'a> Lowering<'a> {
         Some((value, meta))
     }
 
+    /// The code of a character literal as the enum `element`.
+    pub(super) fn element_code(&self, source: &ast::Expr, element: &str) -> Option<u64> {
+        match source {
+            ast::Expr::CharLit { ch, .. } => self.char_disc(*ch, element),
+            _ => None,
+        }
+    }
+
+    /// The value bits written into a part of the packed `signal`: a character
+    /// is its element's.
+    pub(super) fn lower_packed_part(&self, source: &ast::Expr, signal: SignalId) -> Expr {
+        (self.out.array_element_enums.get(&signal.0))
+            .and_then(|element| Some((self.element_code(source, element)?, element)))
+            .and_then(|(code, element)| self.logic_encoding(element)?.value_bit(code))
+            .map_or_else(|| self.lower_expr(source), Expr::Const)
+    }
+
     /// Discriminant plane carried by the value written into a packed slice.
     /// Bit strings retain every explicit symbol, scalar logic literals use the
     /// target element's encoding, and computed values defer to ordinary
     /// metavalue propagation.
-    pub(super) fn partial_write_meta(&self, source: &ast::Expr, value: &Expr, width: u32) -> Expr {
+    pub(super) fn partial_write_meta(
+        &self,
+        source: &ast::Expr,
+        value: &Expr,
+        width: u32,
+        signal: SignalId,
+    ) -> Expr {
         if let Some(meta) = self.bit_string_meta(source) {
             return meta;
         }
         if width == 1 {
-            if let ast::Expr::CharLit { ch, .. } = source {
-                if let Some(disc) = self.char_disc(*ch, DEFAULT_LOGIC_TYPE) {
-                    let meta = if self
-                        .logic_encoding(DEFAULT_LOGIC_TYPE)
-                        .is_some_and(|encoding| !encoding.binary.contains(&disc))
-                    {
-                        disc
-                    } else {
-                        0
-                    };
-                    return Expr::Const(meta);
-                }
+            let element = self.out.array_element_enums.get(&signal.0);
+            if let Some(code) = element.and_then(|element| self.element_code(source, element)) {
+                let metavalue = (element.and_then(|element| self.logic_encoding(element)))
+                    .is_some_and(|encoding| !encoding.binary.contains(&code));
+                return Expr::Const(if metavalue { code } else { 0 });
             }
         }
         let mut temps = self.meta_temps.borrow_mut();

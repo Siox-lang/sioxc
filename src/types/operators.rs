@@ -999,31 +999,33 @@ impl<'a> Checker<'a> {
                 }
                 _ => compatible(lhs, &self.type_of(value, sym)),
             },
-            // A string is a sequence of characters: assigned to a `Logic`-vector
-            // it fills each element with the matching `std_ulogic` (like `b"…"`),
-            // and assigned to an array of a char-enum each character is a variant
-            // — a string of logic values *is* a logic array, no prefix needed.
-            Expr::StrLit { text, .. } => {
+            // A string is a sequence of characters: assigned to a vector or an
+            // array of a char enum, each is the element's variant (`'1'` of
+            // `Logic`, `'r'` of `[Color; 3] = "rgb"`), no prefix needed.
+            Expr::StrLit { text, span } => {
                 let n = text.chars().count() as u32;
                 match lhs {
                     Ty::Array {
-                        len,
-                        family: Some(_),
-                        ..
-                    } => (*len == 0 || n == *len) && text.chars().all(|c| "01ZXUWLH-".contains(c)),
-                    // A char-enum array (`[Color; 3] = "rgb"`): each char a variant.
-                    Ty::Array {
-                        elem,
-                        len,
-                        family: None,
-                        ..
+                        elem, len, family, ..
                     } if matches!(elem.as_ref(), Ty::Named(..)) => {
                         let Ty::Named(id, ..) = elem.as_ref() else {
                             unreachable!()
                         };
-                        (*len == 0 || n == *len)
-                            && text.chars().all(|c| self.enum_has_char_variant(*id, c))
+                        let fits = (*len == 0 || n == *len)
+                            && text.chars().all(|c| self.enum_has_char_variant(*id, c));
+                        if fits && family.is_some() {
+                            let mut elements = self.literal_elements.borrow_mut();
+                            let element = elements.entry(*span).or_insert(Some(*id));
+                            *element = element.filter(|element| element == id);
+                        }
+                        fits
                     }
+                    // The element is an error reported where it is declared.
+                    Ty::Array {
+                        len,
+                        family: Some(_),
+                        ..
+                    } => *len == 0 || n == *len,
                     // `[Char]` (a `string`) and everything else keep the existing
                     // structural check.
                     _ => compatible(lhs, &self.type_of(value, sym)),

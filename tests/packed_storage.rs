@@ -191,6 +191,104 @@ impl T {
     );
 }
 
+/// `"1X0Z"` spells the elements of the vector it is stored into, wherever it is
+/// written. Hardware read each as std's logic enum, so a vector of any other
+/// type lost its unknowns. `one` starts from a vector without unknowns.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_literal_spells_its_vectors_own_elements() {
+    let design = |imports: &str, element: &str| {
+        format!(
+            r#"module literals;
+{imports}
+use std::logic::{{Bit, ClockLike}};
+struct Word([{element}]);
+struct Pair {{ pub v: Word<4>, pub n: integer }}
+fn pick(c: Bool, v: Word<4>) -> Word<4> {{ return if c {{ v }} else {{ "ZZ01" }}; }}
+entity E {{
+    clk: Bit in, c: Bool in, i: integer in, a: Word<4> in,
+    whole: Word<4> out, branch: Word<4> out, call: Word<4> out, argument: Word<4> out,
+    arm: Word<4> out, field: Pair out, start: Word<4> out, part: Word<4> out, one: Word<4> out,
+    any: Word<4> out
+}}
+impl E {{
+    let init: Word<4> = "Z0X1";
+    whole = "1Z0X";
+    branch = if c {{ a }} else {{ "XZ10" }};
+    call = pick(c, a);
+    argument = pick(not c, "Z10X");
+    arm = match i {{ 2 => "X1Z0", _ => "0000" }};
+    field = {{ .v = "1X0Z", .n = 1 }};
+    start = init;
+    if clk.rising() {{
+        part = "1111"; part[2..1] = "Z0";
+        one = "1111"; one[0] = 'Z';
+        any = "1111"; any[i] = 'X';
+    }}
+}}
+#[test] entity T {{}}
+impl T {{
+    let clk: Bit = '0'; let c: Bool = false; let i: integer = 2; let a: Word<4> = "1111";
+    let whole: Word<4>; let branch: Word<4>; let call: Word<4>; let argument: Word<4>;
+    let arm: Word<4>; let field: Pair; let start: Word<4>; let part: Word<4>; let one: Word<4>;
+    let any: Word<4>;
+    let dut: E = {{
+        .clk = clk, .c = c, .i = i, .a = a, .whole = whole, .branch = branch, .call = call,
+        .argument = argument, .arm = arm, .field = field, .start = start, .part = part,
+        .one = one, .any = any
+    }};
+    run: process {{
+        await 1ns; clk = '1'; await 1ns;
+        print!("| {{}} {{}} {{}} {{}} {{}}", whole, branch, call, argument, arm);
+        print!("| {{}} {{}} {{}} {{}} {{}}", field.v, start, part, one, any);
+        let w: Word<4> = "X0Z1"; let v: Word<4> = if c {{ w }} else {{ "Z1X0" }};
+        w[3..2] = "0X"; w[0] = 'Z';
+        print!("| {{}} {{}}", w, v);
+    }}
+}}
+"#
+        )
+    };
+    let users = r#"use core::ops::LogicEncoding;
+enum Level { 'X' = 7, '0' = 3, '1' = 10, 'Z' = 12 }
+impl LogicEncoding for Level {
+    fn to_bool() -> Bool { return self == '1'; }
+    fn is_binary() -> Bool { return self == '0' or self == '1'; }
+    fn is_high_impedance() -> Bool { return self == 'Z'; }
+    fn to_x01() -> Level { if self == 'Z' { return 'X'; } return self; }
+}"#;
+    for (name, imports, element) in [
+        ("literals_std", "use std::logic::Logic;", "Logic"),
+        ("literals_user", users, "Level"),
+    ] {
+        assert_eq!(
+            run(name, &design(imports, element)),
+            [
+                "1Z0X XZ10 ZZ01 Z10X X1Z0",
+                "1X0Z Z0X1 1Z01 111Z 1X11",
+                "0XZZ Z1X0",
+            ],
+            "{element}"
+        );
+    }
+}
+
+/// A character the element has no variant for is an error where it is written.
+/// `"1X10"` into a vector of `Bit` passed the checker, which knew only std's
+/// nine symbols, and failed when the test ran.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_literal_with_another_types_symbol_is_refused() {
+    let source = "module bits;\nuse std::logic::Bit;\nstruct Word([Bit]);\n\
+                  entity E { y: Word<4> out }\nimpl E { y = \"1X10\"; }\n";
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(SourceInput::memory("bits.siox", source), Emit::Metadata),
+    );
+    assert!(!compilation.succeeded());
+    let report = compilation.render_diagnostics();
+    assert!(report.contains("cannot assign"), "{report}");
+}
+
 /// A growable array holds the same codes: an element read in a loop, by index
 /// or from a file is the variant that was stored. A loop once read an element as
 /// its position among the enum's symbols, which is right only for an enum that

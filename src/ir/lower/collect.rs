@@ -42,6 +42,7 @@ impl<'a> Lowering<'a> {
             sink,
             resolved,
             expr_types: HashMap::new(),
+            literal_elements: HashMap::new(),
             promotions: HashMap::new(),
             conversions: HashMap::new(),
             covered_matches: std::collections::HashSet::new(),

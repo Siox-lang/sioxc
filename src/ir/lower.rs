@@ -59,6 +59,7 @@ pub fn lower_in(
 ) -> Design {
     let mut l = Lowering::new(sink, resolved);
     l.expr_types = hier.expr_types.clone();
+    l.literal_elements = hier.literal_elements.clone();
     l.promotions = hier.promotions.clone();
     l.conversions = hier.conversions.clone();
     l.covered_matches = hier.covered_matches.clone();
@@ -260,6 +261,8 @@ struct Lowering<'a> {
     resolved: &'a Resolved,
     /// Checked expression types from Stage 4, keyed by span.
     expr_types: HashMap<crate::diag::Span, crate::types::Ty>,
+    /// The element enum each string literal of a vector spells out.
+    literal_elements: HashMap<crate::diag::Span, crate::resolve::DefId>,
     /// Operands of mixed numeric operations that widen (spec 3.17), by span.
     promotions: HashMap<crate::diag::Span, crate::types::Ty>,
     /// Values an `impl Into` converts where stored.

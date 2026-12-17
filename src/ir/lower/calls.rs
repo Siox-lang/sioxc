@@ -2421,13 +2421,18 @@ impl<'a> Lowering<'a> {
                     // The element holds whatever value is written, `'X'` as
                     // much as `'1'`: the value plane takes its bit, and the
                     // companion its discriminant (`merge_meta`).
+                    let element_enum = match &layout.kind {
+                        LayoutKind::Packed {
+                            element_enum: Some(element),
+                            ..
+                        } if self.logic_encodings.contains_key(element) => element,
+                        _ => DEFAULT_LOGIC_TYPE,
+                    };
                     let literal = match value {
-                        ast::Expr::CharLit { ch, .. } => {
-                            Some(self.char_disc(*ch, DEFAULT_LOGIC_TYPE)?)
-                        }
+                        ast::Expr::CharLit { .. } => Some(self.element_code(value, element_enum)?),
                         _ => None,
                     };
-                    let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE);
+                    let encoding = self.logic_encoding(element_enum);
                     let element = match (literal, encoding) {
                         (Some(discriminant), Some(encoding)) => Expr::Const(u64::from(
                             encoding

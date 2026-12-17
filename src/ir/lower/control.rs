@@ -384,7 +384,7 @@ impl<'a> Lowering<'a> {
                     // Partial write: merge over what this context has already
                     // driven (`y = base; y[3..0] = a;`). A resolved signal's
                     // first write starts from `Z` on the unnamed elements.
-                    let v = self.lower_expr(value);
+                    let v = self.lower_packed_part(value, sig);
                     let width = self.out.signals[sig.0 as usize].width;
                     let base = self.slice_write_base(sig, false, &[]);
                     let merged = self.merge_slice(base, hi, lo, v.clone(), width, *span);
@@ -401,7 +401,7 @@ impl<'a> Lowering<'a> {
                         );
                         let meta_base = self.slice_meta_write_base(sig, companion, false, &[]);
                         let slice_width = hi.saturating_sub(lo) + 1;
-                        let meta_value = self.partial_write_meta(value, &v, slice_width);
+                        let meta_value = self.partial_write_meta(value, &v, slice_width, sig);
                         self.flush_meta_temps();
                         Some(self.merge_slice(
                             meta_base,
@@ -1328,7 +1328,7 @@ impl<'a> Lowering<'a> {
                         // bits (read-modify-write on the value this block has
                         // produced so far, which is `Current` until something
                         // in it writes the signal).
-                        let v = self.lower_expr(value);
+                        let v = self.lower_packed_part(value, sig);
                         let width = self.out.signals[sig.0 as usize].width;
                         let base = self.slice_write_base(sig, true, out);
                         let expr = self.merge_slice(base, hi, lo, v.clone(), width, *span);
@@ -1342,7 +1342,7 @@ impl<'a> Lowering<'a> {
                             );
                             let meta_base = self.slice_meta_write_base(sig, companion, true, out);
                             let slice_width = hi.saturating_sub(lo) + 1;
-                            let meta_value = self.partial_write_meta(value, &v, slice_width);
+                            let meta_value = self.partial_write_meta(value, &v, slice_width, sig);
                             self.flush_meta_temps();
                             Some(self.merge_slice(
                                 meta_base,

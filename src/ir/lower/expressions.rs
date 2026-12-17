@@ -100,22 +100,14 @@ impl<'a> Lowering<'a> {
                         .unwrap_or(0),
                 ),
             },
-            // Keep every word: `decode_bit_string` returns the low one, so a
-            // literal past 64 bits used to lose its top half in driver
-            // position while the same literal as an initializer (which
-            // already decoded to words) kept it — `w = x"DEADBEEF0123..."`
-            // drove `0x0123...` and `let w: unsigned<96> = x"DEADBEEF0123..."`
-            // did not.
-            ast::Expr::BitStrLit { base, digits, .. } => {
-                let value = words_const(self.decode_bit_string_words(*base, digits).0);
-                self.literal_with_metavalues(e, value)
-            }
-            // A plain string in value position is a logic-value vector
-            // (`out = "1X10"`) — decode it per-char like a binary bit string.
-            // (Char/enum arrays are filled element-wise before reaching here.)
-            ast::Expr::StrLit { text, .. } => {
-                let value = words_const(self.decode_bit_string_words('b', text).0);
-                self.literal_with_metavalues(e, value)
+            // Every word: a literal past 64 bits keeps its top half. A plain
+            // string in value position is a vector's elements (`out = "1X10"`);
+            // char/enum arrays are filled element-wise before reaching here.
+            ast::Expr::BitStrLit { .. } | ast::Expr::StrLit { .. } => {
+                let value = self
+                    .bit_string_words(e)
+                    .map_or_else(Vec::new, |words| words.0);
+                self.literal_with_metavalues(e, words_const(value))
             }
             ast::Expr::CharLit { ch, .. } => Expr::Logic(*ch),
             ast::Expr::Path(path) => {

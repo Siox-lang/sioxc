@@ -158,6 +158,9 @@ pub struct Typed {
     trait_contracts: HashMap<DefId, TraitContract>,
     /// Checked type of each expression, keyed by its span.
     expr_types: HashMap<Span, Ty>,
+    /// The element enum a string literal spells out (`"1X0Z"` stored into a
+    /// vector of them), by the literal's span.
+    literal_elements: HashMap<Span, DefId>,
     /// Each read of a type attribute (`x::integers`), keyed by the read's
     /// span, to the attribute's declared value in terms of `self`. See
     /// [`expand_type_attrs`].
@@ -266,6 +269,11 @@ impl Typed {
     /// Every expression type, keyed by the expression's span.
     pub fn expr_types(&self) -> &HashMap<Span, Ty> {
         &self.expr_types
+    }
+
+    /// The element enum each string literal of a vector spells out, by its span.
+    pub fn literal_elements(&self) -> &HashMap<Span, DefId> {
+        &self.literal_elements
     }
 }
 
@@ -661,6 +669,9 @@ struct Checker<'a> {
     view_dirs: HashMap<String, HashMap<String, Direction>>,
     /// Persistent Stage-4 facts keyed by the AST expression's stable span.
     expr_types: std::cell::RefCell<HashMap<Span, Ty>>,
+    /// As [`Typed::literal_elements`]; `None` for a literal that a generic body
+    /// or a macro reads as more than one.
+    literal_elements: std::cell::RefCell<HashMap<Span, Option<DefId>>>,
     /// Expressions of a generic body two instantiations typed differently;
     /// their type is left unrecorded.
     conflicting_expr_types: HashSet<Span>,

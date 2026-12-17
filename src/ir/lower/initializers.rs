@@ -523,11 +523,8 @@ impl<'a> Lowering<'a> {
             }
         }
         self.out.signals[id.0 as usize].init = words;
-        if let Some((base, digits)) = Self::bit_string_parts(expression) {
-            let (_, discs) = self.decode_bit_string_words(base, digits);
-            if self.has_metavalue(&discs) {
-                self.ensure_meta_companion(id, discs);
-            }
+        if let Some((_, Some(codes))) = self.bit_string_words(expression) {
+            self.ensure_meta_companion(id, codes);
         }
         true
     }
@@ -836,8 +833,8 @@ impl<'a> Lowering<'a> {
         target: Option<&str>,
         is_char: bool,
     ) -> Option<Vec<u64>> {
-        if let Some((base, digits)) = Self::bit_string_parts(expression) {
-            return Some(self.decode_bit_string_words(base, digits).0);
+        if let Some((value, _)) = self.bit_string_words(expression) {
+            return Some(value);
         }
         // Arithmetic on literals alone is exact, as in a testbench local:
         // `0 - 17262465143367426459` wrapped in the 64-bit kernel. A negative
@@ -930,16 +927,12 @@ impl<'a> Lowering<'a> {
             // --- enum variants: a name resolved to its discriminant ---
             // Includes `Bool`'s `true`/`false` (desugared to `Bool::true` etc.).
             ast::Expr::Path(p) if p.segments.len() >= 2 => self.enum_variant_path(p),
-            // A radix bit-string initializer (`let v: unsigned<8> = x"AB"`) —
-            // its value bits (metavalue positions carried separately, stage 1b).
-            ast::Expr::BitStrLit { base, digits, .. } => {
-                Some(self.decode_bit_string(*base, digits).0)
+            // A bit string's value bits (`let v: unsigned<8> = x"AB"`, `"1X10"`);
+            // its metavalues are carried separately. Only a packed vector's
+            // reaches here: a `[Char]` flattens.
+            ast::Expr::BitStrLit { .. } | ast::Expr::StrLit { .. } => {
+                self.bit_string_words(e)?.0.first().copied()
             }
-            // A plain string on a logic-vector target reads as a logic array —
-            // each character is a `std_ulogic` (no prefix needed). Only
-            // reached for a single-signal (packed vector) target; a `[Char]`
-            // flattens and never lands here.
-            ast::Expr::StrLit { text, .. } => Some(self.decode_bit_string('b', text).0),
             // --- integer / const-fn arithmetic ---
             // A newtype constructor is value-transparent, so `let b: Byte =
             // Byte(200);` seeds 200. `eval_const_fns` has no rule for a call,

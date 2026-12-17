@@ -233,6 +233,8 @@ pub struct Hierarchy {
     /// expression's span. Lowering reads them from here rather than
     /// re-deriving types over the elaborated tree.
     pub(crate) expr_types: HashMap<Span, Ty>,
+    /// As [`Typed::literal_elements`].
+    pub(crate) literal_elements: HashMap<Span, DefId>,
     /// Operands of mixed numeric operations that widen, by span, to the type
     /// they widen to (Stage 4's `Typed::promotions`).
     pub(crate) promotions: HashMap<Span, Ty>,
@@ -632,6 +634,7 @@ fn elaborate_roots(
         out: Hierarchy::default(),
     };
     e.out.expr_types = typed.expr_types().clone();
+    e.out.literal_elements = typed.literal_elements().clone();
     e.out.promotions = typed.promotions().clone();
     e.out.conversions = typed.conversions().clone();
     e.out.covered_matches = typed.covered_matches().clone();
