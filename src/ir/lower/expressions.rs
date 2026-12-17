@@ -438,13 +438,17 @@ impl<'a> Lowering<'a> {
                 for part in parts {
                     let w = self.concat_part_width(part);
                     let value = self.lower_expr(part);
-                    // A `Logic` part joins as its value bit; its discriminant
-                    // is the element's companion nibble.
+                    // A `Logic` part joins as its value bit; the rest of its
+                    // code is the element's companion.
                     let value = if self.is_logic_scalar(part) {
                         let bit = self.logic_value_bit(&value, ast::expr_span(part));
                         let mut arena = self.source_values.borrow_mut();
                         let id = arena.append(&bit, ast::expr_span(part), None);
-                        arena.set_explicit_meta(id, value);
+                        let explicit = source_values::ExplicitMeta {
+                            elements: 1,
+                            meta: value,
+                        };
+                        arena.set_explicit_meta(id, explicit);
                         arena.reference(id)
                     } else {
                         let mut arena = self.source_values.borrow_mut();
@@ -556,7 +560,7 @@ impl<'a> Lowering<'a> {
                         .and_then(|id| self.out.array_element_enums.get(&id.0))
                         .and_then(|element| self.enum_reprs.get(element))
                         .copied();
-                    return Some(element.unwrap_or(4));
+                    return Some(element.unwrap_or(crate::ir::storage::CODE_BITS));
                 }
                 Some((a.max(b) - a.min(b) + 1) as u32 * field)
             }

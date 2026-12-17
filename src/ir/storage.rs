@@ -29,6 +29,12 @@ pub const CODE_BITS: u32 = 4;
 /// or `'1'` but that the value plane has it.
 pub const GROUPED: bool = false;
 
+/// The groups a companion is in, one after another.
+pub const GROUPS: u32 = if GROUPED { CODE_BITS - 1 } else { 1 };
+
+/// The bits each element has in a group.
+pub const GROUP_BITS: u32 = if GROUPED { 1 } else { CODE_BITS };
+
 /// Bits of a companion that stay together when elements move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompanionPart {
@@ -41,7 +47,7 @@ pub struct CompanionPart {
 
 /// The width of a companion of `elements`.
 pub fn companion_width(elements: u32) -> Option<u32> {
-    elements.checked_mul(if GROUPED { CODE_BITS - 1 } else { CODE_BITS })
+    elements.checked_mul(GROUPS * GROUP_BITS)
 }
 
 /// Where the companion of `total` elements has what belongs to the `width`
@@ -68,6 +74,19 @@ fn parts(
         alone: group * width * bits,
         width: width * bits,
     })
+}
+
+/// The words that have ones where the companion of `total` elements has what
+/// belongs to the `width` elements from `offset` on.
+pub(crate) fn companion_mask(total: u32, offset: u32, width: u32) -> Vec<u64> {
+    let bits = companion_width(total).unwrap_or(0) as usize;
+    let mut words = vec![0u64; bits.div_ceil(64).max(1)];
+    for part in companion_parts(total, offset, width) {
+        for bit in part.whole..part.whole + part.width {
+            words[bit as usize / 64] |= 1 << (bit % 64);
+        }
+    }
+    words
 }
 
 /// The words of the companion that holds `codes`, the first at the lowest bit.

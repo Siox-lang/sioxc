@@ -3,7 +3,10 @@
 use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
-use crate::ir::storage::{bits_for, counted_codes, field_bits, logic_codes, stored_as};
+use crate::ir::storage::{
+    bits_for, companion_parts, companion_width, counted_codes, field_bits, logic_codes, stored_as,
+    GROUP_BITS,
+};
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
 /// limits bind many large but unchained companions (aggregate writes), whose
@@ -368,9 +371,10 @@ impl<'a> Lowering<'a> {
     }
 
     /// Ensure a `Logic`-vector signal has its metavalue companion — an extra
-    /// signal, 4 bits per element, holding each element's full `std_ulogic`
-    /// discriminant (nibble *i* = element *i*'s 9-value), so a read reconstructs
-    /// the exact value (`'X'` vs `'Z'` vs …). The companion is a normal signal,
+    /// signal holding what the value plane does not say of each element's code,
+    /// laid out as [`companion_parts`](crate::ir::storage::companion_parts)
+    /// gives, so a read reconstructs the exact value (`'X'` vs `'Z'` vs …). The
+    /// companion is a normal signal,
     /// so the engines store/reset it for free. Created only where a metavalue
     /// appears, so metavalue-free designs are untouched. Initial discriminants
     /// are arbitrary-width word vectors, so the companion scales with the
@@ -384,7 +388,7 @@ impl<'a> Lowering<'a> {
         let companion = Signal {
             path: format!("{}$meta", sig.path),
             declaration_span: sig.declaration_span,
-            width: sig.width * 4,
+            width: self.companion_bits(sig.width),
             real: false,
             integer: false,
             char: false,
@@ -407,7 +411,7 @@ impl<'a> Lowering<'a> {
         let companion = Signal {
             path: format!("{}$meta", sig.path),
             declaration_span: sig.declaration_span,
-            width: sig.width * 4,
+            width: self.companion_bits(sig.width),
             real: false,
             integer: false,
             char: false,
@@ -492,10 +496,10 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The metavalue disc-array a driver expression produces, or `None` if it is
-    /// provably clean. `width` is the expression's result element count (for
-    /// the poison pattern); recursive operands derive their own widths from the
-    /// IR rather than inheriting a narrowed destination width. Covers: a signal
+    /// The companion of `width` elements a driver expression produces, or `None`
+    /// if it is provably clean. Recursive operands derive their own widths from
+    /// the IR rather than inheriting a narrowed destination width, and their
+    /// companions are resized to the count that is asked for. Covers: a signal
     /// read (its companion — copies and port
     /// connections carry the metavalue), `numeric_std` arithmetic (any metavalue
     /// operand poisons the whole result to `'X'`), and a mux (per branch).
@@ -508,8 +512,14 @@ impl<'a> Lowering<'a> {
     ) -> Option<Expr> {
         match e {
             Expr::Canonical { value, .. } => {
-                if let Some(meta) = self.source_values.borrow().explicit_meta.get(value) {
-                    return Some(meta.clone());
+                let explicit = self
+                    .source_values
+                    .borrow()
+                    .explicit_meta
+                    .get(value)
+                    .cloned();
+                if let Some(explicit) = explicit {
+                    return Some(self.resized(&explicit.meta, explicit.elements, width, temps));
                 }
                 if !self
                     .source_values
@@ -559,7 +569,8 @@ impl<'a> Lowering<'a> {
                     Some(merge) => Some(self.merged_meta(&merge, width, temps)),
                     None if self.source_values.borrow().slice_merges.contains_key(value) => {
                         let merge = self.source_values.borrow().slice_merges[value].clone();
-                        Some(self.slice_merged_meta(&merge, temps))
+                        let meta = self.slice_merged_meta(&merge, temps);
+                        Some(self.resized(&meta, merge.width, width, temps))
                     }
                     None if self
                         .source_values
@@ -568,13 +579,18 @@ impl<'a> Lowering<'a> {
                         .contains_key(value) =>
                     {
                         let merge = self.source_values.borrow().dynamic_merges[value].clone();
-                        Some(self.dynamic_merged_meta(&merge, temps))
+                        let meta = self.dynamic_merged_meta(&merge, temps);
+                        Some(self.resized(&meta, merge.width, width, temps))
                     }
                     // A companion of what a signal holds is held as well.
                     None if self.source_values.borrow().holds.contains(value) => {
                         match self.source_node(*value) {
-                            Expr::Current(signal) => (self.out.meta_of.get(&signal.0))
-                                .map(|&companion| self.held(SignalId(companion))),
+                            Expr::Current(signal) => {
+                                (self.out.meta_of.get(&signal.0)).map(|&companion| {
+                                    let held = self.held(SignalId(companion));
+                                    self.resized(&held, self.element_count(signal), width, temps)
+                                })
+                            }
                             _ => None,
                         }
                     }
@@ -587,8 +603,10 @@ impl<'a> Lowering<'a> {
                             } => {
                                 let mut part = |part: &Expr| {
                                     let part_width = self.meta_expr_width(part, width);
-                                    self.lower_meta_ir(part, part_width, temps)
-                                        .unwrap_or(Expr::Const(0))
+                                    let meta = self.lower_meta_ir(part, part_width, temps);
+                                    meta.map_or(Expr::Const(0), |meta| {
+                                        self.resized(&meta, part_width, width, temps)
+                                    })
                                 };
                                 let (lhs, rhs) = (part(&lhs), part(&rhs));
                                 Some(self.source_binary(BinOp::Or, &lhs, &rhs, temps.anchor))
@@ -617,12 +635,12 @@ impl<'a> Lowering<'a> {
                 let meta = meta.map(|expression| {
                     if guarded && self.companion_exceeds(&expression, BIND_COMPANION_ABOVE) {
                         if temps.bound {
-                            return materialize(expression, width * 4, temps);
+                            return materialize(expression, self.companion_bits(width), temps);
                         }
                         // Free of any activity, so is its temporary, and the
                         // writes after this one all read the same.
                         let cond = temps.cond.take();
-                        let bound = materialize(expression, width * 4, temps);
+                        let bound = materialize(expression, self.companion_bits(width), temps);
                         temps.cond = cond;
                         temps.bound = false;
                         bound
@@ -652,12 +670,13 @@ impl<'a> Lowering<'a> {
                         });
                 logic.then(|| e.clone())
             }
-            Expr::Current(id) => self
-                .out
-                .meta_of
-                .get(&id.0)
-                .map(|&c| Expr::Current(SignalId(c))),
-            Expr::Old(id) => self.out.meta_of.get(&id.0).map(|&c| Expr::Old(SignalId(c))),
+            Expr::Current(id) | Expr::Old(id) => self.out.meta_of.get(&id.0).map(|&companion| {
+                let companion = match e {
+                    Expr::Old(_) => Expr::Old(SignalId(companion)),
+                    _ => Expr::Current(SignalId(companion)),
+                };
+                self.resized(&companion, self.element_count(*id), width, temps)
+            }),
             Expr::Binary {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
@@ -685,7 +704,7 @@ impl<'a> Lowering<'a> {
                         if let Some(test) = leaf.and_then(|leaf| temps.unknown_tests.get(&leaf)) {
                             return test.clone();
                         }
-                        let meta = materialize(meta, operand_width * 4, temps);
+                        let meta = materialize(meta, self.companion_bits(operand_width), temps);
                         let test = self.source_values.borrow_mut().unknown_elements(
                             &meta,
                             operand_width,
@@ -699,11 +718,10 @@ impl<'a> Lowering<'a> {
                     })
                 })
                 .reduce(|a, b| self.source_binary(BinOp::Or, &a, &b, anchor))?;
-                let mut all_x = vec![0u64; (width as usize).div_ceil(16)];
-                for i in 0..width {
-                    all_x[i as usize / 16] |= self.x_disc() << (4 * (i % 16));
-                }
-                Some(self.source_select(&cond, &words_const(all_x), &Expr::Const(0), temps.anchor))
+                let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+                let all_x = vec![self.x_disc(); width as usize];
+                let all_x = source_values::ExplicitMeta::of(&all_x, encoding).meta;
+                Some(self.source_select(&cond, &all_x, &Expr::Const(0), temps.anchor))
             }
             Expr::Select { cond, then, els } => {
                 let outer = temps.cond.clone();
@@ -743,28 +761,29 @@ impl<'a> Lowering<'a> {
                 ..
             }
             | Expr::Unary { op: UnOp::Not, .. } => self.elementwise_meta(e, width, temps),
-            // A slice selects elements, so it selects their discriminants: the
-            // companion holds four bits per element, so the nibble range is
-            // four times the element range. Without this a slice had no
-            // companion and `"0000X100"[3..0]` came back `1100`, the metavalue
-            // replaced by the value plane's bit for it.
+            // A slice selects elements, so it selects their discriminants.
+            // Without this a slice had no companion and `"0000X100"[3..0]` came
+            // back `1100`, the metavalue replaced by the value plane's bit for
+            // it.
             Expr::Slice { base, hi, lo } => {
                 let base_width = self.meta_expr_width(base, width.max(hi + 1));
                 let m = self.lower_meta_ir(base, base_width, temps)?;
-                Some(self.source_values.borrow_mut().raw_slice(
+                let elements = base_width.max(hi + 1);
+                let m = self.resized(&m, base_width, elements, temps);
+                let sliced = self.source_values.borrow_mut().companion_slice(
                     &m,
-                    hi * 4 + 3,
-                    lo * 4,
+                    elements,
+                    (*hi, *lo),
                     temps.anchor,
-                ))
+                );
+                Some(self.resized(&sliced, hi - lo + 1, width, temps))
             }
             // A shift moves elements, so it moves their discriminants with
-            // them: the companion holds four bits per element, so it shifts by
-            // four times as much. Without this the result had no companion at
-            // all and `"0000X100" << 2` came back `00110000` -- the metavalue
-            // silently replaced by the value plane's bit for it -- where VHDL
-            // gives `00X10000`. Elements shifted in are `'0'`, which is a zero
-            // nibble, exactly what shifting in zeroes produces.
+            // them. Without this the result had no companion at all and
+            // `"0000X100" << 2` came back `00110000` -- the metavalue silently
+            // replaced by the value plane's bit for it -- where VHDL gives
+            // `00X10000`. Elements shifted in are `'0'`, of which a companion
+            // says nothing, exactly what shifting in zeroes produces.
             Expr::Binary {
                 op: op @ (BinOp::Shl | BinOp::Shr),
                 lhs,
@@ -772,21 +791,28 @@ impl<'a> Lowering<'a> {
             } => {
                 let lhs_width = self.meta_expr_width(lhs, width);
                 let m = self.lower_meta_ir(lhs, lhs_width, temps)?;
-                let offset = self.source_binary(BinOp::Mul, rhs, &Expr::Const(4), temps.anchor);
-                Some(self.source_binary(*op, &m, &offset, temps.anchor))
+                let elements = lhs_width.max(width);
+                let m = self.resized(&m, lhs_width, elements, temps);
+                let shifted = (self.source_values.borrow_mut()).companion_shift(
+                    *op,
+                    &m,
+                    elements,
+                    rhs,
+                    temps.anchor,
+                );
+                Some(self.resized(&shifted, elements, width, temps))
             }
             _ => None,
         }
     }
 
-    /// The companion of a range write: the base's nibbles outside `lo..=hi`
-    /// and the value's inside, each plane taken bit for bit.
+    /// The companion of a range write: the base's outside `lo..=hi` and the
+    /// value's inside.
     fn slice_merged_meta(
         &self,
         merge: &super::source_values::SliceMerge,
         temps: &mut MetaTemps,
     ) -> Expr {
-        let anchor = temps.anchor;
         let slice_width = merge.hi - merge.lo + 1;
         let base = self
             .lower_meta_ir(&merge.base, merge.width, temps)
@@ -794,28 +820,17 @@ impl<'a> Lowering<'a> {
         let value_width = self.meta_expr_width(&merge.value, slice_width);
         let value = self
             .lower_meta_ir(&merge.value, value_width, temps)
-            .unwrap_or(Expr::Const(0));
-        let nibbles = |from: u32, to: u32| {
-            let mut words = vec![0u64; (merge.width as usize * 4).div_ceil(64)];
-            for element in from..to {
-                words[element as usize / 16] |= 0xF << (4 * (element % 16));
-            }
-            words_const(words)
-        };
-        let mut keep = vec![0u64; (merge.width as usize * 4).div_ceil(64)];
-        for element in (0..merge.width).filter(|element| *element < merge.lo || *element > merge.hi)
-        {
-            keep[element as usize / 16] |= 0xF << (4 * (element % 16));
-        }
-        let kept = self.source_binary(BinOp::And, &base, &words_const(keep), anchor);
-        let written = self.source_binary(BinOp::And, &value, &nibbles(0, slice_width), anchor);
-        let placed = self.source_binary(
-            BinOp::Shl,
-            &written,
-            &Expr::Const(u64::from(merge.lo) * 4),
-            anchor,
-        );
-        self.source_binary(BinOp::Or, &kept, &placed, anchor)
+            .map_or(Expr::Const(0), |value| {
+                self.resized(&value, value_width, slice_width, temps)
+            });
+        self.source_values.borrow_mut().companion_replace(
+            &base,
+            &value,
+            slice_width,
+            merge.width,
+            merge.lo,
+            temps.anchor,
+        )
     }
 
     /// [`Self::slice_merged_meta`] where the elements are chosen at run time.
@@ -831,21 +846,27 @@ impl<'a> Lowering<'a> {
         let value = self
             .lower_meta_ir(&merge.value, merge.region_width, temps)
             .unwrap_or(Expr::Const(0));
-        let position = self.source_binary(BinOp::Mul, &merge.position, &Expr::Const(4), anchor);
-        self.merge_dynamic_slice(
-            base,
-            position,
-            merge.region_width * 4,
-            value,
-            merge.width * 4,
-            anchor,
-        )
+        let mut arena = self.source_values.borrow_mut();
+        let position = arena.companion_offset(&merge.position, anchor);
+        let base = arena.companion_groups(&base, merge.width, anchor);
+        let value = arena.companion_groups(&value, merge.region_width, anchor);
+        drop(arena);
+        let groups = base.into_iter().zip(value).map(|(base, value)| {
+            self.merge_dynamic_slice(
+                base,
+                position.clone(),
+                merge.region_width * GROUP_BITS,
+                value,
+                merge.width * GROUP_BITS,
+                anchor,
+            )
+        });
+        let groups = groups.collect();
+        (self.source_values.borrow_mut()).companion_of_groups(groups, merge.width, anchor)
     }
 
     /// The companion of an element write: the base's, with the element's
-    /// nibble replaced by the written value's discriminant (a literal's own,
-    /// or a copied element's companion). A known element's nibble is its
-    /// binary discriminant, which defers to the value plane.
+    /// replaced by the written value's (a literal's, or a copied element's).
     fn merged_meta(
         &self,
         merge: &super::source_values::MetaMerge,
@@ -856,26 +877,30 @@ impl<'a> Lowering<'a> {
         let base = self
             .lower_meta_ir(&merge.base, width, temps)
             .unwrap_or(Expr::Const(0));
-        let nibble = match merge.literal {
+        let element = match merge.literal {
             Some(discriminant) => Expr::Const(discriminant),
             None if merge.discriminant => merge.element.clone(),
             None => self
                 .lower_meta_ir(&merge.element, 1, temps)
                 .unwrap_or(Expr::Const(0)),
         };
-        let mut keep = vec![0u64; (width as usize * 4).div_ceil(64)];
-        for element in (0..width).filter(|element| *element != merge.bit) {
-            keep[element as usize / 16] |= 0xF << (4 * (element % 16));
-        }
-        let kept = self.source_binary(BinOp::And, &base, &words_const(keep), anchor);
-        let nibble = self.source_binary(BinOp::And, &nibble, &Expr::Const(0xF), anchor);
-        let placed = self.source_binary(
-            BinOp::Shl,
-            &nibble,
-            &Expr::Const(u64::from(merge.bit) * 4),
-            anchor,
-        );
-        self.source_binary(BinOp::Or, &kept, &placed, anchor)
+        (self.source_values.borrow_mut())
+            .companion_replace(&base, &element, 1, width, merge.bit, anchor)
+    }
+
+    /// The bits of a companion of `elements`.
+    fn companion_bits(&self, elements: u32) -> u32 {
+        companion_width(elements).unwrap_or(u32::MAX)
+    }
+
+    /// The elements of a vector signal.
+    fn element_count(&self, signal: SignalId) -> u32 {
+        self.out.signals[signal.0 as usize].width
+    }
+
+    /// The companion of `from` elements as that of `to`.
+    fn resized(&self, meta: &Expr, from: u32, to: u32, temps: &MetaTemps) -> Expr {
+        (self.source_values.borrow_mut()).companion_resize(meta, from, to, temps.anchor)
     }
 
     /// Best available element width for a lowered value expression. Constants
@@ -996,13 +1021,16 @@ impl<'a> Lowering<'a> {
         let inputs = expression
             .inputs()
             .map(|input| {
-                let width = self.meta_expr_width(&input.0, width);
-                let meta = self.lower_meta_ir(&input.0, width, temps);
+                let own = self.meta_expr_width(&input.0, width);
+                let meta = self.lower_meta_ir(&input.0, own, temps);
                 clean &= meta.is_none();
                 // Both planes are read more than once: bind each, or a nested
                 // expression is built again at every read of it.
-                let meta = meta.map_or(Expr::Const(0), |meta| materialize(meta, width * 4, temps));
-                (materialize(input.0.clone(), width, temps), meta)
+                let meta = meta.map_or(Expr::Const(0), |meta| {
+                    let meta = materialize(meta, self.companion_bits(own), temps);
+                    self.resized(&meta, own, width, temps)
+                });
+                (materialize(input.0.clone(), own, temps), meta)
             })
             .collect::<Vec<_>>();
         if clean {
@@ -1243,7 +1271,11 @@ impl<'a> Lowering<'a> {
             let cond = driver.cond.clone();
             let ctx = driver.ctx;
             let span = driver.span;
-            let part = driver.part.iter().map(|&(hi, lo)| (hi * 4 + 3, lo * 4));
+            let elements = self.element_count(driver.target);
+            let part = driver.part.iter().flat_map(|&(hi, lo)| {
+                companion_parts(elements, lo, hi - lo + 1)
+                    .map(|part| (part.whole + part.width - 1, part.whole))
+            });
             let part = part.collect();
             drivers.push(driver);
             if let (Some(companion), Some(expr)) = (companion, meta) {
@@ -1364,7 +1396,8 @@ impl<'a> Lowering<'a> {
             let Some(meta) = self.lower_meta_ir(&expression, width, &mut temps) else {
                 continue;
             };
-            if let Expr::Current(signal) = materialize(meta, width * 4, &mut temps) {
+            if let Expr::Current(signal) = materialize(meta, self.companion_bits(width), &mut temps)
+            {
                 self.compare_companions.insert(operand, (signal.0, width));
             }
         }
@@ -1421,7 +1454,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Rewrite each single-element read of a metavalue vector into its 9-value
-    /// reconstruction (companion nibble when a metavalue, else the value bit).
+    /// reconstruction from the value bit and the companion.
     /// A post-pass so it sees driven companions (created in propagation), not
     /// just init ones.
     pub(super) fn reconstruct_reads(&mut self) {

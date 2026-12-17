@@ -50,9 +50,12 @@ impl SourceValues {
                 ProcessValueKind::BitSlice { .. } => slice_root.into_iter().collect(),
                 _ => Vec::new(),
             };
-            let explicit_base = slice_root.and_then(|root| match explicit_meta.get(&root) {
-                Some(Expr::Canonical { value: meta, .. }) => Some(mapped[meta.0 as usize]),
-                _ => None,
+            let explicit_base = slice_root.and_then(|root| {
+                let explicit = explicit_meta.get(&root)?;
+                let Expr::Canonical { value: meta, .. } = explicit.meta else {
+                    return None;
+                };
+                Some((mapped[meta.0 as usize], explicit.elements))
             });
             crate::ir::process::remap_process_value_dependencies(&mut value.kind, |child| {
                 assert!(
@@ -207,46 +210,40 @@ impl SourceValues {
                         .is_none()
                         .then(|| computed.get(original_operands.first()?))
                         .flatten()
-                        .map(|&(companion, _)| {
+                        .map(|&(companion, elements)| {
                             let kind = ProcessValueKind::Signal {
                                 signals: vec![SignalId(companion)],
                                 state: ProcessSignalState::Current,
                             };
-                            self.meta_kind(kind, span)
+                            (self.meta_kind(kind, span), elements)
                         });
+                    let width = |companion| elems.get(&companion).copied();
                     self.meta_companion(signal, span, meta_of)
                         .and_then(|(companion, meta)| {
-                            encodings.get(&companion).map(|encoding| (encoding, meta))
+                            Some((encodings.get(&companion)?, meta, width(companion)?))
                         })
-                        .or_else(|| Some((default_encoding?, explicit_base.or(computed_base)?)))
-                        .map(|(encoding, mut meta)| {
+                        .or_else(|| {
+                            let (meta, elements) = explicit_base.or(computed_base)?;
+                            Some((default_encoding?, meta, elements))
+                        })
+                        .map(|(encoding, meta, elements)| {
+                            let mut meta = self.reference(meta);
                             if let Some(offset) = offset {
-                                let stride = self.meta_number(4, span);
-                                let offset =
-                                    self.meta_binary(ProcessBinaryOp::Mul, offset, stride, span);
-                                meta = self.meta_binary(ProcessBinaryOp::Shr, meta, offset, span);
+                                let offset = self.reference(offset);
+                                meta = self.companion_shift(
+                                    BinOp::Shr,
+                                    &meta,
+                                    elements,
+                                    &offset,
+                                    span,
+                                );
                             }
                             let index = if offset.is_some() { 0 } else { low };
-                            let nibble = self.meta_slice(meta, 4 * index + 3, 4 * index, span);
-                            let binary = self.meta_members(nibble, &encoding.binary, span);
-                            let condition = self.meta_not(binary, span);
-                            let low =
-                                self.meta_number(encoding.binary_value(false).unwrap_or(0), span);
-                            let high =
-                                self.meta_number(encoding.binary_value(true).unwrap_or(0), span);
-                            let binary_value = self.meta_kind(
-                                ProcessValueKind::Select {
-                                    condition: original,
-                                    then_value: high,
-                                    else_value: low,
-                                },
-                                span,
-                            );
-                            ProcessValueKind::Select {
-                                condition,
-                                then_value: nibble,
-                                else_value: binary_value,
-                            }
+                            let meta = self.companion_slice(&meta, elements, (index, index), span);
+                            let bit = self.reference(original);
+                            let code = self.element_code(&bit, &meta, encoding, span);
+                            let code = self.append(&code, span, None);
+                            self.ir.values[code.0 as usize].kind.clone()
                         })
                 }
                 _ => None,
@@ -270,9 +267,9 @@ impl SourceValues {
             };
             mapped.push(result);
         }
-        for (value, mut meta) in explicit_meta {
-            self.remap_expression(&mut meta, &mapped);
-            self.set_explicit_meta(mapped[value.0 as usize], meta);
+        for (value, mut explicit) in explicit_meta {
+            self.remap_expression(&mut explicit.meta, &mapped);
+            self.set_explicit_meta(mapped[value.0 as usize], explicit);
         }
         self.holds = holds.iter().map(|id| mapped[id.0 as usize]).collect();
         mapped
@@ -314,39 +311,9 @@ impl SourceValues {
         )
     }
 
-    fn meta_slice(
-        &mut self,
-        base: ProcessValueId,
-        high: u32,
-        low: u32,
-        span: crate::diag::Span,
-    ) -> ProcessValueId {
-        self.meta_kind(ProcessValueKind::BitSlice { base, high, low }, span)
-    }
-
     fn meta_not(&mut self, value: ProcessValueId, span: crate::diag::Span) -> ProcessValueId {
         let zero = self.meta_number(0, span);
         self.meta_binary(ProcessBinaryOp::Eq, value, zero, span)
-    }
-
-    fn meta_members(
-        &mut self,
-        value: ProcessValueId,
-        members: &HashSet<u64>,
-        span: crate::diag::Span,
-    ) -> ProcessValueId {
-        let mut members = members.iter().copied().collect::<Vec<_>>();
-        members.sort_unstable();
-        let mut result = None;
-        for member in members {
-            let member = self.meta_number(member, span);
-            let equal = self.meta_binary(ProcessBinaryOp::Eq, value, member, span);
-            result = Some(match result {
-                Some(previous) => self.meta_binary(ProcessBinaryOp::Or, previous, equal, span),
-                None => equal,
-            });
-        }
-        result.unwrap_or_else(|| self.meta_number(0, span))
     }
 
     fn meta_companion(
@@ -495,7 +462,7 @@ pub(super) mod tests {
             let companion = arena.signal(SignalId(1), state, span);
             let raw = arena.raw_slice(&value, 0, 0, span);
             let source = arena.slice(&value, 0, 0, span);
-            let element = arena.element_disc(&value, &companion, 0, &encoding, span);
+            let element = arena.element_disc(&value, &companion, (2, 0), &encoding, span);
             let offset =
                 arena.checked_index(&Expr::Current(SignalId(2)), &Expr::Const(1), 0, 1, span);
             let shifted = arena.binary(BinOp::Shr, &value, &offset, span);

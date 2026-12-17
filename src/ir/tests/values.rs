@@ -252,15 +252,16 @@ fn metavalue_bit_string_creates_companion() {
         .position(|s| s.path.ends_with(".w"))
         .expect("w") as u32;
     let cid = *d.meta_of.get(&v).expect("v has a metavalue companion");
-    // "1X10": per-element codes, nibble i = element i. Companion is 4
-    // bits/element wide.
+    // "1X10", the lowest element first: what its value plane does not say.
     let code = |symbol| code_of(&d, "Logic", symbol);
+    let codes = ["'0'", "'1'", "'X'", "'1'"].map(code);
+    let binary = ["'0'", "'1'"].map(code);
     assert_eq!(
         d.signals[cid as usize].init,
-        vec![code("'1'") << 12 | code("'X'") << 8 | code("'1'") << 4 | code("'0'")],
-        "full per-element codes"
+        crate::ir::storage::companion_words(&codes, &binary),
     );
-    assert_eq!(d.signals[cid as usize].width, 16, "4 bits x 4 elements");
+    let width = crate::ir::storage::companion_width(4);
+    assert_eq!(Some(d.signals[cid as usize].width), width);
     assert!(d.signals[cid as usize].path.ends_with(".v$meta"));
     assert!(!d.meta_of.contains_key(&w), "clean init gets no companion");
 }

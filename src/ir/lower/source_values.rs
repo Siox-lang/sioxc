@@ -59,6 +59,23 @@ pub(super) struct MetaMerge {
     pub(super) bit: u32,
 }
 
+/// The companion a value has of its own, whatever its operands' say.
+#[derive(Clone)]
+pub(super) struct ExplicitMeta {
+    pub(super) elements: u32,
+    pub(super) meta: Expr,
+}
+
+impl ExplicitMeta {
+    /// That of elements with these codes, the lowest first.
+    pub(super) fn of(codes: &[u64], encoding: &LogicEncoding) -> Self {
+        Self {
+            elements: codes.len() as u32,
+            meta: words_const(encoding.packed(codes).1),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SourceValues {
     pub(super) ir: ProcessIr,
@@ -71,7 +88,7 @@ pub(super) struct SourceValues {
     pub(super) coerced_real: HashMap<ProcessValueId, Expr>,
     /// Explicit literal planes survive a captured argument without retaining
     /// its syntax. Computed planes still follow arena dependencies normally.
-    pub(super) explicit_meta: HashMap<ProcessValueId, Expr>,
+    pub(super) explicit_meta: HashMap<ProcessValueId, ExplicitMeta>,
     /// Element writes whose companion is the base's with one nibble replaced.
     pub(super) merge_meta: HashMap<ProcessValueId, MetaMerge>,
     /// Writes of a range of elements (`v[k] = x`, `v[7..4] = y`), whose
@@ -102,10 +119,11 @@ pub(super) struct SourceValues {
 }
 
 impl SourceValues {
-    pub(super) fn set_explicit_meta(&mut self, value: ProcessValueId, meta: Expr) {
+    pub(super) fn set_explicit_meta(&mut self, value: ProcessValueId, mut explicit: ExplicitMeta) {
         let span = self.ir.values[value.0 as usize].span;
-        let meta = self.append(&meta, span, None);
-        self.explicit_meta.insert(value, self.reference(meta));
+        let meta = self.append(&explicit.meta, span, None);
+        explicit.meta = self.reference(meta);
+        self.explicit_meta.insert(value, explicit);
         self.meta_presence.clear();
     }
     pub(super) fn set_merge_meta(&mut self, value: ProcessValueId, merge: MetaMerge) {
@@ -584,8 +602,8 @@ impl SourceValues {
         let mut live = HashSet::new();
         while let Some(id) = pending.pop() {
             if live.insert(id) {
-                if let Some(meta) = self.explicit_meta.get(&id) {
-                    visit_references(&mut meta.clone(), &mut |id| {
+                if let Some(explicit) = self.explicit_meta.get(&id) {
+                    visit_references(&mut explicit.meta.clone(), &mut |id| {
                         pending.push(id);
                         self.reference(id)
                     });
@@ -627,11 +645,10 @@ impl SourceValues {
         for expression in draft.expressions_mut() {
             self.remap_expression(expression, &mapped);
         }
-        for (value, meta) in old.explicit_meta {
+        for (value, mut explicit) in old.explicit_meta {
             if live.contains(&value) {
-                let mut meta = meta;
-                self.remap_expression(&mut meta, &mapped);
-                self.set_explicit_meta(mapped[value.0 as usize], meta);
+                self.remap_expression(&mut explicit.meta, &mapped);
+                self.set_explicit_meta(mapped[value.0 as usize], explicit);
             }
         }
         for (value, mut merge) in old.merge_meta {
@@ -1341,7 +1358,13 @@ mod tests {
             },
             Some(layout.clone()),
         );
-        arena.set_explicit_meta(root, Expr::Logic('Q'));
+        arena.set_explicit_meta(
+            root,
+            ExplicitMeta {
+                elements: 1,
+                meta: Expr::Logic('Q'),
+            },
+        );
         arena.meta_width.insert((root, 5), 5);
         let original = arena.ir.values[root.0 as usize].clone();
         arena.normalize_logic_literals(&HashMap::from([("'Q'".into(), 23)]));
@@ -1352,7 +1375,7 @@ mod tests {
             arena.ir.values[literal.0 as usize].kind,
             ProcessValueKind::Number(ProcessNumber::Integer(vec![23]))
         );
-        let Expr::Canonical { value: meta, .. } = arena.explicit_meta[&root] else {
+        let Expr::Canonical { value: meta, .. } = arena.explicit_meta[&root].meta else {
             panic!("literal plane must be canonical before normalization");
         };
         assert_eq!(arena.ir.values[meta.0 as usize].span, span);
@@ -1684,7 +1707,13 @@ mod tests {
         arena.import_test_fragment(&Expr::Const(99), span, None);
         let value = arena.import_test_fragment(&Expr::Const(8), span, None);
         let metadata = arena.import_test_fragment(&Expr::Const(0x120), span, None);
-        arena.set_explicit_meta(value, arena.reference(metadata));
+        arena.set_explicit_meta(
+            value,
+            ExplicitMeta {
+                elements: 1,
+                meta: arena.reference(metadata),
+            },
+        );
         assert!(arena.may_have_meta(value, &HashMap::new()));
         let mapped = arena.reconstruct_metavalues(
             &HashMap::new(),
@@ -1712,7 +1741,7 @@ mod tests {
         assert!(arena.may_have_meta(value, &HashMap::new()));
         let Expr::Canonical {
             value: metadata, ..
-        } = arena.explicit_meta[&value]
+        } = arena.explicit_meta[&value].meta
         else {
             panic!("canonical plane expected");
         };

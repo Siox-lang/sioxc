@@ -2,6 +2,7 @@
 
 use super::element_writers::add_bits;
 use super::*;
+use crate::ir::storage::companion_width;
 
 impl<'a> Lowering<'a> {
     /// Concrete parameter bindings written on an instance type
@@ -368,7 +369,11 @@ impl<'a> Lowering<'a> {
                 let folded = self.resolve_vector_contexts(ctxs, width, &element);
                 self.flush_meta_temps();
                 if let Some((value, meta)) = folded {
-                    let value = self.with_metavalues(&value, meta, declaration_span);
+                    let explicit = source_values::ExplicitMeta {
+                        elements: width,
+                        meta,
+                    };
+                    let value = self.with_metavalues(&value, explicit, declaration_span);
                     replaced.push((*t, value, labels, resolved_ctx));
                 } else {
                     self.sink.emit(
@@ -658,16 +663,8 @@ impl<'a> Lowering<'a> {
         let span = self.meta_temps.borrow().anchor;
         let mut contributions = Vec::new();
         for indices in contexts.values() {
-            let mut value = Expr::Const(encoding.value_bit(z)?);
-            let mut meta = Expr::Const(if encoding.binary.contains(&z) { 0 } else { z });
-            value = self
-                .source_values
-                .borrow_mut()
-                .repeat_plane(&value, width, 1, span);
-            meta = self
-                .source_values
-                .borrow_mut()
-                .repeat_plane(&meta, width, 4, span);
+            let (value, meta) = encoding.packed(&vec![z; width as usize]);
+            let (mut value, mut meta) = (words_const(value), words_const(meta));
             for &index in indices {
                 let driver = &self.hardware.drivers[index];
                 let next_value = driver.expr.clone();
@@ -706,12 +703,12 @@ impl<'a> Lowering<'a> {
             contributions
                 .into_iter()
                 .map(|(value, meta)| {
-                    (
+                    Some((
                         materialize(value, width, &mut temps),
-                        materialize(meta, width * 4, &mut temps),
-                    )
+                        materialize(meta, companion_width(width)?, &mut temps),
+                    ))
                 })
-                .collect()
+                .collect::<Option<_>>()?
         };
 
         let table = encoding.binary_ops.get("resolve");
@@ -727,7 +724,7 @@ impl<'a> Lowering<'a> {
             let mut result = self.source_values.borrow_mut().element_disc(
                 first_value,
                 first_meta,
-                index,
+                (width, index),
                 encoding,
                 span,
             );
@@ -735,7 +732,7 @@ impl<'a> Lowering<'a> {
                 let right = self.source_values.borrow_mut().element_disc(
                     incoming_value,
                     incoming_meta,
-                    index,
+                    (width, index),
                     encoding,
                     span,
                 );
@@ -751,11 +748,9 @@ impl<'a> Lowering<'a> {
             let value_bit = arena.value_bit(&result, encoding, span);
             let shifted = arena.binary(BinOp::Shl, &value_bit, &Expr::Const(index as u64), span);
             value = arena.binary(BinOp::Or, &value, &shifted, span);
-            let binary = arena.disc_in(&result, &encoding.binary, span);
-            let is_meta = arena.binary(BinOp::Eq, &binary, &Expr::Const(0), span);
-            let nibble = arena.select(&is_meta, &result, &Expr::Const(0), span);
-            let shifted = arena.binary(BinOp::Shl, &nibble, &Expr::Const((4 * index) as u64), span);
-            meta = arena.binary(BinOp::Or, &meta, &shifted, span);
+            let element = arena.element_companion(&result, encoding, span);
+            let placed = arena.companion_place(&element, 1, width, index, span);
+            meta = arena.binary(BinOp::Or, &meta, &placed, span);
         }
         Some((value, meta))
     }

@@ -1,6 +1,7 @@
 //! Canonical companion-plane construction from source-owned logic encodings.
 
 use super::*;
+use crate::ir::storage::{companion_mask, companion_parts, CODE_BITS, GROUPS, GROUP_BITS};
 
 impl SourceValues {
     /// Project storage bits without turning a physical 0/1 into an enum value.
@@ -70,9 +71,9 @@ impl SourceValues {
         let (words, side) = packed_logic_binary_table(table);
         let row = self.binary(BinOp::Mul, left, &Expr::Const(side), span);
         let cell = self.binary(BinOp::Add, &row, right, span);
-        let offset = self.binary(BinOp::Mul, &cell, &Expr::Const(4), span);
+        let offset = self.binary(BinOp::Mul, &cell, &Expr::Const(u64::from(CODE_BITS)), span);
         let shifted = self.binary(BinOp::Shr, &words_const(words), &offset, span);
-        self.raw_slice(&shifted, 3, 0, span)
+        self.raw_slice(&shifted, CODE_BITS - 1, 0, span)
     }
 
     /// The number the source gives the variant that `code` holds.
@@ -91,45 +92,216 @@ impl SourceValues {
         self.raw_slice(&shifted, bits - 1, 0, span)
     }
 
+    /// The code of element `index` of a vector of `elements`.
     pub(in crate::ir::lower) fn element_disc(
         &mut self,
         value: &Expr,
         meta: &Expr,
-        index: u32,
+        (elements, index): (u32, u32),
         encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
-        let nibble = self.raw_slice(meta, 4 * index + 3, 4 * index, span);
-        let binary = self.disc_in(&nibble, &encoding.binary, span);
+        let meta = self.companion_slice(meta, elements, (index, index), span);
+        let bit = self.raw_slice(value, index, index, span);
+        self.element_code(&bit, &meta, encoding, span)
+    }
+
+    /// The code of an element from its value bit and its companion.
+    pub(in crate::ir::lower) fn element_code(
+        &mut self,
+        bit: &Expr,
+        meta: &Expr,
+        encoding: &LogicEncoding,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let binary = self.disc_in(meta, &encoding.binary, span);
         let is_meta = self.binary(BinOp::Eq, &binary, &Expr::Const(0), span);
         let low = encoding.binary_value(false).unwrap_or(0);
         let high = encoding.binary_value(true).unwrap_or(low);
-        let bit = self.raw_slice(value, index, index, span);
-        let binary_value = self.select(&bit, &Expr::Const(high), &Expr::Const(low), span);
-        self.select(&is_meta, &nibble, &binary_value, span)
+        let binary_value = self.select(bit, &Expr::Const(high), &Expr::Const(low), span);
+        self.select(&is_meta, meta, &binary_value, span)
     }
 
-    pub(in crate::ir::lower) fn repeat_plane(
+    /// The companion of one element of this code.
+    pub(in crate::ir::lower) fn element_companion(
         &mut self,
-        element: &Expr,
-        count: u32,
-        stride: u32,
+        code: &Expr,
+        encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
-        let value = self.append(element, span, None);
-        let element = self.reference(value);
-        let mut result = Expr::Const(0);
-        for index in 0..count {
-            let shifted = self.binary(
-                BinOp::Shl,
-                &element,
-                &Expr::Const(u64::from(index * stride)),
-                span,
-            );
-            result = self.binary(BinOp::Or, &result, &shifted, span);
-        }
-        result
+        let binary = self.disc_in(code, &encoding.binary, span);
+        self.select(&binary, &Expr::Const(0), code, span)
     }
+
+    /// The companion of the elements `high..=low` of `elements`.
+    pub(in crate::ir::lower) fn companion_slice(
+        &mut self,
+        meta: &Expr,
+        elements: u32,
+        (high, low): (u32, u32),
+        span: crate::diag::Span,
+    ) -> Expr {
+        let parts = companion_parts(elements, low, high - low + 1);
+        let parts: Vec<_> = parts
+            .map(|part| {
+                let bits = self.raw_slice(meta, part.whole + part.width - 1, part.whole, span);
+                (bits, part.alone)
+            })
+            .collect();
+        self.side_by_side(parts, span)
+    }
+
+    /// The companion of `elements`, of which `width` have the companion `meta`
+    /// from `low` on and the rest are `'0'` and `'1'`.
+    pub(in crate::ir::lower) fn companion_place(
+        &mut self,
+        meta: &Expr,
+        width: u32,
+        elements: u32,
+        low: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        // Masked, not sliced: a slice of a signal reads as a part of it.
+        let parts: Vec<_> = companion_parts(elements, low, width)
+            .map(|part| {
+                let bits = match part.alone {
+                    0 => meta.clone(),
+                    by => self.binary(BinOp::Shr, meta, &Expr::Const(u64::from(by)), span),
+                };
+                let ones = words_const(low_bits(part.width));
+                (self.binary(BinOp::And, &bits, &ones, span), part.whole)
+            })
+            .collect();
+        self.side_by_side(parts, span)
+    }
+
+    /// `base`, the companion of `elements`, with that of the `width` elements
+    /// from `low` on replaced by `meta`.
+    pub(in crate::ir::lower) fn companion_replace(
+        &mut self,
+        base: &Expr,
+        meta: &Expr,
+        width: u32,
+        elements: u32,
+        low: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let all = companion_mask(elements, 0, elements);
+        let written = companion_mask(elements, low, width);
+        let keep = all
+            .iter()
+            .zip(&written)
+            .map(|(all, written)| all & !written);
+        let kept = self.binary(BinOp::And, base, &words_const(keep.collect()), span);
+        let placed = self.companion_place(meta, width, elements, low, span);
+        self.binary(BinOp::Or, &kept, &placed, span)
+    }
+
+    /// The companion of `from` elements as that of `to`: those above are cut
+    /// off, or `'0'`.
+    pub(in crate::ir::lower) fn companion_resize(
+        &mut self,
+        meta: &Expr,
+        from: u32,
+        to: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        // A single group has the elements in order, whatever their count.
+        if GROUPS == 1 || from == to {
+            meta.clone()
+        } else if from > to {
+            self.companion_slice(meta, from, (to - 1, 0), span)
+        } else {
+            self.companion_place(meta, from, to, 0, span)
+        }
+    }
+
+    /// Each group of the companion `meta` of `elements`.
+    pub(in crate::ir::lower) fn companion_groups(
+        &mut self,
+        meta: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Vec<Expr> {
+        if GROUPS == 1 {
+            return vec![meta.clone()];
+        }
+        let width = elements * GROUP_BITS;
+        (0..GROUPS)
+            .map(|group| self.raw_slice(meta, (group + 1) * width - 1, group * width, span))
+            .collect()
+    }
+
+    /// The companion of `elements` that has these groups.
+    pub(in crate::ir::lower) fn companion_of_groups(
+        &mut self,
+        groups: Vec<Expr>,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let width = elements * GROUP_BITS;
+        let cut = groups.len() > 1;
+        let groups = (0..).zip(groups).map(|(group, bits)| match cut {
+            true => (self.at_width(&bits, width, span), group * width),
+            false => (bits, 0),
+        });
+        let groups = groups.collect();
+        self.side_by_side(groups, span)
+    }
+
+    /// The companion of `elements` shifted by `amount` elements.
+    pub(in crate::ir::lower) fn companion_shift(
+        &mut self,
+        operation: BinOp,
+        meta: &Expr,
+        elements: u32,
+        amount: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let amount = self.companion_offset(amount, span);
+        let groups = self.companion_groups(meta, elements, span);
+        let groups = groups.iter();
+        let groups = groups.map(|group| self.binary(operation, group, &amount, span));
+        let groups = groups.collect();
+        self.companion_of_groups(groups, elements, span)
+    }
+
+    /// Where a group has the element at `position`.
+    pub(in crate::ir::lower) fn companion_offset(
+        &mut self,
+        position: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
+        match GROUP_BITS {
+            1 => position.clone(),
+            bits => self.binary(BinOp::Mul, position, &Expr::Const(u64::from(bits)), span),
+        }
+    }
+
+    /// Values that share no bit, each moved up to its place.
+    fn side_by_side(&mut self, parts: Vec<(Expr, u32)>, span: crate::diag::Span) -> Expr {
+        let mut joined = None;
+        for (bits, at) in parts {
+            let placed = match at {
+                0 => bits,
+                _ => self.binary(BinOp::Shl, &bits, &Expr::Const(u64::from(at)), span),
+            };
+            joined = Some(match joined {
+                Some(lower) => self.binary(BinOp::Or, &lower, &placed, span),
+                None => placed,
+            });
+        }
+        joined.unwrap_or(Expr::Const(0))
+    }
+}
+
+/// The words with the lowest `bits` set.
+fn low_bits(bits: u32) -> Vec<u64> {
+    let mut words = vec![u64::MAX; bits.div_ceil(64).max(1) as usize];
+    if !bits.is_multiple_of(64) {
+        *words.last_mut().expect("a word") = (1 << (bits % 64)) - 1;
+    }
+    words
 }
 
 #[cfg(test)]

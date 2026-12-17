@@ -320,11 +320,13 @@ pub(super) fn packed_logic_binary_table(table: &HashMap<(u64, u64), u64>) -> (Ve
         .unwrap_or(0)
         + 1;
     let cells = side.saturating_mul(side);
-    let mut words = vec![0u64; usize::try_from(cells.saturating_mul(4).div_ceil(64)).unwrap_or(0)];
+    let bits = u64::from(crate::ir::storage::CODE_BITS);
+    let mut words =
+        vec![0u64; usize::try_from(cells.saturating_mul(bits).div_ceil(64)).unwrap_or(0)];
     for (&(left, right), &result) in table {
-        let bit = (left.saturating_mul(side).saturating_add(right)).saturating_mul(4);
+        let bit = (left.saturating_mul(side).saturating_add(right)).saturating_mul(bits);
         if let Some(word) = words.get_mut(usize::try_from(bit / 64).unwrap_or(usize::MAX)) {
-            *word |= (result & 0xF) << (bit % 64);
+            *word |= (result & ((1 << bits) - 1)) << (bit % 64);
         }
     }
     (words, side)

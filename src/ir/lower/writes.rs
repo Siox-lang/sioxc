@@ -206,10 +206,10 @@ impl<'a> Lowering<'a> {
         if !self.holds_metavalues(signal) {
             return value_bit;
         }
-        let binary = arena.disc_in(&expr, &encoding.binary, span);
+        let meta = arena.element_companion(&expr, encoding, span);
         drop(arena);
-        let meta = self.source_select(&binary, &Expr::Const(0), &expr, span);
-        self.with_metavalues(&value_bit, meta, span)
+        let explicit = source_values::ExplicitMeta { elements: 1, meta };
+        self.with_metavalues(&value_bit, explicit, span)
     }
 
     /// A whole struct written to an array element chosen at runtime
@@ -451,15 +451,13 @@ impl<'a> Lowering<'a> {
         let neutral = encoding.high_impedance_value()?;
         let width = self.out.signals.get(signal.0 as usize)?.width;
         let span = self.out.signals[signal.0 as usize].declaration_span;
-        let repeat = |code: u64, stride: u32| {
-            let mut arena = self.source_values.borrow_mut();
-            arena.repeat_plane(&Expr::Const(code), width, stride, span)
-        };
-        let value = repeat(encoding.value_bit(neutral)?, 1);
+        let codes = vec![neutral; width as usize];
+        let value = words_const(encoding.packed(&codes).0);
         if encoding.binary.contains(&neutral) {
             return Some(value);
         }
-        Some(self.with_metavalues(&value, repeat(neutral, 4), span))
+        let explicit = source_values::ExplicitMeta::of(&codes, encoding);
+        Some(self.with_metavalues(&value, explicit, span))
     }
 
     /// The code of a character literal as the enum `element`.
@@ -505,8 +503,9 @@ impl<'a> Lowering<'a> {
         match code {
             None => self.lower_expr(source),
             Some((code, bit, encoding)) if encoding.binary.contains(&code) => Expr::Const(bit),
-            Some((code, bit, _)) => {
-                self.with_metavalues(&Expr::Const(bit), Expr::Const(code), ast::expr_span(source))
+            Some((code, bit, encoding)) => {
+                let explicit = source_values::ExplicitMeta::of(&[code], encoding);
+                self.with_metavalues(&Expr::Const(bit), explicit, ast::expr_span(source))
             }
         }
     }

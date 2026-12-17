@@ -568,28 +568,23 @@ impl<'a> Lowering<'a> {
             .as_deref()
             .and_then(|element| self.logic_encoding(element))
             .cloned();
-        let width = self.out.signals[id.0 as usize].width as usize;
-        let mut words = vec![0u64; width.div_ceil(64).max(1)];
-        let mut discs = vec![0u64; (width * 4).div_ceil(64).max(1)];
-        for &(position, disc) in elements {
-            let (bit, meta) = match &encoding {
-                Some(encoding) => (
-                    encoding.value_bit(disc).unwrap_or(0),
-                    if encoding.binary.contains(&disc) {
-                        0
-                    } else {
-                        disc
-                    },
-                ),
-                None => (disc & 1, 0),
-            };
-            let position = position as usize;
-            words[position / 64] |= bit << (position % 64);
-            discs[position * 4 / 64] |= (meta & 0xF) << (position * 4 % 64);
+        let signal = &mut self.out.signals[id.0 as usize];
+        let Some(encoding) = encoding else {
+            signal.init = vec![0u64; signal.width.div_ceil(64).max(1) as usize];
+            for &(position, bit) in elements {
+                signal.init[position as usize / 64] |= (bit & 1) << (position % 64);
+            }
+            return;
+        };
+        let zero = encoding.binary_value(false).unwrap_or(0);
+        let mut codes = vec![zero; signal.width as usize];
+        for &(position, code) in elements {
+            codes[position as usize] = code;
         }
-        self.out.signals[id.0 as usize].init = words;
-        if discs.iter().any(|&word| word != 0) {
-            self.ensure_meta_companion(id, discs);
+        let (value, meta) = encoding.packed(&codes);
+        signal.init = value;
+        if meta.iter().any(|&word| word != 0) {
+            self.ensure_meta_companion(id, meta);
         }
     }
 
@@ -624,7 +619,8 @@ impl<'a> Lowering<'a> {
         }
         self.out.signals[id.0 as usize].init = words;
         if let Some((_, Some(codes))) = self.bit_string_words(expression) {
-            self.ensure_meta_companion(id, codes);
+            let codes = (0..width).zip(codes).collect::<Vec<_>>();
+            self.seed_packed_codes(id, &codes);
         }
         true
     }

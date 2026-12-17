@@ -119,23 +119,23 @@ impl<'a> Lowering<'a> {
             .unwrap_or_else(|| DEFAULT_LOGIC_TYPE.into())
     }
 
-    /// The words of a bit string (`x"AB"`, `"1X0Z"`), low word first: its value
-    /// bits, element *i* at bit *i*, and, where it spells a metavalue, its
-    /// elements' codes, 4 bits each. `None` for any other expression.
+    /// A bit string (`x"AB"`, `"1X0Z"`) as the words of its value bits, element
+    /// *i* at bit *i*, and, where it spells a metavalue, its elements' codes,
+    /// the lowest first. `None` for any other expression.
     pub(super) fn bit_string_words(&self, e: &ast::Expr) -> Option<(Vec<u64>, Option<Vec<u64>>)> {
         let words = |bits: usize| vec![0u64; bits.div_ceil(64).max(1)];
         match e {
             ast::Expr::StrLit { text, span } => {
                 let element = self.literal_element(*span);
                 let encoding = self.logic_encoding(&element);
-                let elements = text.chars().count();
-                let (mut value, mut codes) = (words(elements), words(4 * elements));
+                let mut value = words(text.chars().count());
+                let mut codes = Vec::new();
                 let mut metavalue = false;
                 for (pos, ch) in text.chars().rev().enumerate() {
                     let code = self.char_disc(ch, &element).unwrap_or(0);
                     let bit = encoding.and_then(|encoding| encoding.value_bit(code));
                     value[pos / 64] |= bit.unwrap_or(0) << (pos % 64);
-                    codes[pos / 16] |= (code & 0xF) << (4 * (pos % 16));
+                    codes.push(code);
                     metavalue |= encoding.is_some_and(|encoding| !encoding.binary.contains(&code));
                 }
                 Some((value, metavalue.then_some(codes)))
@@ -168,24 +168,24 @@ impl<'a> Lowering<'a> {
     /// companion, wherever it is read: an `if` branch (`if oe { d } else {
     /// "ZZZZ" }`) lost them, and a disabled tristate driver read `0000`.
     pub(super) fn literal_with_metavalues(&self, e: &ast::Expr, value: Expr) -> Expr {
-        let Some(meta) = self.bit_string_meta(e) else {
+        let Some(explicit) = self.bit_string_meta(e) else {
             return value;
         };
-        self.with_metavalues(&value, meta, ast::expr_span(e))
+        self.with_metavalues(&value, explicit, ast::expr_span(e))
     }
 
-    /// `value` with `meta` as its companion, whatever its operands' say.
+    /// `value` with a companion of its own.
     pub(super) fn with_metavalues(
         &self,
         value: &Expr,
-        meta: Expr,
+        explicit: source_values::ExplicitMeta,
         span: crate::diag::Span,
     ) -> Expr {
         // Its own arena node, which the companion is recorded on: a bound
         // constant stays a bare constant.
         let mut arena = self.source_values.borrow_mut();
         let id = arena.append(value, span, None);
-        arena.set_explicit_meta(id, meta);
+        arena.set_explicit_meta(id, explicit);
         arena.reference(id)
     }
 
@@ -247,8 +247,14 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<Expr> {
-        self.bit_string_words(e)?.1.map(words_const)
+    /// The companion of a bit string that spells a metavalue.
+    pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<source_values::ExplicitMeta> {
+        let codes = self.bit_string_words(e)?.1?;
+        let element = self.literal_element(ast::expr_span(e));
+        Some(source_values::ExplicitMeta::of(
+            &codes,
+            self.logic_encoding(&element)?,
+        ))
     }
 
     /// The std-derived encoding for a logic type, which owns the value table
