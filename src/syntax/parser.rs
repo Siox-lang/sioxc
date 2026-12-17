@@ -3862,41 +3862,7 @@ impl<'a> Parser<'a> {
                     e = self.question_mark(e, start);
                 }
                 TokenKind::Dot => {
-                    self.bump();
-                    // A tuple position: `t.0`. The lexer reads `t.0.1` as
-                    // `t` `.` `0.1`, so a real splits into two positions.
-                    let fields = match self.kind() {
-                        TokenKind::Int | TokenKind::Float
-                            if self
-                                .cur_text()
-                                .bytes()
-                                .all(|b| b.is_ascii_digit() || b == b'.') =>
-                        {
-                            let text = self.cur_text().to_string();
-                            let t = self.bump();
-                            let mut offset = t.span.start;
-                            text.split('.')
-                                .map(|digits| {
-                                    let len = digits.len() as u32;
-                                    let span = Span::new(t.span.file, offset..offset + len);
-                                    offset += len + 1;
-                                    Ident {
-                                        text: digits.to_string(),
-                                        span,
-                                    }
-                                })
-                                .collect()
-                        }
-                        _ => vec![self.parse_ident()],
-                    };
-                    for field in fields {
-                        let span = self.cover_span(start, field.span);
-                        e = Expr::Field {
-                            base: Box::new(e),
-                            field,
-                            span,
-                        };
-                    }
+                    e = self.field_access(e, start);
                 }
                 // Complex receivers use postfix attributes; simple paths are
                 // classified during resolution. Diagnose the retired spelling.
@@ -3969,31 +3935,7 @@ impl<'a> Parser<'a> {
                                 && self.kind_at(end + 2) == &TokenKind::LParen
                         }) =>
                 {
-                    let Expr::Path(mut path) = e else {
-                        unreachable!()
-                    };
-                    let args = self.parse_generic_args();
-                    let qualifier = vector_bounds(Type::Generic {
-                        base: Box::new(Type::Path(path.clone())),
-                        args,
-                        span: self.cover_span(start, self.prev_span()),
-                    });
-                    while self.eat(TokenKind::ColonColon) {
-                        path.segments.push(self.parse_ident());
-                    }
-                    path.span = self.cover_span(start, self.prev_span());
-                    if !self.at(TokenKind::LParen) {
-                        self.error_here("expected `(`: a type with arguments heads a call");
-                    }
-                    let args = self.parse_call_args();
-                    e = Expr::Call {
-                        callee: Box::new(Expr::Path(path)),
-                        type_args: Vec::new(),
-                        qualifier: Some(Box::new(qualifier)),
-                        args,
-                        bang: false,
-                        span: self.cover_span(start, self.prev_span()),
-                    };
+                    e = self.applied_type_call(e, start);
                 }
                 // `unsigned<8>(x)`, `unsigned<7..0>::left`, `([unsigned<8>; 2])(..)`:
                 // after a vector family `<` opens its bounds, never a
@@ -4022,28 +3964,7 @@ impl<'a> Parser<'a> {
                     e = self.applied_type_value(e, start);
                 }
                 TokenKind::Lt if matches!(e, Expr::Path(_)) && self.angle_then_lparen(self.pos) => {
-                    // A name-shaped argument (`string`, `unsigned<8>`) is a
-                    // type here; a value (`32`) stays an expression.
-                    let type_args = self
-                        .parse_generic_args()
-                        .into_iter()
-                        .map(|arg| match arg {
-                            GenericArg::Positional(_) => match arg.as_type() {
-                                Some(ty) => GenericArg::PositionalType(ty),
-                                None => arg,
-                            },
-                            other => other,
-                        })
-                        .collect();
-                    let args = self.parse_call_args();
-                    e = Expr::Call {
-                        callee: Box::new(e),
-                        type_args,
-                        qualifier: None,
-                        args,
-                        bang: false,
-                        span: self.cover_span(start, self.prev_span()),
-                    };
+                    e = self.generic_call(e, start);
                 }
                 // `assert!(...)`, `name![...]`, `name!{...}` — a macro call.
                 // Its tokens are kept for a user macro; a built-in one reads
@@ -4056,38 +3977,141 @@ impl<'a> Parser<'a> {
                                 TokenKind::LBracket | TokenKind::LBrace
                             )) =>
                 {
-                    self.bump(); // `!`
-                    let open = self.pos;
-                    let mut margs = self.capture_macro_args(true);
-                    let args = if margs.parsed {
-                        self.expression_args(&margs.tokens)
-                    } else if margs.delim == MacroDelim::Paren && Self::is_builtin_macro(&e) {
-                        // A built-in macro's arguments are expressions: say
-                        // what is wrong with them where they are.
-                        let end = self.pos;
-                        self.pos = open;
-                        let args = self.parse_call_args();
-                        self.pos = end;
-                        margs.parsed = true;
-                        args
-                    } else {
-                        Vec::new()
-                    };
-                    let span = self.cover_span(start, self.prev_span());
-                    self.macro_args.entry(span).or_default().push(margs);
-                    e = Expr::Call {
-                        callee: Box::new(e),
-                        type_args: Vec::new(),
-                        qualifier: None,
-                        args,
-                        bang: true,
-                        span,
-                    };
+                    e = self.macro_call(e, start);
                 }
                 _ => break,
             }
         }
         e
+    }
+
+    // A level of nested expressions passes through `parse_postfix` once, so each
+    // form that needs locals has a function, and a frame, of its own.
+
+    /// `e.field`, or a tuple position `e.0`, after `e`.
+    fn field_access(&mut self, mut e: Expr, start: Span) -> Expr {
+        self.bump();
+        // A tuple position: `t.0`. The lexer reads `t.0.1` as
+        // `t` `.` `0.1`, so a real splits into two positions.
+        let fields = match self.kind() {
+            TokenKind::Int | TokenKind::Float
+                if self
+                    .cur_text()
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'.') =>
+            {
+                let text = self.cur_text().to_string();
+                let t = self.bump();
+                let mut offset = t.span.start;
+                text.split('.')
+                    .map(|digits| {
+                        let len = digits.len() as u32;
+                        let span = Span::new(t.span.file, offset..offset + len);
+                        offset += len + 1;
+                        Ident {
+                            text: digits.to_string(),
+                            span,
+                        }
+                    })
+                    .collect()
+            }
+            _ => vec![self.parse_ident()],
+        };
+        for field in fields {
+            let span = self.cover_span(start, field.span);
+            e = Expr::Field {
+                base: Box::new(e),
+                field,
+                span,
+            };
+        }
+        e
+    }
+
+    /// `e::name(..)` of an applied type `e<..>`, after `e`.
+    fn applied_type_call(&mut self, e: Expr, start: Span) -> Expr {
+        let Expr::Path(mut path) = e else {
+            unreachable!()
+        };
+        let args = self.parse_generic_args();
+        let qualifier = vector_bounds(Type::Generic {
+            base: Box::new(Type::Path(path.clone())),
+            args,
+            span: self.cover_span(start, self.prev_span()),
+        });
+        while self.eat(TokenKind::ColonColon) {
+            path.segments.push(self.parse_ident());
+        }
+        path.span = self.cover_span(start, self.prev_span());
+        if !self.at(TokenKind::LParen) {
+            self.error_here("expected `(`: a type with arguments heads a call");
+        }
+        let args = self.parse_call_args();
+        Expr::Call {
+            callee: Box::new(Expr::Path(path)),
+            type_args: Vec::new(),
+            qualifier: Some(Box::new(qualifier)),
+            args,
+            bang: false,
+            span: self.cover_span(start, self.prev_span()),
+        }
+    }
+
+    /// `e<..>(..)`, after `e`.
+    fn generic_call(&mut self, e: Expr, start: Span) -> Expr {
+        // A name-shaped argument (`string`, `unsigned<8>`) is a
+        // type here; a value (`32`) stays an expression.
+        let type_args = self
+            .parse_generic_args()
+            .into_iter()
+            .map(|arg| match arg {
+                GenericArg::Positional(_) => match arg.as_type() {
+                    Some(ty) => GenericArg::PositionalType(ty),
+                    None => arg,
+                },
+                other => other,
+            })
+            .collect();
+        let args = self.parse_call_args();
+        Expr::Call {
+            callee: Box::new(e),
+            type_args,
+            qualifier: None,
+            args,
+            bang: false,
+            span: self.cover_span(start, self.prev_span()),
+        }
+    }
+
+    /// `e!(..)`, `e![..]` or `e!{..}`, after `e`.
+    fn macro_call(&mut self, e: Expr, start: Span) -> Expr {
+        self.bump(); // `!`
+        let open = self.pos;
+        let mut margs = self.capture_macro_args(true);
+        let args = if margs.parsed {
+            self.expression_args(&margs.tokens)
+        } else if margs.delim == MacroDelim::Paren && Self::is_builtin_macro(&e) {
+            // A built-in macro's arguments are expressions: say
+            // what is wrong with them where they are.
+            let end = self.pos;
+            self.pos = open;
+            let args = self.parse_call_args();
+            self.pos = end;
+            margs.parsed = true;
+            args
+        } else {
+            Vec::new()
+        };
+        let span = self.cover_span(start, self.prev_span());
+        self.macro_args.entry(span).or_default().push(margs);
+        Expr::Call {
+            callee: Box::new(e),
+            type_args: Vec::new(),
+            qualifier: None,
+            args,
+            bang: true,
+            span,
+        }
     }
 
     /// Whether a path and `!` and an opening delimiter start here: a macro
