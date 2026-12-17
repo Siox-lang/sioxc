@@ -84,14 +84,8 @@ impl<'a> Lowering<'a> {
             if !seen.insert(sig.0) || driven.contains(&sig.0) {
                 continue;
             }
-            let signal = &self.out.signals[sig.0 as usize];
-            let path = signal.path.clone();
-            self.sink.emit(
-                crate::diag::Diagnostic::warning(format!("output port `{path}` is never driven"))
-                    .with_code(crate::diag::codes::UNDRIVEN_OUTPUT)
-                    .at(signal.declaration_span)
-                    .help("drive it inside the entity, or make it an `in`/`inout` port"),
-            );
+            let path = self.out.signals[sig.0 as usize].path.clone();
+            self.warn_undriven(sig, &path, true);
         }
         // Internal value-less `let` signals that are never driven — a forgotten
         // assignment (they read `0` forever).
@@ -108,14 +102,8 @@ impl<'a> Lowering<'a> {
             {
                 continue;
             }
-            let signal = &self.out.signals[sig.0 as usize];
-            let path = signal.path.clone();
-            self.sink.emit(
-                crate::diag::Diagnostic::warning(format!("signal `{path}` is never driven"))
-                    .with_code(crate::diag::codes::UNDRIVEN_OUTPUT)
-                    .at(signal.declaration_span)
-                    .help("assign it, give it an initial value, or remove it"),
-            );
+            let path = self.out.signals[sig.0 as usize].path.clone();
+            self.warn_undriven(sig, &path, false);
         }
     }
 
@@ -177,6 +165,7 @@ impl<'a> Lowering<'a> {
     /// so both are excluded to avoid false positives.
     pub(super) fn lint_possible_latches(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
+        let elementwise = self.lint_elements();
         // Sequential state: any signal a clocked block updates.
         let mut sequential: BTreeSet<u32> = BTreeSet::new();
         for eb in &self.hardware.event_blocks {
@@ -197,21 +186,132 @@ impl<'a> Lowering<'a> {
                 || sequential.contains(t)
                 || ctxs[t].len() > 1
                 || self.lint_defaulted.contains(t)
+                || elementwise.contains(t)
             {
                 continue;
             }
-            let signal = &self.out.signals[*t as usize];
-            let path = signal.path.clone();
-            self.sink.emit(
-                crate::diag::Diagnostic::warning(format!(
-                    "`{path}` is only assigned under a condition, so it holds its \
-                     previous value otherwise (inferred latch)"
-                ))
-                .with_code(crate::diag::codes::POSSIBLE_LATCH)
-                .at(signal.declaration_span)
-                .help("give it an unconditional default assignment"),
-            );
+            let path = self.out.signals[*t as usize].path.clone();
+            self.warn_latch(SignalId(*t), &path);
         }
+    }
+
+    /// Both lints above for arrays written in parts: each element that is
+    /// never driven, or only under a condition, as if it were a signal of its
+    /// own. Returns the arrays.
+    fn lint_elements(&mut self) -> std::collections::BTreeSet<u32> {
+        use std::collections::BTreeMap;
+        #[derive(Clone, Default)]
+        struct Writers {
+            context: Option<u32>,
+            several: bool,
+            defaulted: bool,
+            clocked: bool,
+        }
+        let drivers = self.hardware.drivers.iter();
+        let blocks = self.hardware.event_blocks.iter();
+        let writes: Vec<_> = drivers
+            .map(|d| (d.target, d.ctx, d.cond.is_none(), false, &d.part))
+            .chain(blocks.flat_map(|block| {
+                let updates = block.updates.iter();
+                updates.map(move |u| (u.target, block.ctx, false, true, &u.part))
+            }))
+            .collect();
+        let mut arrays: BTreeMap<u32, Vec<Writers>> = BTreeMap::new();
+        for (target, .., part) in &writes {
+            let signal = &self.out.signals[target.0 as usize];
+            let layout = self.out.source_layouts.get(&signal.path);
+            if let Some(layout) = layout.filter(|l| !part.is_empty() && l.is_packed_array()) {
+                let count = (signal.width / layout.field()) as usize;
+                let elements = arrays.entry(target.0);
+                elements.or_insert_with(|| vec![Writers::default(); count]);
+            }
+        }
+        for (target, ctx, default, clocked, part) in writes {
+            let Some(elements) = arrays.get_mut(&target.0) else {
+                continue;
+            };
+            let field = self.signal_field(target);
+            let whole = [(elements.len() as u32 * field - 1, 0)];
+            let part = if part.is_empty() { &whole } else { &part[..] };
+            for &(hi, lo) in part {
+                for element in &mut elements[(lo / field) as usize..=(hi / field) as usize] {
+                    element.several |= *element.context.get_or_insert(ctx) != ctx;
+                    element.defaulted |= default;
+                    element.clocked |= clocked;
+                }
+            }
+        }
+        for (&target, elements) in &arrays {
+            let signal = SignalId(target);
+            let field = self.signal_field(signal);
+            // Neighbours with the same fault make one warning, from the first
+            // element on.
+            let runs = |faulty: &dyn Fn(&Writers) -> bool| {
+                let mut runs: Vec<(u32, u32)> = Vec::new();
+                let count = elements.len() as u32;
+                for (at, _) in (0..count).zip(elements).rev().filter(|(_, e)| faulty(e)) {
+                    match runs.last_mut() {
+                        Some((_, lo)) if *lo == at + 1 => *lo = at,
+                        _ => runs.push((at, at)),
+                    }
+                }
+                let bits = |(hi, lo): (u32, u32)| (hi * field + field - 1, lo * field);
+                runs.into_iter().map(bits).collect::<Vec<_>>()
+            };
+            let latches =
+                runs(&|e| e.context.is_some() && !e.several && !e.defaulted && !e.clocked);
+            let undriven = runs(&|e| e.context.is_none());
+            if !self.lint_defaulted.contains(&target) {
+                for (hi, lo) in latches {
+                    let name = self.element_name(signal, hi, lo);
+                    self.warn_latch(signal, &name);
+                }
+            }
+            let port = self.plain_out_ports.contains(&signal);
+            let expected = port || self.undriven_lets.contains(&signal);
+            if expected
+                && !self.procedural_driven.contains(&target)
+                && !self.unbuilt.contains(&target)
+            {
+                for (hi, lo) in undriven {
+                    let name = self.element_name(signal, hi, lo);
+                    self.warn_undriven(signal, &name, port);
+                }
+            }
+        }
+        arrays.into_keys().collect()
+    }
+
+    fn warn_latch(&mut self, signal: SignalId, name: &str) {
+        self.sink.emit(
+            crate::diag::Diagnostic::warning(format!(
+                "`{name}` is only assigned under a condition, so it holds its \
+                 previous value otherwise (inferred latch)"
+            ))
+            .with_code(crate::diag::codes::POSSIBLE_LATCH)
+            .at(self.out.signals[signal.0 as usize].declaration_span)
+            .help("give it an unconditional default assignment"),
+        );
+    }
+
+    fn warn_undriven(&mut self, signal: SignalId, name: &str, port: bool) {
+        let (what, help) = if port {
+            (
+                "output port",
+                "drive it inside the entity, or make it an `in`/`inout` port",
+            )
+        } else {
+            (
+                "signal",
+                "assign it, give it an initial value, or remove it",
+            )
+        };
+        self.sink.emit(
+            crate::diag::Diagnostic::warning(format!("{what} `{name}` is never driven"))
+                .with_code(crate::diag::codes::UNDRIVEN_OUTPUT)
+                .at(self.out.signals[signal.0 as usize].declaration_span)
+                .help(help),
+        );
     }
 
     /// Report value names that matched no signal, constant or parameter.

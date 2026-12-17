@@ -870,3 +870,28 @@ fn enum_signals_carry_symbols() {
         Some("Idle")
     );
 }
+
+/// An array in one signal has the faults of its elements: those that only a
+/// condition assigns, and those nothing drives.
+#[test]
+fn faults_of_array_elements_are_reported() {
+    let found = lower_diags(
+        "module m; use std::logic::Bit;
+         entity E { s: Bit in, t: Bit in, y: [Bit; 8] out }
+         impl E {
+           process { if s == '1' { y[0..2] = \"101\"; } }
+           process { y[3] = t; if s == '1' { y[3] = s; } }
+           y[4] = t; y[7] = t;
+         }
+         entity H {}
+         impl H { let s: Bit; let t: Bit; let y: [Bit; 8]; let e: E = { .s = s, .t = t, .y = y }; }",
+    );
+    let about =
+        |text: &str| -> Vec<&String> { (found.iter().filter(|d| d.contains(text))).collect() };
+    let latches = about("inferred latch");
+    assert_eq!(latches.len(), 1, "{found:#?}");
+    assert!(latches[0].contains("y[0..2]`"), "{found:#?}");
+    let undriven = about("never driven");
+    assert_eq!(undriven.len(), 1, "{found:#?}");
+    assert!(undriven[0].contains("y[5..6]`"), "{found:#?}");
+}

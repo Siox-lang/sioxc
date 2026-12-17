@@ -229,7 +229,11 @@ impl<'a> Lowering<'a> {
                     Some((rest.to_string(), word))
                 })
                 .collect();
-            leaves.extend(self.consts.iter().filter_map(|(name, value)| {
+            // A leaf's code, where it has one: `consts` holds the number the
+            // source gives an enum's value.
+            let numbers = self.consts.iter();
+            let numbers = numbers.filter(|(name, _)| !self.const_values.contains_key(*name));
+            leaves.extend(numbers.filter_map(|(name, value)| {
                 let rest = name
                     .strip_prefix(&key)
                     .filter(|rest| rest.starts_with('['))?;

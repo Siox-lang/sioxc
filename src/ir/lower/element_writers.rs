@@ -72,7 +72,6 @@ impl<'a> Lowering<'a> {
         signal: SignalId,
         writers: &BTreeMap<u32, Vec<(u32, u32)>>,
     ) -> Vec<(String, BTreeSet<u32>)> {
-        let path = &self.out.signals[signal.0 as usize].path;
         let top = self.out.signals[signal.0 as usize].width.max(1) - 1;
         let parts = |ctx: &u32| match writers[ctx].as_slice() {
             [] => vec![(top, 0)],
@@ -95,21 +94,27 @@ impl<'a> Lowering<'a> {
                 _ => contested.push((hi, lo, here)),
             }
         }
+        (contested.into_iter())
+            .map(|(hi, lo, contexts)| (self.element_name(signal, hi, lo), contexts))
+            .collect()
+    }
+
+    /// What the source calls the elements of `signal` in the bits `hi..=lo`.
+    pub(super) fn element_name(&self, signal: SignalId, hi: u32, lo: u32) -> String {
+        let signal = &self.out.signals[signal.0 as usize];
+        let path = &signal.path;
         let (range, field) = match self.out.source_layouts.get(path).map(|layout| &layout.kind) {
             Some(LayoutKind::Packed { range, field, .. }) => (*range, *field),
             _ => (None, 1),
         };
-        let name = |hi: u32, lo: u32| match (range, hi / field, lo / field) {
-            _ if (hi, lo) == (top, 0) => path.clone(),
+        match (range, hi / field, lo / field) {
+            _ if (hi, lo) == (signal.width.max(1) - 1, 0) => path.clone(),
             (Some(range), hi, lo) if hi == lo => format!("{path}[{}]", range.label_at(lo)),
             (Some(range), hi, lo) => {
                 format!("{path}[{}..{}]", range.label_at(hi), range.label_at(lo))
             }
             (None, ..) => path.clone(),
-        };
-        (contested.into_iter())
-            .map(|(hi, lo, contexts)| (name(hi, lo), contexts))
-            .collect()
+        }
     }
 
     fn combine_writers(&mut self, signal: SignalId, writers: &Writers) {
