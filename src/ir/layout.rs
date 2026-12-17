@@ -124,7 +124,8 @@ pub enum LayoutKind {
     Packed {
         /// Total bit width of the packed signal.
         width: u32,
-        /// The nominal vector family, such as `unsigned`.
+        /// The nominal vector family, such as `unsigned`; empty for a plain
+        /// array, `[Bit; 8]`.
         family: String,
         /// The declared index range, when it is known.
         range: Option<LayoutRange>,
@@ -160,6 +161,78 @@ pub enum LayoutKind {
 }
 
 impl SourceLayout {
+    /// An array of `element`s. Where each takes a single bit, they share one
+    /// register; without a range it is a runtime handle or not sized yet.
+    pub fn array(span: crate::diag::Span, range: Option<LayoutRange>, element: Self) -> Self {
+        let length = range
+            .and_then(LayoutRange::len)
+            .and_then(|length| u32::try_from(length).ok());
+        let kind = match (&element.kind, length) {
+            (
+                LayoutKind::Scalar {
+                    width: 1,
+                    domain: ScalarDomain::Enum(name),
+                    ..
+                },
+                Some(width),
+            ) => LayoutKind::Packed {
+                width,
+                family: String::new(),
+                range,
+                element_enum: Some(name.clone()),
+            },
+            _ => LayoutKind::Array {
+                range,
+                element: Box::new(element),
+            },
+        };
+        Self { span, kind }
+    }
+
+    /// The same layout with the elements of every plain packed array apart, as
+    /// a table of constants keeps them.
+    pub(crate) fn spread(&self) -> Self {
+        let kind = match &self.kind {
+            LayoutKind::Packed {
+                family,
+                range,
+                element_enum: Some(name),
+                ..
+            } if family.is_empty() => LayoutKind::Array {
+                range: *range,
+                element: Box::new(Self {
+                    span: self.span,
+                    kind: LayoutKind::Scalar {
+                        width: 1,
+                        domain: ScalarDomain::Enum(name.clone()),
+                        nominal: Some(name.clone()),
+                        value_range: None,
+                    },
+                }),
+            },
+            LayoutKind::Array { range, element } => LayoutKind::Array {
+                range: *range,
+                element: Box::new(element.spread()),
+            },
+            LayoutKind::Struct { name, view, fields } => LayoutKind::Struct {
+                name: name.clone(),
+                view: view.clone(),
+                fields: fields
+                    .iter()
+                    .map(|field| LayoutField {
+                        layout: field.layout.spread(),
+                        ..field.clone()
+                    })
+                    .collect(),
+            },
+            kind => kind.clone(),
+        };
+        Self {
+            span: self.span,
+            kind,
+        }
+    }
+
     /// Total logical bits in this value, with recursive checked arithmetic.
     /// Unknown widths and an overflow return `None` rather than inventing a
     /// truncated aggregate size.

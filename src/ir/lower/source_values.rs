@@ -611,6 +611,42 @@ impl SourceValues {
     }
 }
 
+/// The plain arrays of one-bit elements in a layout: where each is, its range,
+/// and whether its elements share a register.
+fn bit_arrays(layout: &SourceLayout, path: String, out: &mut Vec<(String, LayoutRange, bool)>) {
+    match &layout.kind {
+        LayoutKind::Packed {
+            family,
+            range: Some(range),
+            ..
+        } if family.is_empty() => out.push((path, *range, true)),
+        LayoutKind::Array {
+            range: Some(range),
+            element,
+        } => match element.kind {
+            LayoutKind::Scalar {
+                width: 1,
+                domain: ScalarDomain::Enum(_),
+                ..
+            } => out.push((path, *range, false)),
+            LayoutKind::Scalar { .. } => {}
+            _ => {
+                for label in loop_range(range.left, range.right) {
+                    bit_arrays(element, format!("{path}[{label}]"), out);
+                }
+            }
+        },
+        LayoutKind::Struct { fields, .. } => {
+            for field in fields {
+                let separator = if path.is_empty() { "" } else { "." };
+                let path = format!("{path}{separator}{}", field.name);
+                bit_arrays(&field.layout, path, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn visit_references(expression: &mut Expr, visit: &mut impl FnMut(ProcessValueId) -> Expr) {
     match expression {
         Expr::Canonical { value, .. } => *expression = visit(*value),
@@ -813,7 +849,7 @@ impl Lowering<'_> {
             let id = arena.bind_layout(&expression, layout, span);
             arena.reference(id)
         };
-        match value {
+        match self.fit_packed_leaves(value, &layout, span) {
             Val::Scalar(expression) => Val::Scalar(bind(expression, layout)),
             Val::Fields(fields) => {
                 let mut layouts = HashMap::new();
@@ -832,6 +868,152 @@ impl Lowering<'_> {
                 )
             }
         }
+    }
+
+    /// A value whose packed arrays come as their elements (`[0]`, `v[1]`), as
+    /// constants keep them, with each joined; and one whose elements the layout
+    /// keeps apart, split.
+    fn fit_packed_leaves(&self, value: Val, layout: &SourceLayout, span: crate::diag::Span) -> Val {
+        let mut arrays = Vec::new();
+        bit_arrays(layout, String::new(), &mut arrays);
+        if arrays.is_empty() {
+            return value;
+        }
+        let mut fields = match value {
+            Val::Scalar(whole) => vec![(String::new(), whole)],
+            Val::Fields(fields) => fields,
+        };
+        for (path, range, joined) in arrays {
+            let names: Vec<String> = loop_range(range.left, range.right)
+                .into_iter()
+                .map(|label| format!("{path}[{label}]"))
+                .collect();
+            let whole = fields.iter().position(|(name, _)| *name == path);
+            if let (false, Some(at)) = (joined, whole) {
+                let (_, whole) = fields.remove(at);
+                let positions = (0..names.len() as u32).rev();
+                let words = self.constant_bits(&whole, names.len() as u32);
+                fields.extend(names.into_iter().zip(positions).map(|(name, position)| {
+                    let element = match &words {
+                        Some(words) => {
+                            let word = words.get(position as usize / 64).copied().unwrap_or(0);
+                            Expr::Const((word >> (position % 64)) & 1)
+                        }
+                        None => self.source_slice(&whole, position, position, span),
+                    };
+                    (name, element)
+                }));
+            } else if let (true, None) = (joined, whole) {
+                let elements: Vec<Expr> = names
+                    .iter()
+                    .filter_map(|name| fields.iter().find(|(field, _)| field == name))
+                    .map(|(_, element)| element.clone())
+                    .collect();
+                if elements.len() != names.len() {
+                    continue;
+                }
+                let names: HashSet<String> = names.into_iter().collect();
+                fields.retain(|(name, _)| !names.contains(name));
+                fields.push((path, self.join_all(elements, span)));
+            }
+        }
+        match fields.as_slice() {
+            [(name, whole)] if name.is_empty() => Val::Scalar(whole.clone()),
+            _ => Val::Fields(fields),
+        }
+    }
+
+    /// The low `width` bits of a value made of constants by the operations that
+    /// join, pick and replace elements, as a function that fills an array
+    /// returns it. `None` for any other value.
+    fn constant_bits(&self, value: &Expr, width: u32) -> Option<Vec<u64>> {
+        let count = width.div_ceil(64).max(1) as usize;
+        let fit = |mut words: Vec<u64>| {
+            words.resize(count, 0);
+            if !width.is_multiple_of(64) {
+                words[count - 1] &= (1 << (width % 64)) - 1;
+            }
+            words
+        };
+        // `words` moved up by `by` bits, or down where it is negative.
+        let moved = |words: &[u64], by: i64| {
+            let bit = |at: i64| {
+                let word = usize::try_from(at.div_euclid(64)).ok()?;
+                Some(words.get(word)? >> at.rem_euclid(64) & 1)
+            };
+            let mut out = vec![0; count];
+            for at in 0..i64::from(width) {
+                out[at as usize / 64] |= bit(at - by).unwrap_or(0) << (at % 64);
+            }
+            out
+        };
+        match value {
+            Expr::Const(word) => Some(fit(vec![*word])),
+            Expr::WideConst(words) => Some(fit(words.clone())),
+            Expr::Canonical { value: id, .. } => {
+                let node = self.source_node(*id);
+                self.constant_bits(&node, width).or_else(|| {
+                    let values = &self.source_values.borrow().ir.values;
+                    let number = crate::ir::arena_constant_integer(*id, values)?;
+                    (width <= 64).then(|| fit(vec![number as u64]))
+                })
+            }
+            Expr::Slice { base, hi, lo } => {
+                let base = self.constant_bits(base, hi.checked_add(1)?)?;
+                Some(moved(&base, -i64::from(*lo)))
+            }
+            Expr::Select { cond, then, els } => {
+                let taken = self.constant_condition(cond)?;
+                self.constant_bits(if taken { then } else { els }, width)
+            }
+            Expr::Binary {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } => {
+                let by = u32::try_from(self.constant_expr(rhs)?).ok()?;
+                Some(moved(&self.constant_bits(lhs, width)?, i64::from(by)))
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let join: fn(u64, u64) -> u64 = match op {
+                    BinOp::And => |left, right| left & right,
+                    BinOp::Or => |left, right| left | right,
+                    BinOp::Xor => |left, right| left ^ right,
+                    _ => return None,
+                };
+                let left = self.constant_bits(lhs, width)?;
+                let right = self.constant_bits(rhs, width)?;
+                Some(
+                    left.into_iter()
+                        .zip(right)
+                        .map(|(l, r)| join(l, r))
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// One-bit elements joined, the first one highest.
+    pub(super) fn join_all(&self, elements: Vec<Expr>, span: crate::diag::Span) -> Expr {
+        let constant: Option<Vec<u64>> = elements
+            .iter()
+            .map(|element| self.constant_expr(element).map(|bit| bit as u64 & 1))
+            .collect();
+        if let Some(bits) = constant.filter(|bits| !bits.is_empty()) {
+            let mut words = vec![0; bits.len().div_ceil(64)];
+            for (position, bit) in bits.iter().rev().enumerate() {
+                words[position / 64] |= bit << (position % 64);
+            }
+            return match words.as_slice() {
+                [word] => Expr::Const(*word),
+                _ => Expr::WideConst(words),
+            };
+        }
+        elements
+            .into_iter()
+            .reduce(|higher, next| self.join_elements(&higher, &next, 1, span))
+            .unwrap_or(Expr::Unknown)
     }
 
     /// An explicit scalar evaluation boundary, unlike an inferred type hint

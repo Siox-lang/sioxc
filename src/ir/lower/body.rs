@@ -453,11 +453,16 @@ impl<'a> Lowering<'a> {
                     // takes the indices from the declared range (so a
                     // non-zero-based array seeds the right elements) and seeds
                     // an aggregate element through the struct path.
+                    let plain_packed = |this: &Self| {
+                        this.persisted_layout(&l.name.text).is_some_and(|layout| {
+                            matches!(&layout.kind, LayoutKind::Packed { family, .. } if family.is_empty())
+                        })
+                    };
                     if let Some(ast::Expr::Array { elems, .. }) = &l.value {
                         let name = l.name.text.clone();
                         self.seed_elements(&name, elems.iter().collect(), l.span);
                     } else if let Some(value) = l.value.as_ref().filter(|value| {
-                        self.local_array.contains_key(&l.name.text)
+                        (self.local_array.contains_key(&l.name.text) || plain_packed(self))
                             && !self.local_struct.contains_key(&l.name.text)
                             && !matches!(value, ast::Expr::StrLit { .. })
                             && Self::fs_read_call(value).is_none()
@@ -584,10 +589,15 @@ impl<'a> Lowering<'a> {
                             .unwrap_or_default();
                         match std::fs::read(self.base_dir.join(fpath)) {
                             Ok(bytes) if !targets.is_empty() => {
-                                let element_width =
-                                    self.out.signals[targets[0].0 as usize].width.max(1);
+                                // A file holds each element in bytes of its own.
+                                let width = self.out.signals[targets[0].0 as usize].width.max(1);
+                                let (count, element_width) = if plain_packed(self) {
+                                    (width as usize, 1)
+                                } else {
+                                    (targets.len(), width)
+                                };
                                 let element_bytes = element_width.div_ceil(8) as usize;
-                                let capacity = element_bytes.saturating_mul(targets.len());
+                                let capacity = element_bytes.saturating_mul(count);
                                 if bytes.len() > capacity {
                                     self.sink.emit(
                                         crate::diag::Diagnostic::error(format!(
@@ -595,11 +605,17 @@ impl<'a> Lowering<'a> {
                                             crate::syntax::pretty::type_str(requested),
                                             bytes.len(),
                                             l.name.text,
-                                            targets.len()
+                                            count
                                         ))
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),
                                     );
+                                }
+                                if let (true, [id]) = (plain_packed(self), targets.as_slice()) {
+                                    let elements: Vec<u64> =
+                                        bytes.iter().map(|&byte| u64::from(byte & 1)).collect();
+                                    self.seed_element_words(*id, &elements);
+                                    continue;
                                 }
                                 for (position, id) in targets.into_iter().enumerate() {
                                     self.out.signals[id.0 as usize].init = file_integer_words(
@@ -626,6 +642,12 @@ impl<'a> Lowering<'a> {
                     if let (Some(v), Some(&id)) = (&l.value, self.locals.get(&l.name.text)) {
                         let seeded = match self.family_literal(v).map(<[ast::Expr]>::to_vec) {
                             Some(elements) => self.seed_family_literal(id, &l.name.text, &elements),
+                            // Seeded with the arrays above.
+                            None if plain_packed(self)
+                                && !matches!(v, ast::Expr::StrLit { .. }) =>
+                            {
+                                true
+                            }
                             None => self.seed_constant_leaf(id, v),
                         };
                         if !seeded {
@@ -825,7 +847,7 @@ impl<'a> Lowering<'a> {
                             self.cur_ctx = saved;
                         }
                     } else {
-                        let expr = self.lower_expr(value);
+                        let expr = self.lower_for_signal(value, child_id);
                         let ctx = self.next_ctx_at(ast::expr_span(value));
                         self.hardware.drivers.push(Driver {
                             span: self.cur_span,

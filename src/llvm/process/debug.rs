@@ -469,6 +469,9 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
     }
 
     fn ty(&self, design: &Design, layout: &SourceLayout, normalized: bool) -> Option<DIType<'ctx>> {
+        if shared_elements(layout).is_some() {
+            return self.ty(design, &layout.spread(), normalized);
+        }
         let width = layout.packed_width()?;
         let file = self.file(layout.span.file);
         let line = self.sources.line_col(layout.span.file, layout.span.start).0;
@@ -890,6 +893,14 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         logical: &mut u32,
         byte: &mut u32,
     ) {
+        if let Some((width, element)) = shared_elements(layout) {
+            for position in (0..width).rev() {
+                let mut at = *logical + position;
+                self.copy_fields(builder, buffer, value, &element, &mut at, byte);
+            }
+            *logical += width;
+            return;
+        }
         match &layout.kind {
             LayoutKind::Struct { fields, .. } => {
                 for field in fields {
@@ -1280,7 +1291,22 @@ fn contains(extent: Span, span: Span) -> bool {
     extent.file == span.file && extent.start <= span.start && span.start < extent.end
 }
 
+/// The count and the layout of the elements of an array that keeps them in one
+/// register, the first one highest. The debugger shows each under its label,
+/// as it does the elements of any other array.
+fn shared_elements(layout: &SourceLayout) -> Option<(u32, SourceLayout)> {
+    match (&layout.kind, layout.spread().kind) {
+        (LayoutKind::Packed { width, .. }, LayoutKind::Array { element, .. }) => {
+            Some((*width, *element))
+        }
+        _ => None,
+    }
+}
+
 fn inspection_bits(layout: &SourceLayout) -> Option<u64> {
+    if let Some((count, element)) = shared_elements(layout) {
+        return u64::from(count).checked_mul(inspection_bits(&element)?);
+    }
     match &layout.kind {
         LayoutKind::Struct { fields, .. } => fields.iter().try_fold(0u64, |total, field| {
             total.checked_add(inspection_bits(&field.layout)?)
@@ -1293,11 +1319,15 @@ fn inspection_bits(layout: &SourceLayout) -> Option<u64> {
     }
 }
 
-fn needs_mirror(layout: &SourceLayout) -> bool {
-    (matches!(
+fn is_aggregate(layout: &SourceLayout) -> bool {
+    matches!(
         layout.kind,
         LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-    ) && inspection_bits(layout) != layout.bit_width())
+    ) || shared_elements(layout).is_some()
+}
+
+fn needs_mirror(layout: &SourceLayout) -> bool {
+    (is_aggregate(layout) && inspection_bits(layout) != layout.bit_width())
         // DWARF addresses expose whole bytes, but LLVM iN stores do not
         // specify the unused bits of the final byte. Normalize both signs.
         || layout

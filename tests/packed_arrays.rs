@@ -1,0 +1,331 @@
+//! An array of one-bit elements (`[Bit; 8]`, `[Bool; 3]`) is one register
+//! (`docs/proposals/packed-storage.md`). Its elements, its parts and what it
+//! prints stay those of an array. Each expected line is worked out here from
+//! the elements, never from another form of the same design.
+#![cfg(feature = "llvm")]
+
+use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+use std::path::PathBuf;
+use std::process::Command;
+
+/// A directory with the test executable `test` of `source`.
+fn build(name: &str, source: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("siox_arrays_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join(format!("{name}.siox")), source),
+            Emit::TestExecutable,
+        )
+        .with_output(dir.join("test")),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{name}: {} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    dir
+}
+
+/// The lines the testbench prints, without the quotes of its characters.
+fn run(name: &str, source: &str) -> Vec<String> {
+    let dir = build(name, source);
+    let output = Command::new(dir.join("test")).output().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{name}: {text}");
+    let lines = text.lines().filter_map(|line| line.strip_prefix("| "));
+    lines.map(|line| line.replace('\'', "")).collect()
+}
+
+const VALUE: &str = "11010010";
+
+/// The elements of [`VALUE`] at `labels`.
+fn at(labels: &[usize]) -> String {
+    let element = |&label: &usize| VALUE.as_bytes()[label] as char;
+    labels.iter().map(element).collect()
+}
+
+/// A slice written either way takes its elements in the order written, of a
+/// vector of either direction and of an array; a part written so fills them in
+/// that order.
+#[test]
+fn slices_run_in_the_direction_they_are_written() {
+    for (form, whole, half) in [
+        ("descending", "W<8>", "W<0..3>"),
+        ("ascending", "W<0..7>", "W<0..3>"),
+        ("array", "[Bit; 8]", "[Bit; 4]"),
+    ] {
+        let printed = run(
+            form,
+            &format!(
+                r#"module g;
+use std::logic::Bit;
+struct W([Bit]);
+entity E {{ a: {whole} in, up: {half} out, down: {half} out, y: {whole} out, z: {whole} out }}
+impl E {{
+    up = a[2..5]; down = a[5..2];
+    y[0..3] = a[7..4]; y[7..4] = a[0..3];
+    z[7..4] = a[7..4]; z[0..3] = a[0..3];
+}}
+#[test] entity T {{}}
+impl T {{
+    let a: {whole}; let up: {half}; let down: {half}; let y: {whole}; let z: {whole};
+    let e: E = {{ .a = a, .up = up, .down = down, .y = y, .z = z }};
+    run: process {{
+        {set} await 1ns;
+        print!("| {{}}{{}}{{}}{{}} {{}}{{}}{{}}{{}}", up[0], up[1], up[2], up[3], down[0], down[1], down[2], down[3]);
+        print!("| {{}}{{}}{{}}{{}}{{}}{{}}{{}}{{}}", y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]);
+        print!("| {{}}{{}}{{}}{{}}{{}}{{}}{{}}{{}}", z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7]);
+    }}
+}}
+"#,
+                set = (VALUE.chars().enumerate())
+                    .map(|(label, bit)| format!("a[{label}] = '{bit}'; "))
+                    .collect::<String>(),
+            ),
+        );
+        let expected = [
+            format!("{} {}", at(&[2, 3, 4, 5]), at(&[5, 4, 3, 2])),
+            at(&[7, 6, 5, 4, 3, 2, 1, 0]),
+            at(&[0, 1, 2, 3, 4, 5, 6, 7]),
+        ];
+        assert_eq!(printed, expected, "{whole}");
+    }
+}
+
+/// A loop whose bounds are read from a port writes every element it names.
+#[test]
+fn a_loop_over_a_ports_range_writes_every_element() {
+    for (form, vector) in [("loop_array", "[Bit; 8]"), ("loop_vector", "W<8>")] {
+        let printed = run(
+            form,
+            &format!(
+                r#"module g;
+use std::logic::Bit;
+struct W([Bit]);
+entity E {{ a: {vector} in, y: {vector} out, z: {vector} out }}
+impl E {{
+    for k in a::low..a::high {{ y[k] = a[k]; }}
+    process {{ for k in a::low..a::high {{ z[k] = not a[k]; }} }}
+}}
+#[test] entity T {{}}
+impl T {{
+    let a: {vector}; let y: {vector}; let z: {vector};
+    let e: E = {{ .a = a, .y = y, .z = z }};
+    run: process {{
+        a[0] = '1'; a[1] = '1'; a[3] = '1'; a[6] = '1'; await 1ns;
+        print!("| {{}}{{}}{{}}{{}}{{}}{{}}{{}}{{}}", y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]);
+        print!("| {{}}{{}}{{}}{{}}{{}}{{}}{{}}{{}}", z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7]);
+    }}
+}}
+"#
+            ),
+        );
+        let not: String = (VALUE.chars())
+            .map(|bit| if bit == '1' { '0' } else { '1' })
+            .collect();
+        assert_eq!(printed, [VALUE.to_string(), not], "{vector}");
+    }
+}
+
+/// `Bool`, an enum whose `'1'` comes first and one that numbers its variants
+/// keep them through storage: a default, a literal, a constant or a runtime
+/// index, a comparison, in hardware and in the testbench.
+#[test]
+fn elements_are_the_variants_of_their_enum() {
+    let printed = run(
+        "variants",
+        r#"module g;
+use std::logic::{Bit, ClockLike};
+enum Inv { '1', '0' }
+enum Dir { Up = 1, Down = 0 }
+entity E { clk: Bit in, i: integer<0..2> in, b: [Bool; 3] out, v: [Inv; 3] out, d: [Dir; 3] out,
+    read: Inv out, same: Bool out }
+impl E {
+    b = [true, false, true]; v = ['1', '0', '0'];
+    process { if clk.rising() { d[i] = Dir::Down; } }
+    read = v[i]; same = v[i] == '1';
+}
+#[test] entity T {}
+impl T {
+    let clk: Bit; let i: integer<0..2>; let b: [Bool; 3]; let v: [Inv; 3]; let d: [Dir; 3];
+    let read: Inv; let same: Bool;
+    let e: E = { .clk = clk, .i = i, .b = b, .v = v, .d = d, .read = read, .same = same };
+    run: process {
+        let x: [Inv; 3] = ['0', '1', '0']; let y: [Dir; 2]; let z: [Bool; 2];
+        await 1ns;
+        print!("| {} {} {}", b[0], b[1], b[2]);
+        print!("| {}{}{} {} {}", v[0], v[1], v[2], read, same);
+        print!("| {} {} {}", d[0], d[1], d[2]);
+        i = 2; clk = '1'; await 1ns;
+        print!("| {} {} {} {} {}", d[0], d[1], d[2], read, same);
+        y[1] = Dir::Down; z[0] = x[1] == '1';
+        print!("| {}{}{} {} {} {} {}", x[0], x[1], x[2], y[0], y[1], z[0], z[1]);
+    }
+}
+"#,
+    );
+    let expected = [
+        "true false true",
+        "100 1 true",
+        "Up Up Up",
+        "Up Up Down 0 false",
+        "010 Up Down true false",
+    ];
+    assert_eq!(printed, expected);
+}
+
+/// A constant table keeps its elements wherever it is read: whole, by row, by
+/// element, in a struct, from a function, and as what a register starts at.
+#[test]
+fn constants_hold_the_elements_written() {
+    let printed = run(
+        "constants",
+        r#"module g;
+use std::logic::{Bit, ClockLike};
+struct P { pub v: [Bit; 4], pub w: Bit }
+fn fill() -> [Bit; 70] { let r: [Bit; 70]; r[0] = '1'; for k in 63..66 { r[k] = '1'; } return r; }
+fn only(n: integer) -> [Bool; 3] { let r: [Bool; 3]; for k in 0..2 { r[k] = k == n; } return r; }
+fn make() -> P { return { .v = ['0', '1', '1', '1'], .w = '1' }; }
+const ROWS: [[Bit; 4]; 2] = [['1', '0', '1', '1'], ['0', '1', '1', '0']];
+const ONE: P = { .v = ['1', '0', '0', '1'], .w = '1' };
+const MADE: P = make();
+const WIDE: [Bit; 70] = fill();
+const PICK: [Bool; 3] = only(1);
+const N: integer = if PICK[1] { 3 } else { 5 };
+entity E { i: integer<0..3> in, n: [Bit; N] out, rows: [[Bit; 4]; 2] out, row: [Bit; 4] out, p: P out,
+    made: [Bit; 4] out, e: [Bit; 5] out, pick: [Bool; 3] out }
+impl E {
+    let r: [[Bit; 4]; 2] = ROWS; let s: P = ONE; let w: [Bit; 70] = WIDE; let k: [Bool; 3] = PICK;
+    rows = r; p = s; pick = k; row = ROWS[1]; made = MADE.v; n = [WIDE[0], WIDE[1], MADE.w];
+    e = [ROWS[0][1], ROWS[0][i], ONE.v[3], w[66], w[67]];
+}
+#[test] entity T {}
+impl T {
+    let i: integer<0..3> = 2; let n: [Bit; N]; let rows: [[Bit; 4]; 2]; let row: [Bit; 4]; let p: P;
+    let made: [Bit; 4]; let e: [Bit; 5]; let pick: [Bool; 3];
+    let dut: E = { .i = i, .n = n, .rows = rows, .row = row, .p = p, .made = made, .e = e, .pick = pick };
+    run: process {
+        await 1ns;
+        print!("| {} {} {} {} {}", rows[0], rows[1], row, p.v, p.w);
+        print!("| {} {} {} {} {} {}", made, n, e, pick[0], pick[1], pick[2]);
+    }
+}
+"#,
+    );
+    let expected = ["1011 0110 0110 1001 1", "0111 101 01110 false true false"];
+    assert_eq!(printed, expected);
+}
+
+/// An array of another range connects to a port, or is assigned, by position;
+/// a part given to a function is an array from zero.
+#[test]
+fn arrays_meet_by_position() {
+    let printed = run(
+        "positions",
+        r#"module g;
+use std::logic::Bit;
+fn places(x: [Bit; 4]) -> integer {
+    let n: integer = 0;
+    for k in 0..3 { if x[k] == '1' { n = n * 10 + k + 1; } }
+    return n;
+}
+entity Child { x: [Bit; 7..0] in, first: Bit out }
+impl Child { first = x[7]; }
+entity E { a: [Bit; 8] in, d: [Bit; 7..0] out, first: Bit out, up: integer out, down: integer out }
+impl E {
+    let c: Child = { .x = a, .first = first }; d = a;
+    up = places(a[4..7]); down = places(a[7..4]);
+}
+#[test] entity T {}
+impl T {
+    let a: [Bit; 8] = "10010100"; let d: [Bit; 7..0]; let first: Bit; let up: integer; let down: integer;
+    let e: E = { .a = a, .d = d, .first = first, .up = up, .down = down };
+    run: process {
+        await 1ns;
+        print!("| {} {}{}{} {} {}", first, d[7], d[6], d[4], up, down);
+        print!("| {} {}", places(a[4..7]), places(a[7..4]));
+    }
+}
+"#,
+    );
+    // a[4..7] is 0100: its second element is set, the third counted from a[7].
+    assert_eq!(printed, ["1 101 2 3", "2 3"]);
+}
+
+/// A waveform shows each element as a signal of its own, under its label, by
+/// its variant's name.
+#[test]
+fn waveforms_show_the_elements() {
+    let dir = build(
+        "waves",
+        r#"module g;
+use std::logic::Bit;
+enum Dir { Up = 1, Down = 0 }
+entity E { a: [Bit; 4] in, b: [Bool; 2] out, d: [Dir; 1..0] out }
+impl E { b[0] = a[0] == '1'; b[1] = a[1] == '1'; d[1] = Dir::Up; d[0] = Dir::Down; }
+#[test] entity T {}
+impl T {
+    let a: [Bit; 4]; let b: [Bool; 2]; let d: [Dir; 1..0];
+    let e: E = { .a = a, .b = b, .d = d };
+    run: process { await 1ns; a = "0111"; await 1ns; }
+}
+"#,
+    );
+    let wave = dir.join("waves.vcd");
+    let status = Command::new(dir.join("test")).arg("-o").arg(&wave).output();
+    assert!(status.unwrap().status.success());
+    let text = std::fs::read_to_string(wave).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    // The changes of the one variable declared as `kind width .. name`.
+    let changes = |declared: &str, name: &str| -> Vec<String> {
+        let line = (text.lines())
+            .find(|line| line.starts_with(declared) && line.ends_with(&format!(" {name} $end")))
+            .unwrap_or_else(|| panic!("{declared} {name}: {text}"));
+        let id = line.split_whitespace().nth(3).unwrap();
+        let values = text.lines().filter_map(|line| {
+            let value = line.strip_suffix(id).filter(|_| !line.starts_with('$'))?;
+            Some(value.trim_start_matches('s').trim_end().to_string())
+        });
+        values.collect()
+    };
+    assert_eq!(changes("$var wire 1", "a[0]"), ["0"]);
+    assert_eq!(changes("$var wire 1", "a[3]"), ["0", "1"]);
+    assert_eq!(changes("$var string 1", "b[0]"), ["false"]);
+    assert_eq!(changes("$var string 1", "b[1]"), ["false", "true"]);
+    assert_eq!(changes("$var string 1", "d[1]"), ["Up"]);
+    assert_eq!(changes("$var string 1", "d[0]"), ["Down"]);
+}
+
+/// An array prints as a list of its elements, however it is stored. Only
+/// characters run together, as a vector's do.
+#[test]
+fn arrays_print_as_lists() {
+    let source = "module p;\nuse std::logic::Bit;\n\
+         enum Dir { Up = 1, Down = 0 }\n\
+         entity E { a: [Bool; 3] in, y: [Bool; 3] out }\n\
+         impl E { for i in 0..2 { y[i] = not a[i]; } }\n\
+         #[test] entity Tb {}\n\
+         impl Tb {\n\
+         \x20   let a: [Bool; 3]; let y: [Bool; 3]; let e: E = { .a = a, .y = y };\n\
+         \x20   check: process {\n\
+         \x20       a = [true, false, true]; await 1ns;\n\
+         \x20       let d: [Dir; 2] = [Dir::Up, Dir::Down]; let t: [Bit; 3] = \"101\";\n\
+         \x20       let m: [[Bool; 2]; 2] = [[true, false], [false, true]];\n\
+         \x20       print!(\"| {} {:?}\", a, a); print!(\"| {}\", y); print!(\"| {} {:?}\", d, d);\n\
+         \x20       print!(\"| {} {:?}\", t, t); print!(\"| {}\", m); print!(\"| {:>8}\", d);\n\
+         \x20   }\n\
+         }\n";
+    let expected = [
+        "[true, false, true] [true, false, true]",
+        "[false, true, false]",
+        "[Up, Down] [Up, Down]",
+        "101 101",
+        "[[true, false], [false, true]]",
+        "[Up, Down]",
+    ];
+    assert_eq!(run("lists", source), expected);
+}

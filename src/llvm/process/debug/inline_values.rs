@@ -830,6 +830,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
             // leave the other register bits undefined for GDB's enum reader.
             if width < 8
                 && layout_width(layout) == Some(width)
+                && !is_aggregate(layout)
                 && matches!(
                     layout.kind,
                     LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
@@ -844,10 +845,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
             // odd-sized basic leaves and partial layouts remain separate work.
             // The native backend targets this host, not a cross-target triple.
             if cfg!(all(target_arch = "x86_64", not(target_os = "windows")))
-                && matches!(
-                    layout.kind,
-                    LayoutKind::Struct { .. } | LayoutKind::Array { .. }
-                )
+                && is_aggregate(layout)
                 && layout_width(layout) == Some(width)
             {
                 if let Some(inspection) = inspection_bits(layout).filter(|bits| {
@@ -905,6 +903,9 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
 /// Odd-sized basic integers remain an unsupported debugger ABI, not a guessed
 /// alignment. A struct/array inherits its members' maximum/element alignment.
 fn return_alignment(layout: &SourceLayout) -> Option<u64> {
+    if let Some((_, element)) = shared_elements(layout) {
+        return return_alignment(&element);
+    }
     match &layout.kind {
         LayoutKind::Struct { fields, .. } => fields.iter().try_fold(1, |alignment, field| {
             Some(alignment.max(return_alignment(&field.layout)?))
@@ -944,6 +945,12 @@ fn return_fields<'ctx>(
     layout: &SourceLayout,
     fields: &mut Vec<BasicTypeEnum<'ctx>>,
 ) -> Option<()> {
+    if let Some((count, element)) = shared_elements(layout) {
+        for _ in 0..count {
+            return_fields(context, &element, fields)?;
+        }
+        return Some(());
+    }
     match &layout.kind {
         LayoutKind::Struct {
             fields: members, ..
@@ -1015,6 +1022,15 @@ fn register_bits<'ctx>(
         offsets: &mut (u32, u32),
         result: &mut IntValue<'ctx>,
     ) -> Option<()> {
+        if let Some((count, element)) = shared_elements(layout) {
+            let start = offsets.0;
+            for position in (0..count).rev() {
+                offsets.0 = start.checked_add(position)?;
+                fields(builder, value, &element, normalize, offsets, result)?;
+            }
+            offsets.0 = start.checked_add(count)?;
+            return Some(());
+        }
         match &layout.kind {
             LayoutKind::Struct {
                 fields: members, ..

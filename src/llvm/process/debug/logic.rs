@@ -49,7 +49,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
             element_enum: Some(name),
             range,
             ..
-        } if design.logic_encodings.contains_key(name) => {
+        } if design.logic_encodings.contains_key(name) && shared_elements(layout).is_none() => {
             let elements = LayoutKind::Array {
                 range: Some(range.unwrap_or(siox::ir::LayoutRange {
                     left: 0,
@@ -324,7 +324,8 @@ impl<'ctx> DebugInfo<'ctx, '_> {
     ) {
         match &layout.kind {
             LayoutKind::Packed { width, range, .. }
-                if packed_logic_layout(design, layout).is_some() =>
+                if shared_elements(layout).is_none()
+                    && packed_logic_layout(design, layout).is_some() =>
             {
                 let (_, encoding) = packed_logic_layout(design, layout).unwrap();
                 for ordinal in 0..*width {

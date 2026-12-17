@@ -1142,8 +1142,8 @@ fn composite_and_enum_signals_flatten_with_widths() {
     let width = |path: &str| d.signals.iter().find(|x| x.path == path).map(|x| x.width);
     assert_eq!(width("H.dut.p.flag"), Some(1)); // struct field
     assert_eq!(width("H.dut.p.val"), Some(8));
-    assert_eq!(width("H.dut.a[0]"), Some(1)); // array element
-    assert_eq!(width("H.dut.a[2]"), Some(1));
+    assert_eq!(width("H.dut.a"), Some(3)); // one-bit elements share a signal
+    assert_eq!(width("H.dut.a[0]"), None);
     assert_eq!(width("H.dut.s"), Some(2)); // enum repr width
 }
 

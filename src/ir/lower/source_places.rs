@@ -77,8 +77,8 @@ impl Lowering<'_> {
         Some(signal)
     }
 
-    /// The bits of a packed signal that a call argument, or an element of one,
-    /// names.
+    /// The elements of a packed signal that a call argument, or a part of one,
+    /// names, from the first to the last.
     pub(super) fn source_call_part(&self, expression: &ast::Expr) -> Option<(SignalId, u32, u32)> {
         let place = self.source_place(expression)?;
         let [(_, accesses)] = place.leaves.as_slice() else {
@@ -92,8 +92,10 @@ impl Lowering<'_> {
         else {
             return None;
         };
-        let (lo, hi) = (*bits.iter().min()?, *bits.iter().max()?);
-        ((hi - lo + 1) as usize == bits.len()).then_some((*signal, hi, lo))
+        // From the lowest element of the value up: descending in a slice that
+        // is written against the declared direction.
+        let (right, left) = (*bits.first()?, *bits.last()?);
+        (left.abs_diff(right) as usize + 1 == bits.len()).then_some((*signal, left, right))
     }
 
     pub(super) fn source_call_covered_targets(

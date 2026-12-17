@@ -110,11 +110,16 @@ impl<'a> Lowering<'a> {
                 ..
             } => {
                 self.add_signal(entity, name, *width, declaration_span);
-                self.local_numeric.insert(name.to_string(), family.clone());
+                if !family.is_empty() {
+                    self.local_numeric.insert(name.to_string(), family.clone());
+                }
                 if let Some(&id) = self.locals.get(name) {
-                    self.sig_type.insert(id.0, family.clone());
+                    if !family.is_empty() {
+                        self.sig_type.insert(id.0, family.clone());
+                    }
                     if let Some(element) = element_enum {
                         self.out.array_element_enums.insert(id.0, element.clone());
+                        self.out.signals[id.0 as usize].init = self.packed_default(element, *width);
                     }
                     // A newtype's own `impl Default` (`Score(42)` for
                     // `struct Score(unsigned<8>)`), as a testbench local of
@@ -172,6 +177,19 @@ impl<'a> Lowering<'a> {
                 self.add_signal(entity, name, width.unwrap_or(0), declaration_span);
             }
         }
+    }
+
+    /// The words of a packed array whose elements all have their default.
+    pub(super) fn packed_default(&self, element: &str, width: u32) -> Vec<u64> {
+        let defaults = &self.new_defaults;
+        if !crate::ir::design::element_default_bit(defaults, &self.logic_encodings, element) {
+            return vec![0];
+        }
+        let mut words = vec![u64::MAX; width.div_ceil(64).max(1) as usize];
+        if let (Some(last), rest @ 1..) = (words.last_mut(), width % 64) {
+            *last = (1 << rest) - 1;
+        }
+        words
     }
 
     /// Build the language-neutral recursive layout persisted on `Design`.
@@ -379,13 +397,8 @@ impl<'a> Lowering<'a> {
                 .copied()
                 .zip(indices.last().copied())
                 .map(|(left, right)| LayoutRange { left, right });
-            return SourceLayout {
-                span,
-                kind: LayoutKind::Array {
-                    range,
-                    element: Box::new(self.source_layout_at(element, env, expanding)),
-                },
-            };
+            let element = self.source_layout_at(element, env, expanding);
+            return SourceLayout::array(span, range, element);
         }
 
         if let Some(family) = self.packed_family(&ty, env) {

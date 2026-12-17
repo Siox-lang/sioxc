@@ -36,6 +36,18 @@ impl Lowering<'_> {
                 );
             }
         }
+        if let LayoutKind::Packed { family, .. } = &layout.kind {
+            let constant = self
+                .free_fns
+                .constant_expr_key(expression)
+                .filter(|_| family.is_empty())
+                .and_then(|key| self.const_arrays.get(&key));
+            if let Some(values) = constant {
+                let span = ast::expr_span(expression);
+                let joined = self.join_all(values.clone(), span);
+                return self.bind_value_layout(Val::Scalar(joined), layout.clone(), span);
+            }
+        }
         match (expression, &layout.kind) {
             (ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. }, LayoutKind::Packed { .. }) => {
                 let value = self.bind_value_layout(
@@ -51,6 +63,28 @@ impl Lowering<'_> {
                         .set_explicit_meta(*value, meta);
                 }
                 value
+            }
+            (
+                ast::Expr::Array { elems, span },
+                LayoutKind::Packed {
+                    family,
+                    width,
+                    element_enum: Some(element),
+                    ..
+                },
+            ) if family.is_empty() => {
+                let element = self
+                    .named_source_layout(element, *span)
+                    .filter(|_| elems.len() == *width as usize);
+                let value = match element {
+                    Some(element) => self.packed_literal(elems, env, &element, *span),
+                    None => {
+                        (self.unsupported_exprs.borrow_mut())
+                            .push((crate::syntax::pretty::expr_string(expression), *span));
+                        Expr::Unknown
+                    }
+                };
+                self.bind_value_layout(Val::Scalar(value), layout.clone(), *span)
             }
             (
                 ast::Expr::Array { elems, .. },
@@ -503,6 +537,82 @@ impl Lowering<'_> {
             }),
             span: *span,
         })
+    }
+
+    /// The elements of a packed array literal joined, the first one highest.
+    fn packed_literal(
+        &self,
+        elements: &[ast::Expr],
+        env: &HashMap<String, Val>,
+        layout: &SourceLayout,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let lower = |element| match self.lower_shaped_source(element, env, layout) {
+            Val::Scalar(value) => {
+                self.resolve_char_literal(Self::source_layout_family(layout).as_deref(), value)
+            }
+            Val::Fields(_) => Expr::Unknown,
+        };
+        self.join_all(elements.iter().map(lower).collect(), span)
+    }
+
+    /// The value of the whole of `signal`: an array literal is read by the
+    /// signal's own elements.
+    pub(super) fn lower_for_signal(&self, value: &ast::Expr, signal: SignalId) -> Expr {
+        let path = &self.out.signals[signal.0 as usize].path;
+        if let (ast::Expr::Array { .. }, Some(layout)) = (value, self.out.source_layouts.get(path))
+        {
+            if matches!(layout.kind, LayoutKind::Packed { .. }) {
+                let shaped = self.lower_shaped_source(value, &HashMap::new(), layout);
+                if let Val::Scalar(value) = shaped {
+                    return value;
+                }
+            }
+        }
+        self.lower_expr(value)
+    }
+
+    /// An array literal or a constant table whose checked type has elements
+    /// that share a register, as that one value.
+    pub(super) fn packed_array_value(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, Val>,
+    ) -> Option<Expr> {
+        let constant = || {
+            let key = self.free_fns.constant_expr_key(expression)?;
+            self.const_arrays.get(&key)
+        };
+        if !matches!(expression, ast::Expr::Array { .. }) && constant().is_none() {
+            return None;
+        }
+        let span = ast::expr_span(expression);
+        let Some(crate::types::Ty::Array {
+            elem,
+            len,
+            family: None,
+            ..
+        }) = self.expr_types.get(&span)
+        else {
+            return None;
+        };
+        let crate::types::Ty::Named(element, ..) = elem.as_ref() else {
+            return None;
+        };
+        let element = self.free_fns.nominal_type_key(*element)?;
+        let element = self.named_source_layout(&element, span)?;
+        let range = crate::ir::LayoutRange {
+            left: 0,
+            right: i64::from(*len) - 1,
+        };
+        let layout = SourceLayout::array(span, Some(range), element);
+        if !matches!(layout.kind, LayoutKind::Packed { .. }) {
+            return None;
+        }
+        match self.lower_shaped_source(expression, env, &layout) {
+            Val::Scalar(value) => Some(value),
+            Val::Fields(_) => None,
+        }
     }
 
     /// A composite literal on a child's composite port (`.m = [[1, 2], [3,

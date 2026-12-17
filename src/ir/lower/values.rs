@@ -80,16 +80,11 @@ impl<'a> Lowering<'a> {
                 let result = match (&conversion.target, conversion.target_key.strip_suffix("[]")) {
                     (crate::types::Ty::Array { len, .. }, Some(element)) if *len > 0 => {
                         let element = self.named_source_layout(element, span)?;
-                        Some(SourceLayout {
-                            span,
-                            kind: LayoutKind::Array {
-                                range: Some(crate::ir::LayoutRange {
-                                    left: 0,
-                                    right: i64::from(*len) - 1,
-                                }),
-                                element: Box::new(element),
-                            },
-                        })
+                        let range = crate::ir::LayoutRange {
+                            left: 0,
+                            right: i64::from(*len) - 1,
+                        };
+                        Some(SourceLayout::array(span, Some(range), element))
                     }
                     // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
@@ -144,6 +139,9 @@ impl<'a> Lowering<'a> {
         }
         if let Some(full) = self.full_range_slice(e) {
             return self.lower_val_env(&full, env);
+        }
+        if let Some(value) = self.packed_array_value(e, env) {
+            return Val::Scalar(value);
         }
         if let Some(value) = self.promoted_operand(e, env) {
             return Val::Scalar(value);
@@ -999,11 +997,11 @@ impl<'a> Lowering<'a> {
             }
             return Expr::Unknown;
         }
-        if let Some((signal, hi, lo)) = self.packed_part(base) {
+        if let Some((signal, left, right)) = self.packed_part(base) {
             let span = ast::expr_span(base);
             return match attr {
-                "event" => self.part_event(signal, hi, lo, span),
-                "old" => self.source_slice(&Expr::Old(signal), hi, lo, span),
+                "event" => self.part_event(signal, left.max(right), left.min(right), span),
+                "old" => self.packed_elements(&Expr::Old(signal), left, right, span),
                 _ => Expr::Unknown,
             };
         }
@@ -1056,7 +1054,7 @@ impl<'a> Lowering<'a> {
         Some(leaves)
     }
 
-    /// The elements `hi..=lo` of a packed signal that an expression names
+    /// The elements of a packed signal, first and last, that an expression names
     /// (`clks[2]`, `bus[7..4]`, or a parameter bound to either).
     pub(super) fn packed_part(&self, base: &ast::Expr) -> Option<(SignalId, u32, u32)> {
         if self.promotion_of(base).is_some() {

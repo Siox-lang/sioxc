@@ -516,14 +516,36 @@ impl<'a> Lowering<'a> {
     }
 
     /// A slice-assignment target `y[hi..lo]`: the base signal and the
-    /// (normalized) bit range.
+    /// positions of its first and last element as written.
     pub(super) fn slice_target(&self, target: &ast::Expr) -> Option<(SignalId, u32, u32)> {
         let ast::Expr::Index { base, index, .. } = target else {
             return None;
         };
-        let (a, b) = self.storage_slice_bounds(base, index)?;
-        let sig = *self.locals.get(&expr_path(base)?)?;
-        Some((sig, a.max(b), a.min(b)))
+        let (left, right) = self.storage_slice_bounds(base, index)?;
+        let signal = *self.locals.get(&expr_path(base)?)?;
+        Some((signal, left, right))
+    }
+
+    /// What a write of a slice (`y[3..0] = a;`) leaves in its signal, and the
+    /// bits it covers.
+    pub(super) fn slice_write(
+        &self,
+        target: &ast::Expr,
+        value: &ast::Expr,
+        sequential: bool,
+        pending: &[NextUpdate],
+        span: crate::diag::Span,
+    ) -> Option<(SignalId, Expr, (u32, u32))> {
+        let (signal, left, right) = self.slice_target(target)?;
+        let mut value = self.lower_packed_part(value, signal);
+        let (hi, lo) = (left.max(right), left.min(right));
+        if left < right {
+            value = self.packed_elements(&value, 0, hi - lo, span);
+        }
+        let width = self.out.signals[signal.0 as usize].width;
+        let base = self.slice_write_base(signal, sequential, pending);
+        let merged = self.merge_slice(base, hi, lo, value, width, span);
+        Some((signal, merged, (hi, lo)))
     }
 
     /// A partial (bit-slice) write as a read-modify-write over `base`:

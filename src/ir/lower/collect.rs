@@ -637,7 +637,7 @@ impl<'a> Lowering<'a> {
                                     // until that state is canonical Process IR.
                                     if let Some(&(signal, direction)) = sub_ports.get(&port) {
                                         if direction != Some(ast::Direction::Out) {
-                                            let expression = self.lower_expr(&value);
+                                            let expression = self.lower_for_signal(&value, signal);
                                             if !matches!(expression, Expr::Unknown) {
                                                 let ctx = self.next_ctx_at(ast::expr_span(&value));
                                                 self.hardware.drivers.push(Driver {
@@ -1017,7 +1017,8 @@ impl<'a> Lowering<'a> {
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) -> bool {
-        let layout = self.source_layout(&constant.ty, scope);
+        let stored = self.source_layout(&constant.ty, scope);
+        let layout = stored.spread();
         if !matches!(
             layout.kind,
             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
@@ -1033,7 +1034,8 @@ impl<'a> Lowering<'a> {
             self.bad_operators.borrow().len(),
             self.bad_conversions.borrow().len(),
         );
-        let value = self.lower_shaped_source(&constant.value, &HashMap::new(), &layout);
+        let value = self.lower_shaped_source(&constant.value, &HashMap::new(), &stored);
+        let value = self.bind_value_layout(value, layout, ast::expr_span(&constant.value));
         let leaves = match value {
             Val::Fields(leaves)
                 if !leaves.is_empty() && leaves.iter().all(|(_, v)| is_constant_value(v)) =>

@@ -19,6 +19,9 @@ impl<'a> Lowering<'a> {
         if let Some(value) = self.computed_bit(e) {
             return value;
         }
+        if let Some(value) = self.packed_array_value(e, &HashMap::new()) {
+            return value;
+        }
         if let Some(value) = self.promoted_operand(e, &HashMap::new()) {
             return value;
         }
@@ -233,25 +236,7 @@ impl<'a> Lowering<'a> {
                 let (a, b) = self.storage_slice_bounds(base, index).unwrap();
                 let lowered = self.lower_expr(base);
                 let span = ast::expr_span(e);
-                if a >= b {
-                    self.source_slice(&lowered, a, b, span)
-                } else {
-                    // Ascending: reassemble bits a..=b with significance
-                    // reversed: source bit (a+k) lands at result bit (w-1-k).
-                    let w = b - a + 1;
-                    let mut acc = Expr::Const(0);
-                    for k in 0..w {
-                        let bit = self.source_slice(&lowered, a + k, a + k, span);
-                        let shifted = self.source_binary(
-                            BinOp::Shl,
-                            &bit,
-                            &Expr::Const((w - 1 - k) as u64),
-                            span,
-                        );
-                        acc = self.source_binary(BinOp::Add, &acc, &shifted, span);
-                    }
-                    acc
-                }
+                self.packed_elements(&lowered, a, b, span)
             }
             // A struct-field (`s.data`) or constant array-element (`a[2]`) access
             // resolves to its flattened signal; a *dynamic* array index
@@ -467,19 +452,7 @@ impl<'a> Lowering<'a> {
                         let id = arena.append(&value, ast::expr_span(part), None);
                         arena.reference(id)
                     };
-                    let shifted = self.source_binary(
-                        BinOp::Shl,
-                        &acc,
-                        &Expr::Const(w as u64),
-                        ast::expr_span(e),
-                    );
-                    acc = self.source_binary(BinOp::Or, &shifted, &value, ast::expr_span(e));
-                    if let Expr::Canonical { value, .. } = &acc {
-                        self.source_values
-                            .borrow_mut()
-                            .disjoint_joins
-                            .insert(*value);
-                    }
+                    acc = self.join_elements(&acc, &value, w, ast::expr_span(e));
                 }
                 acc
             }
@@ -1081,10 +1054,10 @@ impl<'a> Lowering<'a> {
     /// expression with const-evaluable bounds, or a named range constant.
     pub(super) fn slice_bounds(&self, base: &ast::Expr, index: &ast::Expr) -> Option<(i64, i64)> {
         let path = expr_path(base)?;
-        let block_binding = self.block_local_binding(base);
-        let declared = block_binding
-            .as_ref()
-            .and_then(|binding| self.declared_range(&binding.ty, &self.cur_env))
+        let local = || matches!(self.block_local_value(base), Some(Val::Scalar(_)));
+        let declared = self
+            .block_local_type(base)
+            .and_then(|ty| self.declared_range(&ty, &self.cur_env))
             .or_else(|| self.persisted_range(&path))?;
         match index {
             ast::Expr::Range { lo, hi, .. } => Some((
@@ -1111,11 +1084,7 @@ impl<'a> Lowering<'a> {
                     .and_then(|key| self.const_ranges.get(&key).copied())
                 {
                     Some(bounds)
-                } else if self.locals.contains_key(&path)
-                    || block_binding
-                        .as_ref()
-                        .is_some_and(|binding| matches!(binding.value, Val::Scalar(_)))
-                {
+                } else if self.locals.contains_key(&path) || local() {
                     let n = self.eval_const(index, &self.cur_env)?;
                     Some((n, n))
                 } else {
@@ -1126,9 +1095,7 @@ impl<'a> Lowering<'a> {
             // on a packed vector — which is one signal. An array's elements are
             // signals of their own and `a[2]` resolves through those, so the
             // base having its own entry in `locals` is what tells them apart.
-            _ if self.locals.contains_key(&path)
-                || block_binding.is_some_and(|binding| matches!(binding.value, Val::Scalar(_))) =>
-            {
+            _ if self.locals.contains_key(&path) || local() => {
                 let n = self.eval_const(index, &self.cur_env)?;
                 Some((n, n))
             }
@@ -1248,16 +1215,15 @@ impl<'a> Lowering<'a> {
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
                 )
             };
-            if self.persisted_layout(&path).is_some_and(unpacked)
-                || self
-                    .block_local_binding(base)
-                    .is_some_and(|binding| matches!(binding.value, Val::Fields(_)))
-            {
+            let local = self.block_local_type(base);
+            let layout = local.map(|ty| self.source_layout(&ty, &self.cur_env));
+            let layout = layout.as_ref().or_else(|| self.persisted_layout(&path));
+            if layout.is_some_and(unpacked) {
                 return None;
             }
-            let range = self
-                .block_local_binding(base)
-                .and_then(|binding| self.declared_range(&binding.ty, &self.cur_env))
+            let range = layout
+                .and_then(SourceLayout::index_range)
+                .map(|range| (range.left, range.right))
                 .or_else(|| self.persisted_range(&path))?;
             Some((self.slice_bounds(base, index)?, range))
         });

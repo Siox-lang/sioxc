@@ -314,6 +314,17 @@ pub(super) fn layout_default_value<'ctx>(
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
     match &layout.kind {
+        LayoutKind::Packed {
+            family,
+            element_enum: Some(element),
+            ..
+        } if !design.new_defaults.contains_key(family) => {
+            Some(if design.element_default_bit(element) {
+                ty.const_all_ones()
+            } else {
+                ty.const_zero()
+            })
+        }
         LayoutKind::Scalar { .. } | LayoutKind::Packed { .. } | LayoutKind::Opaque { .. } => {
             Some(ty.const_int(layout_default(design, Some(layout)), false))
         }

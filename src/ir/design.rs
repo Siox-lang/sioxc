@@ -150,12 +150,30 @@ pub struct LogicEncoding {
     pub unary_ops: HashMap<String, HashMap<u64, u64>>,
 }
 
+/// The bit each element of a packed array of the enum `name` starts at.
+pub(crate) fn element_default_bit(
+    defaults: &HashMap<String, u64>,
+    encodings: &HashMap<String, LogicEncoding>,
+    name: &str,
+) -> bool {
+    let default = defaults.get(name).copied().unwrap_or(0);
+    match encodings.get(name) {
+        Some(encoding) => encoding.value_bit(default) == Some(1),
+        None => default & 1 == 1,
+    }
+}
+
 impl Design {
     /// The bits a value of the enum `name` is stored in: enough for its highest
     /// code.
     pub(crate) fn enum_width(&self, name: &str) -> Option<u32> {
         let highest = self.enum_syms.get(name)?.keys().max();
         Some(crate::ir::storage::bits_for(highest.copied().unwrap_or(0)))
+    }
+
+    /// The bit each element of a packed array of the enum `name` starts at.
+    pub fn element_default_bit(&self, name: &str) -> bool {
+        element_default_bit(&self.new_defaults, &self.logic_encodings, name)
     }
 
     /// The number the source gives the variant of `name` stored as `code`.

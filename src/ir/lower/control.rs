@@ -349,7 +349,7 @@ impl<'a> Lowering<'a> {
                     return;
                 }
                 if let Some(target) = self.target_signal(target) {
-                    let expr = self.coerce_to_target(target, self.lower_expr(value));
+                    let expr = self.coerce_to_target(target, self.lower_for_signal(value, target));
                     self.hardware.drivers.push(Driver {
                         span: self.cur_span,
                         target,
@@ -380,14 +380,12 @@ impl<'a> Lowering<'a> {
                             part: u.part,
                         });
                     }
-                } else if let Some((sig, hi, lo)) = self.slice_target(target) {
-                    // Partial write: merge over what this context has already
+                } else if let Some((sig, merged, bits)) =
+                    self.slice_write(target, value, false, &[], *span)
+                {
+                    // Partial write: merged over what this context has already
                     // driven (`y = base; y[3..0] = a;`). A resolved signal's
                     // first write starts from `Z` on the unnamed elements.
-                    let v = self.lower_packed_part(value, sig);
-                    let width = self.out.signals[sig.0 as usize].width;
-                    let base = self.slice_write_base(sig, false, &[]);
-                    let merged = self.merge_slice(base, hi, lo, v, width, *span);
                     // `merged` already folds in every driver this context has
                     // for `sig`, so it may *replace* the last one — but only
                     // when that one is unconditional and this write is too.
@@ -403,7 +401,7 @@ impl<'a> Lowering<'a> {
                             let last = &mut self.hardware.drivers[i];
                             last.expr = merged;
                             if !last.part.is_empty() {
-                                element_writers::add_bits(&mut last.part, (hi, lo));
+                                element_writers::add_bits(&mut last.part, bits);
                             }
                         }
                         _ => self.hardware.drivers.push(Driver {
@@ -412,7 +410,7 @@ impl<'a> Lowering<'a> {
                             cond,
                             expr: merged,
                             ctx: self.cur_ctx,
-                            part: vec![(hi, lo)],
+                            part: vec![bits],
                         }),
                     }
                 } else if let Some(elements) = self.concat_from_array(target, value) {
@@ -1288,7 +1286,8 @@ impl<'a> Lowering<'a> {
                     } else if let Some(target) = self.target_signal(target) {
                         // A character into an enum or `Char` register, an
                         // integer into a `real` one, as combinationally (#692).
-                        let expr = self.coerce_to_target(target, self.lower_expr(value));
+                        let expr =
+                            self.coerce_to_target(target, self.lower_for_signal(value, target));
                         out.push(NextUpdate {
                             span: self.cur_span,
                             target,
@@ -1300,21 +1299,19 @@ impl<'a> Lowering<'a> {
                         out.extend(ups);
                     } else if let Some(ups) = self.dynamic_aggregate_write(target, value, &cond) {
                         out.extend(ups);
-                    } else if let Some((sig, hi, lo)) = self.slice_target(target) {
+                    } else if let Some((sig, expr, bits)) =
+                        self.slice_write(target, value, true, out, *span)
+                    {
                         // Register bit-field update: next(y) holds the other
                         // bits (read-modify-write on the value this block has
                         // produced so far, which is `Current` until something
                         // in it writes the signal).
-                        let v = self.lower_packed_part(value, sig);
-                        let width = self.out.signals[sig.0 as usize].width;
-                        let base = self.slice_write_base(sig, true, out);
-                        let expr = self.merge_slice(base, hi, lo, v, width, *span);
                         out.push(NextUpdate {
                             span: self.cur_span,
                             target: sig,
                             cond: cond.clone(),
                             expr,
-                            part: vec![(hi, lo)],
+                            part: vec![bits],
                         });
                     } else if let ast::Expr::Concat { parts, span: cspan } = target {
                         // `{hi, lo} = w;` in a clocked block: each part takes

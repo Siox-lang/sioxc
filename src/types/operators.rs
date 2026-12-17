@@ -945,7 +945,7 @@ impl<'a> Checker<'a> {
             // `[a, b, c]` fills an array target: length must match and every
             // element must be assignable to the element type (element literals
             // read through it, as in an initialiser).
-            Expr::Array { elems, .. } => match lhs {
+            Expr::Array { elems, span } => match lhs {
                 Ty::Array {
                     elem,
                     len,
@@ -953,8 +953,14 @@ impl<'a> Checker<'a> {
                     ..
                 } => {
                     // An unconstrained `[T]` takes the literal's length.
-                    (*len == 0 || elems.len() as u32 == *len)
-                        && elems.iter().all(|e| self.assignable(elem, e, sym))
+                    let fits = (*len == 0 || elems.len() as u32 == *len)
+                        && elems.iter().all(|e| self.assignable(elem, e, sym));
+                    // Lowering stores the literal by its target's elements:
+                    // `['1', a]` alone is an array of `Char`.
+                    if fits && *len != 0 && matches!(elem.as_ref(), Ty::Named(..)) {
+                        self.expr_types.borrow_mut().insert(*span, lhs.clone());
+                    }
+                    fits
                 }
                 Ty::Error => true,
                 _ => false,

@@ -1,8 +1,8 @@
 # Packed storage
 
-Status: **in progress** (owner, 2026-12-17). Steps 1 and 2 are implemented.
-They cover any enum with an `impl LogicEncoding`; no type is named in the
-compiler.
+Status: **in progress** (owner, 2026-12-17). Steps 1 and 2 are implemented, and
+step 3 for elements of one bit. They go by what std and the source declare of an
+enum; no type is named in the compiler.
 
 A value takes the smallest field of 1, 2, 4, 8, ... bits that holds what it
 can be, the elements of an array sit side by side in whole 8-, 16-, 32- and
@@ -59,6 +59,10 @@ Printing, waveforms, the debugger and explicit conversions map a code to its
 symbol or number. Comparing with a named value does not: the name becomes its
 code when the design is compiled.
 
+How an array is stored does not show: a waveform has a variable for each of its
+elements and the debugger an array of them, with the names of their variants. A
+vector (`unsigned<8>`) is one variable of digits.
+
 ## Elements of one signal
 
 Elements that share a signal still behave as signals of their own. What each
@@ -82,16 +86,34 @@ is worked out again when any element changes, and by then the old value is the
 present one. It has no settled meaning for a scalar either: after `c` changes,
 `o = c::old` keeps the value before and `p = c::old xor d` uses the one after.
 
+## Arrays
+
+An array of one-bit elements, `[Bit; 8]` or `[Bool; 3]`, is stored as a vector
+is: its left element is the highest bit. `LayoutKind::Packed` with no family
+stands for it, and `SourceLayout::array` decides it, for both engines. The bit
+of an element is its variant's code. Constants keep an entry per element, since
+sizes and other constants read them one at a time; `bind_value_layout` joins
+them where they meet storage.
+
+Slices keep the order they are written in, also against the declared direction:
+`y[7..4] = a[0..3]` puts `a[0]` in `y[7]`. Part of an array is an array from
+zero, whatever labels it was cut from.
+
+Connecting or assigning an array of another range goes by position, the left
+element to the left one (`docs/proposals/conversions.md`). A port and a constant
+used to match labels where the elements were signals of their own; arrays of
+wider elements still do, until step 6.
+
 ## Steps
 
 1. **One storage module** for field sizes and codes. *Done.*
 2. **Codes for logic enums** in the present layout, a value bit and a 4-bit
    companion per element. *Done.*
-3. **Arrays of `Bool`, `Bit` and enums in fields.** Each element is a signal of
-   its own now, one byte each. Two parts:
-   - Elements of one packed signal do what separate signals do. *Done*, see
-     below.
-   - Arrays take that storage, with dynamic indexes that touch one register.
+3. **Arrays of `Bool`, `Bit` and enums in fields**, with dynamic indexes that
+   touch one register. Each element was a signal of its own, one byte each.
+   - Elements of one packed signal do what separate signals do. *Done.*
+   - Arrays of one-bit elements take that storage. *Done.*
+   - Arrays of enums with fields of 2, 4 and 8 bits.
 4. **One field per logic element** in place of the value plane and its
    companion. Both engines and the runtime share this memory and change
    together. It has to settle one thing the companion gets wrong now: hardware

@@ -981,9 +981,8 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                                 (range.left.min(range.right)..=range.left.max(range.right))
                                     .contains(&index)
                             }) && match element_enum {
-                                Some(element) => {
+                                Some(element) if design.logic_encodings.contains_key(element) => {
                                     value.bit_width.is_some_and(|width| width != 0)
-                                        && design.logic_encodings.contains_key(element)
                                         && process_value_layout(design, *base).is_some_and(
                                             |layout| {
                                                 process_packed_meta_supported(
@@ -992,7 +991,8 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                                             },
                                         )
                                 }
-                                None => value.bit_width == Some(1),
+                                // The bit is the element's own discriminant.
+                                _ => value.bit_width == Some(1),
                             }
                         }
                         _ => false,

@@ -2058,6 +2058,17 @@ impl<'a> Lowering<'a> {
                     .unwrap_or(0);
                 Val::Scalar(Expr::Const(value))
             }
+            LayoutKind::Packed {
+                element_enum: Some(element),
+                width,
+                ..
+            } => {
+                let words = self.packed_default(element, *width);
+                Val::Scalar(match words.as_slice() {
+                    [word] => Expr::Const(*word),
+                    _ => Expr::WideConst(words),
+                })
+            }
             _ => Val::Scalar(Expr::Const(0)),
         }
     }
@@ -2407,7 +2418,11 @@ impl<'a> Lowering<'a> {
                     if let Some((left, right)) =
                         self.source_packed_slice_bounds(&layout, index, env)
                     {
-                        let replacement = self.lower_scalar_env(value, env);
+                        let mut replacement = self.lower_scalar_env(value, env);
+                        if left < right {
+                            replacement =
+                                self.packed_elements(&replacement, 0, right - left, *span);
+                        }
                         let merged = self.merge_slice(
                             current,
                             left.max(right),
@@ -2849,7 +2864,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// The value of a lowered condition known at compile time.
-    fn constant_condition(&self, cond: &Expr) -> Option<bool> {
+    pub(super) fn constant_condition(&self, cond: &Expr) -> Option<bool> {
         match cond {
             Expr::Const(c) => Some(*c != 0),
             Expr::Canonical { value, .. } => {

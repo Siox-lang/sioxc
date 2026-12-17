@@ -505,3 +505,23 @@ while lowering it. It is now derived in `propagate_metavalues`, from
 
 So `Driver::meta` and `NextUpdate::meta` are gone. A value that has unknowns of
 its own carries them itself: `with_metavalues(value, meta)`.
+
+### 2026-12-17 — Claude — arrays of one-bit elements in one register (feat/packed-storage)
+
+`[Bit; N]`, `[Bool; N]` and arrays of any two-valued enum are one packed signal
+now, not a signal per element. `SourceLayout::array` decides it; such a layout
+is `LayoutKind::Packed` with an empty `family`. Code that matches
+`LayoutKind::Array` no longer sees them, and `array_of` does not either where it
+means separate signals: use `separate_elements`. To take one apart per element,
+as constants and the debugger do, there is `SourceLayout::spread`.
+
+Two older bugs of packed vectors went with it:
+- A slice against the declared direction (`y[7..4] = a[0..3]` on a `W<8>`) read
+  and wrote its elements reversed. `packed_elements` and `slice_write` keep the
+  written order.
+- A process loop bounded by a port's range (`for k in a::low..a::high`) kept only
+  its last write to a vector.
+
+A port or constant with another range connects by position now, as an assignment
+does; it used to match labels. Waveforms still show each element; the table
+`sx_wave_signal_fields` says which bit of its signal one is.

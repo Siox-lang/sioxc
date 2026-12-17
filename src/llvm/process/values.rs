@@ -2258,23 +2258,23 @@ pub(super) fn process_value<'ctx>(
                         cache,
                     )?
                 }
-                LayoutKind::Packed {
-                    element_enum: Some(_),
-                    range: Some(_),
-                    ..
-                } => packed_index_discriminant(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *base,
-                    *index,
-                    base_layout,
-                    width,
-                    active,
-                    index_sites,
-                    cache,
-                )?,
+                LayoutKind::Packed { range: Some(_), .. }
+                    if packed_logic_layout(design, base_layout).is_some() =>
+                {
+                    packed_index_discriminant(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *base,
+                        *index,
+                        base_layout,
+                        width,
+                        active,
+                        index_sites,
+                        cache,
+                    )?
+                }
                 LayoutKind::Packed { range: Some(_), .. } if width == 1 => dynamic_index_region(
                     context,
                     module,

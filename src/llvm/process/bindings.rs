@@ -255,7 +255,10 @@ fn bitwise_operand_layout(design: &Design, operand: ProcessValueId) -> Option<&S
 /// the value frame. Allocate a plane only when a recursive packed leaf needs it.
 pub(super) fn layout_has_packed_metadata(design: &Design, layout: &SourceLayout) -> bool {
     match &layout.kind {
-        LayoutKind::Packed { .. } => packed_logic_layout(design, layout).is_some(),
+        // A plain array keeps only elements of one bit, which have no unknowns.
+        LayoutKind::Packed { family, .. } => {
+            !family.is_empty() && packed_logic_layout(design, layout).is_some()
+        }
         // A runtime array is a handle; its elements come from a binary file
         // and are always two-valued, so they carry no companion plane.
         LayoutKind::Array { range: None, .. } if runtime_handle_layout(Some(layout)).is_some() => {
