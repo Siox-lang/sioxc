@@ -1290,6 +1290,11 @@ pub(in crate::llvm::process) struct ValueArguments<'ctx> {
 }
 
 impl ValueArguments<'_> {
+    /// Whether `id` is an argument of this body, passed in by its caller.
+    pub(in crate::llvm::process) fn contains(&self, id: ProcessValueId) -> bool {
+        self.ids.contains(&id)
+    }
+
     fn new(source: &ProcessValueInline) -> Self {
         Self {
             ids: source
@@ -2866,6 +2871,16 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
         .iter()
         .find_map(|(id, spans)| (*id == selection).then_some(*spans))
         .unwrap_or_else(|| arms.map(|id| design.process_ir.values[id.0 as usize].span));
+    // An arm the other one always computes (`p1 = if b { p0 * 4.0 } else
+    // { p0 }`) runs whichever is taken: emitted once here, both arms read it.
+    // Built inside each arm instead, a chain of such selects doubled at every
+    // link: 2047 joins for `pow2`'s eleven. Only for a scalar: an aggregate's
+    // `emit` builds a whole arm, whatever value it is asked for.
+    for (arm, id) in arms.into_iter().enumerate() {
+        if layout.is_none() && always_computes(design, arms[1 - arm], id) {
+            emit(builder, arm, id, cache)?;
+        }
+    }
     let function = builder.get_insert_block()?.get_parent()?;
     let then_block = debug
         .context
@@ -2911,6 +2926,28 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
         .ok()?;
     result.add_incoming(&[(&results[0].0, results[0].1), (&results[1].0, results[1].1)]);
     Some(result.as_basic_value().into_int_value())
+}
+
+/// Whether evaluating `from` always evaluates `target`: reached through
+/// operators only, never through a select's arms, which run one at a time.
+fn always_computes(design: &Design, from: ProcessValueId, target: ProcessValueId) -> bool {
+    let values = &design.process_ir.values;
+    let mut pending = vec![from];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if id == target {
+            return true;
+        }
+        if !visited.insert(id) || visited.len() > 256 {
+            continue;
+        }
+        if let Some(kind @ (ProcessValueKind::Binary { .. } | ProcessValueKind::Unary { .. })) =
+            values.get(id.0 as usize).map(|value| &value.kind)
+        {
+            crate::ir::for_each_process_value_dependency(kind, |id| pending.push(id));
+        }
+    }
+    false
 }
 
 fn value_location<'ctx>(

@@ -5646,3 +5646,63 @@ fn debug_logic_copies_do_not_grow_with_statements() {
         "{few} element stores for 4 statements, {many} for 16"
     );
 }
+
+/// A chain of `if` lets (`std::float`'s `pow2`: `p1 = if b { p0 * 4.0 } else
+/// { p0 }`) steps through as branches in a debug build. Each arm used to build
+/// the previous link again, so the chain doubled at every link: 2047 joins
+/// for `pow2`'s eleven. A link both arms read is built once, before them.
+/// (`6 / n` can fail, so each link must branch rather than select.)
+#[test]
+fn debug_select_chains_build_each_link_once() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    let directory =
+        std::env::temp_dir().join(format!("siox_debug_select_chain_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let joins = |links: usize| {
+        let body = (1..=links)
+            .map(|link| {
+                format!(
+                    "    let p{link}: integer = if n > {link} {{ p{} + 6 / n }} else {{ p{} }};\n",
+                    link - 1,
+                    link - 1
+                )
+            })
+            .collect::<String>();
+        let source = format!(
+            "module chain;\n\
+             fn chain(n: integer) -> integer {{\n    let p0: integer = n;\n{body}    \
+             return p{links};\n}}\n\
+             entity C {{ n: integer in, y: integer out }}\n\
+             impl C {{ y = chain(n); }}\n\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n    let s: integer;\n    let r: integer;\n    \
+             let dut: C = {{ .n = s, .y = r }};\n    check: process {{\n        s = 2;\n        \
+             await 1ns;\n        assert!(r == 5, \"one link taken\");\n    }}\n}}\n"
+        );
+        let compilation = Compiler::new("std").compile(
+            CompileRequest::new(
+                SourceInput::memory(directory.join("chain.siox"), source),
+                Emit::TestExecutable,
+            )
+            .with_debug(true)
+            .with_output(directory.join("chain")),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        let ir = siox::llvm::emit_module_ir_with_debug(
+            compilation.design.as_ref().unwrap(),
+            &compilation.sources,
+        )
+        .unwrap();
+        ir.matches("debug.select.result").count()
+    };
+    let (few, many) = (joins(4), joins(8));
+    assert!(
+        few > 0 && many <= 3 * few,
+        "{few} joins for 4 links, {many} for 8"
+    );
+}

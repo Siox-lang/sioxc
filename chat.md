@@ -387,3 +387,18 @@ function per layout now. The "any unknown element" test in the backend
 checks whole words from four elements up, and bit planes keep one width so
 the LLVM value cache stops re-emitting them. `float_sqrt_test`: 2.99 s →
 2.0 s release, 72 s → 4.1 s with `-g`.
+
+### 2026-12-17 — Claude — value width reuse and debug select hoisting
+
+Same branch. Touching `src/llvm/process/value_types.rs` (`process_value_at`,
+new `exact_width`), `src/llvm/process/binary.rs` (operand widths, constant
+shifts), `src/llvm/process/state.rs` (`process_meta_operand_unknown`) and
+`src/llvm/process/debug/inline_values.rs` (`selected_value`). An unrolled
+loop's state was read one bit wider by every later step, and every new width
+rebuilt its whole tree: quadratic in the steps. A value is now reused at
+another width when an exact-width bound shows the bits are the same; signed
+`+ - *` no longer ask for an extra operand bit they never read; constant
+shifts skip the range check; `==`'s unknown test uses the whole-word form;
+a debug select builds an arm both arms read once, before the branch (it
+doubled per link: 2047 joins in `pow2`). `math_sqrt_test` 1.87 s → 0.21 s
+release, 3.9 s → 0.69 s with `-g`; corpus 2.5M → about 1M instructions.

@@ -7,6 +7,10 @@ use super::*;
 /// enclosing branch predicate; checked accesses and host/foreign effects
 /// include that predicate so a shared arena node cannot execute or latch on
 /// an unselected source path.
+/// How many bits wider a cached contextual value may be and still be
+/// truncated for a narrower read rather than built again.
+const WIDER_CONTEXT_SEARCH: u32 = 64;
+
 pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Captured call results are values, not mutable state loads. Clearing
     /// state-dependent expressions must not execute a captured call again.
@@ -42,6 +46,8 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) debug_arguments: Option<debug::ValueArguments<'ctx>>,
     /// Selected source-call results and their SSA availability predicates.
     pub(super) source_results: debug::ValueResults<'ctx>,
+    /// Memoized [`exact_width`](Self::exact_width) of arena values.
+    exact_widths: HashMap<ProcessValueId, Option<u32>>,
 }
 
 /// Cached values that read no mutable place, carried into dominated blocks.
@@ -70,7 +76,131 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             parameters: HashMap::new(),
             debug_arguments: None,
             source_results: HashMap::new(),
+            exact_widths: HashMap::new(),
         }
+    }
+
+    /// A signed width that holds `id`'s exact value however wide it is built,
+    /// from its operands' widths: every node beneath it then holds its own
+    /// exact value too, so building it wider only sign-extends it. `None`
+    /// where the value depends on the width it is built at (a logical right
+    /// shift or unsigned division of a negative number, a shift by a run-time
+    /// amount, an inlined body), or is unknown.
+    pub(super) fn exact_width(&mut self, design: &Design, id: ProcessValueId) -> Option<u32> {
+        const LIMIT: u32 = 4096;
+        let values = &design.process_ir.values;
+        let mut pending = vec![(id, false)];
+        while let Some((id, ready)) = pending.pop() {
+            if self.exact_widths.contains_key(&id) {
+                continue;
+            }
+            let value = values.get(id.0 as usize)?;
+            let operands: &[ProcessValueId] = match &value.kind {
+                ProcessValueKind::Binary { left, right, .. } => &[*left, *right],
+                ProcessValueKind::Select {
+                    then_value,
+                    else_value,
+                    ..
+                } => &[*then_value, *else_value],
+                ProcessValueKind::Unary { operand, .. } => std::slice::from_ref(operand),
+                _ => &[],
+            };
+            if !ready {
+                pending.push((id, true));
+                pending.extend(
+                    operands
+                        .iter()
+                        .filter(|operand| !self.exact_widths.contains_key(operand))
+                        .map(|operand| (*operand, false)),
+                );
+                continue;
+            }
+            let width =
+                |operand: &ProcessValueId| self.exact_widths.get(operand).copied().flatten();
+            let leaf = value.bit_width.map(|width| width.saturating_add(1));
+            let exact = match &value.kind {
+                ProcessValueKind::Binary {
+                    operation,
+                    left,
+                    right,
+                } => {
+                    use ProcessBinaryOp as Op;
+                    let constant = || {
+                        crate::ir::arena_constant_integer(*right, values)
+                            .and_then(|amount| u32::try_from(amount).ok())
+                    };
+                    match operation {
+                        Op::Add | Op::Sub | Op::SignedAdd | Op::SignedSub => {
+                            Some(width(left)?.max(width(right)?).saturating_add(1))
+                        }
+                        Op::Mul | Op::SignedMul => Some(width(left)?.saturating_add(width(right)?)),
+                        Op::SignedDiv => Some(width(left)?.saturating_add(1)),
+                        Op::SignedRem | Op::And | Op::Or | Op::Xor => {
+                            Some(width(left)?.max(width(right)?))
+                        }
+                        // The operand is built one bit wider than the
+                        // result: a shift by one or more narrows it by one.
+                        Op::ArithmeticShr if constant().is_some_and(|amount| amount > 0) => {
+                            Some(width(left)?.saturating_sub(1).max(1))
+                        }
+                        Op::ArithmeticShr => width(left),
+                        Op::Shl => Some(width(left)?.saturating_add(constant()?)),
+                        Op::Eq
+                        | Op::Ne
+                        | Op::Lt
+                        | Op::Le
+                        | Op::Gt
+                        | Op::Ge
+                        | Op::SignedLt
+                        | Op::SignedLe
+                        | Op::SignedGt
+                        | Op::SignedGe => Some(2),
+                        _ => None,
+                    }
+                }
+                ProcessValueKind::Unary {
+                    operation: ProcessUnaryOp::Neg,
+                    operand,
+                } => width(operand).map(|width| width.saturating_add(1)),
+                ProcessValueKind::Unary {
+                    operation: ProcessUnaryOp::Not,
+                    operand,
+                } => width(operand),
+                ProcessValueKind::Select {
+                    then_value,
+                    else_value,
+                    ..
+                } => Some(width(then_value)?.max(width(else_value)?)),
+                // Read at their own width and extended: one bit more holds
+                // them. Not a parameter or a debug body's argument, which the
+                // caller may have built wider than its node's width, nor an
+                // inlined body, built at the reader's width.
+                ProcessValueKind::Number(_)
+                | ProcessValueKind::Unary { .. }
+                | ProcessValueKind::Local { .. }
+                | ProcessValueKind::Storage(_)
+                | ProcessValueKind::StorageState { .. }
+                | ProcessValueKind::Signal { .. }
+                | ProcessValueKind::Field { .. }
+                | ProcessValueKind::Index { .. }
+                | ProcessValueKind::BitSlice { .. }
+                | ProcessValueKind::PackedSlice { .. }
+                | ProcessValueKind::CheckedIndex { .. }
+                | ProcessValueKind::TableLookup { .. }
+                | ProcessValueKind::RawResize { .. }
+                | ProcessValueKind::MetaCompare { .. } => leaf,
+                _ => None,
+            };
+            let exact = exact.filter(|_| {
+                !self
+                    .debug_arguments
+                    .as_ref()
+                    .is_some_and(|arguments| arguments.contains(id))
+            });
+            self.exact_widths
+                .insert(id, exact.filter(|exact| *exact <= LIMIT));
+        }
+        self.exact_widths.get(&id).copied().flatten()
     }
 
     pub(super) fn requires_activity(&self, value: ProcessValueId) -> bool {
@@ -158,6 +288,17 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
                 .then(|| self.contextual.get(&(key.0, None, key.2, key.3)).copied())
                 .flatten()
         })
+    }
+
+    /// The value of `key` already emitted at a wider contextual width with the
+    /// same signedness, if one is cached. For a value whose exact width fits
+    /// the narrower one, its low bits are what building it there would give.
+    pub(super) fn wider_contextual_value(
+        &self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, u32, bool),
+    ) -> Option<IntValue<'ctx>> {
+        (key.2.saturating_add(1)..=key.2.saturating_add(WIDER_CONTEXT_SEARCH))
+            .find_map(|width| self.contextual_value((key.0, key.1, width, key.3)))
     }
 
     /// Values available before a branch dominate both its arm and its join.
@@ -306,6 +447,30 @@ pub(super) fn process_value_at<'ctx>(
         if let Some(value) = cache.contextual_value(key) {
             debug::capture_value(builder, design, cache, id, value);
             return Some(value);
+        }
+        let exact = cache.exact_width(design, id);
+        if let Some(wider) = cache
+            .wider_contextual_value(key)
+            .filter(|_| exact.is_some_and(|exact| exact <= width))
+        {
+            let value = fit(builder, wider, width)?;
+            cache.contextual.insert(key, value);
+            debug::capture_value(builder, design, cache, id, value);
+            return Some(value);
+        }
+        // A value built at a width holding its exact value sign-extends to
+        // any wider read: a loop's state, read one bit wider by each later
+        // step, is then built once rather than once per step.
+        if let Some(exact) = exact.filter(|exact| *exact < width) {
+            if let Some(narrower) = (exact..width)
+                .rev()
+                .find_map(|narrower| cache.contextual_value((key.0, key.1, narrower, signed)))
+            {
+                let value = fit_signed(builder, narrower, width)?;
+                cache.contextual.insert(key, value);
+                debug::capture_value(builder, design, cache, id, value);
+                return Some(value);
+            }
         }
         let contextual = match &value.kind {
             ProcessValueKind::Unary {

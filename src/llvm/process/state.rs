@@ -494,24 +494,7 @@ pub(super) fn process_meta_operand_unknown<'ctx>(
         index_sites,
         cache,
     )?;
-    let mut any = context.bool_type().const_zero();
-    for position in 0..elements {
-        let nibble = extract_region(builder, packed, position.checked_mul(4)?, 4)?;
-        let mut unknown = context.bool_type().const_zero();
-        for discriminant in &encoding.unknown {
-            let equal = builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    nibble,
-                    nibble.get_type().const_int(*discriminant, false),
-                    "pv.meta.discriminant",
-                )
-                .ok()?;
-            unknown = builder.build_or(unknown, equal, "pv.meta.member").ok()?;
-        }
-        any = builder.build_or(any, unknown, "pv.meta.any").ok()?;
-    }
-    Some(any)
+    super::slices::packed_meta_unknown(context, builder, packed, elements, encoding)
 }
 
 pub(super) fn state_value<'ctx>(
