@@ -344,7 +344,7 @@ fn packed_runtime_writes_have_one_update_per_storage_plane() {
         .map(|update| design.signals[update.target.0 as usize].width)
         .collect();
     widths.sort_unstable();
-    assert_eq!(widths, [128, 512]);
+    assert_eq!(widths, [128, siox::ir::companion_width(128).unwrap()]);
 }
 
 #[cfg(feature = "llvm")]
@@ -413,7 +413,10 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
             .meta_of
             .get(&(id as u32))
             .unwrap_or_else(|| panic!("missing runtime plane for {suffix}"));
-        assert_eq!(design.signal_width(siox::ir::SignalId(companion)), Some(16));
+        assert_eq!(
+            design.signal_width(siox::ir::SignalId(companion)),
+            siox::ir::companion_width(4)
+        );
         if suffix.contains(".y[") {
             let input = design
                 .signals

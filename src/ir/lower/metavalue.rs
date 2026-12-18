@@ -603,13 +603,18 @@ impl<'a> Lowering<'a> {
                                 lhs,
                                 rhs,
                             } => {
-                                let mut part = |part: &Expr| {
-                                    let part_width = self.meta_expr_width(part, width);
-                                    let meta = self.codes(part, part_width, temps);
-                                    self.resized(&meta, part_width, width, temps)
+                                // A part that reaches no element has no codes
+                                // to join.
+                                let mut part = |part: &Expr| match self.reach(part, width) {
+                                    0 => Expr::Const(0),
+                                    part_width => {
+                                        let meta = self.codes(part, part_width, temps);
+                                        self.resized(&meta, part_width, width, temps)
+                                    }
                                 };
                                 let (lhs, rhs) = (part(&lhs), part(&rhs));
-                                Some(self.source_binary(BinOp::Or, &lhs, &rhs, temps.anchor))
+                                let mut arena = self.source_values.borrow_mut();
+                                Some(arena.codes_or(&lhs, &rhs, width, temps.anchor))
                             }
                             node => self.lower_meta_ir(&node, width, temps),
                         }
@@ -758,7 +763,8 @@ impl<'a> Lowering<'a> {
                 }
                 let mt = mt.unwrap_or_else(|| self.clean_codes(then, width, temps));
                 let me = me.unwrap_or_else(|| self.clean_codes(els, width, temps));
-                Some(self.source_select(cond, &mt, &me, temps.anchor))
+                let mut arena = self.source_values.borrow_mut();
+                Some(arena.codes_select(cond, &mt, &me, width, temps.anchor))
             }
             Expr::Binary {
                 op: BinOp::And | BinOp::Or | BinOp::Xor,
@@ -909,7 +915,7 @@ impl<'a> Lowering<'a> {
             Expr::Binary { op, lhs, rhs } => self.source_binary(*op, lhs, rhs, temps.anchor),
             value => value.clone(),
         };
-        (self.source_values.borrow_mut()).stored_plane(&value, width, temps.anchor)
+        (self.source_values.borrow_mut()).plane_codes(&value, width, temps.anchor)
     }
 
     /// The codes of `width` elements of a read of `signal`, given the read of
@@ -927,7 +933,7 @@ impl<'a> Lowering<'a> {
         }
         let elements = self.element_count(signal);
         let codes =
-            (self.source_values.borrow_mut()).codes_of(value, companion, elements, temps.anchor);
+            (self.source_values.borrow_mut()).read_codes(value, companion, elements, temps.anchor);
         self.resized(&codes, elements, width, temps)
     }
 
@@ -958,7 +964,20 @@ impl<'a> Lowering<'a> {
                 if let Some(width) = self.source_values.borrow().meta_width.get(&key).copied() {
                     return width;
                 }
-                let width = self.meta_expr_width(&self.source_node(*value), fallback);
+                let width = match self.source_node(*value) {
+                    // Parts side by side: as many elements as they reach.
+                    Expr::Binary {
+                        op: BinOp::Or,
+                        lhs,
+                        rhs,
+                    } if self.source_values.borrow().disjoint_joins.contains(value) => {
+                        match self.reach(&lhs, fallback).max(self.reach(&rhs, fallback)) {
+                            0 => fallback,
+                            reach => reach,
+                        }
+                    }
+                    node => self.meta_expr_width(&node, fallback),
+                };
                 self.source_values
                     .borrow_mut()
                     .meta_width
@@ -985,6 +1004,38 @@ impl<'a> Lowering<'a> {
                 .meta_expr_width(lhs, fallback)
                 .max(self.meta_expr_width(rhs, fallback)),
             _ => fallback,
+        }
+    }
+
+    /// The elements up to the highest that a part of a join reaches: one
+    /// moved up past those below it reaches as far above them, and a
+    /// constant as far as its highest one.
+    fn reach(&self, part: &Expr, fallback: u32) -> u32 {
+        let node = match part {
+            Expr::Canonical { value, .. } => self.source_node(*value),
+            part => part.clone(),
+        };
+        let highest = |words: &[u64]| {
+            let top = words.iter().rposition(|word| *word != 0);
+            top.map_or(0, |at| {
+                at as u32 * 64 + u64::BITS - words[at].leading_zeros()
+            })
+        };
+        match node {
+            Expr::Const(word) => highest(&[word]),
+            Expr::WideConst(words) => highest(&words),
+            Expr::Binary {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } => match (*rhs, self.reach(&lhs, fallback)) {
+                (_, 0) => 0,
+                (Expr::Const(by), reach) => {
+                    reach.saturating_add(u32::try_from(by).unwrap_or(u32::MAX))
+                }
+                _ => self.meta_expr_width(part, fallback),
+            },
+            _ => self.meta_expr_width(part, fallback),
         }
     }
 
@@ -1072,13 +1123,11 @@ impl<'a> Lowering<'a> {
                 let Some(meta) = meta else {
                     return (materialize(input.0.clone(), own, temps), Expr::Const(0));
                 };
+                if GROUPED {
+                    return self.code_planes(meta, own, width, temps);
+                }
                 let meta = materialize(meta, self.code_bits(own), temps);
-                let meta = self.resized(&meta, own, width, temps);
-                // Grouped, the codes have the value plane.
-                let value = match GROUPED {
-                    true => Expr::Const(0),
-                    false => materialize(input.0.clone(), own, temps),
-                };
+                let value = materialize(input.0.clone(), own, temps);
                 (self.source_values.borrow_mut()).stored_of(&value, &meta, width, temps.anchor)
             })
             .collect::<Vec<_>>();
@@ -1087,6 +1136,36 @@ impl<'a> Lowering<'a> {
         }
         let arena = &mut *self.source_values.borrow_mut();
         arena.elementwise_planes(&expression, &inputs, width, encoding, temps.anchor)
+    }
+
+    /// The value plane and the companion of `width` elements of `codes` of
+    /// `own`, each bound unless it is read where it is stored. Codes that
+    /// were not put together from the two are bound whole first: both are
+    /// cut from them.
+    fn code_planes(
+        &self,
+        codes: Expr,
+        own: u32,
+        width: u32,
+        temps: &mut MetaTemps,
+    ) -> (Expr, Expr) {
+        let codes = match self.source_values.borrow().is_paired(&codes, own) {
+            true => codes,
+            false => materialize(codes, self.code_bits(own), temps),
+        };
+        let codes = self.resized(&codes, own, width, temps);
+        let (plane, meta) = (self.source_values.borrow_mut()).stored_of(
+            &Expr::Const(0),
+            &codes,
+            width,
+            temps.anchor,
+        );
+        let mut bound =
+            |part: Expr, bits: u32| match self.source_values.borrow().is_read_part(&part) {
+                true => part,
+                false => materialize(part, bits, temps),
+            };
+        (bound(plane, width), bound(meta, self.companion_bits(width)))
     }
 
     /// Whether the arena graph under `expression` holds more than `limit`
@@ -1313,17 +1392,10 @@ impl<'a> Lowering<'a> {
             temps.anchor = self.out.signals[driver.target.0 as usize].declaration_span;
             self.set_meta_guard(&mut temps, driver.cond.clone());
             let elements = self.element_count(driver.target);
-            let meta = companion.map(|_| {
-                let written = driver.part.iter().map(|(hi, lo)| hi - lo + 1).sum();
-                // Grouped, a companion has its elements at places that depend
-                // on how many there are.
-                let width = if GROUPED && written != 0 {
-                    written
-                } else {
-                    elements
-                };
-                self.stored(driver.target, &mut driver.expr, width, &mut temps)
-            });
+            // A driver of some elements has the whole value all the same: its
+            // part only names the elements it writes.
+            let meta = companion
+                .map(|_| self.stored(driver.target, &mut driver.expr, elements, &mut temps));
             let cond = driver.cond.clone();
             let ctx = driver.ctx;
             let span = driver.span;
@@ -1403,7 +1475,10 @@ impl<'a> Lowering<'a> {
                 .ir
                 .values
                 .iter()
-                .filter_map(|value| match &value.kind {
+                .enumerate()
+                // Bits of codes are no element of a vector.
+                .filter(|(id, _)| !arena.is_raw(ProcessValueId(*id as u32)))
+                .filter_map(|(_, value)| match &value.kind {
                     ProcessValueKind::MetaCompare { operands, .. } => Some(operands.clone()),
                     ProcessValueKind::BitSlice { base, high, low } if high == low => {
                         // The root of a chain of slices (`f(v)[2]` reads the
