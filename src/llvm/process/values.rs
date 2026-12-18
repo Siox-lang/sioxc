@@ -73,6 +73,55 @@ fn scalar_in_layout<'ctx>(
     }
 }
 
+/// `id`, which has no form of its own in the scalar or packed `layout`, as wide
+/// as that. A vector among the elements of another is its own plane there, not
+/// what it counts for.
+#[allow(clippy::too_many_arguments)]
+fn plane_at<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    (layout, width): (&SourceLayout, u32),
+    signed: bool,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let packed = |layout: &SourceLayout| packed_logic_layout(design, layout).is_some();
+    let own = process_value_layout(design, id)
+        .filter(|own| GROUPED && packed(layout) && packed(own) && *own != layout);
+    match own {
+        Some(own) => {
+            let plane = process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                own,
+                active,
+                index_sites,
+                cache,
+            )?;
+            fit(builder, plane, width)
+        }
+        None => process_value_at(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            width,
+            signed,
+            active,
+            index_sites,
+            cache,
+        ),
+    }
+}
+
 fn integer_scalar(layout: &SourceLayout) -> bool {
     matches!(
         layout.kind,
@@ -181,13 +230,13 @@ pub(super) fn process_value_in_layout<'ctx>(
             {
                 // A narrow constrained integer widens by its own range: as
                 // zero-extended, `integer<-8..7>` holding -5 copied as 11.
-                process_value_at(
+                plane_at(
                     context,
                     module,
                     builder,
                     design,
                     id,
-                    width,
+                    (layout, width),
                     integer_scalar(layout),
                     active,
                     index_sites,
@@ -217,13 +266,13 @@ pub(super) fn process_value_in_layout<'ctx>(
             {
                 // A narrow constrained integer widens by its own range: as
                 // zero-extended, `integer<-8..7>` holding -5 copied as 11.
-                process_value_at(
+                plane_at(
                     context,
                     module,
                     builder,
                     design,
                     id,
-                    width,
+                    (layout, width),
                     integer_scalar(layout),
                     active,
                     index_sites,
@@ -368,9 +417,9 @@ pub(super) fn process_value_in_layout<'ctx>(
                 for character in characters {
                     destination = destination.checked_sub(*field)?;
                     let code = character_code(design, element, character)?;
-                    // A vector keeps the value bit; the rest is in its companion.
+                    // A vector keeps the plane's bit; the rest is in its companion.
                     let stored = match field {
-                        1 => design.logic_encodings.get(element)?.value_bit(code)?,
+                        1 => plane_bit(design.logic_encodings.get(element)?, code)?,
                         _ => code,
                     };
                     if stored != 0 {
@@ -658,18 +707,31 @@ pub(super) fn process_value_in_layout<'ctx>(
             }
             result?
         }
-        _ => process_value_at(
+        _ => match process_packed_plane(
             context,
             module,
             builder,
             design,
             id,
-            width,
-            false,
+            layout,
             active,
             index_sites,
             cache,
-        )?,
+        )? {
+            Some(plane) => plane,
+            None => plane_at(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                (layout, width),
+                false,
+                active,
+                index_sites,
+                cache,
+            )?,
+        },
     };
     cache.emitted.insert(cache_key, emitted);
     debug::capture_value(builder, design, cache, id, emitted);
@@ -2349,6 +2411,30 @@ pub(super) fn process_value<'ctx>(
             joined
         }
         _ => return None,
+    };
+    let stored = match &value.kind {
+        ProcessValueKind::Signal { state, .. } | ProcessValueKind::StorageState { state, .. } => {
+            !matches!(state, ProcessSignalState::Event)
+        }
+        ProcessValueKind::Local { .. }
+        | ProcessValueKind::Storage(_)
+        | ProcessValueKind::Field { .. }
+        | ProcessValueKind::Index { .. } => true,
+        _ => false,
+    };
+    let emitted = match stored {
+        true => counted_bits(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            emitted,
+            active,
+            index_sites,
+            cache,
+        )?,
+        false => emitted,
     };
     cache.emitted.insert(cache_key, emitted);
     debug::capture_value(builder, design, cache, id, emitted);

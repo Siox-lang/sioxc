@@ -1021,20 +1021,7 @@ pub(super) fn packed_index_discriminant<'ctx>(
         index_sites,
         cache,
     )?;
-    // Widened first: a two-element vector's position is one bit wide, so
-    // `1 * 4` wrapped to 0 and element 1 read element 0's discriminant.
-    let position = fit(builder, position, metadata.get_type().get_bit_width())?;
-    let offset = builder
-        .build_int_mul(
-            position,
-            position.get_type().const_int(4, false),
-            "pv.meta.index.offset",
-        )
-        .ok()?;
-    let shifted = builder
-        .build_right_shift(metadata, offset, false, "pv.meta.index.extract")
-        .ok()?;
-    let metadata = fit(builder, shifted, 4)?;
+    let metadata = extract_dynamic_companion(builder, metadata, position, 1)?;
     packed_discriminant(
         context,
         builder,

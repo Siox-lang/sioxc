@@ -301,6 +301,246 @@ pub(super) fn insert_dynamic_region<'ctx>(
     builder.build_or(cleared, placed, "pv.dynamic.insert").ok()
 }
 
+/// The type of a companion of `elements`.
+pub(super) fn companion_type(
+    context: &Context,
+    elements: u32,
+) -> Option<inkwell::types::IntType<'_>> {
+    let width = std::num::NonZeroU32::new(companion_width(elements)?)?;
+    context.custom_width_int_type(width).ok()
+}
+
+/// How many elements `companion` is of.
+fn companion_elements(companion: IntValue<'_>) -> Option<u32> {
+    let (width, one) = (companion.get_type().get_bit_width(), companion_width(1)?);
+    width.is_multiple_of(one).then_some(width / one)
+}
+
+/// The companion of `elements` that are all known, in the context of another.
+fn known_beside<'ctx>(companion: IntValue<'ctx>, elements: u32) -> Option<IntValue<'ctx>> {
+    let width = std::num::NonZeroU32::new(companion_width(elements)?)?;
+    let context = companion.get_type().get_context();
+    Some(context.custom_width_int_type(width).ok()?.const_zero())
+}
+
+/// The companion of the `width` elements from `offset` on.
+pub(super) fn extract_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    offset: u32,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let total = companion_elements(companion)?;
+    let mut result = known_beside(companion, width)?;
+    for part in companion_parts(total, offset, width) {
+        let bits = extract_region(builder, companion, part.whole, part.width)?;
+        result = insert_region(builder, result, bits, part.alone, part.width)?;
+    }
+    Some(result)
+}
+
+/// `companion` with `part` for its elements from `offset` on.
+pub(super) fn insert_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    part: IntValue<'ctx>,
+    offset: u32,
+) -> Option<IntValue<'ctx>> {
+    let (total, width) = (companion_elements(companion)?, companion_elements(part)?);
+    let mut result = companion;
+    for place in companion_parts(total, offset, width) {
+        let bits = extract_region(builder, part, place.alone, place.width)?;
+        result = insert_region(builder, result, bits, place.whole, place.width)?;
+    }
+    Some(result)
+}
+
+/// Where a companion as wide as `position` has a part of `width` elements that
+/// starts at `whole` when they are the first, for those from `position` on.
+fn companion_offset<'ctx>(
+    builder: &Builder<'ctx>,
+    position: IntValue<'ctx>,
+    part: siox::ir::storage::CompanionPart,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let ty = position.get_type();
+    let bits = ty.const_int(u64::from(part.width / width), false);
+    let scaled = builder
+        .build_int_mul(position, bits, "pv.meta.offset")
+        .ok()?;
+    let start = ty.const_int(u64::from(part.whole), false);
+    builder.build_int_add(scaled, start, "pv.meta.offset").ok()
+}
+
+/// Variable-position counterpart of [`extract_companion`].
+pub(super) fn extract_dynamic_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    position: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let total = companion_elements(companion)?;
+    // Widened before scaling: position 1 of two is one bit wide.
+    let position = fit(builder, position, companion.get_type().get_bit_width())?;
+    let mut result = known_beside(companion, width)?;
+    for part in companion_parts(total, 0, width) {
+        let offset = companion_offset(builder, position, part, width)?;
+        let bits = extract_dynamic_region(builder, companion, offset, part.width)?;
+        result = insert_region(builder, result, bits, part.alone, part.width)?;
+    }
+    Some(result)
+}
+
+/// Variable-position counterpart of [`insert_companion`].
+pub(super) fn insert_dynamic_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    part: IntValue<'ctx>,
+    position: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let (total, width) = (companion_elements(companion)?, companion_elements(part)?);
+    let position = fit(builder, position, companion.get_type().get_bit_width())?;
+    let mut result = companion;
+    for place in companion_parts(total, 0, width) {
+        let offset = companion_offset(builder, position, place, width)?;
+        let bits = extract_region(builder, part, place.alone, place.width)?;
+        result = insert_dynamic_region(builder, result, bits, offset, place.width)?;
+    }
+    Some(result)
+}
+
+/// Every group of `companion` changed on its own, into one of `elements`.
+/// `change` also gets how many bits of a group are one element's.
+fn change_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    elements: u32,
+    mut change: impl FnMut(IntValue<'ctx>, u32) -> Option<IntValue<'ctx>>,
+) -> Option<IntValue<'ctx>> {
+    let total = companion_elements(companion)?;
+    let mut result = known_beside(companion, elements)?;
+    let into = companion_parts(elements, 0, elements);
+    for (from, into) in companion_parts(total, 0, total).zip(into) {
+        let group = extract_region(builder, companion, from.whole, from.width)?;
+        let group = change(group, from.width / total)?;
+        result = insert_region(builder, result, group, into.whole, into.width)?;
+    }
+    Some(result)
+}
+
+/// `companion` cut to `elements`, or with known ones above its own.
+pub(super) fn resize_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    elements: u32,
+) -> Option<IntValue<'ctx>> {
+    change_companion(builder, companion, elements, |group, bits| {
+        fit(builder, group, elements.checked_mul(bits)?)
+    })
+}
+
+/// `companion` with its elements, `field` bits of value each, in the opposite
+/// order.
+pub(super) fn reverse_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    field: u32,
+) -> Option<IntValue<'ctx>> {
+    change_companion(
+        builder,
+        companion,
+        companion_elements(companion)?,
+        |group, bits| reverse_elements(builder, group, field.checked_mul(bits)?),
+    )
+}
+
+/// `companion` after its vector is shifted by `amount`: known elements come in,
+/// or the sign's in an arithmetic shift.
+pub(super) fn shift_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let elements = companion_elements(companion)?;
+    change_companion(builder, companion, elements, |group, bits| {
+        shift_elements(builder, group, bits, operation, amount)
+    })
+}
+
+/// A value plane shifted as [`shift_companion`] shifts the companion beside it.
+pub(super) fn shift_plane<'ctx>(
+    builder: &Builder<'ctx>,
+    plane: IntValue<'ctx>,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    shift_elements(builder, plane, 1, operation, amount)
+}
+
+/// `group`, with `bits` for each element, shifted by `amount` elements.
+fn shift_elements<'ctx>(
+    builder: &Builder<'ctx>,
+    group: IntValue<'ctx>,
+    bits: u32,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let ty = group.get_type();
+    let elements = ty.get_bit_width() / bits;
+    // A shift by the full width is poison in LLVM: everything is shifted out.
+    // Compared before it is cut to the group: few bits do not hold every count.
+    let wide = amount.get_type().get_bit_width().max(u32::BITS);
+    let amount = fit(builder, amount, wide)?;
+    let count = amount.get_type().const_int(u64::from(elements), false);
+    let all = builder
+        .build_int_compare(IntPredicate::UGE, amount, count, "pv.meta.shift.all")
+        .ok()?;
+    let select = |then, other| {
+        let selected = builder.build_select(all, then, other, "pv.meta.shift");
+        selected.ok().map(|value| value.into_int_value())
+    };
+    let amount = select(amount.get_type().const_zero(), amount)?;
+    let amount = fit(builder, amount, ty.get_bit_width())?;
+    let amount = builder
+        .build_int_mul(
+            amount,
+            ty.const_int(u64::from(bits), false),
+            "pv.meta.shift.bits",
+        )
+        .ok()?;
+    let shifted = match operation {
+        ProcessBinaryOp::Shl => builder.build_left_shift(group, amount, "pv.meta.shl"),
+        _ => builder.build_right_shift(group, amount, false, "pv.meta.shr"),
+    };
+    let shifted = shifted.ok()?;
+    if *operation != ProcessBinaryOp::ArithmeticShr {
+        return select(ty.const_zero(), shifted);
+    }
+    let top = ty.get_bit_width().checked_sub(bits)?;
+    let sign = fit(
+        builder,
+        extract_region(builder, group, top, bits)?,
+        ty.get_bit_width(),
+    )?;
+    // One in the lowest bit of every element.
+    let ones = u64::MAX / (u64::MAX >> (u64::BITS - bits));
+    let words = vec![ones; ty.get_bit_width().div_ceil(u64::BITS) as usize];
+    let ones = ty.const_int_arbitrary_precision(&words);
+    let fill = builder
+        .build_int_mul(sign, ones, "pv.meta.ashr.fill")
+        .ok()?;
+    let kept = builder
+        .build_right_shift(ty.const_all_ones(), amount, false, "pv.meta.ashr.kept")
+        .ok()?;
+    let vacated = builder.build_not(kept, "pv.meta.ashr.vacated").ok()?;
+    let entered = builder
+        .build_and(fill, vacated, "pv.meta.ashr.entered")
+        .ok()?;
+    let moved = builder.build_or(shifted, entered, "pv.meta.ashr").ok()?;
+    select(fill, moved)
+}
+
 /// Build the recursive language default into the same packed frame used for
 /// aggregate locals/storage. Leaf defaults still come from std-owned metadata.
 pub(super) fn layout_default_value<'ctx>(

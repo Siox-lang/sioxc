@@ -404,14 +404,14 @@ pub(super) fn process_packed_meta_supported(
                     .all(|character| character_code(design, element, character).is_some())
         }
         ProcessValueKind::Storage(storage) => {
-            storage_meta_width(design, *storage) == width.checked_mul(4)
+            storage_meta_width(design, *storage) == companion_width(width)
         }
         ProcessValueKind::StorageState {
             storage,
             state: ProcessSignalState::Old,
-        } => storage_meta_width(design, *storage) == width.checked_mul(4),
+        } => storage_meta_width(design, *storage) == companion_width(width),
         ProcessValueKind::Local { process, local } => {
-            local_meta_width(design, *process, *local) == width.checked_mul(4)
+            local_meta_width(design, *process, *local) == companion_width(width)
         }
         ProcessValueKind::Signal { signals, state } => {
             !matches!(state, ProcessSignalState::Event)
@@ -595,7 +595,7 @@ pub(super) fn process_value_supported_for_target(
             .values
             .get(assigned.0 as usize)
             .and_then(|value| value.bit_width)
-            .is_some_and(|width| width != 0 && width <= 4);
+            .is_some_and(|width| width != 0 && width <= CODE_BITS);
     }
     process_value_layout(design, target)
         .is_some_and(|layout| process_value_meta_supported(design, assigned, layout, supported))

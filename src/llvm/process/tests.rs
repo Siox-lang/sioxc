@@ -773,10 +773,13 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
 fn recursive_metadata_regions_use_value_offsets_and_exact_widths() {
     let (design, layout) = recursive_metadata_fixture(128);
     assert_eq!(layout_width(&layout), Some(320));
-    assert_eq!(layout_meta_width(&design, &layout), Some(1280));
+    assert_eq!(layout_meta_width(&design, &layout), companion_width(320));
     let selected = projection_slice(&layout, ".payload[0]").unwrap();
     assert_eq!((selected.offset, selected.width), (192, 128));
-    assert_eq!(layout_meta_width(&design, selected.layout), Some(512));
+    assert_eq!(
+        layout_meta_width(&design, selected.layout),
+        companion_width(128)
+    );
     let scalar = field_slice(&layout, "count").unwrap();
     assert_eq!(layout_meta_width(&design, scalar.layout), None);
 }
@@ -795,7 +798,8 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
         init: vec![0; width.div_ceil(64) as usize],
         enum_type: None,
     };
-    design.signals = vec![signal("value", 128), signal("metadata", 512)];
+    let companion = companion_width(128).unwrap();
+    design.signals = vec![signal("value", 128), signal("metadata", companion)];
     design.meta_of.insert(0, 1);
     design.process_ir.values.push(ProcessValue {
         span: span(),
@@ -935,8 +939,8 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
             .lines()
             .filter(|line| line.contains("call i64 @sx_read_word"))
             .count(),
-        13,
-        "two current words + one narrow word + eight companion words + two after invalidation"
+        5 + companion.div_ceil(64) as usize,
+        "two current words + one narrow word + the companion's words + two after invalidation"
     );
 }
 
@@ -1195,7 +1199,7 @@ fn recursive_metadata_preflight_rejects_an_unsupported_leaf() {
 
 #[test]
 fn oversized_recursive_metadata_frames_fail_before_llvm_type_construction() {
-    let (mut design, layout) = recursive_metadata_fixture(crate::llvm::emit::LLVM_MAX_INT_BITS / 8);
+    let (mut design, layout) = recursive_metadata_fixture(crate::llvm::emit::LLVM_MAX_INT_BITS / 4);
     // The value fits LLVM's integer limit; its recursive companion does not.
     let width = layout_width(&layout).unwrap();
     assert!(width < crate::llvm::emit::LLVM_MAX_INT_BITS);
@@ -2003,7 +2007,7 @@ fn binary_logic_mapping_preserves_std_codes_and_wrapping() {
     builder.position_at_end(context.append_basic_block(function, "entry"));
     for (width, low, high) in [(4, 13, 2), (8, 0, 1), (8, 2, 13), (8, 255, 0)] {
         let encoding = siox::ir::LogicEncoding {
-            value_bits: [(low, false), (high, true)].into(),
+            value_bits: [(low, false), (high, true), (9, false), (6, true)].into(),
             binary: [low, high].into(),
             ..siox::ir::LogicEncoding::default()
         };
@@ -2012,11 +2016,22 @@ fn binary_logic_mapping_preserves_std_codes_and_wrapping() {
             let mapped =
                 packed_discriminant(&context, &builder, &encoding, value, None, width).unwrap();
             assert_eq!(mapped.get_zero_extended_constant(), Some(expected));
-            let unknown = mapped.get_type().const_int(9, false);
-            let retained =
-                packed_discriminant(&context, &builder, &encoding, value, Some(unknown), width)
-                    .unwrap();
-            assert_eq!(retained.get_zero_extended_constant(), Some(9));
+        }
+        // Any other code is the plane's bit and the companion's, joined.
+        for code in [9, 6] {
+            let bit = plane_bit(&encoding, code).unwrap();
+            let bit = context.bool_type().const_int(bit, false);
+            let words = companion_words(&[code], &[low, high]);
+            let companion = companion_type(&context, 1).unwrap();
+            let companion = companion.const_int_arbitrary_precision(&words);
+            let joined =
+                packed_discriminant(&context, &builder, &encoding, bit, Some(companion), width);
+            let joined = joined.unwrap();
+            assert_eq!(joined.get_zero_extended_constant(), Some(code));
+            let apart = compact_discriminant(&context, &builder, &encoding, joined).unwrap();
+            assert_eq!(apart, companion);
+            let apart = logic_plane_bit(&context, &builder, &encoding, joined).unwrap();
+            assert_eq!(apart, bit);
         }
     }
     builder.build_return(None).unwrap();
@@ -2124,4 +2139,66 @@ fn guarded_writes_share_pure_values_through_dominators() {
         shared.windows(2).all(|pair| pair[0].0 > pair[1].0),
         "operands come after their users: {shared:?}"
     );
+}
+
+/// Every way to move a companion's elements gives what the moved codes have as
+/// a companion of their own, whichever layout that is.
+#[test]
+fn a_moved_companion_is_the_one_of_the_moved_codes() {
+    let context = Context::create();
+    let module = context.create_module("companions");
+    let builder = context.create_builder();
+    let function = module.add_function("probe", context.void_type().fn_type(&[], false), None);
+    builder.position_at_end(context.append_basic_block(function, "entry"));
+    let of = |codes: &[u64]| {
+        let words = companion_words(codes, &[0, 1]);
+        let ty = companion_type(&context, codes.len() as u32).unwrap();
+        ty.const_int_arbitrary_precision(&words)
+    };
+    let amount = |amount: usize, bits: u32| {
+        let ty = context.custom_width_int_type(std::num::NonZeroU32::new(bits).unwrap());
+        ty.unwrap().const_int(amount as u64, false)
+    };
+    let codes = [8, 1, 9, 2, 14, 0, 3, 10, 12, 1, 13];
+    let whole = of(&codes);
+    for (offset, width) in [(0, 11), (0, 1), (10, 1), (3, 4), (4, 7)] {
+        let part = of(&codes[offset..offset + width]);
+        let at = amount(offset, 4);
+        let (from, count) = (offset as u32, width as u32);
+        let alone = extract_companion(&builder, whole, from, count).unwrap();
+        assert_eq!(alone, part);
+        let alone = extract_dynamic_companion(&builder, whole, at, count).unwrap();
+        assert_eq!(alone, part);
+
+        let mut written = [15; 11];
+        written[offset..offset + width].copy_from_slice(&codes[offset..offset + width]);
+        let base = of(&[15; 11]);
+        let into = insert_companion(&builder, base, part, from).unwrap();
+        assert_eq!(into, of(&written));
+        let into = insert_dynamic_companion(&builder, base, part, at).unwrap();
+        assert_eq!(into, of(&written));
+    }
+    let mut reversed = codes;
+    reversed.reverse();
+    let other = reverse_companion(&builder, whole, 1).unwrap();
+    assert_eq!(other, of(&reversed));
+    let resized = |elements| resize_companion(&builder, whole, elements).unwrap();
+    assert_eq!(resized(4), of(&codes[..4]));
+    assert_eq!(resized(13), of(&[&codes[..], &[0, 0]].concat()));
+
+    // Four bits do not hold every count; a shift past them all leaves none.
+    for (by, bits) in [(0, 1), (1, 1), (3, 64), (11, 4), (12, 64), (1 << 30, 32)] {
+        let moved = by.min(codes.len());
+        let shift = |operation| {
+            let by = amount(by, bits);
+            shift_companion(&builder, whole, &operation, by).unwrap()
+        };
+        let known = vec![0; moved];
+        let left = [&known[..], &codes[..codes.len() - moved]].concat();
+        assert_eq!(shift(ProcessBinaryOp::Shl), of(&left));
+        let right = [&codes[moved..], &known[..]].concat();
+        assert_eq!(shift(ProcessBinaryOp::Shr), of(&right));
+        let signs = [&codes[moved..], &vec![13; moved][..]].concat();
+        assert_eq!(shift(ProcessBinaryOp::ArithmeticShr), of(&signs));
+    }
 }

@@ -1631,10 +1631,11 @@ static void sx_clear_lane(sx_event *event, uint32_t lane) {
             ~(UINT64_C(1) << ((offset + bit) % 64));
     uint32_t primary_words = event->width / 64 + (event->width % 64 != 0);
     if (event->word_count > primary_words) {
-        uint32_t begin = primary_words * 64 + offset * 4;
-        for (uint32_t bit = 0; bit < width * 4; ++bit)
-            masks[(begin + bit) / 64] &=
-                ~(UINT64_C(1) << ((begin + bit) % 64));
+        for (uint32_t bit = 0; bit < width; ++bit)
+            for (uint32_t index = 0; index < sx_companion_bits(); ++index) {
+                uint32_t at = sx_companion_bit(event->width, offset + bit, index);
+                masks[primary_words + at / 64] &= ~(UINT64_C(1) << (at % 64));
+            }
     }
 }
 
@@ -1686,10 +1687,13 @@ static int sx_lane_value_equals(const sx_event *event, uint32_t old_lane,
     int new_meta = incoming->word_count > new_primary;
     if (old_meta != new_meta) return 0;
     if (old_meta) {
-        for (uint32_t bit = 0; bit < width * 4; ++bit)
-            if (sx_bit(event->words, old_primary * 64 + old_offset * 4 + bit) !=
-                sx_bit(incoming->words, new_primary * 64 + offset * 4 + bit))
-                return 0;
+        for (uint32_t bit = 0; bit < width; ++bit)
+            for (uint32_t index = 0; index < sx_companion_bits(); ++index)
+                if (sx_bit(event->words + old_primary,
+                           sx_companion_bit(event->width, old_offset + bit, index)) !=
+                    sx_bit(incoming->words + new_primary,
+                           sx_companion_bit(incoming->width, offset + bit, index)))
+                    return 0;
     }
     return 1;
 }
@@ -1754,7 +1758,7 @@ void sx_runtime_schedule(uint32_t site, uint64_t delay, const uint64_t *words,
         return;
     }
     uint64_t primary_words = ((uint64_t)width + 63) / 64;
-    uint64_t meta_words = ((uint64_t)width * 4 + 63) / 64;
+    uint64_t meta_words = ((uint64_t)width * sx_companion_bits() + 63) / 64;
     if (!words || !width || !word_count || !lane_offsets ||
         !lane_widths || !lane_count || reverse > 1 ||
         (word_count != primary_words && word_count != primary_words + meta_words) ||
@@ -1793,9 +1797,9 @@ void sx_runtime_schedule(uint32_t site, uint64_t delay, const uint64_t *words,
             }
             sx_set_bit(sx_event_masks(event), at);
             if (word_count > primary_words) {
-                uint32_t meta_at = (uint32_t)primary_words * 64 + at * 4;
-                for (uint32_t bit = 0; bit < 4; ++bit)
-                    sx_set_bit(sx_event_masks(event), meta_at + bit);
+                uint64_t *meta = sx_event_masks(event) + primary_words;
+                for (uint32_t index = 0; index < sx_companion_bits(); ++index)
+                    sx_set_bit(meta, sx_companion_bit(width, at, index));
             }
         }
     }

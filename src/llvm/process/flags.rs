@@ -408,9 +408,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                 None => updated,
             };
             if let Some(meta) = metadata.as_mut() {
-                let binding_meta_width = binding_width
-                    .checked_mul(4)
-                    .expect("validated observed metadata width");
+                let binding_meta_width =
+                    companion_width(binding_width).expect("validated observed metadata width");
                 let observed = design
                     .meta_of
                     .get(&binding.signal.0)
@@ -435,14 +434,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                             .expect("validated observed metadata type")
                             .const_zero()
                     });
-                let updated_meta = insert_region(
-                    &builder,
-                    *meta,
-                    observed,
-                    offset.checked_mul(4).expect("validated metadata offset"),
-                    binding_meta_width,
-                )
-                .expect("validated observed metadata region");
+                let updated_meta = insert_companion(&builder, *meta, observed, offset)
+                    .expect("validated observed metadata region");
                 *meta = match active {
                     Some(active) => builder
                         .build_select(active, updated_meta, *meta, "overlay.obs.meta")
@@ -544,16 +537,8 @@ pub(super) fn emit_state_helpers<'ctx>(
             if let (Some(metadata), Some(companion)) =
                 (metadata, design.meta_of.get(&binding.signal.0).copied())
             {
-                let binding_meta_width = binding_width
-                    .checked_mul(4)
-                    .expect("validated writable metadata width");
-                let staged = extract_region(
-                    &builder,
-                    metadata,
-                    offset.checked_mul(4).expect("validated metadata offset"),
-                    binding_meta_width,
-                )
-                .expect("validated writable metadata region");
+                let staged = extract_companion(&builder, metadata, offset, binding_width)
+                    .expect("validated writable metadata region");
                 stage_signal(module, &builder, SignalId(companion), staged)
                     .expect("validated storage metadata binding");
             }
@@ -666,9 +651,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                 None => updated,
             };
             if let Some(metadata) = meta_current.as_mut() {
-                let binding_meta_width = binding_width
-                    .checked_mul(4)
-                    .expect("validated observed metadata width");
+                let binding_meta_width =
+                    companion_width(binding_width).expect("validated observed metadata width");
                 let observed = design
                     .meta_of
                     .get(&binding.signal.0)
@@ -693,14 +677,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                             .expect("validated observed metadata type")
                             .const_zero()
                     });
-                let updated_meta = insert_region(
-                    &builder,
-                    *metadata,
-                    observed,
-                    offset.checked_mul(4).expect("validated metadata offset"),
-                    binding_meta_width,
-                )
-                .expect("validated observed metadata region");
+                let updated_meta = insert_companion(&builder, *metadata, observed, offset)
+                    .expect("validated observed metadata region");
                 *metadata = match active {
                     Some(active) => builder
                         .build_select(active, updated_meta, *metadata, "overlay.obs.meta")

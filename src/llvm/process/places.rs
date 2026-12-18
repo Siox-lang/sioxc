@@ -261,7 +261,7 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
                     width: place.width,
                     metadata_width: match place.root {
                         StaticPlaceRoot::Storage(storage) => storage_meta_width(design, storage)
-                            .and_then(|_| place.width.checked_mul(4)),
+                            .and_then(|_| companion_width(place.width)),
                         _ => None,
                     },
                     lanes,
@@ -613,7 +613,7 @@ pub(super) fn assignment_value<'ctx>(
             index_sites,
             cache,
         )?;
-        return logic_value_bit(context, builder, encoding, scalar);
+        return logic_plane_bit(context, builder, encoding, scalar);
     }
     if let Some(layout) = process_value_layout(design, target)
         .filter(|layout| process_value_width_in_layout(design, target, layout) == Some(width))
@@ -831,8 +831,7 @@ pub(super) fn stage_storage_metadata<'ctx>(
             continue;
         };
         let (offset, width) = storage_binding_slice(design, storage.id, &binding.projection)?;
-        let width = width.checked_mul(4)?;
-        let value = extract_region(builder, metadata, offset.checked_mul(4)?, width)?;
+        let value = extract_companion(builder, metadata, offset, width)?;
         stage_signal(module, builder, SignalId(companion), value)?;
     }
     Some(())

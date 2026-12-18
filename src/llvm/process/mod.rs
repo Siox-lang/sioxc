@@ -14,6 +14,7 @@ use inkwell::values::{FunctionValue, IntValue, PointerValue};
 use inkwell::AddressSpace;
 use inkwell::{FloatPredicate, IntPredicate};
 
+use siox::ir::storage::{companion_parts, companion_width, companion_words, CODE_BITS, GROUPED};
 use siox::ir::{
     Design, ElementSpan, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
     ProcessAssignment, ProcessBinaryOp, ProcessCfg, ProcessDisplayKind, ProcessFormatPart,

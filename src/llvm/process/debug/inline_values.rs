@@ -1596,6 +1596,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
         body_cache.hardware_calls = cache.hardware_calls;
+        body_cache.plain_planes = cache.plain_planes;
         body_cache.debug_arguments = Some(ValueArguments::new(source));
         let returned = inline_body(
             module,
@@ -3139,6 +3140,15 @@ fn capture_binding<'ctx>(
                 };
                 if metadata.is_none() && !meta_free {
                     continue;
+                }
+                // Beside a grouped companion only the plane in the layout has
+                // the lowest bit of every code.
+                if let (true, Some(_), Some(width)) = (GROUPED, metadata, width) {
+                    let plane = cache.emitted.iter().find_map(|((of, active, at), plane)| {
+                        (*of == id && active.is_none() && *at == Some(width)).then_some(*plane)
+                    });
+                    let Some(plane) = plane else { continue };
+                    value = plane;
                 }
                 metadata
             } else {
