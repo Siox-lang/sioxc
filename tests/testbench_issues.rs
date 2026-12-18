@@ -287,3 +287,59 @@ impl T {
     assert!(out.contains("|a 3 2 -1 1 1"), "{out}");
     assert!(out.contains("|b 2 0 0 2 -1"), "{out}");
 }
+
+/// An array compared with an array literal (`v == [3, 2]`): the literal takes
+/// the shape and frame of what it is compared with, element by element. In a
+/// testbench it stopped as incomplete lowering, of a local or a storage, and
+/// in hardware an array of integers had no value to compare.
+#[test]
+fn arrays_compare_with_array_literals() {
+    let out = compile(
+        "array_literal_equality",
+        r#"module m;
+use std::bits::unsigned;
+enum Mode { Idle, Run, Halt }
+struct S { pub a: integer<0..3>, pub m: Mode }
+struct P { pub a: unsigned<2>, pub b: Logic }
+entity H { k: integer<0..3> in, a: Bool out, b: Bool out, c: Bool out, d: Bool out }
+impl H {
+    let s: [integer<0..3>; 2] = [3, 2];
+    let w: [unsigned<2>; 2] = [1, 2];
+    let ps: [P; 2] = [P { .a = 1, .b = 'X' }, P { .a = "Z1", .b = '0' }];
+    a = s == [3, 2];
+    b = w != [1, k];
+    d = ps == [P { .a = 1, .b = 'X' }, P { .a = "Z1", .b = '0' }];
+    process {
+        c = [k, 2] == s;
+    }
+}
+#[test] entity T {}
+impl T {
+    let k: integer<0..3> = 3;
+    let a: Bool; let b: Bool; let c: Bool; let d: Bool;
+    let h: H = { .k = k, .a = a, .b = b, .c = c, .d = d };
+    let u: [integer<0..3>; 2] = [3, 2];
+    let n: [integer<-2..1>; 3] = [-2, 1, -1];
+    let st: [S; 2] = [{ .a = 3, .m = Mode::Halt }, { .a = 1, .m = Mode::Run }];
+    let x: [unsigned<2>; 2] = ["X1", 2];
+    process {
+        await 1ns;
+        let v: [integer<0..3>; 2] = [3, 2];
+        print!("|a {} {} {} {} {} {} {}", v == [3, 2], u == [3, 2], [3, 1] != u, a, b, c, d);
+        print!("|b {} {} {} {}", n == [-2, 1, -1], n != [-2, 1, 0],
+            st == [S { .a = 3, .m = Mode::Halt }, S { .a = 1, .m = Mode::Run }], x == ["X1", 2]);
+        k = 2;
+        await 1ns;
+        print!("|c {} {} {} {} {}", v == [k, 2], u == [k + 1, 2], a, b, c);
+    }
+}
+"#,
+        true,
+    );
+    assert!(
+        out.contains("|a true true true true true true true"),
+        "{out}"
+    );
+    assert!(out.contains("|b true true true true"), "{out}");
+    assert!(out.contains("|c false true true false false"), "{out}");
+}

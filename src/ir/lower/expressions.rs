@@ -806,8 +806,14 @@ impl<'a> Lowering<'a> {
             let (left, right) = (operand(lhs, &left), operand(rhs, &right));
             return Some(self.source_binary(op, &left, &right, span));
         }
-        let array = |expression: &ast::Expr| {
-            let layout = self.source_operand_layout(expression, env)?;
+        // An array literal (`s == [3, 2]`) has the shape of what it is
+        // compared with, each element of its type.
+        let array = |expression: &ast::Expr, other: &ast::Expr| {
+            let literal = matches!(expression, ast::Expr::Array { .. });
+            let layout = match literal {
+                true => self.source_operand_layout(other, env)?,
+                false => self.source_operand_layout(expression, env)?,
+            };
             let LayoutKind::Array {
                 range: Some(range),
                 element,
@@ -815,7 +821,11 @@ impl<'a> Lowering<'a> {
             else {
                 return None;
             };
-            let Val::Fields(fields) = self.lower_val_env(expression, env) else {
+            let value = match literal {
+                true => self.lower_shaped_source(expression, env, &layout),
+                false => self.lower_val_env(expression, env),
+            };
+            let Val::Fields(fields) = value else {
                 return None;
             };
             // Composite elements (`[[M; 0]; 1]`, `[P; 0].x`) compare leaf by leaf;
@@ -850,13 +860,13 @@ impl<'a> Lowering<'a> {
             _ => None,
         };
         let (left, right) = match (literal(lhs), literal(rhs)) {
-            (None, None) => (array(lhs)?.0, array(rhs)?.0),
+            (None, None) => (array(lhs, rhs)?.0, array(rhs, lhs)?.0),
             (None, Some(right)) => {
-                let (left, symbols) = array(lhs)?;
+                let (left, symbols) = array(lhs, rhs)?;
                 symbols.then_some((left, right))?
             }
             (Some(left), None) => {
-                let (right, symbols) = array(rhs)?;
+                let (right, symbols) = array(rhs, lhs)?;
                 symbols.then_some((left, right))?
             }
             (Some(_), Some(_)) => return None,

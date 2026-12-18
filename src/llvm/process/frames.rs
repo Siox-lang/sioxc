@@ -217,6 +217,34 @@ pub(super) fn common_frame(
     left: ProcessValueId,
     right: ProcessValueId,
 ) -> Option<&SourceLayout> {
+    // An array literal (`v == [3, 2]`) is in the frame of what it is
+    // compared with, element by element.
+    let literal = |id: ProcessValueId| {
+        matches!(
+            design
+                .process_ir
+                .values
+                .get(id.0 as usize)
+                .map(|value| &value.kind),
+            Some(ProcessValueKind::Array(_))
+        )
+    };
+    // An array of vectors or structs keeps its elements' codes in their
+    // fields: the literal's are put there too, and compare as they are.
+    let aggregate = |id: ProcessValueId| {
+        process_value_layout(design, id).filter(|layout| {
+            matches!(
+                layout.kind,
+                LayoutKind::Array { .. } | LayoutKind::Struct { .. }
+            ) && !layout_has_packed_metadata(design, layout)
+                || layout.composite_element().is_some()
+        })
+    };
+    match (literal(left), literal(right)) {
+        (false, true) => return aggregate(left),
+        (true, false) => return aggregate(right),
+        _ => {}
+    }
     let (left_layout, right_layout) = (
         process_value_layout(design, left)?,
         process_value_layout(design, right)?,
