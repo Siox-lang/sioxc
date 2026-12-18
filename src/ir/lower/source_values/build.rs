@@ -543,6 +543,7 @@ mod tests {
                 field: 1,
                 family: "UserWord".into(),
                 element_enum: None,
+                element: None,
                 range: Some(LayoutRange {
                     left: 127,
                     right: 0,

@@ -283,7 +283,13 @@ impl<'a> Lowering<'a> {
                 // `locals`.
                 if let Some(tpath) = expr_path(target) {
                     let signal = self.locals.get(&tpath).copied();
-                    if let Some(tid) = signal.filter(|id| !self.code_elements.contains_key(&id.0)) {
+                    // An array of vectors or structs is as wide as its fields,
+                    // not its type; the type checker matched those.
+                    let packed = |id: &SignalId| {
+                        self.code_elements.contains_key(&id.0)
+                            || self.composite_elements.contains_key(&id.0)
+                    };
+                    if let Some(tid) = signal.filter(|id| !packed(id)) {
                         let tw = self.out.signals[tid.0 as usize].width;
                         if let Some(sw) = self.ref_width(value) {
                             // Ranged kernel integers are constraints/subtypes

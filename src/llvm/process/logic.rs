@@ -64,7 +64,13 @@ pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             ProcessValueKind::Array(values) | ProcessValueKind::Concat(values) => {
                 values.iter().all(|value| free(*value))
             }
-            ProcessValueKind::Index { base, index } => free(*base) && free(*index),
+            // An element of an array of vectors holds their codes.
+            ProcessValueKind::Index { base, index } => {
+                free(*base)
+                    && free(*index)
+                    && !process_value_layout(design, *base)
+                        .is_some_and(|layout| composite_holds_codes(design, layout))
+            }
             ProcessValueKind::String(_)
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
@@ -412,6 +418,21 @@ fn process_packed_meta_uncached<'ctx>(
                 Some(part)
             }
         }
+        ProcessValueKind::Index { .. } if composite_index(design, id).is_some() => {
+            let read = composite_read(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                active,
+                index_sites,
+                cache,
+            );
+            read?
+                .1
+                .filter(|meta| meta.get_type().get_bit_width() == meta_width)
+        }
         ProcessValueKind::Index { base, index } if width == 1 => {
             let base_layout = process_value_layout(design, *base)?;
             packed_logic_layout(design, base_layout)?;
@@ -587,6 +608,7 @@ fn concat_parts(
                     right: i64::from(part_width).checked_sub(1)?,
                 }),
                 element_enum: element_enum.clone(),
+                element: None,
             },
         };
         placed.push((*part, part_layout, offset));

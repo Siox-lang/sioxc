@@ -383,6 +383,10 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
     assert_eq!(maximum, 1, "returned foreign operand was not exercised");
 }
 
+/// An array of vectors keeps each element's codes beside its value plane, in
+/// its own signal: a testbench input and a resolved output have no companion
+/// signal, and the resolved output reads the input's codes where it reads
+/// the input.
 #[test]
 fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering() {
     let source = "module connected_planes;\nuse std::bits::unsigned;\n\
@@ -403,55 +407,46 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    for suffix in ["dut.a[0]", "dut.a[1]", "dut.y[0]", "dut.y[1]"] {
-        let id = design
+    let find = |suffix: &str| {
+        design
             .signals
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
-            .unwrap();
-        let companion = *design
-            .meta_of
-            .get(&(id as u32))
-            .unwrap_or_else(|| panic!("missing runtime plane for {suffix}"));
-        assert_eq!(
-            design.signal_width(siox::ir::SignalId(companion)),
-            siox::ir::companion_width(4)
+            .unwrap_or_else(|| panic!("no signal {suffix}"))
+    };
+    // Each element a field of its value plane and then its companion.
+    let field = 4 + siox::ir::companion_width(4).unwrap();
+    for suffix in ["dut.a", "dut.y"] {
+        let id = find(suffix);
+        assert_eq!(design.signals[id].width, 2 * field, "{suffix}");
+        assert!(
+            !design.meta_of.contains_key(&(id as u32)),
+            "{suffix} keeps its codes in its fields"
         );
-        if suffix.contains(".y[") {
-            let input = design
-                .signals
-                .iter()
-                .position(|signal| signal.path.ends_with(&suffix.replace(".y[", ".a[")))
-                .unwrap();
-            let input_plane = design.meta_of[&(input as u32)];
-            let mut pending = vec![siox::ir::SignalId(companion)];
-            let mut seen = std::collections::HashSet::new();
-            while let Some(signal) = pending.pop() {
-                if !seen.insert(signal) {
-                    continue;
-                }
-                for driver in design
-                    .drivers
-                    .iter()
-                    .filter(|driver| driver.target == signal)
-                {
-                    let siox::ir::Expr::Canonical { reads, .. } = &driver.expr else {
-                        panic!("derived driver must retain canonical reads");
-                    };
-                    pending.extend(reads.iter().copied());
-                }
-            }
-            assert!(
-                seen.contains(&siox::ir::SignalId(input_plane)),
-                "resolved {suffix} froze the binary reset value before reserving its input plane"
-            );
+    }
+    let (input, output) = (find("dut.a"), find("dut.y"));
+    let drivers = (design.drivers.iter())
+        .filter(|driver| driver.target.0 as usize == output)
+        .count();
+    assert_eq!(drivers, 1, "one resolved driver expected");
+    let mut pending = vec![siox::ir::SignalId(output as u32)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(signal) = pending.pop() {
+        if !seen.insert(signal) {
+            continue;
+        }
+        for driver in (design.drivers.iter()).filter(|driver| driver.target == signal) {
+            let siox::ir::Expr::Canonical { reads, .. } = &driver.expr else {
+                panic!("derived driver must retain canonical reads");
+            };
+            pending.extend(reads.iter().copied());
         }
     }
-    let bit = design
-        .signals
-        .iter()
-        .position(|signal| signal.path.ends_with("dut.b"))
-        .unwrap();
+    assert!(
+        seen.contains(&siox::ir::SignalId(input as u32)),
+        "resolved y does not read the input's codes"
+    );
+    let bit = find("dut.b");
     assert!(
         !design.meta_of.contains_key(&(bit as u32)),
         "scalar enum discriminants do not need companion planes"
@@ -459,6 +454,9 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
     assert!(design.validate().is_empty(), "{:?}", design.validate());
 }
 
+/// A literal's metavalues are what a constant array of vectors starts with,
+/// each in its element's field, as they are what a struct's vector starts
+/// with in its companion.
 #[test]
 fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
     let source = "module literal_planes;\nuse std::bits::unsigned;\n\
@@ -477,27 +475,32 @@ fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let mut companions = Vec::new();
-    for suffix in ["a[-1]", "a[0]", "r.bits"] {
-        let id = design
+    let find = |suffix: &str| {
+        design
             .signals
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
-            .unwrap();
-        let companion = *design
-            .meta_of
-            .get(&(id as u32))
-            .unwrap_or_else(|| panic!("missing literal plane for {suffix}"));
-        companions.push(design.signals[companion as usize].init.clone());
-    }
-    assert_eq!(
-        companions[0], companions[2],
-        "scalar and aggregate literals disagree"
-    );
-    assert_ne!(
-        companions[0], companions[1],
-        "directed literal positions were lost"
-    );
+            .unwrap_or_else(|| panic!("no signal {suffix}"))
+    };
+    let companion = siox::ir::companion_width(4).unwrap();
+    let field = 4 + companion;
+    let array = &design.signals[find(".a")];
+    assert_eq!(array.width, 2 * field);
+    let init = array.init.first().copied().unwrap_or(0);
+    let mask = (1u64 << companion) - 1;
+    // `-1` is the left label, in the upper field; `0` in the lower one.
+    let left = init >> (field + 4) & mask;
+    let right = init >> 4 & mask;
+    let record = find("r.bits");
+    let plane = design.meta_of[&(record as u32)];
+    let scalar = design.signals[plane as usize]
+        .init
+        .first()
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(left, scalar, "scalar and aggregate literals disagree");
+    assert_ne!(left, right, "directed literal positions were lost");
+    assert_ne!(left, 0, "the literal's metavalues were lost");
     assert!(design.validate().is_empty(), "{:?}", design.validate());
 }
 

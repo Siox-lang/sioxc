@@ -3564,10 +3564,12 @@ while gdb.selected_thread() is not None:
     gdb.execute('finish', to_string=True)
     if gdb.selected_thread() is not None and gdb.selected_frame().name() != 'mixed_partial_return::partial':
         gdb.execute('continue', to_string=True)
+# An array of vectors is one value, its elements in fields: they arrive
+# together.
 assert seen == {
-    (('[2]', -2),), (('[1]', -3),), (('gain', 2.5, 1.0),),
-    (('[2]', 4),), (('[1]', -5),), (('gain', -3.5, -1.0),),
-    (('[2]', 0),), (('[1]', 0),), (('gain', -0.0, -1.0),),
+    (('[2]', -2), ('[1]', -3)), (('gain', 2.5, 1.0),),
+    (('[2]', 4), ('[1]', -5)), (('gain', -3.5, -1.0),),
+    (('[2]', 0), ('[1]', 0)), (('gain', -0.0, -1.0),),
 }, seen
 assert int(gdb.parse_and_eval('$_exitcode')) == 0
 "#;

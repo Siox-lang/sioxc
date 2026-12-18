@@ -138,6 +138,15 @@ impl<'a> Lowering<'a> {
     ) {
         // ...or part of one (`= TABLE[1..2]`, `= TABLE[2..]`), as a `const`
         // already folds it (#357).
+        if let Some(&id) = self.locals.get(prefix) {
+            let part = match self.const_table_index(value, &self.cur_env) {
+                Some(Ok(values)) => Some(values),
+                _ => None,
+            };
+            if self.seed_composite_constant(id, value, part) {
+                return;
+            }
+        }
         let slice = || match self.const_table_index(value, &self.cur_env) {
             Some(Ok(values)) => Some(values),
             _ => None,
@@ -162,6 +171,16 @@ impl<'a> Lowering<'a> {
             }
             let indices = self.local_array.get(prefix).cloned().unwrap_or_default();
             for (folded, index) in values.into_iter().zip(indices) {
+                // A row that is an array of vectors in one signal.
+                let row = self.locals.get(&format!("{prefix}[{index}]")).copied();
+                if let Some(row) = row.filter(|&row| self.signal_composite(row).is_some()) {
+                    let width = self.out.signals[row.0 as usize].width;
+                    match self.constant_bits(&folded, width) {
+                        Some(words) => self.seed_composite_stored(row, words),
+                        None => self.report_non_constant_init(prefix, span),
+                    }
+                    continue;
+                }
                 // ponytail: scalar elements only; a constant of nested
                 // arrays or structs still seeds nothing below the top.
                 // A canonical element (`ARR_FN = make_arr()`) is a constant
@@ -519,6 +538,9 @@ impl<'a> Lowering<'a> {
     /// Seed elements of a packed signal, each at its position. `false` when
     /// one is not constant.
     fn seed_packed(&mut self, id: SignalId, elements: &[(u32, &ast::Expr)]) -> bool {
+        if self.signal_composite(id).is_some() {
+            return self.seed_composite(id, elements);
+        }
         let element = self.signal_element(id).cloned();
         let mut codes = Vec::new();
         for &(position, value) in elements {
@@ -551,6 +573,10 @@ impl<'a> Lowering<'a> {
     /// Each element's code, or its value bit and its discriminant in the
     /// companion where that bit does not tell it.
     fn seed_packed_codes(&mut self, id: SignalId, elements: &[(u32, u64)]) {
+        if self.signal_composite(id).is_some() {
+            self.seed_composite_numbers(id, elements);
+            return;
+        }
         if self.code_elements.contains_key(&id.0) {
             let field = self.signal_field(id);
             let signal = &mut self.out.signals[id.0 as usize];

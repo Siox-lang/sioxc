@@ -536,6 +536,20 @@ pub(super) fn emit_place_assignment<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
+    if let Some(written) = composite_part_assignment(
+        context,
+        module,
+        builder,
+        design,
+        (owner, semantics),
+        (target, assigned),
+        span,
+        index_sites,
+        range_sites,
+        cache,
+    ) {
+        return written;
+    }
     if let Some(place) =
         static_place(design, target).filter(|place| place_has_semantics(*place, owner, semantics))
     {

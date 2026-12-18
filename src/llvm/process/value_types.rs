@@ -1278,6 +1278,7 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
+                element: left_composite,
             },
             LayoutKind::Packed {
                 width: right_width,
@@ -1285,6 +1286,7 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
+                element: right_composite,
             },
         ) => {
             left_width == right_width
@@ -1292,6 +1294,10 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 && left_family == right_family
                 && left_range == right_range
                 && left_element == right_element
+                && match (left_composite, right_composite) {
+                    (Some(left), Some(right)) => source_layout_same_shape(left, right),
+                    (left, right) => left.is_none() && right.is_none(),
+                }
         }
         (
             LayoutKind::Array {

@@ -617,3 +617,18 @@ element reads and writes (`src/ir/lower/**`), element writers and order, both
 engines (`src/llvm/process/**`), waveforms and the debugger (`runtime/**`,
 `src/llvm/debug*`). It overlaps step 5 (wip/step5) in
 `src/llvm/process/{state,binary,writes,values}.rs`.
+
+### 2026-12-18 — Claude — step 6: arrays of vectors done, structs next (wip/step6)
+
+An array of vectors is one packed signal now (`PACKED_VECTORS`), each element in
+a field of its value plane and grouped companion; arrays of structs still have a
+signal per leaf (`PACKED_STRUCTS = false`) until the next commit. What else
+changed with it: `PROCESS_ABI_VERSION` is 18 (wave field descriptors,
+`sx_runtime_read_array_fields`); contested elements resolve per element and
+leaf (`resolve_composite_contexts`, `resolve_planes` in `resolution.rs`); a
+file read into such an array takes the elements' bits side by side
+(`storage::file_segments`); the debugger's `$logic` views read codes out of the
+fields (`debug/logic.rs`, `shows_logic`). Tests: `tests/packed_composites.rs`.
+Note for anyone running the suite through `scripts/guarded-run.sh`: it does not
+forward `RUST_MIN_STACK`; use `env RUST_MIN_STACK=8388608 cargo test ...` inside
+the job, or `logic_vector_conversions` overflows the default 2 MB test stack.

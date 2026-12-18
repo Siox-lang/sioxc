@@ -160,6 +160,7 @@ impl Lowering<'_> {
                             field: 1,
                             range: operand.range.map(|(left, right)| LayoutRange { left, right }),
                             element_enum: self.array_element_enum(&family),
+                            element: None,
                             family,
                         },
                     }

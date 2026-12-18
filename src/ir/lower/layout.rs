@@ -108,9 +108,14 @@ impl<'a> Lowering<'a> {
                 field,
                 family,
                 element_enum,
+                element,
                 ..
             } => {
                 self.add_signal(entity, name, *width, declaration_span);
+                if let (Some(element), Some(&id)) = (element, self.locals.get(name)) {
+                    (self.composite_elements).insert(id.0, ((**element).clone(), *field));
+                    self.out.signals[id.0 as usize].init = self.composite_default(layout);
+                }
                 if !family.is_empty() {
                     self.local_numeric.insert(name.to_string(), family.clone());
                 }
@@ -218,7 +223,10 @@ impl<'a> Lowering<'a> {
 
     /// The bits each element of the packed `signal` takes.
     pub(super) fn signal_field(&self, signal: SignalId) -> u32 {
-        (self.code_elements.get(&signal.0)).map_or(1, |(_, field)| *field)
+        let composite = self.composite_elements.get(&signal.0);
+        let field = composite.map(|(_, field)| *field);
+        let field = field.or_else(|| self.code_elements.get(&signal.0).map(|(_, field)| *field));
+        field.unwrap_or(1)
     }
 
     /// The enum of the elements of the packed `signal`.
@@ -436,7 +444,8 @@ impl<'a> Lowering<'a> {
                 .zip(indices.last().copied())
                 .map(|(left, right)| LayoutRange { left, right });
             let element = self.source_layout_at(element, env, expanding);
-            return SourceLayout::array(span, range, element);
+            let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+            return SourceLayout::array(span, range, element, &holds);
         }
 
         if let Some(family) = self.packed_family(&ty, env) {
@@ -448,6 +457,7 @@ impl<'a> Lowering<'a> {
                     field: 1,
                     range: self.layout_range(&ty, env, &mut HashSet::new()),
                     element_enum: self.array_element_enum(&family),
+                    element: None,
                     family,
                 },
             };

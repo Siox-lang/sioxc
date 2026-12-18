@@ -2388,7 +2388,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             .or_else(|| debug.value_debug_layout(design, binding.value?));
         let logic_view = root
             .as_ref()
-            .filter(|layout| layout_has_packed_metadata(design, layout))
+            .filter(|layout| logic::shows_logic(design, layout))
             .and_then(|layout| logic::inspection_layout(design, layout));
         let mut variables = vec![(variable, false)];
         if let Some(ty) = logic_view
@@ -2620,7 +2620,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             reference("debug.return.reference"),
             result_layout
                 .as_ref()
-                .filter(|layout| layout_has_packed_metadata(design, layout))
+                .filter(|layout| logic::shows_logic(design, layout))
                 .map(|_| reference("debug.return.logic.reference")),
         )
     });
@@ -3201,7 +3201,9 @@ fn capture_binding<'ctx>(
                 })?
             };
             let metadata = if let ValueInspection::Logic(layout) = &binding.inspection {
-                // A proven binary value needs no such plane.
+                // A proven binary value needs no such plane, nor does an
+                // array of vectors, which keeps its codes in its fields.
+                let meta_free = meta_free || !layout_has_packed_metadata(design, layout);
                 if at_entry && !meta_free {
                     continue;
                 }

@@ -758,6 +758,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                                         right: 0,
                                     }),
                                     element_enum: Some("FixtureElement".into()),
+                                    element: None,
                                 },
                             }),
                         },
@@ -860,6 +861,7 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
                 right: 0,
             }),
             element_enum: Some("FixtureElement".into()),
+            element: None,
         },
     };
     let sites = HashMap::new();
@@ -1515,7 +1517,7 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 17"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 18"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
     assert!(llvm.contains("define i8 @sx_process_changed(i32"));
     assert!(llvm.contains("define i8 @sx_process_storage_changed(i32"));

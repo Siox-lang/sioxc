@@ -350,6 +350,21 @@ pub(super) fn process_value_in_layout<'ctx>(
             }
         }
         ProcessValueKind::Default => layout_default_value(context, builder, design, layout)?,
+        ProcessValueKind::Concat(parts) | ProcessValueKind::Array(parts)
+            if layout.composite_element().is_some() =>
+        {
+            composite_concat(
+                context,
+                module,
+                builder,
+                design,
+                parts,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )?
+        }
         ProcessValueKind::Field { base, field } => {
             let base_layout = process_value_layout(design, *base)?;
             let selected = field_slice(base_layout, field)?;
@@ -371,7 +386,20 @@ pub(super) fn process_value_in_layout<'ctx>(
         }
         ProcessValueKind::Index { base, index } => {
             let base_layout = process_value_layout(design, *base)?;
-            if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
+            if base_layout.composite_element().is_some() {
+                // An array's vector or struct, as its value planes.
+                let read = composite_read(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    active,
+                    index_sites,
+                    cache,
+                );
+                fit(builder, read?.0, width)?
+            } else if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
                 // Packed elements may be enum discriminants, not physical
                 // one-bit array slices. Use the same source-owned decoding
                 // as scalar expression consumers, including debug arguments.
@@ -1416,7 +1444,7 @@ pub(super) fn process_value<'ctx>(
                     )
                 }
                 ProcessHostValueOp::ReadUtf8Fixed | ProcessHostValueOp::ReadBinary => {
-                    let [path] = arguments.as_slice() else {
+                    let [path, segments @ ..] = arguments.as_slice() else {
                         return None;
                     };
                     let (runtime_name, capacity) =
@@ -1438,6 +1466,20 @@ pub(super) fn process_value<'ctx>(
                         index_sites,
                         cache,
                     )?;
+                    // An array of vectors or structs: the file holds its
+                    // elements' bits, which go where `segments` says.
+                    if !segments.is_empty() {
+                        return read_into_fields(
+                            context,
+                            module,
+                            builder,
+                            design,
+                            (path, runtime_name),
+                            segments,
+                            width,
+                            value.span,
+                        );
+                    }
                     return emit_buffered_read_value(
                         context,
                         module,
@@ -1470,27 +1512,21 @@ pub(super) fn process_value<'ctx>(
                     )
                 }
                 ProcessHostValueOp::ReadArray => {
-                    let [path, bytes] = arguments.as_slice() else {
+                    let [path, bytes, fields @ ..] = arguments.as_slice() else {
                         return None;
                     };
-                    (
-                        "sx_runtime_read_array",
-                        i64.fn_type(&[pointer.into(), i64.into()], false),
-                        vec![
-                            host_path(
-                                context,
-                                module,
-                                builder,
-                                design,
-                                *path,
-                                &format!("sx.host.string.{}", path.0),
-                                index_sites,
-                                cache,
-                            )?
-                            .into(),
-                            scalar_argument(*bytes, cache)?,
-                        ],
-                    )
+                    let path = host_path(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *path,
+                        &format!("sx.host.string.{}", path.0),
+                        index_sites,
+                        cache,
+                    )?;
+                    let bytes = scalar_argument(*bytes, cache)?;
+                    read_array_call(context, module, design, id, path, bytes, fields)
                 }
                 ProcessHostValueOp::FramePush => {
                     let [saved] = arguments.as_slice() else {
@@ -2422,6 +2458,19 @@ pub(super) fn process_value<'ctx>(
                         cache,
                     )?
                 }
+                LayoutKind::Packed { .. } if base_layout.composite_element().is_some() => {
+                    let read = composite_read(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        id,
+                        active,
+                        index_sites,
+                        cache,
+                    );
+                    fit(builder, read?.0, width)?
+                }
                 LayoutKind::Packed { range: Some(_), .. }
                     if packed_logic_layout(design, base_layout).is_some() =>
                 {
@@ -2461,6 +2510,23 @@ pub(super) fn process_value<'ctx>(
                 }
                 _ => return None,
             }
+        }
+        ProcessValueKind::Concat(parts)
+            if process_value_layout(design, id)
+                .is_some_and(|layout| layout.composite_element().is_some()) =>
+        {
+            let layout = process_value_layout(design, id)?;
+            composite_concat(
+                context,
+                module,
+                builder,
+                design,
+                parts,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )?
         }
         ProcessValueKind::Concat(parts) => {
             let codes = concat_joins_codes(design, id);
@@ -2941,4 +3007,131 @@ enum ForeignWriteBack<'ctx> {
     Static(StaticPlace, siox::diag::Span),
     /// A runtime-indexed element, at the offset taken before the call.
     Dynamic(DynamicPlace, IntValue<'ctx>, siox::diag::Span),
+}
+
+/// The constant integers `values` are, for a host call's static arguments;
+/// `None` when one is not one or there are none.
+pub(super) fn constant_numbers(design: &Design, values: &[ProcessValueId]) -> Option<Vec<u64>> {
+    if values.is_empty() {
+        return None;
+    }
+    (values.iter())
+        .map(
+            |value| match &design.process_ir.values.get(value.0 as usize)?.kind {
+                ProcessValueKind::Number(ProcessNumber::Integer(words)) => words.first().copied(),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// A fixed binary read of an array of vectors or structs, `width` bits as
+/// stored: the file holds its elements' bits side by side, and each goes where
+/// the `(from, to, width)` triples of `segments` say. Kept out of
+/// [`process_value`], whose frame every nested value repeats.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn read_into_fields<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    (path, runtime_name): (PointerValue<'ctx>, &str),
+    segments: &[ProcessValueId],
+    width: u32,
+    span: siox::diag::Span,
+) -> Option<IntValue<'ctx>> {
+    let segments = constant_numbers(design, segments)?;
+    let spread = (segments.chunks(3))
+        .map(|part| {
+            part.first()
+                .zip(part.get(2))
+                .map(|(from, bits)| from + bits)
+        })
+        .max()
+        .flatten()?;
+    let spread = u32::try_from(spread).ok()?;
+    let raw = emit_buffered_read_value(
+        context,
+        module,
+        builder,
+        path,
+        spread,
+        runtime_name,
+        spread.div_ceil(8),
+        span,
+    )?;
+    let ty = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+        .ok()?;
+    let mut stored = ty.const_zero();
+    for part in segments.chunks(3) {
+        let &[from, to, bits] = part else {
+            return None;
+        };
+        let [from, to, bits] = [from, to, bits].map(|value| u32::try_from(value).ok());
+        let (from, to, bits) = (from?, to?, bits?);
+        let bits_of = extract_region(builder, raw, from, bits)?;
+        stored = insert_region(builder, stored, bits_of, to, bits)?;
+    }
+    Some(stored)
+}
+
+/// The runtime call reading a binary file into a runtime array: an array of
+/// vectors or structs puts each element's bits into its fields, as the words
+/// and triples of `fields` say. Kept out of [`process_value`].
+#[inline(never)]
+fn read_array_call<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    path: PointerValue<'ctx>,
+    bytes: inkwell::values::BasicMetadataValueEnum<'ctx>,
+    fields: &[ProcessValueId],
+) -> (
+    &'static str,
+    inkwell::types::FunctionType<'ctx>,
+    Vec<inkwell::values::BasicMetadataValueEnum<'ctx>>,
+) {
+    let i64 = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let fields = constant_numbers(design, fields).and_then(|fields| {
+        let (words, segments) = fields.split_first()?;
+        let segments = (segments.iter())
+            .map(|&value| u32::try_from(value).ok())
+            .collect::<Option<Vec<_>>>()?;
+        Some((*words, segments))
+    });
+    let Some((words, segments)) = fields else {
+        return (
+            "sx_runtime_read_array",
+            i64.fn_type(&[pointer.into(), i64.into()], false),
+            vec![path.into(), bytes],
+        );
+    };
+    let table = private_u32_table(
+        context,
+        module,
+        &format!("sx.host.fields.{}", id.0),
+        &segments,
+    );
+    let parameters = [
+        pointer.into(),
+        i64.into(),
+        i64.into(),
+        pointer.into(),
+        i64.into(),
+    ];
+    (
+        "sx_runtime_read_array_fields",
+        i64.fn_type(&parameters, false),
+        vec![
+            path.into(),
+            bytes,
+            i64.const_int(words, false).into(),
+            table.into(),
+            i64.const_int(segments.len() as u64 / 3, false).into(),
+        ],
+    )
 }

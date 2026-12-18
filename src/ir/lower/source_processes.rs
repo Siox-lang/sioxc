@@ -841,13 +841,15 @@ fn process_type_from_layout(
             family,
             range,
             element_enum,
+            element,
         } => Some(crate::types::Ty::Array {
-            elem: Box::new(
-                element_enum
+            elem: Box::new(match element {
+                Some(element) => process_type_from_layout(element, resolved)?,
+                None => element_enum
                     .as_deref()
                     .and_then(|name| nominal_type_from_name(name, resolved))
                     .unwrap_or(crate::types::Ty::Error),
-            ),
+            }),
             len: range
                 .and_then(|range| range.len())
                 .and_then(|length| u32::try_from(length).ok())
@@ -886,6 +888,7 @@ fn process_type_from_layout(
 fn process_layout_with_type(
     layout: &crate::ir::SourceLayout,
     ty: Option<&crate::types::Ty>,
+    holds: &dyn Fn(&str) -> bool,
 ) -> crate::ir::SourceLayout {
     let mut concrete = layout.clone();
     if matches!(concrete.kind, LayoutKind::Opaque { width: None, .. }) {
@@ -916,8 +919,8 @@ fn process_layout_with_type(
                 right: i64::from(*len) - 1,
             });
         }
-        let element = process_layout_with_type(element, Some(elem));
-        concrete = crate::ir::SourceLayout::array(layout.span, *range, element);
+        let element = process_layout_with_type(element, Some(elem), holds);
+        concrete = crate::ir::SourceLayout::array(layout.span, *range, element, holds);
     }
     concrete
 }
@@ -956,6 +959,7 @@ fn process_layout_same_shape(
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
+                element: left_composite,
             },
             LayoutKind::Packed {
                 width: right_width,
@@ -963,6 +967,7 @@ fn process_layout_same_shape(
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
+                element: right_composite,
             },
         ) => {
             left_width == right_width
@@ -970,6 +975,10 @@ fn process_layout_same_shape(
                 && left_family == right_family
                 && left_range == right_range
                 && left_element == right_element
+                && match (left_composite, right_composite) {
+                    (Some(left), Some(right)) => process_layout_same_shape(left, right),
+                    (left, right) => left.is_none() && right.is_none(),
+                }
         }
         (
             LayoutKind::Array {
@@ -1090,6 +1099,7 @@ fn process_layout_for_type(
                 family: family.clone(),
                 range: (*len != 0).then_some(range),
                 element_enum,
+                element: None,
             }
         }
         crate::types::Ty::Array {
@@ -1103,7 +1113,8 @@ fn process_layout_for_type(
                 right: i64::from(*len) - 1,
             });
             let element = process_layout_for_type(elem, span, context)?;
-            return Some(crate::ir::SourceLayout::array(span, range, element));
+            let holds = crate::ir::storage::codes_held(&context.design.logic_encodings);
+            return Some(crate::ir::SourceLayout::array(span, range, element, &holds));
         }
         crate::types::Ty::Named(definition, ..) => {
             let info = context.resolved.def(*definition)?;
@@ -2610,6 +2621,18 @@ pub fn lower(
         }
     }
 
+    // A value of an array of vectors or structs, or one holding such an array,
+    // is as wide as the fields it is stored in, whatever its type counts.
+    let widths: Vec<Option<u32>> = (0..process_ir.values.len() as u32)
+        .map(|id| {
+            process_value_source_layout(ProcessValueId(id), &process_ir)
+                .filter(|layout| layout.holds_composite())
+                .and_then(SourceLayout::packed_width)
+        })
+        .collect();
+    for (value, width) in process_ir.values.iter_mut().zip(widths) {
+        value.bit_width = width.or(value.bit_width);
+    }
     // Backends look calls up by value (`ProcessIr::call_of`).
     process_ir.calls.sort_unstable_by_key(|call| call.value.0);
     design.process_ir = process_ir;
@@ -2662,7 +2685,8 @@ fn register_test_storages(
                     .cloned()
             })
             .or(from_layout);
-        let layout = process_layout_with_type(layout, ty.as_ref());
+        let holds = crate::ir::storage::codes_held(&design.logic_encodings);
+        let layout = process_layout_with_type(layout, ty.as_ref(), &holds);
         process_ir.storages.push(ProcessStorage {
             id,
             owner: root,
@@ -6520,7 +6544,11 @@ fn push_projection(
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     let ty = process_type_from_layout(layout, context.resolved);
-    let width = source_value_width(&kind, ty.as_ref(), process, context)
+    let width = match layout.holds_composite() {
+        true => layout.packed_width(),
+        false => source_value_width(&kind, ty.as_ref(), process, context),
+    };
+    let width = width
         .or_else(|| layout.packed_width())
         .or_else(|| runtime_handle_width(Some(layout)));
     let id = push_value(span, ty, width, kind, context);
@@ -6728,6 +6756,7 @@ fn packed_slice_layout(
         field,
         family,
         element_enum,
+        element,
         ..
     } = &layout.kind
     else {
@@ -6751,6 +6780,7 @@ fn packed_slice_layout(
             family: family.clone(),
             range: Some(range),
             element_enum: element_enum.clone(),
+            element: element.clone(),
         },
     })
 }
@@ -7064,9 +7094,11 @@ fn process_index_type(
 ) -> Option<crate::types::Ty> {
     process_value_source_layout(base, context.process_ir)
         .and_then(|layout| match &layout.kind {
-            LayoutKind::Array { element, .. } => {
-                process_type_from_layout(element, context.resolved)
-            }
+            LayoutKind::Array { element, .. }
+            | LayoutKind::Packed {
+                element: Some(element),
+                ..
+            } => process_type_from_layout(element, context.resolved),
             LayoutKind::Packed { element_enum, .. } => element_enum
                 .as_deref()
                 .and_then(|name| nominal_type_from_name(name, context.resolved)),
@@ -9582,7 +9614,8 @@ fn generic_struct_layout(
             left: low,
             right: low + i64::from(len) - 1,
         });
-        return Some(crate::ir::SourceLayout::array(span, range, element));
+        let holds = crate::ir::storage::codes_held(&context.design.logic_encodings);
+        return Some(crate::ir::SourceLayout::array(span, range, element, &holds));
     }
     let ast::Type::Generic { base, args, .. } = declared else {
         return None;
@@ -9750,7 +9783,13 @@ fn apply_process_declared_ranges(
                     _ => {}
                 }
             }
-            if let LayoutKind::Array { element, .. } = &mut layout.kind {
+            // An array of vectors or structs in one signal too.
+            if let LayoutKind::Array { element, .. }
+            | LayoutKind::Packed {
+                element: Some(element),
+                ..
+            } = &mut layout.kind
+            {
                 apply_process_declared_ranges(element, base, context, aliases)?;
             }
         }
@@ -12413,22 +12452,48 @@ fn lower_process_file_call(
             arguments.push(push_value(*span, ty, Some(64), kind, context));
         }
     }
-    if operation == ProcessHostValueOp::ReadArray {
-        // One element consumes ceil(width / 8) bytes, as a fixed read does.
-        let element = runtime_array_element(return_type)?;
-        let width = process_layout_for_type(element, *span, context)?.packed_width()?;
-        if width == 0 {
-            return None;
-        }
-        let bytes =
-            ProcessValueKind::Number(ProcessNumber::Integer(vec![u64::from(width.div_ceil(8))]));
-        arguments.push(push_value(
+    let number = |value: u64, context: &mut LoweringContext<'_>| {
+        let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![value]));
+        push_value(
             *span,
             Some(crate::types::Ty::Integer),
             Some(64),
-            bytes,
+            kind,
             context,
-        ));
+        )
+    };
+    // An array of vectors or structs keeps each element in a field: the
+    // file's bits are its elements' bits, side by side, and the runtime puts
+    // them where `file_segments` says.
+    let segments = |layout: &SourceLayout, context: &LoweringContext<'_>| {
+        let holds = crate::ir::storage::codes_held(&context.design.logic_encodings);
+        crate::ir::storage::file_segments(layout, &holds)
+    };
+    if operation == ProcessHostValueOp::ReadArray {
+        // One element consumes ceil(width / 8) bytes, as a fixed read does:
+        // an array of vectors its elements' bits, not its fields'.
+        let element = runtime_array_element(return_type)?;
+        let layout = process_layout_for_type(element, *span, context)?;
+        let width = layout.spread().packed_width()?;
+        if width == 0 {
+            return None;
+        }
+        arguments.push(number(u64::from(width.div_ceil(8)), context));
+        if let Some(segments) = segments(&layout, context) {
+            let words = layout.packed_width()?.div_ceil(64);
+            arguments.push(number(u64::from(words), context));
+            for value in segments {
+                arguments.push(number(u64::from(value), context));
+            }
+        }
+    }
+    if operation == ProcessHostValueOp::ReadBinary {
+        let layout = return_type.and_then(|ty| process_layout_for_type(ty, *span, context));
+        if let Some(segments) = layout.and_then(|layout| segments(&layout, context)) {
+            for value in segments {
+                arguments.push(number(u64::from(value), context));
+            }
+        }
     }
     let kind = ProcessValueKind::HostCall {
         operation,
@@ -13071,6 +13136,24 @@ fn spread_packed_array(
     };
     elements.reverse();
     let width = context.process_ir.values[value.0 as usize].bit_width;
+    let composite = process_value_source_layout(value, context.process_ir)
+        .is_some_and(|layout| layout.composite_element().is_some());
+    if composite {
+        // An array of vectors or structs keeps each element in a wider
+        // field: the runtime array takes their values side by side.
+        let width = (elements.iter()).try_fold(0u32, |total, element| {
+            total.checked_add(context.process_ir.values[element.0 as usize].bit_width?)
+        });
+        let id = push_value(
+            span,
+            None,
+            width,
+            ProcessValueKind::Concat(elements),
+            context,
+        );
+        context.process_ir.values[id.0 as usize].ty = Some(fixed);
+        return id;
+    }
     push_value(
         span,
         Some(fixed),
@@ -14684,6 +14767,13 @@ fn process_array_elements(
             LayoutKind::Array {
                 range: Some(range),
                 element,
+            } => (*range, element.packed_width()?),
+            // An array of vectors or structs: an element is its value, not
+            // its field.
+            LayoutKind::Packed {
+                range: Some(range),
+                element: Some(element),
+                ..
             } => (*range, element.packed_width()?),
             LayoutKind::Packed {
                 range: Some(range),
@@ -18760,6 +18850,14 @@ fn push_value(
             operation: ProcessHostValueOp::StringIndex,
             ..
         } => composite_element_layout(ty.as_ref(), span, context),
+        // A file read into an array of vectors or structs is stored as one.
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::ReadBinary,
+            ..
+        } => ty
+            .as_ref()
+            .and_then(|ty| process_layout_for_type(ty, span, context))
+            .filter(|layout| layout.composite_element().is_some()),
         _ => None,
     };
     // The elements of an array that share a register are joined, the first
@@ -18778,6 +18876,8 @@ fn push_value(
             ..
         }
     ) && composite_element_layout(ty.as_ref(), span, context).is_some();
+    // An array of vectors or structs is as wide as its fields.
+    let composite = composite || layout.as_ref().is_some_and(SourceLayout::holds_composite);
     let width = if composite {
         layout.as_ref().and_then(SourceLayout::packed_width)
     } else {
@@ -19306,6 +19406,12 @@ fn source_value_width(
         ProcessValueKind::Index { base, .. } => {
             match &process_value_source_layout(*base, context.process_ir)?.kind {
                 LayoutKind::Array { element, .. } => element.packed_width(),
+                // An element of an array of vectors or structs is its value,
+                // not the field holding it.
+                LayoutKind::Packed {
+                    element: Some(element),
+                    ..
+                } => element.packed_width(),
                 LayoutKind::Packed { field, .. } => Some(*field),
                 _ => None,
             }
@@ -19846,7 +19952,7 @@ mod tests {
             (crate::types::Ty::Char, crate::ir::ScalarDomain::Character),
         ] {
             assert_eq!(
-                process_layout_with_type(&opaque, Some(&ty)),
+                process_layout_with_type(&opaque, Some(&ty), &|_| false),
                 SourceLayout {
                     span,
                     kind: LayoutKind::Scalar {
@@ -19868,10 +19974,10 @@ mod tests {
             },
         };
         assert_eq!(
-            process_layout_with_type(&constrained, Some(&crate::types::Ty::Integer)),
+            process_layout_with_type(&constrained, Some(&crate::types::Ty::Integer), &|_| false),
             constrained
         );
-        assert_eq!(process_layout_with_type(&opaque, None), opaque);
+        assert_eq!(process_layout_with_type(&opaque, None, &|_| false), opaque);
     }
 
     #[test]
@@ -19891,6 +19997,7 @@ mod tests {
                 family: "Format".into(),
                 range: Some(crate::ir::LayoutRange { left: 3, right: -4 }),
                 element_enum: None,
+                element: None,
             },
         };
         let mut ir = ProcessIr {

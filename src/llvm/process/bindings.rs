@@ -192,6 +192,7 @@ pub(super) fn packed_resize_operand_layout(
                 right: i64::from(width) - 1,
             }),
             element_enum: Some(element_enum.clone()),
+            element: None,
         },
     })
 }

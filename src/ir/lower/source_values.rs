@@ -77,6 +77,10 @@ impl ExplicitMeta {
     }
 }
 
+/// The vector written into a leaf of an array of vectors, its elements and
+/// their enum.
+pub(super) type LeafCodes = (Expr, u32, Option<String>);
+
 #[derive(Default)]
 pub(super) struct SourceValues {
     pub(super) ir: ProcessIr,
@@ -119,6 +123,19 @@ pub(super) struct SourceValues {
     pub(super) holds: HashSet<ProcessValueId>,
     /// What a value gives per element, by its element count.
     pub(super) elementwise: HashMap<(ProcessValueId, u32), Elementwise<ElementInput>>,
+    /// Leaves of arrays of vectors that hold the value plane of a vector
+    /// written there, the vector, its elements and their enum: its codes go
+    /// there once they are known (`Lowering::store_leaf_codes`).
+    pub(super) leaf_codes: HashMap<ProcessValueId, LeafCodes>,
+    /// Leaves read from arrays of vectors, with the codes they have once
+    /// something can write a metavalue there (`Lowering::find_composite_codes`).
+    pub(super) leaf_reads: HashMap<ProcessValueId, ExplicitMeta>,
+    /// Leaves of arrays of vectors that hold the codes of a vector whose
+    /// metavalues were known when it was written: a literal's.
+    pub(super) leaf_known: HashSet<ProcessValueId>,
+    /// Leaf reads given their codes: a read of a value rather than a signal
+    /// has them once the codes stored there are put in.
+    pub(super) leaf_given: Vec<ProcessValueId>,
     /// What the elements of a signal are before its first write, by whether
     /// a clocked block writes it. See [`Self::link`].
     pub(super) seeds: HashMap<(SignalId, bool), Expr>,
@@ -164,6 +181,79 @@ impl SourceValues {
         self.reads.clear();
         self.record_reads(0);
         self.clear_analysis();
+    }
+
+    /// The values `expression` reads, itself included, lowest first.
+    pub(super) fn reachable(&self, expression: &Expr) -> Vec<ProcessValueId> {
+        let Expr::Canonical { value, .. } = expression else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::from([*value]);
+        let mut pending = vec![*value];
+        while let Some(id) = pending.pop() {
+            let kind = &self.ir.values[id.0 as usize].kind;
+            super::super::process::for_each_process_value_dependency(kind, |child| {
+                if seen.insert(child) {
+                    pending.push(child);
+                }
+            });
+        }
+        let mut reachable: Vec<ProcessValueId> = seen.into_iter().collect();
+        reachable.sort_unstable_by_key(|id| id.0);
+        reachable
+    }
+
+    /// `expression` with each value in `replacements` replaced, and what
+    /// reads one built anew.
+    pub(super) fn substitute(
+        &mut self,
+        expression: &Expr,
+        replacements: &HashMap<ProcessValueId, Expr>,
+    ) -> Expr {
+        let mut mapped: HashMap<ProcessValueId, ProcessValueId> = HashMap::new();
+        // Operands precede what reads them, so the lowest first is in order.
+        for id in self.reachable(expression) {
+            if let Some(replacement) = replacements.get(&id) {
+                let span = self.ir.values[id.0 as usize].span;
+                let replacement = self.append(replacement, span, None);
+                mapped.insert(id, replacement);
+                continue;
+            }
+            let node = &self.ir.values[id.0 as usize];
+            let changed =
+                super::super::process::any_process_value_dependency(&node.kind, |child| {
+                    mapped.contains_key(&child)
+                });
+            if !changed {
+                continue;
+            }
+            let mut node = node.clone();
+            super::super::process::remap_process_value_dependencies(&mut node.kind, |child| {
+                mapped.get(&child).copied().unwrap_or(child)
+            });
+            super::super::process::remap_process_value_bindings(&mut node.kind, |child| {
+                Some(mapped.get(&child).copied().unwrap_or(child))
+            });
+            let layout = self.ir.value_layouts.get(id.0 as usize).cloned().flatten();
+            let rebuilt = self.push_node(node, layout);
+            for marks in [
+                &mut self.raw_bits,
+                &mut self.disjoint_joins,
+                &mut self.holds,
+            ] {
+                if marks.contains(&id) {
+                    marks.insert(rebuilt);
+                }
+            }
+            mapped.insert(id, rebuilt);
+        }
+        match expression {
+            Expr::Canonical { value, .. } => match mapped.get(value) {
+                Some(&rebuilt) => self.reference(rebuilt),
+                None => expression.clone(),
+            },
+            expression => expression.clone(),
+        }
     }
 
     pub(super) fn reference(&self, id: ProcessValueId) -> Expr {
@@ -695,6 +785,23 @@ struct EnumArray {
     field: u32,
     /// Whether its elements share a register.
     joined: bool,
+    /// The vector or struct each element is, for an array of them.
+    element: Option<SourceLayout>,
+}
+
+/// The value of the element `name` of an array among `fields`: itself, or
+/// the leaves under it.
+fn composite_element_val(fields: &[(String, Expr)], name: &str) -> Option<Val> {
+    if let Some((_, value)) = fields.iter().find(|(field, _)| field == name) {
+        return Some(Val::Scalar(value.clone()));
+    }
+    let leaves: Vec<(String, Expr)> = (fields.iter())
+        .filter_map(|(field, value)| {
+            let rest = field.strip_prefix(name)?.strip_prefix('.')?;
+            Some((rest.to_owned(), value.clone()))
+        })
+        .collect();
+    (!leaves.is_empty()).then_some(Val::Fields(leaves))
 }
 
 fn enum_arrays(layout: &SourceLayout, path: String, out: &mut Vec<EnumArray>) {
@@ -703,12 +810,14 @@ fn enum_arrays(layout: &SourceLayout, path: String, out: &mut Vec<EnumArray>) {
             field,
             family,
             range: Some(range),
+            element,
             ..
         } if family.is_empty() => out.push(EnumArray {
             path,
             range: *range,
             field: *field,
             joined: true,
+            element: element.as_deref().cloned(),
         }),
         LayoutKind::Array {
             range: Some(range),
@@ -723,6 +832,7 @@ fn enum_arrays(layout: &SourceLayout, path: String, out: &mut Vec<EnumArray>) {
                 range: *range,
                 field: width,
                 joined: false,
+                element: None,
             }),
             LayoutKind::Scalar { .. } => {}
             _ => {
@@ -984,12 +1094,34 @@ impl Lowering<'_> {
                 range,
                 field,
                 joined,
+                element,
             } = array;
             let names: Vec<String> = loop_range(range.left, range.right)
                 .into_iter()
                 .map(|label| format!("{path}[{label}]"))
                 .collect();
             let whole = fields.iter().position(|(name, _)| *name == path);
+            // Elements of an array of vectors or structs, each as its field
+            // stores it.
+            if let (Some(element), None) = (&element, whole) {
+                let values: Option<Vec<Val>> = (names.iter())
+                    .map(|name| composite_element_val(&fields, name))
+                    .collect();
+                let Some(values) = values else {
+                    continue;
+                };
+                let stored = (values.iter())
+                    .map(|value| self.element_stored(value, element, span))
+                    .collect();
+                fields.retain(|(name, _)| {
+                    !names.iter().any(|element| {
+                        name.strip_prefix(element.as_str())
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+                    })
+                });
+                fields.push((path, self.join_stored(stored, field, span)));
+                continue;
+            }
             if let (false, Some(at)) = (joined, whole) {
                 let (_, whole) = fields.remove(at);
                 let positions = (0..names.len() as u32).rev();
@@ -1098,6 +1230,20 @@ impl Lowering<'_> {
     }
 
     /// Elements of `field` bits joined, the first one highest.
+    /// Elements as they are stored, the first highest, each in a field.
+    /// Unlike [`Self::join_all`] it keeps what their codes will be.
+    pub(super) fn join_stored(
+        &self,
+        elements: Vec<Expr>,
+        field: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        elements
+            .into_iter()
+            .reduce(|higher, next| self.join_elements(&higher, &next, field, span))
+            .unwrap_or(Expr::Unknown)
+    }
+
     pub(super) fn join_all(
         &self,
         elements: Vec<Expr>,

@@ -196,6 +196,9 @@ pub enum LayoutKind {
         range: Option<LayoutRange>,
         /// The element enum, when elements render as variants.
         element_enum: Option<String>,
+        /// The layout of an element that is a vector or a struct, each in a
+        /// field as `storage::stored_leaves` lays it out.
+        element: Option<Box<SourceLayout>>,
     },
     /// A source array represented recursively (and currently flattened into
     /// one signal per scalar leaf).
@@ -227,11 +230,34 @@ pub enum LayoutKind {
 
 impl SourceLayout {
     /// An array of `element`s. Values of an enum share one register, each in a
-    /// field of it; without a range it is a runtime handle or not sized yet.
-    pub fn array(span: crate::diag::Span, range: Option<LayoutRange>, element: Self) -> Self {
+    /// field of it, and so do vectors and structs, each in its stored form
+    /// (`storage::stored_leaves`); `holds_codes` says of an enum whether a
+    /// vector of it keeps codes beyond its value plane. Without a range it is
+    /// a runtime handle or not sized yet.
+    pub fn array(
+        span: crate::diag::Span,
+        range: Option<LayoutRange>,
+        element: Self,
+        holds_codes: &dyn Fn(&str) -> bool,
+    ) -> Self {
         let length = range
             .and_then(LayoutRange::len)
             .and_then(|length| u32::try_from(length).ok());
+        let composite = length.and_then(|length| {
+            let field = crate::ir::storage::composite_field(&element, holds_codes)?;
+            Some((length.checked_mul(field)?, field))
+        });
+        if let Some((width, field)) = composite {
+            let kind = LayoutKind::Packed {
+                width,
+                field,
+                family: String::new(),
+                range,
+                element_enum: None,
+                element: Some(Box::new(element)),
+            };
+            return Self { span, kind };
+        }
         let kind = match (&element.kind, length) {
             (
                 LayoutKind::Scalar {
@@ -249,6 +275,7 @@ impl SourceLayout {
                     family: String::new(),
                     range,
                     element_enum: Some(name.clone()),
+                    element: None,
                 }
             }
             _ => LayoutKind::Array {
@@ -281,10 +308,43 @@ impl SourceLayout {
         matches!(&self.kind, LayoutKind::Packed { family, .. } if family.is_empty())
     }
 
+    /// The element of an array of vectors or structs in one signal, each
+    /// element in a field.
+    pub fn composite_element(&self) -> Option<&SourceLayout> {
+        match &self.kind {
+            LayoutKind::Packed {
+                element: Some(element),
+                ..
+            } => Some(element),
+            _ => None,
+        }
+    }
+
+    /// Whether this is, or holds, an array of vectors or structs in one
+    /// signal: its bits are as wide as their fields, not as its type.
+    pub fn holds_composite(&self) -> bool {
+        match &self.kind {
+            LayoutKind::Packed { element, .. } => element.is_some(),
+            LayoutKind::Array { element, .. } => element.holds_composite(),
+            LayoutKind::Struct { fields, .. } => {
+                fields.iter().any(|field| field.layout.holds_composite())
+            }
+            LayoutKind::Scalar { .. } | LayoutKind::Opaque { .. } => false,
+        }
+    }
+
     /// The same layout with the elements of every plain packed array apart, as
     /// a table of constants keeps them.
     pub(crate) fn spread(&self) -> Self {
         let kind = match &self.kind {
+            LayoutKind::Packed {
+                range,
+                element: Some(element),
+                ..
+            } => LayoutKind::Array {
+                range: *range,
+                element: Box::new(element.spread()),
+            },
             LayoutKind::Packed {
                 field,
                 family,

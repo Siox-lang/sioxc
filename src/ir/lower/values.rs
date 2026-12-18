@@ -95,7 +95,8 @@ impl<'a> Lowering<'a> {
                             left: 0,
                             right: i64::from(*len) - 1,
                         };
-                        Some(SourceLayout::array(span, Some(range), element))
+                        let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+                        Some(SourceLayout::array(span, Some(range), element, &holds))
                     }
                     // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
@@ -119,6 +120,7 @@ impl<'a> Lowering<'a> {
                                     right: *low,
                                 }),
                                 element_enum: self.array_element_enum(&family),
+                                element: None,
                                 family,
                             },
                         })
@@ -814,7 +816,13 @@ impl<'a> Lowering<'a> {
                 }
                 Val::Fields(fields)
             }
-            _ => self.lower_val_env(base, env),
+            _ => {
+                let value = self.lower_val_env(base, env);
+                match self.source_operand_layout(base, env) {
+                    Some(layout) => self.spread_composites(value, &layout, ast::expr_span(base)),
+                    None => value,
+                }
+            }
         };
         let Val::Fields(fields) = value else {
             return None;

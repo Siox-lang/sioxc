@@ -226,6 +226,19 @@ impl<'a> Lowering<'a> {
                 }
                 acc
             }
+            // An element of an array of vectors or structs, from its field,
+            // and an element or a part of that.
+            ast::Expr::Index { base, index, .. } if self.composite_index(base, index) => {
+                let layout = self.source_operand_layout(base, &HashMap::new());
+                let value = self.lower_expr(base);
+                let access = layout.and_then(|layout| {
+                    self.source_packed_access(value, &layout, index, &HashMap::new())
+                });
+                match access {
+                    Some(Val::Scalar(value)) => value,
+                    _ => Expr::Unknown,
+                }
+            }
             // A bit slice `base[a..b]` (constant bounds, possibly a named
             // range constant). Direction follows the written order: `7..4`
             // (descending) extracts MSB-first — the natural bit order —
@@ -544,6 +557,17 @@ impl<'a> Lowering<'a> {
                 // `s: Logic = v[i]` matches, and a metavalue reconstructs.
                 // A range is a vector at any width: `v[0..0]` is one bit (#199).
                 let signal = expr_path(base).and_then(|path| self.locals.get(&path).copied());
+                // An element of an array of vectors is as wide as its vector,
+                // not its field; a part of one is an array.
+                if let Some(id) = signal.filter(|&id| self.signal_composite(id).is_some()) {
+                    let ranged = matches!(
+                        index.as_ref(),
+                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                    );
+                    return (a == b && !ranged)
+                        .then(|| self.composite_vector_bits(id))
+                        .flatten();
+                }
                 let field = signal.map_or(1, |signal| self.signal_field(signal));
                 if a == b
                     && field == 1
@@ -1239,7 +1263,8 @@ impl<'a> Lowering<'a> {
         index: &ast::Expr,
     ) -> Option<ElementSpan> {
         let mut field = 1;
-        let named = expr_path(base).and_then(|path| {
+        let path = self.folded_elem_path(base).or_else(|| expr_path(base));
+        let named = path.and_then(|path| {
             // An unpacked array's elements are signals of their own, not
             // bits of one: `arr[0..1]` is no bit slice (#314).
             let unpacked = |layout: &SourceLayout| {

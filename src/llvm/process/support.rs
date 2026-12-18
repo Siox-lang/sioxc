@@ -317,6 +317,13 @@ pub(super) fn process_value_supported_in_layout(
                     })
             })
         }
+        // Elements apart into an array of vectors or structs, each into its
+        // field.
+        ProcessValueKind::Array(elements) | ProcessValueKind::Concat(elements)
+            if layout.composite_element().is_some() =>
+        {
+            composite_concat_supported(design, elements, layout, supported) == Some(true)
+        }
         ProcessValueKind::Array(elements) => {
             let LayoutKind::Array {
                 range: Some(range),
@@ -385,6 +392,10 @@ pub(super) fn process_packed_meta_supported(
     }
     if aggregate_metadata_projection(design, id) {
         return process_aggregate_projection_meta_supported(design, id, layout, supported);
+    }
+    if let Some((_, index, _, element, _)) = composite_index(design, id) {
+        return layout_width(element) == Some(width)
+            && supported.get(index.0 as usize).copied().unwrap_or(false);
     }
     match &value.kind {
         ProcessValueKind::Number(_)
@@ -554,6 +565,7 @@ pub(super) fn process_packed_meta_supported(
                             right: i64::from(part_width) - 1,
                         }),
                         element_enum: element_enum.clone(),
+                        element: None,
                     },
                 };
                 process_packed_meta_supported(design, *part, &part_layout, supported)
@@ -590,6 +602,10 @@ pub(super) fn process_value_supported_for_target(
     let Some(root_layout) = place_root_layout(design, root) else {
         return true;
     };
+    if let Some((_, _, _, element, _)) = composite_index(design, target) {
+        return !layout_has_packed_metadata(design, element)
+            || process_value_meta_supported(design, assigned, element, supported);
+    }
     if !layout_has_packed_metadata(design, root_layout) {
         return true;
     }
@@ -717,7 +733,8 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         | ProcessHostValueOp::ReadBinary
                         | ProcessHostValueOp::FileExists,
                         [path],
-                    ) => {
+                    )
+                    | (ProcessHostValueOp::ReadBinary, [path, ..]) => {
                         process_string(design, *path).is_some()
                             || has(&supported, *path)
                                 && (dynamic_string_value(design, *path)
@@ -725,7 +742,7 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                                         .and_then(process_fixed_string_layout)
                                         .is_some())
                     }
-                    (ProcessHostValueOp::ReadArray, [path, bytes]) => {
+                    (ProcessHostValueOp::ReadArray, [path, bytes, ..]) => {
                         scalar(*bytes)
                             && (process_string(design, *path).is_some()
                                 || has(&supported, *path)
@@ -982,8 +999,14 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                                             },
                                         )
                                 }
-                                // The field is the element's own code.
-                                _ => value.bit_width == Some(*field),
+                                // The field is the element's own code, or an
+                                // array's vector or struct.
+                                _ => match process_value_layout(design, *base)
+                                    .and_then(SourceLayout::composite_element)
+                                {
+                                    Some(element) => value.bit_width == layout_width(element),
+                                    None => value.bit_width == Some(*field),
+                                },
                             }
                         }
                         _ => false,
@@ -1000,6 +1023,14 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
             ProcessValueKind::Array(elements) => {
                 process_value_layout(design, id).is_some()
                     && elements.iter().all(|element| has(&supported, *element))
+            }
+            ProcessValueKind::Concat(parts)
+                if process_value_layout(design, id)
+                    .is_some_and(|layout| layout.composite_element().is_some()) =>
+            {
+                process_value_layout(design, id).and_then(|layout| {
+                    composite_concat_supported(design, parts, layout, &supported)
+                }) == Some(true)
             }
             ProcessValueKind::Concat(parts) => {
                 let codes = concat_joins_codes(design, id);

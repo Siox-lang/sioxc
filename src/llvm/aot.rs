@@ -741,6 +741,7 @@ signed main(void) {
                 family: "unsigned".into(),
                 range: None,
                 element_enum: None,
+                element: None,
             },
         };
         let values = vec![
@@ -1339,6 +1340,7 @@ signed main(void) {
                 family: "unsigned".into(),
                 range: None,
                 element_enum: None,
+                element: None,
             },
         };
         let number = |width, value| ProcessValue {

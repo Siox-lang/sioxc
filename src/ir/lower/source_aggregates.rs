@@ -37,13 +37,29 @@ impl Lowering<'_> {
             }
         }
         if layout.is_packed_array() {
+            // A table, or a part of one (`TABLE[1..2]`).
+            let part = match self.const_table_index(expression, &self.cur_env) {
+                Some(Ok(values)) if layout.composite_element().is_some() => Some(values),
+                _ => None,
+            };
             let constant = self
                 .free_fns
                 .constant_expr_key(expression)
-                .and_then(|key| self.const_arrays.get(&key));
+                .and_then(|key| self.const_arrays.get(&key))
+                .or(part.as_ref());
             if let Some(values) = constant {
                 let span = ast::expr_span(expression);
-                let joined = self.join_all(values.clone(), layout.field(), span);
+                let values: Vec<Val> = values.iter().cloned().map(Val::Scalar).collect();
+                let joined = match self.composite_value(&values, layout, span) {
+                    Some(joined) => joined,
+                    None => {
+                        let values = values.into_iter().map(|value| match value {
+                            Val::Scalar(value) => value,
+                            Val::Fields(_) => Expr::Unknown,
+                        });
+                        self.join_all(values.collect(), layout.field(), span)
+                    }
+                };
                 return self.bind_value_layout(Val::Scalar(joined), layout.clone(), span);
             }
         }
@@ -57,6 +73,27 @@ impl Lowering<'_> {
             return self.lower_source_array_operator(expression, env, layout);
         }
         match (expression, &layout.kind) {
+            // An array of vectors or structs: each element as its field
+            // stores it.
+            (
+                ast::Expr::Array { elems, span },
+                LayoutKind::Packed {
+                    element: Some(element),
+                    ..
+                },
+            ) => {
+                let values: Vec<Val> = (elems.iter())
+                    .map(|value| self.lower_shaped_source(value, env, element))
+                    .collect();
+                let value = self
+                    .composite_value(&values, layout, *span)
+                    .unwrap_or_else(|| {
+                        (self.unsupported_exprs.borrow_mut())
+                            .push((crate::syntax::pretty::expr_string(expression), *span));
+                        Expr::Unknown
+                    });
+                self.bind_value_layout(Val::Scalar(value), layout.clone(), *span)
+            }
             (
                 ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. },
                 LayoutKind::Packed {
@@ -309,6 +346,29 @@ impl Lowering<'_> {
                     }
                     _ => self.lower_val_env(expression, env),
                 };
+                // Elements apart (a slice of a literal, a call's elements)
+                // into an array of vectors or structs: each in its field.
+                if let (Some(_), Val::Fields(_)) = (layout.composite_element(), &value) {
+                    let span = ast::expr_span(expression);
+                    let spread = layout.spread();
+                    let value = match self
+                        .source_operand_layout(expression, env)
+                        .filter(|source| !has_open_parameter(source))
+                    {
+                        Some(source) => reindex_aggregate_value(value, &source.spread(), &spread)
+                            .unwrap_or(Val::Scalar(Expr::Unknown)),
+                        None => value,
+                    };
+                    let value = self.bind_value_layout(value, spread, span);
+                    let joined = self
+                        .fields_composite(value, layout, span)
+                        .unwrap_or_else(|| {
+                            (self.unsupported_exprs.borrow_mut())
+                                .push((crate::syntax::pretty::expr_string(expression), span));
+                            Expr::Unknown
+                        });
+                    return self.bind_value_layout(Val::Scalar(joined), layout.clone(), span);
+                }
                 if matches!(
                     layout.kind,
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
@@ -422,6 +482,11 @@ impl Lowering<'_> {
             .folded_elem_path(target)
             .or_else(|| expr_path(target))?;
         let target_layout = self.persisted_layout(&path)?;
+        // An array of vectors or structs is one signal, its value one value.
+        if target_layout.composite_element().is_some() {
+            let signal = *self.locals.get(&path)?;
+            return Some(vec![(signal, self.lower_for_signal(value, signal))]);
+        }
         if !matches!(
             target_layout.kind,
             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
@@ -683,6 +748,8 @@ impl Lowering<'_> {
                 | ast::Expr::Unary { .. }
         );
         match value {
+            // An array of vectors or structs stores every value in its fields.
+            _ if layout.composite_element().is_some() => true,
             ast::Expr::Array { .. } => matches!(layout.kind, LayoutKind::Packed { .. }),
             ast::Expr::Call { callee, .. } if matches!(**callee, ast::Expr::Field { .. }) => {
                 layout.field() > 1
@@ -765,7 +832,8 @@ impl Lowering<'_> {
             left: 0,
             right: i64::from(*len) - 1,
         };
-        let layout = SourceLayout::array(span, Some(range), element);
+        let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+        let layout = SourceLayout::array(span, Some(range), element, &holds);
         // Anything else of one-bit elements is worked out on their bits.
         let array = matches!(expression, ast::Expr::Array { .. }) || constant().is_some();
         if !layout.is_packed_array() || !array && layout.field() == 1 {

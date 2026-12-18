@@ -242,7 +242,13 @@ impl SourceValues {
     /// and a companion. What moves or cuts their elements does so to each
     /// of the two, so that a part of the codes of a signal is a part of the
     /// signal and of its companion.
-    fn paired(&mut self, plane: Expr, meta: Expr, elements: u32, span: crate::diag::Span) -> Expr {
+    pub(in crate::ir::lower) fn paired(
+        &mut self,
+        plane: Expr,
+        meta: Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
         let codes = self.side_by_side(vec![(plane.clone(), 0), (meta.clone(), elements)], span);
         if let Expr::Canonical { value, .. } = &codes {
             self.stored_codes.insert(*value, (plane, meta, elements));

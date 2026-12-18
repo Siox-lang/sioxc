@@ -225,13 +225,18 @@ pub(super) fn emit_array_loop<'ctx>(
         0
     };
     let first = extract_region(builder, snapshot, first, element_width)?;
-    store_state(
-        module,
-        builder,
-        &local_state_name(process, local),
-        element_width,
-        first,
-    )?;
+    let composite = composite_element(layout).map(|(element, _)| element);
+    if let Some(element) = composite {
+        store_composite_local(module, builder, design, process, local, element, first)?;
+    } else {
+        store_state(
+            module,
+            builder,
+            &local_state_name(process, local),
+            element_width,
+            first,
+        )?;
+    }
     if let Some(metadata) = metadata {
         let width = local_meta_width(design, process, local)?;
         let first = extract_companion(builder, metadata, 0, element_width)?;
@@ -296,13 +301,25 @@ pub(super) fn emit_array_loop<'ctx>(
         .build_right_shift(snapshot, offset, false, "process.array.element")
         .ok()?;
     let element = fit(builder, shifted, element_width)?;
-    store_state(
-        module,
-        builder,
-        &local_state_name(process, local),
-        element_width,
-        element,
-    )?;
+    if let Some(element_layout) = composite {
+        store_composite_local(
+            module,
+            builder,
+            design,
+            process,
+            local,
+            element_layout,
+            element,
+        )?;
+    } else {
+        store_state(
+            module,
+            builder,
+            &local_state_name(process, local),
+            element_width,
+            element,
+        )?;
+    }
     if let Some(meta_width) = meta_width {
         let snapshot = state_value(
             context,

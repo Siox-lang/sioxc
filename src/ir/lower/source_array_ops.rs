@@ -23,14 +23,23 @@ impl Lowering<'_> {
             ast::Expr::Unary { op, rhs, .. } => (ArrayOperator::Unary(op), rhs.as_ref(), None),
             _ => return Val::Scalar(Expr::Unknown),
         };
+        // A literal of vectors or structs is taken by its elements, as the
+        // operator takes it: stored in fields first, a metavalue it spells
+        // would be read back from codes not yet stored.
+        let literal = |operand: &ast::Expr, layout: SourceLayout| match operand {
+            ast::Expr::Array { .. } if layout.composite_element().is_some() => layout.spread(),
+            _ => layout,
+        };
         let lhs_layout = self
             .source_operand_layout(lhs, env)
             .unwrap_or_else(|| target.clone());
+        let lhs_layout = literal(lhs, lhs_layout);
         let lhs_value = self.lower_shaped_source(lhs, env, &lhs_layout);
         let rhs = rhs.map(|rhs| {
             let layout = self
                 .source_operand_layout(rhs, env)
                 .unwrap_or_else(|| target.clone());
+            let layout = literal(rhs, layout);
             let value = self.lower_shaped_source(rhs, env, &layout);
             (value, layout)
         });
@@ -59,6 +68,12 @@ impl Lowering<'_> {
         if target.is_packed_array() && target.field() > 1 {
             let apart = |value, layout: &SourceLayout| {
                 let spread = layout.spread();
+                // An array of vectors or structs comes apart by its fields.
+                let value = match (&value, layout.composite_element()) {
+                    (Val::Scalar(whole), Some(_)) => (self.composite_apart(whole, layout, span))
+                        .unwrap_or(Val::Scalar(Expr::Unknown)),
+                    _ => value,
+                };
                 (self.bind_value_layout(value, spread.clone(), span), spread)
             };
             let (lhs, lhs_layout) = apart(lhs, lhs_layout);

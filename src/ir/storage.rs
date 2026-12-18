@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::design::LogicEncoding;
+use super::layout::{LayoutKind, SourceLayout};
 
 /// The bits a field takes that holds values of `bits` bits.
 pub(crate) fn field_bits(bits: u32) -> u32 {
@@ -155,6 +156,160 @@ fn layout_words(layout: (u32, u32), skipped: u32, codes: &[u64]) -> Vec<u64> {
         }
     }
     words
+}
+
+/// Whether arrays of vectors are packed signals, each element in a field.
+pub const PACKED_VECTORS: bool = true;
+
+/// Whether arrays of structs are packed signals, each element in a field.
+pub const PACKED_STRUCTS: bool = false;
+
+/// Whether a vector of elements of `encoding` keeps codes beyond its value
+/// plane: whether they can be more than the two binary values.
+pub fn holds_codes(encoding: &LogicEncoding) -> bool {
+    encoding.value_bits.len() > encoding.binary.len()
+}
+
+/// [`holds_codes`] of the enums in `encodings`, by name.
+pub fn codes_held(encodings: &HashMap<String, LogicEncoding>) -> impl Fn(&str) -> bool + '_ {
+    move |name| encodings.get(name).is_some_and(holds_codes)
+}
+
+/// A vector or scalar inside an element of an array that is stored in fields:
+/// the element itself, or a field of a struct element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredLeaf {
+    /// Its path from the element: empty for the element itself, `.x` for a
+    /// field of it.
+    pub path: String,
+    /// Its own layout.
+    pub layout: SourceLayout,
+    /// Its lowest bit in the field.
+    pub offset: u32,
+    /// The bits of its value: the value plane of a vector.
+    pub value: u32,
+    /// Whether its companion follows the value plane: the codes of a vector of
+    /// an enum that [`holds_codes`], grouped, lowest group first.
+    pub codes: bool,
+}
+
+impl StoredLeaf {
+    /// The bits it takes in the field.
+    pub fn bits(&self) -> u32 {
+        match self.codes {
+            true => self.value + companion_width(self.value).unwrap_or(0),
+            false => self.value,
+        }
+    }
+}
+
+/// The leaves of a value of `layout` stored as an element of an array, side by
+/// side from the lowest bit: a vector its value plane and then, if its enum
+/// `holds_codes`, its companion; a struct its fields' leaves, the first
+/// declared lowest; an enum its code, a number and an array in one signal
+/// their bits. `None` where a part cannot be stored so: a handle, a payload
+/// enum, an array of separate signals.
+pub fn stored_leaves(
+    layout: &SourceLayout,
+    holds_codes: &dyn Fn(&str) -> bool,
+) -> Option<Vec<StoredLeaf>> {
+    let mut leaves = Vec::new();
+    let mut offset = 0;
+    push_leaves(layout, "", holds_codes, &mut offset, &mut leaves)?;
+    Some(leaves)
+}
+
+fn push_leaves(
+    layout: &SourceLayout,
+    path: &str,
+    holds_codes: &dyn Fn(&str) -> bool,
+    offset: &mut u32,
+    leaves: &mut Vec<StoredLeaf>,
+) -> Option<()> {
+    let leaf = |value: u32, codes: bool| StoredLeaf {
+        path: path.to_owned(),
+        layout: layout.clone(),
+        offset: *offset,
+        value,
+        codes,
+    };
+    let leaf = match &layout.kind {
+        LayoutKind::Scalar { width, .. } if *width != 0 => leaf(*width, false),
+        LayoutKind::Packed {
+            width,
+            family,
+            element_enum,
+            ..
+        } if *width != 0 => {
+            let codes = !family.is_empty() && element_enum.as_deref().is_some_and(holds_codes);
+            leaf(*width, codes)
+        }
+        LayoutKind::Struct { fields, .. } if !layout.is_overlay() && !fields.is_empty() => {
+            for field in fields {
+                let path = format!("{path}.{}", field.name);
+                push_leaves(&field.layout, &path, holds_codes, offset, leaves)?;
+            }
+            return Some(());
+        }
+        _ => return None,
+    };
+    *offset = offset.checked_add(leaf.bits())?;
+    leaves.push(leaf);
+    Some(())
+}
+
+/// The field an element of `bits` bits takes: the smallest power of two up to
+/// [`WIDEST_PACKED_FIELD`], whole 64-bit words above, so that none straddles a
+/// register.
+pub fn element_field(bits: u32) -> Option<u32> {
+    match bits {
+        0 => None,
+        1..=WIDEST_PACKED_FIELD => Some(field_bits(bits)),
+        _ => bits.checked_next_multiple_of(64),
+    }
+}
+
+/// The field an element of `layout` takes in an array that is one signal, if
+/// it is a vector or a struct that can be stored so.
+pub fn composite_field(layout: &SourceLayout, holds_codes: &dyn Fn(&str) -> bool) -> Option<u32> {
+    let composite = match &layout.kind {
+        LayoutKind::Packed { family, .. } => PACKED_VECTORS && !family.is_empty(),
+        LayoutKind::Struct { .. } => PACKED_STRUCTS,
+        _ => false,
+    };
+    if !composite {
+        return None;
+    }
+    let leaves = stored_leaves(layout, holds_codes)?;
+    element_field(leaves.iter().map(StoredLeaf::bits).sum())
+}
+
+/// Where each bit of a value of `layout`, an array of vectors or structs,
+/// goes as it is stored, from that value as a file holds it: its elements'
+/// value bits side by side, the first lowest. `(from, to, width)` triples;
+/// `None` for any other layout.
+pub fn file_segments(
+    layout: &SourceLayout,
+    holds_codes: &dyn Fn(&str) -> bool,
+) -> Option<Vec<u32>> {
+    let element = layout.composite_element()?;
+    let field = layout.field();
+    let count = u32::try_from(layout.bit_width()?)
+        .ok()?
+        .checked_div(field)?;
+    let leaves = stored_leaves(element, holds_codes)?;
+    let bits: u32 = leaves.iter().map(|leaf| leaf.value).sum();
+    let mut segments = Vec::new();
+    for k in 0..count {
+        // The left element is the highest field.
+        let position = count - 1 - k;
+        let mut from = k.checked_mul(bits)?;
+        for leaf in &leaves {
+            segments.extend([from, position * field + leaf.offset, leaf.value]);
+            from = from.checked_add(leaf.value)?;
+        }
+    }
+    Some(segments)
 }
 
 /// The bits `value` needs.

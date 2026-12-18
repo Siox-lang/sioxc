@@ -160,7 +160,10 @@ impl<'a> Lowering<'a> {
                         _ => None,
                     };
                     let fixed = fixed.map(|position| ElementSpan::one(position, field));
-                    let expr = if self.code_elements.contains_key(&signal.0) {
+                    let expr = if let Some(element) = self.signal_composite(signal) {
+                        let value = Val::Scalar(expr.clone());
+                        self.element_stored(&value, element, target_span)
+                    } else if self.code_elements.contains_key(&signal.0) {
                         self.lower_signal_element(value, signal)
                     } else {
                         self.value_bit_element(value, &expr, signal)
@@ -488,6 +491,9 @@ impl<'a> Lowering<'a> {
         signal: SignalId,
         index: &ast::Expr,
     ) -> Expr {
+        if let Some(stored) = self.composite_part(source, signal, index) {
+            return stored;
+        }
         if self.code_elements.contains_key(&signal.0) {
             let path = &self.out.signals[signal.0 as usize].path;
             return match self.out.source_layouts.get(path) {
@@ -532,6 +538,16 @@ impl<'a> Lowering<'a> {
             }
             AccessStep::Index(index) => {
                 if let Some(indices) = self.local_array.get(path) {
+                    // A constant one (a generate loop's) names one element.
+                    let constant = self.eval_const(index, &self.cur_env);
+                    if let Some(label) = constant.filter(|label| indices.contains(label)) {
+                        return self.dynamic_write_targets(
+                            &format!("{path}[{label}]"),
+                            rest,
+                            hit,
+                            out,
+                        );
+                    }
                     let lowered_index = self.checked_runtime_index(index, indices)?;
                     for &position in indices {
                         let matches = self.source_binary(
@@ -604,7 +620,9 @@ impl<'a> Lowering<'a> {
             return None;
         };
         let part = self.storage_slice_bounds(base, index)?;
-        let signal = *self.locals.get(&expr_path(base)?)?;
+        // `o[i][j]` in a generate loop, whose `i` names one row.
+        let path = self.folded_elem_path(base).or_else(|| expr_path(base))?;
+        let signal = *self.locals.get(&path)?;
         Some((signal, part))
     }
 
@@ -778,14 +796,15 @@ impl<'a> Lowering<'a> {
         value: &ast::Expr,
         span: crate::diag::Span,
     ) -> Option<Vec<ast::Stmt>> {
-        let layout = |e: &ast::Expr| {
-            self.folded_elem_path(e)
-                .or_else(|| expr_path(e))
-                .and_then(|path| {
-                    self.persisted_layout(&path)
-                        .map(|layout| layout.kind.clone())
-                })
+        let stored = |e: &ast::Expr| {
+            (self.folded_elem_path(e).or_else(|| expr_path(e)))
+                .and_then(|path| self.persisted_layout(&path))
         };
+        let layout = |e: &ast::Expr| stored(e).map(|layout| layout.kind.clone());
+        // An array of vectors or structs in one signal, written element by
+        // element as an array stored apart is.
+        let composite =
+            |e: &ast::Expr| stored(e).is_some_and(|layout| layout.composite_element().is_some());
         // A constant table (`TABLE[1..2]`, `COPY`) is an array of values,
         // with no storage layout; read whole or sliced it had no hardware
         // form (#261).
@@ -796,7 +815,9 @@ impl<'a> Lowering<'a> {
                 .map(Vec::len)
         };
         let array = |e: &ast::Expr| {
-            matches!(layout(e), Some(LayoutKind::Array { .. })) || table(e).is_some()
+            matches!(layout(e), Some(LayoutKind::Array { .. }))
+                || composite(e)
+                || table(e).is_some()
         };
         let bounds = |lo: &ast::Expr, hi: &ast::Expr| {
             Some(loop_range(
@@ -818,11 +839,15 @@ impl<'a> Lowering<'a> {
             // A whole array from a slice (`sub = matrix[1..2]`, #182) or a
             // table: its own indices, in order.
             _ if sliced(value) || table(value).is_some() => {
-                let Some(LayoutKind::Array {
-                    range: Some(range), ..
-                }) = layout(target)
-                else {
-                    return None;
+                let range = match layout(target) {
+                    Some(LayoutKind::Array {
+                        range: Some(range), ..
+                    }) => range,
+                    // A table into an array of vectors, element by element.
+                    _ if table(value).is_some() && composite(target) => {
+                        stored(target)?.index_range()?
+                    }
+                    _ => return None,
                 };
                 (target, loop_range(range.left, range.right))
             }

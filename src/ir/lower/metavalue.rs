@@ -487,6 +487,13 @@ impl<'a> Lowering<'a> {
                         {
                             inputs.insert(binding.signal.0);
                         }
+                        let input = matches!(
+                            binding.direction,
+                            LayoutDirection::In | LayoutDirection::InOut
+                        );
+                        if input && self.composite_holds_codes(binding.signal) {
+                            self.composite_inputs.insert(binding.signal.0);
+                        }
                     }
                 }
             }
@@ -1402,7 +1409,7 @@ impl<'a> Lowering<'a> {
     /// Discovery needs existence, not an unrolled companion expression. Keep
     /// this query aligned with lower_meta_ir and memoize canonical DAG nodes
     /// for one discovery epoch without appending discarded source values.
-    fn source_meta_exists(
+    pub(super) fn source_meta_exists(
         &self,
         expression: &Expr,
         memo: &mut HashMap<ProcessValueId, bool>,
@@ -1481,12 +1488,15 @@ impl<'a> Lowering<'a> {
         // companion drivers are added during discovery: that keeps companion
         // expressions terminal and makes the bound explicit.
         loop {
+            let given = self.find_composite_codes();
             let mut presence = HashMap::new();
             let companion_ids: std::collections::HashSet<u32> =
                 self.out.meta_of.values().copied().collect();
             let mut discovered = Vec::new();
             for d in &self.hardware.drivers {
-                if companion_ids.contains(&d.target.0) || self.out.meta_of.contains_key(&d.target.0)
+                if companion_ids.contains(&d.target.0)
+                    || self.out.meta_of.contains_key(&d.target.0)
+                    || self.composite_elements.contains_key(&d.target.0)
                 {
                     continue;
                 }
@@ -1499,6 +1509,7 @@ impl<'a> Lowering<'a> {
                 for update in &block.updates {
                     if companion_ids.contains(&update.target.0)
                         || self.out.meta_of.contains_key(&update.target.0)
+                        || self.composite_elements.contains_key(&update.target.0)
                     {
                         continue;
                     }
@@ -1510,7 +1521,7 @@ impl<'a> Lowering<'a> {
             }
             discovered.sort_by_key(|signal| signal.0);
             discovered.dedup();
-            if discovered.is_empty() {
+            if discovered.is_empty() && !given {
                 break;
             }
             for target in discovered {
@@ -1524,6 +1535,7 @@ impl<'a> Lowering<'a> {
     /// lowered.
     pub(super) fn propagate_metavalues(&mut self) {
         self.discover_companions();
+        self.store_read_codes();
 
         // Emit exactly one companion write beside every write of a signal
         // that has a companion. Clean writes deliberately emit zero: without
@@ -1554,6 +1566,11 @@ impl<'a> Lowering<'a> {
             temps.anchor = self.out.signals[driver.target.0 as usize].declaration_span;
             temps.element = self.out.array_element_enums.get(&driver.target.0).cloned();
             self.set_meta_guard(&mut temps, driver.cond.clone());
+            if self.composite_elements.contains_key(&driver.target.0) {
+                self.store_leaf_codes(&mut driver.expr, &mut temps);
+                drivers.push(driver);
+                continue;
+            }
             let elements = self.element_count(driver.target);
             // A driver of some elements has the whole value all the same: its
             // part only names the elements it writes.
@@ -1613,6 +1630,11 @@ impl<'a> Lowering<'a> {
                     None => Some(block_condition.clone()),
                 };
                 self.set_meta_guard(&mut temps, guard);
+                if self.composite_elements.contains_key(&update.target.0) {
+                    self.store_leaf_codes(&mut update.expr, &mut temps);
+                    updates.push(update);
+                    continue;
+                }
                 let meta = companion.map(|_| {
                     let width = self.out.signals[update.target.0 as usize].width;
                     self.stored(update.target, &mut update.expr, width, &mut temps)

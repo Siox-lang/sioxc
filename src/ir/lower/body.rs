@@ -590,7 +590,10 @@ impl<'a> Lowering<'a> {
                             Ok(bytes) if !targets.is_empty() => {
                                 // A file holds each element in bytes of its own.
                                 let width = self.out.signals[targets[0].0 as usize].width.max(1);
-                                let (count, element_width) = if plain_packed(self) {
+                                let vector = self.composite_vector_bits(targets[0]);
+                                let (count, element_width) = if let Some(bits) = vector {
+                                    ((width / self.signal_field(targets[0])) as usize, bits)
+                                } else if plain_packed(self) {
                                     let field = self.signal_field(targets[0]);
                                     ((width / field) as usize, field)
                                 } else {
@@ -610,6 +613,23 @@ impl<'a> Lowering<'a> {
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),
                                     );
+                                }
+                                if let (Some(_), [id]) = (vector, targets.as_slice()) {
+                                    let planes: Vec<(u32, Vec<u64>)> = (0..count)
+                                        .map(|k| {
+                                            let position = (count - 1 - k) as u32;
+                                            let at = k.saturating_mul(element_bytes);
+                                            let plane = file_integer_words(
+                                                &bytes,
+                                                at,
+                                                element_bytes,
+                                                element_width,
+                                            );
+                                            (position, plane)
+                                        })
+                                        .collect();
+                                    self.seed_composite_planes(*id, &planes);
+                                    continue;
                                 }
                                 if let (true, [id]) = (plain_packed(self), targets.as_slice()) {
                                     let code = |bytes: &[u8]| {

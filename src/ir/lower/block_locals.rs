@@ -802,6 +802,9 @@ impl<'a> Lowering<'a> {
         value: &ast::Expr,
         cond: &Option<Expr>,
     ) -> bool {
+        if self.assign_block_composite(target, value, cond) {
+            return true;
+        }
         if self.assign_block_dynamic_access(target, value, cond) {
             return true;
         }

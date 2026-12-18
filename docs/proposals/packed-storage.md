@@ -147,7 +147,69 @@ zero, whatever labels it was cut from.
 Connecting or assigning an array of another range goes by position, the left
 element to the left one (`docs/proposals/conversions.md`). A port and a constant
 used to match labels where the elements were signals of their own; arrays of
-vectors and structs still do, until step 6.
+vectors go by position too since step 6, and arrays of structs still match
+labels until they are stored in fields.
+
+### Arrays of vectors and structs (step 6)
+
+An array of vectors or structs is one packed signal too: `LayoutKind::Packed`
+with no family and no `element_enum`, and with `element`, the layout of one
+element. Each element sits in a field of `field` bits, the smallest power of two
+that holds it up to `WIDEST_PACKED_FIELD`, whole 64-bit words above that, so a
+field never straddles a register.
+
+What an element holds is its stored form (`storage::stored_leaves`), which
+`SourceLayout::array` reads off the element:
+
+- a vector of N elements of an enum with more values than its two binary ones
+  holds its codes grouped, lowest group first: the value plane, then the
+  companion (`companion_width(N)`). That is the vector's signal followed by its
+  companion, `4N` bits: `[unsigned<8>; 4]` has four 32-bit fields, 128 bits;
+- a vector of an enum of only the two binary values holds its value plane,
+  N bits: `[W<8>; 4]` of `Bit` has four 8-bit fields;
+- an enum its code, a number its bits, an array that is a packed signal its
+  bits;
+- a struct its fields' stored forms side by side, the first declared lowest, as
+  a struct value is laid out, with nothing between them.
+
+A part of an element no field of which can be stored so (a handle, a payload
+enum, an array of separate signals) keeps the array a signal per element.
+Whether a vector holds codes depends on its type, not on what is written to it:
+the container is chosen by what the element can hold.
+
+A leaf is a vector or scalar inside an element: `mem[2]`, `ps[1].x`. Reading
+one as a value gives what a signal of its own gives: the value plane is its
+value, and the bits from there on are its codes, as a companion's are. Writing
+one puts the written value's codes there. Since hardware lowering only knows a
+value's companion once metavalues have been propagated, it writes the value
+plane and records the write (`LeafWrite`); propagation then puts the codes of
+that value in the leaf, in each driver and update of the array. An index known
+at run time reads or writes one field.
+
+The array has no companion of its own, as an array of enums has none. The
+elements of one signal still behave as signals of their own, through the bits
+each write covers (`Driver::part`): a write of a leaf covers its bits, of an
+element its field.
+
+The testbench engine keeps a variable of such an array in the same stored form
+as the signal, so binding one to the other copies the bits. The runtime reads a
+leaf's codes from the same signal: `sx_wave_signal_companions` names the signal
+itself and `sx_wave_signal_companion_fields` the bit its companion starts at.
+Waveforms and the debugger show each element as a separate signal did: a
+vector of digits, or a struct by its fields. The debugger's `name$logic` view
+of such an array, or of a struct with one in a field, reads each element's codes
+out of its field; no companion is needed.
+
+Contested elements resolve one by one: where drivers of the array write the
+same element, each of its leaves resolves digit by digit through its enum's
+`Resolve`, as separate signals' drivers did; an element one driver writes is
+that driver's.
+
+A file holds an element's value bits, not its field: `read<T>` of an array of
+vectors and `read<Vec<T>>` of such elements take the elements' bits side by
+side, first lowest, and the runtime puts each where its field is
+(`storage::file_segments`, `sx_runtime_read_array_fields`). A runtime array
+made of a fixed one takes the elements' values the same way.
 
 A loop that does the same to every element, `y[k] = not a[k]`, becomes one
 operation on whole words (`src/ir/element_loops.rs`), in builds without debug
@@ -178,7 +240,10 @@ information.
    instructions: reading `a[i]` went from 123 to 28, writing `y[i]` from 438
    to 147, and a clocked write from 787 to 245. *Done.*
 6. **Arrays of vectors and structs** by the same rule: an `unsigned<8>` element
-   with metavalues is a 32-bit field.
+   with metavalues is a 32-bit field. Designed above.
+   - Arrays of vectors in fields, in both engines, the runtime, waves and the
+     debugger (`tests/packed_composites.rs`). *Done.*
+   - Arrays of structs in fields. In progress.
 
 Each step keeps the corpus green in both configurations, the IEEE 1164 tables
 in `tests/wide_logic_planes.rs`, and the instruction limits in

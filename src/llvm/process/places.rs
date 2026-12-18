@@ -276,6 +276,11 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
 /// Whether a read or write of `width` bits is of one element of `layout`. The
 /// element of a vector is its enum's code, which the vector keeps as a bit.
 fn packed_element_fits(layout: &SourceLayout, width: Option<u32>, element: u32) -> bool {
+    // An array's vector or struct is written as its value; its field holds
+    // that as it is stored.
+    if let Some((composite, _)) = composite_element(layout) {
+        return width.is_some() && width == layout_width(composite);
+    }
     if layout.field() == 1 {
         width.is_some()
     } else {
@@ -595,6 +600,37 @@ pub(super) fn assignment_value<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    if let Some((_, _, _, element, field)) = composite_index(design, target) {
+        if width != field {
+            return None;
+        }
+        let frame = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            value,
+            element,
+            None,
+            index_sites,
+            cache,
+        )?;
+        let meta = match layout_has_packed_metadata(design, element) {
+            true => Some(process_value_meta_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                value,
+                element,
+                None,
+                index_sites,
+                cache,
+            )?),
+            false => None,
+        };
+        return element_to_stored(builder, design, element, field, frame, meta);
+    }
     if let Some(layout) = packed_bit_place_layout(design, target) {
         if width != 1 {
             return None;
@@ -710,7 +746,9 @@ pub(super) fn assignment_metadata<'ctx>(
     let Some(root_layout) = place_root_layout(design, root) else {
         return Some(None);
     };
-    if !layout_has_packed_metadata(design, root_layout) {
+    // An array's vector or struct keeps its codes in its field.
+    if !layout_has_packed_metadata(design, root_layout) || composite_index(design, target).is_some()
+    {
         return Some(None);
     }
     if let Some(layout) = packed_bit_place_layout(design, target) {

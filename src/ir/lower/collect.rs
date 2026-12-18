@@ -72,6 +72,8 @@ impl<'a> Lowering<'a> {
             inlining_methods: std::cell::RefCell::new(Vec::new()),
             meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
             code_elements: HashMap::new(),
+            composite_elements: HashMap::new(),
+            composite_inputs: std::collections::HashSet::new(),
             compare_companions: HashMap::new(),
             compare_elements: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -933,6 +935,9 @@ impl<'a> Lowering<'a> {
                 if let Some(elements) = self.code_elements.get(&outs[0].0).cloned() {
                     self.code_elements.insert(net.0, elements);
                 }
+                if let Some(elements) = self.composite_elements.get(&outs[0].0).cloned() {
+                    self.composite_elements.insert(net.0, elements);
+                }
                 for &out in &outs {
                     let ctx = self.next_ctx();
                     self.hardware.drivers.push(Driver {
@@ -1039,8 +1044,15 @@ impl<'a> Lowering<'a> {
             self.bad_operators.borrow().len(),
             self.bad_conversions.borrow().len(),
         );
-        let value = self.lower_shaped_source(&constant.value, &HashMap::new(), &stored);
-        let value = self.bind_value_layout(value, layout, ast::expr_span(&constant.value));
+        let span = ast::expr_span(&constant.value);
+        let value = match self.lower_shaped_source(&constant.value, &HashMap::new(), &stored) {
+            // An array of vectors in one value: its elements apart.
+            Val::Scalar(packed) if stored.composite_element().is_some() => self
+                .composite_apart(&packed, &stored, span)
+                .unwrap_or(Val::Scalar(packed)),
+            value => value,
+        };
+        let value = self.bind_value_layout(value, layout, span);
         let leaves = match value {
             Val::Fields(leaves)
                 if !leaves.is_empty() && leaves.iter().all(|(_, v)| is_constant_value(v)) =>

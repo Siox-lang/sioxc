@@ -262,6 +262,7 @@ impl<'a> Lowering<'a> {
                 family: target.to_string(),
                 range: Some(LayoutRange { left, right }),
                 element_enum: self.array_element_enum(target),
+                element: None,
             },
         });
         let mut source_values = self.source_values.borrow_mut();
@@ -418,6 +419,7 @@ impl<'a> Lowering<'a> {
                         family: target.clone(),
                         range: Some(LayoutRange { left, right }),
                         element_enum: self.array_element_enum(target),
+                        element: None,
                     },
                 })
             }),
@@ -2250,7 +2252,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -2290,7 +2293,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -2326,7 +2330,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -3358,7 +3363,8 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(value, scoped.as_ref(), layout)
                     }
@@ -3460,7 +3466,8 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(v, env, &layout)
                     }

@@ -9,6 +9,7 @@ mod block_locals;
 mod body;
 mod calls;
 mod collect;
+mod composites;
 mod control;
 mod diagnostics;
 mod element_order;
@@ -377,6 +378,13 @@ struct Lowering<'a> {
     /// nothing about them is in a companion. `array_element_enums` has the
     /// signals that hold a value bit per element.
     code_elements: HashMap<u32, (String, u32)>,
+    /// Packed signal -> the layout of its elements and the bits each takes,
+    /// for an array of vectors or structs, each element in a field as
+    /// `storage::stored_leaves` lays it out. It has no companion either.
+    composite_elements: HashMap<u32, (SourceLayout, u32)>,
+    /// Such signals whose vectors hold metavalues no hardware write gives
+    /// them: a testbench writes them, or they start with one.
+    composite_inputs: std::collections::HashSet<u32>,
     /// A computed comparison operand's companion (`(a or b) != a`): the
     /// operand's canonical value -> (companion signal, elements). The
     /// metavalue rule reads only signal companions when it is resolved.

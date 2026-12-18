@@ -254,7 +254,9 @@ fn a_bad_assignment_target_says_which_kind_it_is() {
 }
 
 /// Nested array indices are independent runtime mux dimensions on reads
-/// and a conjunction of match gates on writes.
+/// and a conjunction of match gates on writes: a row is one signal, each
+/// element a field of it, so a write is gated by its row and puts the
+/// element its column selects.
 #[test]
 fn chained_runtime_indices_lower_to_muxes_and_gated_writes() {
     let source = "module m;
@@ -285,10 +287,10 @@ fn chained_runtime_indices_lower_to_muxes_and_gated_writes() {
                 .contains(".mm[")
         })
         .collect();
-    assert_eq!(matrix_writes.len(), 4, "one gated write per scalar leaf");
+    assert_eq!(matrix_writes.len(), 2, "one gated write per row");
     assert!(
         matrix_writes.iter().all(|driver| driver.cond.is_some()),
-        "every leaf write must test both runtime indices"
+        "every row write must test its row index"
     );
     let output = design
         .signals
@@ -301,9 +303,19 @@ fn chained_runtime_indices_lower_to_muxes_and_gated_writes() {
         .iter()
         .find(|driver| driver.target == output)
         .unwrap();
-    assert!(
-        matches!(read.expr, Expr::Select { .. }),
-        "read is a mux tree"
+    // The row a mux selects, and the column's field shifted out of it.
+    let mut reads = Vec::new();
+    crate::ir::query::read_set(&read.expr, &mut reads);
+    let mut read: Vec<&str> = (reads.iter())
+        .map(|signal| design.signals[signal.0 as usize].path.as_str())
+        .collect();
+    read.sort_unstable();
+    read.dedup();
+    assert_eq!(
+        read,
+        ["E.col", "E.mm[0]", "E.mm[1]", "E.row"],
+        "read selects among the rows: {:?}",
+        read
     );
 }
 

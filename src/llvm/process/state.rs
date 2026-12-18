@@ -696,6 +696,9 @@ pub(super) fn layout_default_value<'ctx>(
     let ty = context
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
+    if layout.composite_element().is_some() {
+        return composite_default(context, builder, design, layout);
+    }
     match &layout.kind {
         // Each element is a code of its enum, and starts as the default one.
         LayoutKind::Packed {
