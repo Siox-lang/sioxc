@@ -238,6 +238,25 @@ pub(super) fn packed_arithmetic_operand_layout(
         .or_else(|| Some(target.clone()))
 }
 
+/// A shifted operand without a layout of its own that is wider than the
+/// result is read whole, as a raw resize reads it: a right shift brings in the
+/// elements above the result's, which a read at its width has dropped.
+pub(super) fn packed_shift_operand_layout(
+    design: &Design,
+    target: &SourceLayout,
+    operand: ProcessValueId,
+) -> Option<SourceLayout> {
+    let layout = packed_arithmetic_operand_layout(design, target, operand)?;
+    let value = design.process_ir.values.get(operand.0 as usize)?;
+    let (width, _) = packed_logic_layout(design, target)?;
+    match value.bit_width {
+        Some(whole) if layout == *target && whole > width => {
+            packed_resize_operand_layout(target, whole, value.span)
+        }
+        _ => Some(layout),
+    }
+}
+
 /// A bitwise `and`/`or`/`xor`/`not` keeps its operands' shape, so a node of
 /// one without a layout has a leaf operand's. Falling back to the consumer's
 /// instead checked `a` in `0 - (a and b)` at the wrong width, and a signed
