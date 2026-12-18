@@ -2,6 +2,202 @@
 
 use super::*;
 
+#[test]
+fn into_conversions_preserve_nominal_owner_identity() {
+    let provider = "module left;
+        use core::convert::Into;
+        pub struct Token { pub value: integer }
+        pub struct Target { pub value: integer }
+        pub type Input = Token;
+        pub type Output = Target;
+        impl Into<Target> for Token {
+            fn into() -> Target { return Target { .value = self.value + 11 }; }
+        }";
+    let other = "module right;
+        pub struct Token { pub value: integer }
+        pub struct Target { pub value: integer }";
+    for reversed in [false, true] {
+        for (name, parameter, result, expected_errors) in [
+            ("direct", "left::Token", "left::Target", 0),
+            ("alias", "left::Input", "left::Output", 0),
+            ("source", "right::Token", "left::Target", 1),
+            ("target", "left::Token", "right::Target", 1),
+            ("both", "right::Token", "right::Target", 1),
+        ] {
+            let caller = format!(
+                "module caller; fn convert(value: {parameter}) -> {result} {{ return value; }}"
+            );
+            let mut sources = vec![
+                (provider, FileId(0)),
+                (other, FileId(1)),
+                (caller.as_str(), FileId(2)),
+                (CORE_CONVERT, FileId(3)),
+            ];
+            if reversed {
+                sources.reverse();
+            }
+            let sink = check_modules(&sources);
+            assert_eq!(
+                sink.error_count(),
+                expected_errors,
+                "{name}, reversed={reversed}: {:?}",
+                sink.diagnostics()
+            );
+            assert!(
+                sink.diagnostics()
+                    .iter()
+                    .all(
+                        |diagnostic| diagnostic.severity != crate::diag::Severity::Error
+                            || diagnostic.code == Some(codes::TYPE_MISMATCH)
+                    ),
+                "only the invalid conversion should fail: {:?}",
+                sink.diagnostics()
+            );
+        }
+    }
+}
+
+#[test]
+fn into_array_contracts_keep_element_identity_and_declared_widths() {
+    let provider = "module left;
+        use core::convert::Into;
+        impl Into<Word> for [Cell] { fn into() -> Word { return 0; } }
+        impl Into<Fixed<8>> for Token { fn into() -> Fixed<8> { return 0; } }
+        pub enum Cell { Low, High }
+        pub struct Token { pub value: integer }
+        pub struct Word([Cell]);
+        pub struct Fixed([Cell]);";
+    let other = "module right; pub enum Cell { Low, High } pub struct Word([Cell]);";
+    for reversed in [false, true] {
+        for (name, parameter, result, expected_errors) in [
+            ("unconstrained", "[left::Cell; 3]", "left::Word<3>", 0),
+            ("constrained", "left::Token", "left::Fixed<8>", 0),
+            ("element", "[right::Cell; 3]", "left::Word<3>", 1),
+            ("family", "[left::Cell; 3]", "right::Word<3>", 1),
+            ("width", "left::Token", "left::Fixed<3>", 1),
+        ] {
+            let caller = format!(
+                "module caller; fn convert(value: {parameter}) -> {result} {{ return value; }}"
+            );
+            let mut sources = vec![
+                (provider, FileId(0)),
+                (other, FileId(1)),
+                (caller.as_str(), FileId(2)),
+                (CORE_CONVERT, FileId(3)),
+            ];
+            if reversed {
+                sources.reverse();
+            }
+            let sink = check_modules(&sources);
+            assert_eq!(
+                sink.error_count(),
+                expected_errors,
+                "{name}, reversed={reversed}: {:?}",
+                sink.diagnostics()
+            );
+        }
+    }
+}
+
+#[test]
+fn entity_return_rules_follow_alias_identity_without_capturing_type_parameters() {
+    let entities = "module devices;
+        pub entity Child {} pub type Handle = Child;";
+    let unrelated = "module data; pub struct Child(integer);";
+    let consumer = "module factory; use devices::Handle; use Data = data::Child;
+        entity T {}
+        trait Factory<T> { static fn create(value: T) -> T; }
+        trait HardwareFactory { static fn create() -> Handle; }
+        trait DataFactory { static fn create() -> Data; }";
+    for sources in [
+        [entities, unrelated, consumer],
+        [consumer, unrelated, entities],
+    ] {
+        let sources: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| (*source, FileId(index as u32)))
+            .collect();
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, Some(codes::INSTANCE_PLACEMENT));
+        assert!(errors[0].message.contains("cannot return an entity"));
+    }
+}
+
+#[test]
+fn entity_ports_and_private_members_follow_resolved_imports_in_both_module_orders() {
+    let left = "module left; pub entity Cell { value: integer out }
+        impl Cell { let hidden: integer = 7; value = hidden; }";
+    let right = "module right; pub entity Cell { value: real out }
+        impl Cell { let hidden: real = 2.5; value = hidden; }";
+    let caller = "module caller; use L = left::Cell; use R = right::Cell;
+        entity Top { a: integer out, b: real out }
+        impl Top { let l: L = {}; let r: R = {}; a = l.value; b = r.value; }";
+    for sources in [[left, right, caller], [caller, right, left]] {
+        let sources: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| (*source, FileId(i as u32)))
+            .collect();
+        let sink = check_modules(&sources);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    }
+    let wrong_type = caller.replace("a = l.value", "a = r.value");
+    let sink = check_modules(&[
+        (left, FileId(0)),
+        (right, FileId(1)),
+        (&wrong_type, FileId(2)),
+    ]);
+    assert_eq!(sink.error_count(), 1, "{:?}", sink.diagnostics());
+    assert!(sink
+        .diagnostics()
+        .iter()
+        .any(|d| d.code == Some(codes::TYPE_MISMATCH)));
+    for expression in ["l.hidden", "r.hidden"] {
+        let private = caller.replace("l.value", expression);
+        let sink = check_modules(&[(left, FileId(0)), (right, FileId(1)), (&private, FileId(2))]);
+        assert_eq!(sink.error_count(), 1, "{:?}", sink.diagnostics());
+        assert!(sink
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == Some(codes::PRIVATE_MEMBER)));
+    }
+}
+
+#[test]
+fn entity_port_and_test_facts_are_keyed_by_defid() {
+    let mut sink = DiagnosticSink::new();
+    let mut modules: Vec<_> = [
+        "module left; #[test] pub entity Cell { value: integer out }",
+        "module right; pub entity Cell { value: real out }",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, source)| crate::syntax::parse_module(FileId(i as u32), source, &mut sink))
+    .collect();
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    checker.collect(&modules);
+    for (module, expected, test) in [
+        (&modules[0], Ty::Integer, true),
+        (&modules[1], Ty::Real, false),
+    ] {
+        let Item::Entity(entity) = &module.items[0] else {
+            unreachable!()
+        };
+        let id = resolved.declared(entity.name.span).unwrap();
+        assert_eq!(checker.entities[&id][0].ty, expected);
+        assert_eq!(checker.test_entities.contains(&id), test);
+    }
+}
+
 /// A bus port types as its *view*, which owns no fields, so the field
 /// check found no struct behind it and returned silently — every field
 /// access through a bus went unchecked, whether the entity was
@@ -51,7 +247,7 @@ fn typed_records_expression_types() {
         .defs()
         .iter()
         .position(|def| def.name == "Logic")
-        .map(|index| Ty::Named(crate::resolve::DefId(index as u32), Vec::new()))
+        .map(|index| Ty::named(crate::resolve::DefId(index as u32)))
         .expect("Logic definition");
     assert!(
         typed.expr_types().values().any(|ty| *ty == logic),
@@ -122,6 +318,41 @@ fn struct_literal_fields_are_checked_in_every_value_context() {
 }
 
 #[test]
+fn applied_aliases_preserve_literal_privacy_and_numeric_range_checks() {
+    let provider = "module provider;
+        pub struct Hidden { value: integer }
+        pub type Select<T> = T;
+        pub type Bounded<L: integer, R: integer> = integer<L..R>;";
+    for (body, code) in [
+        (
+            "fn inspect() { let hidden: Select<Hidden> = { .value = 1 }; }",
+            codes::PRIVATE_MEMBER,
+        ),
+        (
+            "fn inspect() { let count: Bounded<2, 5> = 7; }",
+            codes::TYPE_MISMATCH,
+        ),
+        (
+            "fn inspect(count: Bounded<2, 5>) { count = 7; }",
+            codes::TYPE_MISMATCH,
+        ),
+        (
+            "entity E { count: Bounded<2, 5> out } impl E { count = 7; }",
+            codes::TYPE_MISMATCH,
+        ),
+    ] {
+        let caller = format!("module caller; use provider::{{Select, Hidden, Bounded}}; {body}");
+        let sink = check_modules(&[(provider, FileId(0)), (&caller, FileId(1))]);
+        assert_eq!(sink.error_count(), 1, "{body}: {:?}", sink.diagnostics());
+        assert!(
+            sink.diagnostics().iter().any(|d| d.code == Some(code)),
+            "{body}: {:?}",
+            sink.diagnostics()
+        );
+    }
+}
+
+#[test]
 /// An array alias preserves the declared index bounds rather than
 /// renormalizing them.
 fn array_aliases_preserve_declared_index_bounds() {
@@ -143,21 +374,21 @@ fn array_aliases_preserve_declared_index_bounds() {
 fn vector_names_its_real_family() {
     // A known family displays by name; anonymous vectors fall back to unsigned.
     let int8 = Ty::Array {
-        elem: Box::new(Ty::Named(crate::resolve::DefId(0), Vec::new())),
+        elem: Box::new(Ty::named(crate::resolve::DefId(0))),
         family: Some("signed".to_string()),
         len: 8,
         low: 0,
     };
     assert_eq!(ty_name(&int8), "signed<8>");
     let byte = Ty::Array {
-        elem: Box::new(Ty::Named(crate::resolve::DefId(0), Vec::new())),
+        elem: Box::new(Ty::named(crate::resolve::DefId(0))),
         family: Some("Byte".to_string()),
         len: 0,
         low: 0,
     };
     assert_eq!(ty_name(&byte), "Byte");
     let anon = Ty::Array {
-        elem: Box::new(Ty::Named(crate::resolve::DefId(0), Vec::new())),
+        elem: Box::new(Ty::named(crate::resolve::DefId(0))),
         family: Some("unsigned".to_string()),
         len: 4,
         low: 0,
@@ -167,11 +398,12 @@ fn vector_names_its_real_family() {
     assert!(compatible(
         &int8,
         &Ty::Array {
-            elem: Box::new(Ty::Named(crate::resolve::DefId(0), Vec::new())),
+            elem: Box::new(Ty::named(crate::resolve::DefId(0))),
             family: Some("unsigned".to_string()),
             len: 8,
             low: 0,
-        }
+        },
+        None
     ));
 }
 
@@ -266,7 +498,10 @@ fn self_in_method_signatures_is_the_impl_target() {
 #[test]
 /// `self` in an index contract is likewise the impl target.
 fn self_in_index_contracts_is_the_impl_target() {
+    let check_index =
+        |source: &str| check_modules(&[(source, FileId(0)), (CORE_OPS, FileId(1))]).error_count();
     let contracts = "module m;\n\
+             use core::ops::{Index, IndexAssign};\n\
              struct Box { pub value: integer }\n\
              impl Index<Self, Self> for Box {\n\
                fn index(index: Self) -> Self { return index; }\n\
@@ -274,7 +509,7 @@ fn self_in_index_contracts_is_the_impl_target() {
              impl IndexAssign<Self, Self> for Box {\n\
                fn index_assign(index: Self, value: Self) {}\n\
              }\n";
-    let errors = check_src(&format!(
+    let errors = check_index(&format!(
         "{}{}",
         contracts,
         "\
@@ -292,7 +527,7 @@ fn self_in_index_contracts_is_the_impl_target() {
     );
 
     assert_eq!(
-        check_src(&format!(
+        check_index(&format!(
             "{}{}",
             contracts,
             "\
@@ -309,7 +544,7 @@ fn self_in_index_contracts_is_the_impl_target() {
     );
 
     assert_eq!(
-        check_src(&format!(
+        check_index(&format!(
             "{}{}",
             contracts,
             "\
@@ -376,10 +611,10 @@ fn duplicate_literal_field_and_named_type_rendering() {
                      impl E { let q: Q; y = f(q).z; }\n";
     let mut sink = DiagnosticSink::new();
     let src = format!("{bound}{VEC}");
-    let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-    let modules = std::slice::from_mut(&mut module);
-    let resolved = crate::resolve::resolve(modules, &mut sink);
-    check(modules, &resolved, &mut sink);
+    let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+    let mut modules = with_core(vec![module], &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    check(&modules, &resolved, &mut sink);
     assert!(
         sink.diagnostics()
             .iter()
@@ -505,26 +740,28 @@ fn unknown_field_and_method_are_reported() {
 /// `Suffix`) allow an empty impl.
 #[test]
 fn trait_impl_must_provide_the_required_methods() {
-    let base = "module m;\ntrait Tr { fn f() -> Bit; fn g() -> Bit; }\nstruct S { x: Bit }\n";
+    let errors = |source: &str| check_modules(&[(source, FileId(0))]).error_count();
+    let base =
+        "module m;\ntrait Tr { fn f() -> integer; fn g() -> integer; }\nstruct S { x: integer }\n";
     assert_eq!(
-        check_src(&format!(
-            "{base}impl Tr for S {{ fn f() -> Bit {{ return self.x; }} }}\n"
+        errors(&format!(
+            "{base}impl Tr for S {{ fn f() -> integer {{ return self.x; }} }}\n"
         )),
         1,
         "`g` is missing"
     );
     assert_eq!(
-        check_src(&format!(
-            "{base}impl Tr for S {{ fn f() -> Bit {{ return self.x; }} \
-                 fn g() -> Bit {{ return self.x; }} }}\n"
+        errors(&format!(
+            "{base}impl Tr for S {{ fn f() -> integer {{ return self.x; }} \
+                 fn g() -> integer {{ return self.x; }} }}\n"
         )),
         0,
         "complete"
     );
     // A defaulted method is optional.
-    let defaulted = "module m;\ntrait D { fn f() -> Bit { return '0'; } }\n\
-                         struct S { x: Bit }\nimpl D for S {}\n";
-    assert_eq!(check_src(defaulted), 0);
+    let defaulted = "module m;\ntrait D { fn f() -> integer { return 0; } }\n\
+                         struct S { x: integer }\nimpl D for S {}\n";
+    assert_eq!(errors(defaulted), 0);
 }
 
 /// A derived enum shares its base's variant *definitions*, so `Mid::B` and
@@ -553,6 +790,58 @@ fn newtype_variant_has_the_named_enums_type() {
         0,
         "conversion is explicit"
     );
+}
+
+#[test]
+fn enum_conversions_follow_alias_bases_and_renamed_owners_not_equal_member_names() {
+    let left = "module left;
+        pub enum Base { Low = 9, High }
+        pub type Alias = Base;
+        pub enum Middle(Alias);
+        pub enum Top(Middle);";
+    let right = "module right;
+        pub enum Base { Low = 3, High }
+        pub enum Middle(Base);
+        pub enum Top(Middle);";
+    for reverse in [false, true] {
+        for bad in [false, true] {
+            let consumer = format!(
+                "module user;
+                use LeftBase = left::Base;
+                use LeftTop = left::Top;
+                use RightTop = right::Top;
+                fn up(value: LeftBase) -> LeftTop {{ return LeftTop(value); }}
+                fn down(value: LeftTop) -> LeftBase {{ return LeftBase(value); }}
+                {}",
+                if bad {
+                    "fn wrong(value: RightTop) -> LeftTop { return LeftTop(value); }"
+                } else {
+                    "fn keep(value: RightTop) -> RightTop { return RightTop(value); }"
+                }
+            );
+            let mut sources = [
+                (left, FileId(0)),
+                (right, FileId(1)),
+                (&consumer, FileId(2)),
+            ];
+            if reverse {
+                sources.reverse();
+            }
+            let sink = check_modules(&sources);
+            assert_eq!(
+                sink.error_count(),
+                usize::from(bad),
+                "{:?}",
+                sink.diagnostics()
+            );
+            if bad {
+                assert!(sink.diagnostics().iter().any(|diagnostic| {
+                    diagnostic.code == Some(codes::TYPE_MISMATCH)
+                        && diagnostic.message.contains("no conversion from")
+                }));
+            }
+        }
+    }
 }
 
 #[test]

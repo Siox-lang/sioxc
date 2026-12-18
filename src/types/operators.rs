@@ -55,7 +55,9 @@ impl<'a> Checker<'a> {
         if matches!(left_ty, Ty::Error) || matches!(right_ty, Ty::Error) {
             return true;
         }
-        if compatible(&left_ty, &right_ty) || compatible(&right_ty, &left_ty) {
+        if compatible(&left_ty, &right_ty, self.resolved.lang("vec"))
+            || compatible(&right_ty, &left_ty, self.resolved.lang("vec"))
+        {
             return true;
         }
         if matches!(
@@ -131,86 +133,138 @@ impl<'a> Checker<'a> {
         }
         match (self.type_of(left, sym), self.type_of(right, sym)) {
             (Ty::Array { elem: left, .. }, Ty::Array { elem: right, .. }) => {
-                compatible(&left, &right) || compatible(&right, &left)
+                compatible(&left, &right, self.resolved.lang("vec"))
+                    || compatible(&right, &left, self.resolved.lang("vec"))
             }
             _ => false,
         }
     }
 
-    /// Find the output of the operator overload selected by these operands.
-    /// `Self` is the impl owner, not a wildcard: it only matches the owner's
-    /// type. A contextual literal may also take that type at the call site.
-    /// An operator's operand type as a signature key: its type key, or for a
-    /// tuple its written form, `(integer, integer)`, which no other type
-    /// spells. A tuple had no key, so `impl Add<(integer, integer)> for
-    /// Point` matched no right operand (#639).
-    pub(super) fn operand_key(&self, ty: &Type) -> Option<String> {
-        self.type_key(ty).or_else(|| match ty {
-            Type::Tuple { .. } => self.tuple_key(&self.ast_ty(ty)),
-            _ => None,
+    /// Borrow the source signature, then instantiate its original impl/trait binders.
+    pub(super) fn operator_signature(
+        &self,
+        implementation: &ImplDecl,
+        owner: &Ty,
+    ) -> (Option<Ty>, Option<Ty>) {
+        self.operator_operand_signature(implementation, owner, None)
+            .unwrap_or_default()
+    }
+
+    fn operator_operand_signature(
+        &self,
+        implementation: &ImplDecl,
+        owner: &Ty,
+        operand: Option<&Ty>,
+    ) -> Option<(Option<Ty>, Option<Ty>)> {
+        let contract = implementation
+            .trait_
+            .as_ref()
+            .and_then(|path| self.resolved.resolved(path.span))
+            .and_then(|id| self.declarations.trait_decl(id));
+        let function = contract
+            .and_then(|contract| contract.items.first())
+            .or_else(|| {
+                implementation.items.iter().find_map(|item| match item {
+                    ImplItem::Fn(function) => Some(function),
+                    _ => None,
+                })
+            })?;
+        let input = function
+            .params
+            .iter()
+            .find(|parameter| !parameter.is_self)
+            .and_then(|parameter| parameter.ty.as_ref());
+        // The trait's Rhs binder points to the original impl operand pattern.
+        // For example, Mul<Matrix<T, K, C>, ...> binds C only from the right.
+        let applied = contract.and_then(|contract| {
+            self.declarations
+                .arguments(&contract.params, &implementation.trait_args)
+                .ok()
+        });
+        let pattern = match (input, &applied) {
+            (Some(Type::Path(path)), Some(applied)) => self
+                .resolved
+                .resolved(path.span)
+                .and_then(|id| applied.type_argument(id))
+                .or(input),
+            _ => input,
+        };
+        self.with_impl_operand_scope(owner, implementation, pattern.zip(operand), || {
+            (
+                input.map(|ty| self.ast_ty_for_owner(ty, owner)),
+                function
+                    .ret
+                    .as_ref()
+                    .map(|ty| self.ast_ty_for_owner(ty, owner)),
+            )
         })
     }
 
-    /// The key of a tuple type, as [`Self::operand_key`] records it.
-    pub(super) fn tuple_key(&self, ty: &Ty) -> Option<String> {
-        matches!(ty, Ty::Tuple(_)).then(|| self.ty_display(ty))
+    pub(super) fn operator_contracts(&self, symbol: &str, owner: &Ty) -> &[&'a ImplDecl] {
+        self.checked_nominal_owner(owner)
+            .and_then(|owner| self.operator_sigs.get(symbol)?.get(&owner))
+            .map_or(&[], Vec::as_slice)
     }
 
+    /// The selected overload retains complete nominal, value, tuple and width facts.
     pub(super) fn operator_output(
         &self,
         symbol: &str,
         left: &Ty,
         right: &Ty,
         coerces_to_owner: bool,
-    ) -> Option<Option<OperatorOutput>> {
-        let owner = self.ty_head(left)?;
-        let input = self.ty_head(right).or_else(|| self.tuple_key(right))?;
-        self.operator_sigs
-            .get(&(symbol.to_string(), owner.clone()))
-            .and_then(|signatures| {
-                signatures.iter().find(|(declared, _)| {
-                    declared.as_deref() == Some(input.as_str())
-                        || declared
-                            .as_deref()
-                            .and_then(|declared| self.param_argument(left, declared))
-                            .is_some_and(|argument| {
-                                self.ty_head(&argument).as_deref() == Some(input.as_str())
-                            })
-                        || (declared.as_deref() == Some("Self") && input == owner)
-                        || (coerces_to_owner
-                            && (declared.as_deref() == Some("Self")
-                                || declared.as_deref() == Some(owner.as_str())))
-                })
+    ) -> Option<Option<Ty>> {
+        self.operator_contracts(symbol, left)
+            .iter()
+            .find_map(|implementation| {
+                let fits = super::trait_contracts::signature_types_match;
+                let try_operand = |actual: &Ty| {
+                    // An unknown operand selects no overload: `r * C` with an
+                    // unmodelled generic `C` matched `impl Mul<time> for integer`.
+                    if matches!(actual, Ty::Error) {
+                        return None;
+                    }
+                    let (input, output) =
+                        self.operator_operand_signature(implementation, left, Some(actual))?;
+                    fits(&input?, actual).then(|| {
+                        output.map(|output| self.operator_result_type(output, left, actual))
+                    })
+                };
+                try_operand(right).or_else(|| coerces_to_owner.then(|| try_operand(left)).flatten())
             })
-            .map(|(_, output)| output.clone())
             .or_else(|| {
-                // A nominal array newtype inherits a blanket array
-                // operator from its element. Keep this fallback separate from
-                // ordinary impl ownership: an unrelated overload for the same
-                // owner must not make every right-hand type match.
-                let same_domain = input == owner || coerces_to_owner;
-                let element = self.array_elements.get(&owner)?;
-                let requirement = self.blanket_array_impls.get(symbol)?;
-                (same_domain
-                    && self
-                        .trait_impls
-                        .get(requirement)
-                        .is_some_and(|types| types.contains(element)))
-                .then_some(Some((owner, None)))
+                let owner = self.checked_nominal_owner(left)?;
+                let same_domain =
+                    self.checked_nominal_owner(right) == Some(owner) || coerces_to_owner;
+                (same_domain && self.array_forwards(owner, symbol)).then(|| Some(left.clone()))
             })
     }
 
-    /// The result an operator impl declares, when it is more than its head:
-    /// `unsigned<3>` or an alias of one keeps its width, where the head alone
-    /// fell back to an operand's type (#143, #144). `Self` is the owner; an
-    /// unsized family (`-> unsigned`) says nothing more than its head.
-    pub(super) fn declared_operator_output(
-        &self,
-        written: Option<&Type>,
-        owner: &Ty,
-    ) -> Option<Ty> {
-        let ty = self.ast_ty_for_owner(written?, owner);
-        (!matches!(ty, Ty::Error | Ty::Array { len: 0, .. })).then_some(ty)
+    pub(super) fn unary_operator_output(&self, symbol: &str, owner: &Ty) -> Option<Ty> {
+        let implementation = self.operator_contracts(symbol, owner).first()?;
+        self.operator_signature(implementation, owner)
+            .1
+            .map(|output| self.operator_result_type(output, owner, owner))
+    }
+
+    fn operator_result_type(&self, output: Ty, owner: &Ty, other: &Ty) -> Ty {
+        // An open family result keeps the matching operand's concrete format;
+        // an explicitly sized result always wins.
+        if matches!(
+            &output,
+            Ty::Array {
+                len: 0,
+                family: Some(_),
+                ..
+            }
+        ) {
+            for operand in [owner, other] {
+                if self.ty_head(&output) == self.ty_head(operand) {
+                    return operand.clone();
+                }
+            }
+        }
+        output
     }
 
     /// Whether an operator impl accepts these operand types.
@@ -233,10 +287,7 @@ impl<'a> Checker<'a> {
     pub(super) fn promotes_to_real(&self, left: &Ty, right: &Ty) -> bool {
         let converts = |ty: &Ty| match ty {
             Ty::Real | Ty::Integer => true,
-            _ => self
-                .type_kind_name(&Ty::Real)
-                .zip(self.type_kind_name(ty))
-                .is_some_and(|key| self.conversion_sigs.contains(&key)),
+            _ => self.has_explicit_conversion(&Ty::Real, ty, false),
         };
         (matches!(left, Ty::Real) && converts(right))
             || (matches!(right, Ty::Real) && converts(left))
@@ -489,12 +540,10 @@ impl<'a> Checker<'a> {
         let (Some(owner), Some(rhs)) = (self.ty_head(left), self.ty_head(right)) else {
             return false;
         };
-        let nominal = self.structs.contains_key(&owner) || self.enum_variants.contains_key(&owner);
+        let nominal = self.is_struct_ty(left) || self.is_enum_ty(left);
         if owner == rhs
             || !nominal
-            || self
-                .method_traits
-                .contains_key(&(owner.clone(), method.to_string()))
+            || self.method_trait_ids(&owner, method).next().is_some()
             || self.operator_accepts("<", right, left, false)
             || self.promotes_to_real(left, right)
         {
@@ -643,7 +692,7 @@ impl<'a> Checker<'a> {
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) -> Option<bool> {
-        let Ty::Named(lhs_def, lhs_args) = lhs else {
+        let Ty::Named(_, Some(lhs_args)) = lhs else {
             return None;
         };
         if lhs_args.is_empty() {
@@ -652,70 +701,41 @@ impl<'a> Checker<'a> {
         let Expr::Call {
             callee,
             args,
+            type_args,
+            qualifier: None,
             bang: false,
             ..
         } = value
         else {
             return None;
         };
+        if !type_args.is_empty() {
+            return None;
+        }
         let Expr::Path(path) = callee.as_ref() else {
             return None;
         };
-        let (declared_ret, params) = if let Some(function) = self.function_id(path) {
-            let ret = self.fn_return_types.get(&function)?.as_ref()?.clone();
-            let params = self.fn_param_types.get(&function)?.clone();
-            (ret, params)
+        let (function, implementation) = if let Some(function) = self.function_id(path) {
+            (self.callee_declaration(function)?, None)
         } else {
             let method_name = &path.segments.last()?.text;
             let owner = self.associated_owner_key(path).or_else(|| {
-                (path.segments.len() == 1)
-                    .then(|| self.static_owners.get(method_name).cloned().flatten())
-                    .flatten()
-            })?;
-            let key = (owner, method_name.clone());
-            let ret = self.methods.get(&key)?.as_ref()?.clone();
-            let params = self.static_method_params.get(&key)?.clone();
-            (ret, params)
-        };
-        let Type::Generic {
-            base,
-            args: ret_args,
-            ..
-        } = &declared_ret
-        else {
-            return None;
-        };
-        if ret_args.len() != lhs_args.len() {
-            return None;
-        }
-        let saved = self.type_bindings.replace(HashMap::new());
-        let base_ty = self.ast_ty(base);
-        self.type_bindings.replace(saved);
-        if !matches!(base_ty, Ty::Named(def, _) if def == *lhs_def) {
-            return None;
-        }
-        let mut bindings = HashMap::new();
-        for (ret_arg, concrete) in ret_args.iter().zip(lhs_args.iter()) {
-            if let Some(Type::Path(p)) = ret_arg.as_type() {
-                if p.segments.len() == 1 {
-                    bindings.insert(p.segments[0].text.clone(), concrete.clone());
+                if path.segments.len() != 1 {
+                    return None;
                 }
+                self.static_method_owner(method_name)?.map(str::to_owned)
+            })?;
+            let method = self.methods.get(&(owner, method_name.clone()))?;
+            if !method.function.is_static || method.has_receiver() {
+                return None;
             }
-        }
-        if bindings.is_empty() {
+            (method.function, Some(method.implementation))
+        };
+        if function.params.len() != args.len() {
             return None;
         }
-        if params.len() != args.len() {
-            return None;
-        }
-        let mut wanted = Vec::with_capacity(params.len());
-        let saved = self.type_bindings.replace(bindings);
-        for pty in &params {
-            wanted.push(pty.as_ref().map(|t| self.ast_ty(t)));
-        }
-        self.type_bindings.replace(saved);
+        let wanted = self.expected_factory_parameters(function, implementation, lhs)?;
         for (arg, want) in args.iter().zip(wanted.iter()) {
-            let Some(want) = want else { continue };
             if !matches!(want, Ty::Error) && !self.site_assignable(want, arg, sym) {
                 return Some(false);
             }
@@ -774,81 +794,85 @@ impl<'a> Checker<'a> {
             (Ty::Array { len: a, .. }, Ty::Array { len: b, .. }) => a == b || *a == 0 || *b == 0,
             _ => true,
         };
-        // The impl's declared types hold the conversion to its arguments: a
-        // monomorphic `Into<Target<integer>> for Source<integer>` converts
-        // only that pair, and a generic one over the same parameters on both
-        // sides (`Into<Target<T>> for Source<T>`) only like arguments (#491).
-        let arguments = |ty: &Ty| match ty {
-            Ty::Named(_, arguments) => arguments.clone(),
-            _ => Vec::new(),
-        };
-        let parameter = |id: crate::resolve::DefId| {
-            self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Param)
-        };
-        let fits = |(target, source, generic): &(Ty, Ty, bool)| {
-            if *generic {
-                // The impl's parameters bind from the source, and the target
-                // must be what they then spell: `Into<Swapped<B, A>> for
-                // Pair<A, B>` takes `Pair<integer, real>` to `Swapped<real,
-                // integer>` only, and `Into<Target<integer>> for Source<T>`
-                // to `Target<integer>` only. Arguments that differed on the
-                // two sides let any target through (#779).
-                let mut bindings = HashMap::new();
-                unify(source, &rhs, true, &mut bindings, &parameter)
-                    && unify(target, lhs, false, &mut bindings, &parameter)
-            } else {
-                // Only the type arguments are held: the keys already match,
-                // and an array's declared length (`Into<[Logic]>`) is open.
-                let agree = |declared: &Ty, actual: &Ty| {
-                    let (declared, actual) = (arguments(declared), arguments(actual));
-                    declared.is_empty()
-                        || actual.is_empty()
-                        || declared.len() == actual.len()
-                            && declared.iter().zip(&actual).all(|(a, b)| compatible(a, b))
-                };
-                agree(target, lhs) && agree(source, &rhs)
-            }
-        };
-        let keys = match (self.conversion_key(lhs), self.conversion_key(&rhs)) {
-            (Some(target), Some(source)) if same_length => Some((target, source)),
-            _ => None,
+        if !same_length {
+            return false;
         }
-        .filter(|keys| {
-            self.into_sigs
-                .get(keys)
-                .is_some_and(|signatures| signatures.iter().any(fits))
-        })
-        // An array into an impl over any array (`Into<Vector<T, N>> for
-        // [T; N]`), keyed `*[]`.
-        .or_else(|| {
-            if !matches!(rhs, Ty::Array { family: None, .. }) {
-                return None;
+        let mut candidates = self
+            .into_sigs
+            .iter()
+            .filter_map(|(function, implementation)| {
+                let target = implementation
+                    .trait_
+                    .as_ref()
+                    .and_then(|path| self.resolved.resolved(path.span))
+                    .and_then(|id| self.declarations.trait_decl(id))
+                    .and_then(|contract| contract.params.params.first())
+                    .and_then(|parameter| self.resolved.declared(parameter.name.span))?;
+                let fits = self
+                    .with_impl_scope(&rhs, implementation, || {
+                        let source = self.ast_ty(&implementation.target);
+                        let target = self.type_bindings.borrow().get(&target).cloned();
+                        target.is_some_and(|target| {
+                            Self::into_type_matches(&source, &rhs)
+                                && Self::into_type_matches(&target, lhs)
+                        })
+                    })
+                    .unwrap_or(false);
+                fits.then_some(*function)
+            });
+        let (function, source) = if let Some(function) = candidates.next() {
+            if candidates.next().is_some() {
+                return false;
             }
-            let keys = (self.conversion_key(lhs)?, "*[]".to_string());
-            self.into_sigs
-                .get(&keys)
-                .is_some_and(|signatures| signatures.iter().any(fits))
-                .then_some(keys)
-        })
-        // An `Into` to the impl's own parameter (`impl<T> Into<T> for
-        // Box<T>`) converts to whatever its parameter binds (#777).
-        .or_else(|| {
-            let source = self.conversion_key(&rhs)?;
-            self.into_sigs
-                .get(&("*".to_string(), source.clone()))
-                .is_some_and(|signatures| signatures.iter().any(fits))
-                .then(|| {
-                    let target = self.conversion_key(lhs).unwrap_or_else(|| "*".to_string());
-                    (target, source)
-                })
-        });
-        let Some((target_key, source_key)) = keys else {
+            (function, rhs)
+        } else if matches!((value, lhs), (Expr::Array { .. }, Ty::Named(_, _))) {
+            let mut contextual = self
+                .into_sigs
+                .iter()
+                .filter_map(|(function, implementation)| {
+                    let contract = self.declarations.trait_decl(
+                        self.resolved
+                            .resolved(implementation.trait_.as_ref()?.span)?,
+                    )?;
+                    let [target] = contract.params.params.as_slice() else {
+                        return None;
+                    };
+                    let id = self.resolved.declared(target.name.span)?;
+                    let applied = self
+                        .declarations
+                        .arguments(&contract.params, &implementation.trait_args)
+                        .ok()?;
+                    let (source, target) = self.contextual_impl_source(
+                        implementation,
+                        applied.type_argument(id)?,
+                        lhs,
+                    )?;
+                    (matches!(source, Ty::Array { family: None, .. })
+                        && Self::into_type_matches(&target, lhs)
+                        && self.assignable(&source, value, sym))
+                    .then_some((*function, source))
+                });
+            let Some(selected) = contextual.next() else {
+                return false;
+            };
+            if contextual.next().is_some() {
+                return false;
+            }
+            selected
+        } else {
+            return false;
+        };
+        let (Some(target_key), Some(source_key)) =
+            (self.conversion_key(lhs), self.conversion_key(&source))
+        else {
             return false;
         };
         self.conversions.insert(
             expr_span(value),
             Conversion {
+                source,
                 target: lhs.clone(),
+                function,
                 target_key,
                 source_key,
             },
@@ -856,13 +880,48 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// An unconstrained array contract accepts the site's concrete shape,
+    /// but never another nominal family or another element declaration.
+    pub(super) fn into_type_matches(declared: &Ty, actual: &Ty) -> bool {
+        match (declared, actual) {
+            (
+                Ty::Array {
+                    elem: a,
+                    len,
+                    family,
+                    low,
+                },
+                Ty::Array {
+                    elem: b,
+                    len: actual_len,
+                    family: actual_family,
+                    low: actual_low,
+                },
+            ) => {
+                family == actual_family
+                    && Self::into_type_matches(a, b)
+                    && (*len == 0
+                        || *actual_len == 0
+                        || (*len == *actual_len
+                            && (family.is_none()
+                                || (*low >= 0 && *actual_low >= 0)
+                                || low == actual_low)))
+            }
+            (Ty::Tuple(a), Ty::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Self::into_type_matches(a, b))
+            }
+            (Ty::Error, _) | (_, Ty::Error) => false,
+            _ => declared == actual,
+        }
+    }
+
     /// Whether `value` may be assigned to `lhs`. Widths are strict, but a
     /// contextual literal adopts the target's type.
     pub(super) fn assignable(&self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> bool {
         // A `Vec<T>` takes what a runtime `[T]` does: `[]`, `[1, 2]`, a
         // slice, another `Vec<T>` (vec phase 2).
-        if vec_element(lhs).is_some() {
-            return self.assignable(&runtime_view(lhs), value, sym);
+        if vec_element(lhs, self.resolved.lang("vec")).is_some() {
+            return self.assignable(&runtime_view(lhs, self.resolved.lang("vec")), value, sym);
         }
         // A `String` takes fixed text (`[Char; N]`, a literal) or another
         // `String`; a `String` never becomes a `[Char; N]` (alloc proposal).
@@ -918,7 +977,7 @@ impl<'a> Checker<'a> {
                 // A character literal reads through its context type (spec:
                 // type kernel): builtin scalars, `Char`, or a user enum with
                 // a matching character variant (e.g. ULogic's 'Z').
-                if let Ty::Named(id, ..) = lhs {
+                if let Ty::Named(id, _) = lhs {
                     return self.enum_has_char_variant(*id, *ch);
                 }
                 matches!(lhs, Ty::Char | Ty::Error)
@@ -976,15 +1035,15 @@ impl<'a> Checker<'a> {
             // It is structurally assignable to a named struct when its arity
             // matches; field-value checks are contextualized during lowering.
             Expr::Concat { parts, .. } => match lhs {
-                Ty::Named(id, ..) => self.struct_field_count(*id) == Some(parts.len()),
+                Ty::Named(id, _) => self.struct_field_count(*id) == Some(parts.len()),
                 Ty::Error => true,
                 // Bits concatenate into a plain bit vector too (`[Bit; 8] =
                 // { v[3..0], v[7..4] }`) when every part holds its element.
                 Ty::Array {
                     elem, family: None, ..
-                } if matches!(elem.as_ref(), Ty::Named(..)) => {
+                } if matches!(elem.as_ref(), Ty::Named(_, _)) => {
                     parts.iter().all(|part| match (part, elem.as_ref()) {
-                        (Expr::CharLit { ch, .. }, Ty::Named(id, ..)) => {
+                        (Expr::CharLit { ch, .. }, Ty::Named(id, _)) => {
                             self.enum_has_char_variant(*id, *ch)
                         }
                         _ => match self.type_of(part, sym) {
@@ -997,7 +1056,7 @@ impl<'a> Checker<'a> {
                         },
                     })
                 }
-                _ => compatible(lhs, &self.type_of(value, sym)),
+                _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),
             },
             // A string is a sequence of characters: assigned to a `Logic`-vector
             // it fills each element with the matching `std_ulogic` (like `b"…"`),
@@ -1017,8 +1076,8 @@ impl<'a> Checker<'a> {
                         len,
                         family: None,
                         ..
-                    } if matches!(elem.as_ref(), Ty::Named(..)) => {
-                        let Ty::Named(id, ..) = elem.as_ref() else {
+                    } if matches!(elem.as_ref(), Ty::Named(_, _)) => {
+                        let Ty::Named(id, _) = elem.as_ref() else {
                             unreachable!()
                         };
                         (*len == 0 || n == *len)
@@ -1026,7 +1085,7 @@ impl<'a> Checker<'a> {
                     }
                     // `[Char]` (a `string`) and everything else keep the existing
                     // structural check.
-                    _ => compatible(lhs, &self.type_of(value, sym)),
+                    _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),
                 }
             }
             // Kernel integers widen exactly into the real domain. This is the
@@ -1039,7 +1098,7 @@ impl<'a> Checker<'a> {
             {
                 false
             }
-            _ => compatible(lhs, &self.type_of(value, sym)),
+            _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),
         }
     }
 }
@@ -1086,28 +1145,35 @@ impl Checker<'_> {
     /// A type argument of `ty` that its comparison impl's bounds exclude:
     /// `Box<NoEq>` through `impl<T: Eq> Eq<Box<T>> for Box<T>` (#403).
     fn unmet_impl_bound(&self, op: &BinOp, ty: &Ty) -> Option<(Ty, String)> {
-        let Ty::Named(_, arguments) = ty else {
+        let Ty::Named(..) = ty else {
             return None;
         };
-        let trait_key = if comparison_symbol(op) == "==" {
-            "Eq"
-        } else {
-            "Ord"
-        };
-        let owner = self.type_kind_name(ty)?;
-        let bounds = self.impl_bounds.get(&(trait_key.to_string(), owner))?;
-        bounds.iter().find_map(|(position, bound)| {
-            let argument = arguments.get(*position)?;
-            let Ty::Named(..) = argument else {
-                return None;
-            };
-            let name = self.type_kind_name(argument)?;
-            // A `String`'s equality is built in, as an enum's (#899).
-            let builtin_eq = self.enum_operand_name(argument).is_some()
-                || matches!(argument, Ty::Named(def, _) if self.resolved.lang("String") == Some(*def));
-            let met = self.has_impl(bound, &name) || (bound == "Eq" && builtin_eq);
-            (!met).then(|| (argument.clone(), bound.clone()))
-        })
+        self.operator_contracts(comparison_symbol(op), ty)
+            .iter()
+            .find_map(|implementation| {
+                self.with_impl_scope(ty, implementation, || {
+                    implementation.params.params.iter().find_map(|parameter| {
+                        let bound = parameter.bound.as_ref()?;
+                        let trait_id = self.trait_type_id(bound)?;
+                        let id = self.resolved.declared(parameter.name.span)?;
+                        let argument = self.type_bindings.borrow().get(&id).cloned()?;
+                        if argument.contains_error() {
+                            return None;
+                        }
+                        let met = self.satisfies(&argument, trait_id)
+                            || self.resolved.lang_of(trait_id) == Some("eq")
+                                && (self.enum_operand_name(&argument).is_some()
+                                    || self.is_string(&argument));
+                        (!met).then(|| {
+                            (
+                                argument,
+                                self.trait_definition_key(trait_id).unwrap_or_default(),
+                            )
+                        })
+                    })
+                })
+                .flatten()
+            })
     }
 
     /// The first element type, through nested tuples, that has no equality.
@@ -1126,54 +1192,9 @@ impl Checker<'_> {
             } => self.first_without_equality(elem),
             Ty::Named(..) if self.enum_operand_name(ty).is_some() => None,
             Ty::Named(def, _) if self.resolved.lang("String") == Some(*def) => None,
-            Ty::Named(..)
-                if self
-                    .type_kind_name(ty)
-                    .is_some_and(|name| self.has_impl("Eq", &name)) =>
-            {
-                None
-            }
+            Ty::Named(..) if self.implements_role(ty, "eq") => None,
             other => Some(other.clone()),
         }
-    }
-}
-
-/// Whether `actual` is what `pattern` spells, a bare impl type parameter in
-/// it standing for whatever it binds: from `actual` while `binding`, else
-/// what it bound already (an unbound one takes anything). Erased arguments
-/// (none recorded) match. Assignability is directional: binding (the
-/// source), the impl's declared type receives `actual`; checking (the
-/// target), `actual` receives the impl's.
-fn unify(
-    pattern: &Ty,
-    actual: &Ty,
-    binding: bool,
-    bindings: &mut HashMap<crate::resolve::DefId, Ty>,
-    parameter: &dyn Fn(crate::resolve::DefId) -> bool,
-) -> bool {
-    match (pattern, actual) {
-        (Ty::Named(id, arguments), _) if arguments.is_empty() && parameter(*id) => {
-            match bindings.get(id) {
-                Some(bound) if binding => compatible(bound, actual),
-                Some(bound) => compatible(actual, bound),
-                None => {
-                    if binding {
-                        bindings.insert(*id, actual.clone());
-                    }
-                    true
-                }
-            }
-        }
-        (Ty::Named(a, patterns), Ty::Named(b, actuals)) if a == b => {
-            patterns.is_empty()
-                || actuals.is_empty()
-                || patterns.len() == actuals.len()
-                    && patterns.iter().zip(actuals).all(|(pattern, actual)| {
-                        unify(pattern, actual, binding, bindings, parameter)
-                    })
-        }
-        _ if binding => compatible(pattern, actual),
-        _ => compatible(actual, pattern),
     }
 }
 

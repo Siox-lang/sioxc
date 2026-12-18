@@ -5,6 +5,20 @@ use super::*;
 impl<'a> Checker<'a> {
     /// Convert an AST type into a checked type.
     pub(super) fn ast_ty(&self, t: &Type) -> Ty {
+        if self
+            .invalid_type_layouts
+            .contains(&(t as *const Type as usize))
+        {
+            return Ty::Error;
+        }
+        let Some(normalized) = self.declarations.normalize_type(t) else {
+            return Ty::Error;
+        };
+        self.normalized_ast_ty(normalized.as_ref())
+    }
+
+    /// Children share the completed alias expansion, rather than walking it again.
+    fn normalized_ast_ty(&self, t: &Type) -> Ty {
         match t {
             Type::Path(p) => self.path_ty(p),
             Type::Indexed {
@@ -18,9 +32,8 @@ impl<'a> Checker<'a> {
                     .as_deref()
                     .map(|index| self.index_shape(index))
                     .unwrap_or((0, 0));
-                match self.ast_ty(base) {
-                    // `unsigned<8>` sets a nominal array family's width; an
-                    // array of those vectors is `[unsigned<8>; 4]`.
+                match self.normalized_ast_ty(base) {
+                    // Only angle brackets set a vector family's own bounds.
                     Ty::Array {
                         elem,
                         len: 0,
@@ -55,45 +68,22 @@ impl<'a> Checker<'a> {
                     },
                 }
             }
-            // `Box<integer>` keeps its type arguments, and `Packet<8>` its
-            // folded value argument, which tells it from `Packet<16>` (#779).
-            // An argument that folds to neither (a parameter `W` in a generic
-            // body) leaves the application bare, as before.
-            Type::Generic { base, args, .. } => match self.ast_ty(base) {
-                // `Vec<T>` (std's `vec` lang item) is its own type while
-                // checking, so a fixed `[T]` is not one (vec phase 2); it
-                // is the runtime array once checked (`finish`), as a
-                // `String` is the runtime string.
-                Ty::Named(id, _) if self.resolved.lang("vec") == Some(id) => {
-                    match args.first().and_then(|arg| arg.as_type()) {
-                        Some(element) => Ty::Named(id, vec![self.ast_ty(&element)]),
-                        None => Ty::Error,
-                    }
-                }
-                Ty::Named(id, _) => {
-                    let types: Option<Vec<Ty>> =
-                        args.iter()
-                            .map(|arg| {
-                                let value = match arg {
-                                    GenericArg::Positional(e)
-                                    | GenericArg::Named { value: e, .. } => self.const_int(e),
-                                    _ => None,
-                                };
-                                value.map(Ty::Value).or_else(|| {
-                                    arg.as_type()
-                                        .map(|ty| self.ast_ty(&ty))
-                                        .filter(|ty| !matches!(ty, Ty::Error))
-                                })
-                            })
-                            .collect();
-                    Ty::Named(id, types.unwrap_or_default())
-                }
-                other => other,
+            // Vec and other nominal types retain canonical arguments during
+            // checking; runtime representation changes belong to finish().
+            Type::Generic { base, args, .. } => match self.normalized_ast_ty(base) {
+                Ty::Named(owner, _) => self.nominal_type(owner, Some(args)),
+                ty => ty,
             },
-            Type::View { view, .. } => self.path_ty(view),
-            Type::Tuple { elems, .. } => {
-                Ty::Tuple(elems.iter().map(|elem| self.ast_ty(elem)).collect())
-            }
+            Type::View { .. } => self
+                .declarations
+                .applied_view(t)
+                .map_or(Ty::Error, |(owner, _)| Ty::named(owner)),
+            Type::Tuple { elems, .. } => Ty::Tuple(
+                elems
+                    .iter()
+                    .map(|elem| self.normalized_ast_ty(elem))
+                    .collect(),
+            ),
         }
     }
 
@@ -106,8 +96,15 @@ impl<'a> Checker<'a> {
             let Some((lo, hi)) = self.const_int(lo).zip(self.const_int(hi)) else {
                 return (width_of(index), 0);
             };
-            let len = u32::try_from((hi - lo).abs() + 1).unwrap_or(0);
-            return (len, i64::try_from(lo.min(hi)).unwrap_or(0));
+            let (Ok(left), Ok(right)) = (i64::try_from(lo), i64::try_from(hi)) else {
+                return (0, 0);
+            };
+            let len = lo
+                .abs_diff(hi)
+                .checked_add(1)
+                .and_then(|len| u32::try_from(len).ok())
+                .unwrap_or(0);
+            return (len, left.min(right));
         }
         (
             self.const_int(index)
@@ -117,71 +114,44 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Interpret a collected method signature at a call site. Signatures are
-    /// stored as source `Type`s, so a direct `Self` must be rebound to the
-    /// receiver/associated owner rather than the impl-local resolver symbol.
+    /// Nested Self and owner parameters share the actual receiver application.
     pub(super) fn ast_ty_for_owner(&self, t: &Type, owner: &Ty) -> Ty {
-        if matches!(t, Type::Path(path) if path.segments.len() == 1 && path.segments[0].text == "Self")
-        {
-            return owner.clone();
-        }
-        // `-> Option<unsigned>` of a method on an `unsigned<8>`: the
-        // unsized family in an argument is the receiver's sized type, as a
-        // bare `-> unsigned` result is.
-        if let Ty::Array {
-            family: Some(family),
-            len,
-            ..
-        } = owner
-        {
-            if *len > 0 {
-                if let Ty::Named(id, arguments) = self.ast_ty(t) {
-                    if !arguments.is_empty() {
-                        let arguments = arguments
-                            .into_iter()
-                            .map(|argument| match &argument {
-                                Ty::Array {
-                                    family: Some(written),
-                                    len: 0,
-                                    ..
-                                } if written == family => owner.clone(),
-                                _ => argument,
-                            })
-                            .collect();
-                        return Ty::Named(id, arguments);
+        let previous_self = self.current_self_ty.replace(Some(owner.clone()));
+        let arguments = if let Ty::Named(_, arguments) = owner {
+            arguments.as_deref()
+        } else {
+            None
+        };
+        let previous_arguments = self.bind_arguments(arguments);
+        let mut result = self.ast_ty(t);
+        self.restore_arguments(previous_arguments);
+        self.current_self_ty.replace(previous_self);
+        // A bare family in Option<unsigned> inherits the receiver's format,
+        // without changing original parameter IDs or neighboring value arguments.
+        match (owner, &mut result) {
+            (
+                Ty::Array {
+                    family: Some(family),
+                    len,
+                    ..
+                },
+                Ty::Named(_, Some(arguments)),
+            ) if *len > 0 => {
+                let bare = |argument: &TypeArgument| {
+                    matches!(argument,
+                    TypeArgument::Type(Ty::Array { family: Some(written), len: 0, .. }) if written == family)
+                };
+                if arguments.iter().any(|(_, argument)| bare(argument)) {
+                    for (_, argument) in std::sync::Arc::make_mut(arguments) {
+                        if bare(argument) {
+                            *argument = TypeArgument::Type(owner.clone());
+                        }
                     }
                 }
             }
+            _ => {}
         }
-        // An impl's parameters at the receiver's arguments: `-> V` of
-        // `impl<K, V> M<K, V>`, called on an `M<integer, Bit>`, is a `Bit`.
-        // A runtime store is a `Vec` of its element: `-> T` of `Vec::pop` on
-        // a `Vec<integer>` is an `integer`.
-        let (arguments, head) = match owner {
-            Ty::Named(_, arguments) if !arguments.is_empty() => {
-                (arguments.clone(), self.ty_head(owner))
-            }
-            Ty::Array {
-                elem,
-                len: 0,
-                family: None,
-                ..
-            } => (vec![elem.as_ref().clone()], self.method_head(owner)),
-            _ => (Vec::new(), None),
-        };
-        let Some(positions) = head.and_then(|head| self.type_param_positions.get(&head)) else {
-            return self.ast_ty(t);
-        };
-        let mut bindings = self.type_bindings.borrow().clone();
-        for (name, position) in positions {
-            if let Some(argument) = arguments.get(*position) {
-                bindings.insert(name.clone(), argument.clone());
-            }
-        }
-        let saved = self.type_bindings.replace(bindings);
-        let ty = self.ast_ty(t);
-        self.type_bindings.replace(saved);
-        ty
+        result
     }
 
     /// A resolved type-name span as a `Ty`. A **type parameter** (`T` in a
@@ -193,39 +163,41 @@ impl<'a> Checker<'a> {
             // A type parameter is its call's argument type while a generic
             // body is checked for that call, and unknown otherwise.
             Some(id) if self.resolved.def(id).map(|d| d.kind) == Some(DefKind::Param) => self
-                .resolved
-                .def(id)
-                .and_then(|d| self.type_bindings.borrow().get(&d.name).cloned())
+                .type_bindings
+                .borrow()
+                .get(&id)
+                .cloned()
                 .unwrap_or(Ty::Error),
-            Some(id) => Ty::Named(id, Vec::new()),
+            Some(id) => self.nominal_type(id, None),
             None => Ty::Error,
         }
     }
 
-    /// Convert a type path into a checked type, mapping the kernel names
-    /// directly.
+    /// Convert a resolved type path into a checked type. An ordinary import
+    /// can use a kernel spelling without becoming that kernel declaration.
     pub(super) fn path_ty(&self, p: &Path) -> Ty {
-        if p.segments.len() == 1 {
-            match p.segments[0].text.as_str() {
-                "integer" => Ty::Integer,
-                "natural" => Ty::Natural,
-                "real" => Ty::Real,
-                "Char" => Ty::Char,
-                "Self" => self
+        if let [head] = p.segments.as_slice() {
+            if head.text == "Self" {
+                return self
                     .current_self_ty
                     .borrow()
                     .clone()
-                    .unwrap_or_else(|| self.named_ty(p.span)),
-                // Elaboration-time range constants (`const BYTE: range`);
-                // opaque to value checking.
-                "range" => Ty::Error,
-                _ => self.named_path_ty(p),
+                    .unwrap_or_else(|| self.named_ty(p.span));
             }
         } else if let Some(projected) = self.parameter_projection(p) {
-            projected
-        } else {
-            self.named_path_ty(p)
+            return projected;
         }
+        if let Some(owner) = self.resolved.resolved(p.span) {
+            let kernel = self.primitive_scalar_ty(owner);
+            if !matches!(kernel, Ty::Error) {
+                return kernel;
+            }
+            // Builtin `range` declarations remain opaque to value checking.
+            if self.resolved.builtin("range") == Some(owner) {
+                return Ty::Error;
+            }
+        }
+        self.named_path_ty(p)
     }
 
     /// `S::Item` with `S` a generic parameter: the type its binding's trait
@@ -243,35 +215,66 @@ impl<'a> Checker<'a> {
         let Ty::Named(definition, _) = self.named_ty(first.span) else {
             return Some(Ty::Error);
         };
-        let key = format!("{}${}", self.definition_key(definition)?, name.text);
-        match self.aliases.get(&key) {
-            Some(ty) => Some(self.ast_ty(&ty.clone())),
-            None => Some(Ty::Error),
-        }
+        let key = format!(
+            "{}${}",
+            self.resolved.qualified_name_str(definition)?,
+            name.text
+        );
+        let alias = self
+            .resolved
+            .defs()
+            .iter()
+            .enumerate()
+            .find_map(|(index, def)| {
+                let id = DefId(u32::try_from(index).ok()?);
+                (def.kind == DefKind::TypeAlias
+                    && self.resolved.qualified_name_str(id) == Some(key.as_str()))
+                .then_some(id)
+            });
+        Some(
+            alias
+                .and_then(|id| self.declarations.alias_target(id))
+                .map_or(Ty::Error, |ty| self.ast_ty(ty)),
+        )
     }
 
     /// Convert a path naming a nominal type into a checked type.
     pub(super) fn named_path_ty(&self, path: &Path) -> Ty {
+        if let Some(view) = self
+            .resolved
+            .resolved(path.span)
+            .filter(|id| self.resolved.kind_of(*id) == Some(DefKind::View))
+        {
+            return self
+                .declarations
+                .unique_view_target(view)
+                .map_or(Ty::Error, |_| Ty::named(view));
+        }
+        if self
+            .resolved
+            .resolved(path.span)
+            .and_then(|id| self.resolved.kind_of(id))
+            == Some(DefKind::TypeAlias)
+        {
+            return self.ast_ty(&Type::Path(path.clone()));
+        }
         let Some(key) = self.path_key(path) else {
             return self.named_ty(path.span);
         };
-        match self.aliases.get(&key) {
-            // A cyclic alias has no type; `Error` also suppresses the
-            // follow-on diagnostics the cycle would otherwise cause.
-            Some(_) if !self.expanding.borrow_mut().insert(key.clone()) => Ty::Error,
-            Some(ty) => {
-                let ty = ty.clone();
-                let result = self.ast_ty(&ty);
-                self.expanding.borrow_mut().remove(&key);
-                result
-            }
+        match self.is_array_family(&key) {
             // A nominal array family (`struct F([Logic])`): the first index
             // supplies its unconstrained base length.
             // A sized base (`struct Word([Logic; 15..8])`, `struct Byte(
             // unsigned<8>)`) gives it its length: unsized, a `Word` took or
             // gave any width (#244).
-            None if self.is_array_family(&key) => {
-                let sized = match self.structs.get(&key).and_then(|(base, _)| base.as_ref()) {
+            true => {
+                let base = self
+                    .resolved
+                    .resolved(path.span)
+                    .and_then(|owner| self.declarations.structure(owner))
+                    .and_then(|structure| structure.base.as_ref())
+                    .and_then(|base| self.declarations.array_representation(base));
+                let sized = match base.as_deref() {
                     Some(Type::Indexed {
                         index: Some(index), ..
                     }) => match index.as_ref() {
@@ -284,23 +287,6 @@ impl<'a> Checker<'a> {
                             .filter(|width| *width > 0)
                             .map(|width| (width as u64, 0)),
                     },
-                    // A newtype of a sized newtype (`struct Outer(Inner)` of
-                    // `struct Inner(unsigned<8>)`) is as long as its base
-                    // (#711); a cyclic chain stays unsized.
-                    Some(base @ Type::Path(_)) => {
-                        if self.expanding.borrow_mut().insert(key.clone()) {
-                            let base = self.ast_ty(base);
-                            self.expanding.borrow_mut().remove(&key);
-                            match base {
-                                Ty::Array { len, low, .. } if len > 0 => {
-                                    Some((u64::from(len), low))
-                                }
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        }
-                    }
                     _ => None,
                 };
                 let (len, low) = sized
@@ -313,27 +299,7 @@ impl<'a> Checker<'a> {
                     low,
                 }
             }
-            None => self.named_ty(path.span),
-        }
-    }
-
-    /// Resolve a `use` alias chain transitively. Cycles stop the walk and
-    /// return `None` so callers can suppress follow-on diagnostics.
-    pub(super) fn resolve_alias_type(&self, ty: &Type) -> Option<Type> {
-        let mut current = ty.clone();
-        let mut seen = HashSet::new();
-        loop {
-            let Type::Path(p) = &current else {
-                return Some(current);
-            };
-            let key = self.path_key(p)?;
-            if !seen.insert(key.clone()) {
-                return None;
-            }
-            let Some(alias) = self.aliases.get(&key) else {
-                return Some(current);
-            };
-            current = alias.clone();
+            false => self.named_ty(path.span),
         }
     }
 
@@ -371,7 +337,7 @@ impl<'a> Checker<'a> {
     /// `real`), `Char`, and non-enums.
     pub(super) fn enum_operand_name(&self, t: &Ty) -> Option<String> {
         match t {
-            Ty::Named(id, ..) => {
+            Ty::Named(id, _) => {
                 let d = self.resolved.def(*id)?;
                 matches!(d.kind, DefKind::Enum).then(|| self.definition_key(*id))?
             }

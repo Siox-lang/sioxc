@@ -20,7 +20,6 @@ pub mod pretty;
 pub mod sum;
 pub mod token;
 pub mod try_op;
-#[allow(dead_code)] // the read walkers serve the checker slice that follows
 pub(crate) mod visit;
 pub mod walk;
 

@@ -64,7 +64,7 @@ pub(crate) fn type_identity(ty: &Type, resolved: &Resolved) -> Option<DefId> {
 }
 
 /// Output strings retain identity even when imports used aliases or equal leaves.
-#[allow(dead_code)] // used by the checker/lowering slice that follows
+#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn output_name(attr: &Attr, resolved: &Resolved) -> String {
     if let Some(id) = resolved.resolved(attr.name.span) {
         if matches!(

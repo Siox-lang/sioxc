@@ -7,21 +7,6 @@
 
 use crate::diag::Span;
 
-/// Built-in signal and shape attributes, shared by resolution and checking.
-pub const SYSTEM_ATTRIBUTES: &[&str] = &[
-    "event",
-    "old",
-    "length",
-    "high",
-    "low",
-    "left",
-    "right",
-    "ascending",
-];
-
-/// Reserved analogue attributes, rejected until Phase 2.
-pub const PHASE2_ATTRIBUTES: &[&str] = &["ddt"];
-
 /// Built-in signal and shape attributes are shared by resolution and type checking.
 pub(crate) const SYS_ATTRS: &[&str] = &[
     "event",
@@ -596,7 +581,6 @@ pub struct ImplDecl {
 
 impl ImplDecl {
     /// An inherent impl constrained by at least one literal template value.
-    #[allow(dead_code)] // used by the checker/lowering slice that follows
     pub(crate) fn has_specialized_receiver(&self) -> bool {
         self.trait_.is_none()
             && matches!(&self.target, Type::Generic { args, .. } if args.iter().any(|arg|

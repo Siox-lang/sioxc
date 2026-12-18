@@ -863,8 +863,9 @@ impl Expander<'_> {
             span,
         };
         // Fully qualified, so a local `Bool` cannot capture it (#892).
-        // stage-1 seam: removed by the checker slice (which expands to the
-        // Boolean-literal marker and updates the `--emit expanded` text).
+        // foundations seam: the Boolean-literal marker would change the
+        // `--emit expanded` text main's tests pin (`core::primitive::Bool::
+        // false` becomes `false`); it switches once that change is approved.
         *expression = Expr::Path(Path {
             segments: vec![
                 segment("core"),

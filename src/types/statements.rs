@@ -213,18 +213,15 @@ impl<'a> Checker<'a> {
         }
         match self.type_of(scrutinee, names) {
             Ty::Tuple(elems) => self.tuple_arms_missing(&elems, arms).is_none(),
-            Ty::Named(id, ..) => {
-                let Some(enum_name) = self.definition_key(id) else {
-                    return false;
-                };
-                let Some(variants) = self.enum_variants.get(&enum_name) else {
+            Ty::Named(id, _) => {
+                let Some(mut variants) = self.enum_member_names(id) else {
                     return false;
                 };
                 let covered: HashSet<String> = arms
                     .iter()
                     .flat_map(|arm| pattern_covers(&arm.pattern).0)
                     .collect();
-                variants.iter().all(|variant| covered.contains(variant))
+                variants.all(|variant| covered.contains(variant))
             }
             ty => self.numeric_match_is_exhaustive(&ty, arms),
         }
@@ -418,7 +415,6 @@ impl<'a> Checker<'a> {
                 // A local's type has the same layout rules as a port's: a
                 // negative or zero width reached code generation (#157).
                 if let Some(ty) = &l.ty {
-                    self.check_type_layout(ty);
                     self.record_type_attr_reads_in(ty, sym);
                     if !self.in_fn_body.get() {
                         self.check_storable(ty);
@@ -456,10 +452,9 @@ impl<'a> Checker<'a> {
                     self.check_init(l.ty.as_ref(), v, sym);
                     // `let s: String = match k { 1 => "one", _ => "two!" }`:
                     // each arm is a `String`, whatever its length (#900).
-                    let growable = l.ty.as_ref().is_some_and(|ty| {
-                        self.growable_in(ty, &mut std::collections::HashSet::new())
-                            .is_some()
-                    });
+                    let growable =
+                        l.ty.as_ref()
+                            .is_some_and(|ty| self.growable_in(ty).is_some());
                     let arms: Vec<&Expr> = match v {
                         Expr::IfExpr { then, els, .. } if growable => vec![then, els],
                         Expr::Match { arms, .. } if growable => {
@@ -559,7 +554,7 @@ impl<'a> Checker<'a> {
                     // `check_expr` already reports that a partial range needs
                     // an indexed receiver; do not add a second iterable error.
                     Expr::PartialRange { .. } => Ty::Error,
-                    _ => match runtime_view(&self.type_of(range, sym)) {
+                    _ => match runtime_view(&self.type_of(range, sym), self.resolved.lang("vec")) {
                         Ty::Array { elem, .. } => *elem,
                         // `for c in s`: a `String`'s characters.
                         string if self.is_string(&string) => Ty::Char,
@@ -761,7 +756,7 @@ impl<'a> Checker<'a> {
     /// register before resolution (`syntax::macros::hardware_statics`).
     pub(super) fn check_static_let(&mut self, l: &LetDecl) {
         if self.in_fn_body.get() {
-            if !self.type_params.borrow().is_empty() {
+            if self.in_generic_scope.get() {
                 self.reject_generic_static(l);
             }
             // Until hardware lowering builds its register, a hardware call
@@ -973,7 +968,7 @@ impl<'a> Checker<'a> {
         let Some(name) = self.type_kind_name(&ty) else {
             return;
         };
-        if !self.implements_boolean(&name) {
+        if !self.implements_role(&ty, "boolean") {
             self.error(
                 codes::TYPE_MISMATCH,
                 expr_span(cond),
@@ -1017,8 +1012,9 @@ impl Checker<'_> {
         // An alias of a sized application (`type T8 = Tagged<8>;`) has its
         // width written there.
         if self
-            .resolve_alias_type(written)
-            .is_some_and(|aliased| !matches!(aliased, crate::syntax::ast::Type::Path(_)))
+            .declarations
+            .normalize_type(written)
+            .is_some_and(|aliased| !matches!(aliased.as_ref(), crate::syntax::ast::Type::Path(_)))
         {
             return;
         }
@@ -1063,17 +1059,19 @@ impl Checker<'_> {
         let crate::syntax::ast::Type::Path(path) = written else {
             return;
         };
-        let Some(key) = self.type_key(written) else {
+        let Some(normalized) = self.declarations.normalize_type(written) else {
             return;
         };
-        let Some(count) = self
-            .struct_params
-            .get(&key)
-            .map(Vec::len)
-            .filter(|count| *count > 0)
-        else {
+        if !matches!(normalized.as_ref(), crate::syntax::ast::Type::Path(_)) {
+            return;
+        }
+        let Some((_, structure)) = self.declarations.structure_for_type(normalized.as_ref()) else {
             return;
         };
+        let count = structure.params.params.len();
+        if count == 0 {
+            return;
+        }
         let name = path.segments.last().map_or("", |s| s.text.as_str());
         self.error(
             codes::TYPE_MISMATCH,
@@ -1233,26 +1231,14 @@ impl Checker<'_> {
         if !matches!(ty, Ty::Named(..)) {
             return None;
         }
-        let implements = |ty: &Ty, lang: &str| {
-            let key = self
-                .resolved
-                .lang(lang)
-                .and_then(|id| self.trait_definition_key(id));
-            match (key, self.method_head(ty)) {
-                (Some(key), Some(head)) => self.has_impl(&key, &head),
-                _ => false,
-            }
-        };
         let returns = |ty: &Ty, method: &str| {
             let head = self.method_head(ty)?;
-            self.methods
-                .get(&(head, method.to_string()))?
-                .as_ref()
-                .map(|ret| self.ast_ty_for_owner(ret, ty))
+            let contract = *self.methods.get(&(head, method.to_string()))?;
+            Some(self.ast_ty_for_method(contract.function.ret.as_ref()?, ty, contract))
         };
-        let iterator = if implements(ty, "iterator") {
+        let iterator = if self.implements_role(ty, "iterator") {
             ty.clone()
-        } else if implements(ty, "into_iterator") {
+        } else if self.implements_role(ty, "into_iterator") {
             returns(ty, "into_iter")?
         } else {
             return None;
