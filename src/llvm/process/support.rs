@@ -159,6 +159,10 @@ pub(super) fn process_value_supported_in_layout(
     layout: &SourceLayout,
     supported: &ProcessValueSupport,
 ) -> bool {
+    // A place in another frame of the same shape converts element by element.
+    if let Some(own) = reframed_from(design, id, layout) {
+        return process_value_supported_in_layout(design, id, own, supported);
+    }
     let Some(width) = process_value_width_in_layout(design, id, layout) else {
         return false;
     };

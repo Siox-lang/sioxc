@@ -747,3 +747,10 @@ local mask costs what the loop does. Left for whoever takes it: merging element
 loops whose result feeds an expression, and one masked write of the grouped
 companion for an element write of a signal up to two words (40 instructions
 over a copy at 8 elements, IR lowering).
+### 2026-12-18 — Claude — copies between frames, more table reads (wip/composite-gaps)
+
+Two more on wip/composite-gaps. (1) A whole array copied between a storage and
+a local whose element frames differ (`let v: [integer<0..3>; 2] = u` gave 11
+and 0) converts element by element, in both directions: Process IR lowering
+in `src/ir/lower/source_processes.rs` and `src/llvm/process/**`. (2) Hardware
+`TABLE[1].arr[1]` and a whole `TABLE[i]` (E-P017): `src/ir/lower/**`.

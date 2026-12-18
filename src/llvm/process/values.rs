@@ -147,6 +147,21 @@ pub(super) fn process_value_in_layout<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    // A place in another frame of the same shape converts element by element.
+    if let Some(own) = reframed_from(design, id, layout) {
+        let value = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            own,
+            active,
+            index_sites,
+            cache,
+        )?;
+        return reframe(builder, design, value, own, layout);
+    }
     let width = process_value_width_in_layout(design, id, layout)?;
     if let Some(parameter) = cache.parameters.get(&id).copied() {
         debug::capture_value(builder, design, cache, id, parameter);

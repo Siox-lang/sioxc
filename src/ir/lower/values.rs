@@ -198,6 +198,12 @@ impl<'a> Lowering<'a> {
                     return Val::Fields(fields);
                 }
             }
+            // An element of a constant table at a run-time index (`TABLE[i]`).
+            if matches!(e, ast::Expr::Index { .. } | ast::Expr::Field { .. }) {
+                if let Some(value) = self.lower_const_table_val(e) {
+                    return value;
+                }
+            }
             // An element of a call's result, read against these bindings: a
             // function's `split3(x)[k]` lowered its `k` without them.
             if matches!(e, ast::Expr::Index { .. }) {

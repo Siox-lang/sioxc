@@ -848,3 +848,66 @@ impl T {
         ]
     );
 }
+
+/// An element of an array in a field of a constant table's element, at
+/// constant and run-time indices, and a whole element read into a struct
+/// signal, in a process too: muxes over the folded leaves, as `TABLE[i].v`.
+#[test]
+fn constant_tables_read_nested_elements_and_whole_elements() {
+    let printed = run(
+        "table_nested",
+        r#"module t;
+use std::bits::unsigned;
+struct P { pub a: unsigned<2>, pub b: unsigned<2> }
+struct Entry { pub val: unsigned<8>, pub arr: [unsigned<2>; 2], pub ps: [P; 2] }
+const TABLE: [Entry; 2] = [
+    Entry { .val = 42, .arr = ["1X", "Z0"], .ps = [P { .a = 1, .b = 2 }, P { .a = 3, .b = "Z0" }] },
+    Entry { .val = 99, .arr = [1, 2], .ps = [P { .a = 2, .b = 1 }, P { .a = 0, .b = 3 }] },
+];
+entity E {
+    i: integer<0..1> in, j: integer<0..1> in, c: unsigned<2> out, r: unsigned<2> out,
+    rc: unsigned<2> out, rr: unsigned<2> out, pb: unsigned<2> out, e: Entry out, q: Entry out
+}
+impl E {
+    c = TABLE[1].arr[1];
+    r = TABLE[i].arr[1];
+    rc = TABLE[1].arr[j];
+    rr = TABLE[i].arr[j];
+    pb = TABLE[i].ps[j].b;
+    e = TABLE[i];
+    process {
+        q = TABLE[i];
+    }
+}
+#[test]
+entity T {}
+impl T {
+    let i: integer<0..1> = 0; let j: integer<0..1> = 0;
+    let c: unsigned<2>; let r: unsigned<2>; let rc: unsigned<2>; let rr: unsigned<2>;
+    let pb: unsigned<2>; let e: Entry; let q: Entry;
+    let d: E = { .i = i, .j = j, .c = c, .r = r, .rc = rc, .rr = rr, .pb = pb, .e = e, .q = q };
+    process {
+        for y in 0..1 {
+            for z in 0..1 {
+                i = y; j = z;
+                await 1ns;
+                print!("| {}{} {}{} {}{} {}{} {}{} {} {}{} {}{} {}{} {} {}{}",
+                    c[1], c[0], r[1], r[0], rc[1], rc[0], rr[1], rr[0], pb[1], pb[0],
+                    e.val, e.arr[0][1], e.arr[0][0], e.arr[1][1], e.arr[1][0],
+                    e.ps[1].b[1], e.ps[1].b[0], q.val, q.ps[0].a[1], q.ps[0].a[0]);
+            }
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "10 Z0 01 1X 10 42 1X Z0 Z0 42 01",
+            "10 Z0 10 Z0 Z0 42 1X Z0 Z0 42 01",
+            "10 10 01 01 01 99 01 10 11 99 10",
+            "10 10 10 10 11 99 01 10 11 99 10"
+        ]
+    );
+}

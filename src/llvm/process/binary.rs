@@ -175,6 +175,34 @@ pub(super) fn process_binary<'ctx>(
     let span = design.process_ir.values.get(id.0 as usize)?.span;
     let (left_id, right_id) = (left, right);
 
+    // Places of one shape in different frames compare element by element.
+    if let (ProcessBinaryOp::Eq | ProcessBinaryOp::Ne, Some(layout)) =
+        (operation, common_frame(design, left, right))
+    {
+        let mut operand = |id| {
+            process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )
+        };
+        let (left, right) = (operand(left)?, operand(right)?);
+        let predicate = match operation {
+            ProcessBinaryOp::Eq => IntPredicate::EQ,
+            _ => IntPredicate::NE,
+        };
+        let result = builder
+            .build_int_compare(predicate, left, right, "pv.frames.eq")
+            .ok()?;
+        return fit(builder, result, result_width);
+    }
+
     if matches!(
         operation,
         ProcessBinaryOp::FloatAdd
