@@ -720,3 +720,66 @@ impl T {
         ["1 3 12 Z01X", "0 5 1X0Z 1X0Z", "0 3 1X0Z", "Z0X1"]
     );
 }
+
+/// A field of a constant table of structs read straight from the table at a
+/// run-time index, `TABLE[i].v`, is the mux over its elements that a read
+/// through a signal (`tab[i].v` with `tab = TABLE`) is: a vector's codes,
+/// a `Logic`, an enum, a field of a nested struct, a table over `1..2`. It
+/// had no hardware form.
+#[test]
+fn constant_tables_read_at_a_run_time_index() {
+    let printed = run(
+        "table_index",
+        r#"module t;
+use std::bits::unsigned;
+enum Mode { Idle, Run, Halt }
+struct In { pub a: unsigned<2>, pub m: Mode }
+struct Entry { pub val: unsigned<8>, pub t: Logic, pub inner: In, pub v: unsigned<4> }
+const TABLE: [Entry; 3] = [
+    Entry { .val = 42, .t = '1', .inner = { .a = "X1", .m = Mode::Halt }, .v = "1X0Z" },
+    Entry { .val = 99, .t = 'Z', .inner = { .a = 2, .m = Mode::Run }, .v = 5 },
+    Entry { .val = 7, .t = '0', .inner = { .a = 3, .m = Mode::Idle }, .v = "ZZ01" },
+];
+const SHIFTED: [In; 1..2] = [{ .a = 1, .m = Mode::Run }, { .a = 2, .m = Mode::Halt }];
+entity E {
+    i: integer<0..2> in, k: integer in, val: unsigned<8> out, t: Logic out,
+    a: unsigned<2> out, m: Mode out, v: unsigned<4> out, s: unsigned<2> out, sm: Mode out
+}
+impl E {
+    val = TABLE[i].val;
+    t = TABLE[i].t;
+    a = TABLE[i].inner.a;
+    m = TABLE[i].inner.m;
+    v = TABLE[i].v;
+    s = SHIFTED[k].a;
+    sm = SHIFTED[k].m;
+}
+#[test]
+entity T {}
+impl T {
+    let i: integer<0..2> = 0; let k: integer = 1;
+    let val: unsigned<8>; let t: Logic; let a: unsigned<2>; let m: Mode; let v: unsigned<4>;
+    let s: unsigned<2>; let sm: Mode;
+    let e: E = { .i = i, .k = k, .val = val, .t = t, .a = a, .m = m, .v = v, .s = s, .sm = sm };
+    process {
+        await 1ns;
+        print!("| {} {} {}{} {} {}{}{}{} {} {}", val, t, a[1], a[0], m, v[3], v[2], v[1], v[0], s, sm);
+        i = 1; k = 2;
+        await 1ns;
+        print!("| {} {} {}{} {} {}{}{}{} {} {}", val, t, a[1], a[0], m, v[3], v[2], v[1], v[0], s, sm);
+        i = 2;
+        await 1ns;
+        print!("| {} {} {}{} {} {}{}{}{} {} {}", val, t, a[1], a[0], m, v[3], v[2], v[1], v[0], s, sm);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "42 1 X1 Halt 1X0Z 1 Run",
+            "99 Z 10 Run 0101 2 Halt",
+            "7 0 11 Idle ZZ01 2 Halt"
+        ]
+    );
+}

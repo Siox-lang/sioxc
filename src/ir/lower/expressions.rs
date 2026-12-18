@@ -316,6 +316,9 @@ impl<'a> Lowering<'a> {
                 if let Some(v) = self.lower_dynamic_access(e) {
                     return v;
                 }
+                if let Some(v) = self.lower_const_table_access(e) {
+                    return v;
+                }
                 if let ast::Expr::Index { base, index, .. } = e {
                     if let Some(v) = self.lower_custom_index(base, index) {
                         return v;

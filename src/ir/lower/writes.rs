@@ -94,6 +94,78 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// A part of a constant table read at a run-time index (`TABLE[i].v` of
+    /// a table of structs): the mux over the elements' folded leaves that a
+    /// read of a signal array is. A constant has no signal, so only a read
+    /// through one (`tab[i].v` with `tab = TABLE`) had a hardware form.
+    pub(super) fn lower_const_table_access(&self, access: &ast::Expr) -> Option<Expr> {
+        let mut steps = Vec::new();
+        let mut base = access;
+        let key = loop {
+            if let Some(key) = self.free_fns.constant_expr_key(base) {
+                break key;
+            }
+            match base {
+                ast::Expr::Field {
+                    base: inner, field, ..
+                } => {
+                    steps.push(AccessStep::Field(&field.text));
+                    base = inner;
+                }
+                ast::Expr::Index {
+                    base: inner, index, ..
+                } => {
+                    steps.push(AccessStep::Index(index));
+                    base = inner;
+                }
+                _ => return None,
+            }
+        };
+        steps.reverse();
+        self.lower_const_table_from(&key, &steps)
+    }
+
+    /// Read through a walked access path into the folded leaves of a
+    /// constant, keyed as a constant read spells them (`TABLE[0].v`).
+    fn lower_const_table_from(&self, key: &str, steps: &[AccessStep<'_>]) -> Option<Expr> {
+        let Some((step, rest)) = steps.split_first() else {
+            return self.const_values.get(key).cloned();
+        };
+        match step {
+            AccessStep::Field(field) => {
+                self.lower_const_table_from(&format!("{key}.{field}"), rest)
+            }
+            AccessStep::Index(index) => {
+                if let Some(label) = self.eval_const(index, &self.cur_env) {
+                    return self.lower_const_table_from(&format!("{key}[{label}]"), rest);
+                }
+                let prefix = format!("{key}[");
+                let labels = (self.const_values.keys())
+                    .filter_map(|known| known.strip_prefix(&prefix)?.split_once(']'))
+                    .filter_map(|(label, _)| label.parse::<i64>().ok())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                let (&last, earlier) = labels.split_last()?;
+                let lowered_index = self.checked_runtime_index(index, &labels)?;
+                let element =
+                    |label: i64| self.lower_const_table_from(&format!("{key}[{label}]"), rest);
+                let mut result = element(last)?;
+                for &label in earlier.iter().rev() {
+                    let span = ast::expr_span(index);
+                    let condition = self.source_binary(
+                        BinOp::Eq,
+                        &lowered_index,
+                        &self.source_index_label(label, span),
+                        span,
+                    );
+                    result = self.source_select(&condition, &element(label)?, &result, span);
+                }
+                Some(result)
+            }
+        }
+    }
+
     /// The lowest bit of the element at `position` in a packed value. Both are
     /// kernel integers, whatever the width of what they are used with.
     pub(super) fn field_position(
