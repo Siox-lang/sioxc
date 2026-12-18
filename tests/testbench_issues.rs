@@ -179,3 +179,63 @@ impl T {
     assert!(out.contains("|c 3 -3"), "{out}");
     assert!(out.contains("|c 1 3"), "{out}");
 }
+
+/// A storage keeps a ranged integer in its range's bits and a local in a
+/// word, so an array of them is laid out differently in each. Copied whole
+/// as bits, `let v: [integer<0..3>; 2] = u` read 11 and 0, and `u = v`
+/// kept only the first word. Copies and comparisons between the two convert
+/// element by element, in both directions and through fields, nested arrays
+/// and ports; an enum or struct element is the same in both.
+#[test]
+fn ranged_integer_arrays_copy_between_frames() {
+    let out = compile(
+        "ranged_copies",
+        r#"module m;
+enum Mode { Idle, Run, Halt }
+struct S { pub a: integer<0..3>, pub m: Mode }
+struct SA { pub xs: [integer<0..3>; 2], pub k: integer<-2..1> }
+entity D { p: [integer<-2..1>; 3] in, q: [integer<-2..1>; 3] out }
+impl D { q = p; }
+#[test] entity T {}
+impl T {
+    let u: [integer<0..3>; 2] = [3, 2];
+    let n: [integer<-2..1>; 3] = [-2, 1, -1];
+    let e: [Mode; 2] = [Mode::Halt, Mode::Run];
+    let st: [S; 2] = [{ .a = 3, .m = Mode::Halt }, { .a = 1, .m = Mode::Run }];
+    let mm: [[integer<0..3>; 2]; 2] = [[3, 2], [1, 0]];
+    let sa: SA = { .xs = [3, 1], .k = -1 };
+    let q: [integer<-2..1>; 3];
+    let d: D = { .p = n, .q = q };
+    process {
+        await 1ns;
+        let v: [integer<0..3>; 2] = u;
+        let w: [integer<-2..1>; 3] = n;
+        let le: [Mode; 2] = e;
+        let ls: [S; 2] = st;
+        print!("|a {} {} {} {} {} {} {} {} {}/{}", v[0], v[1], w[0], w[1], w[2], le[0], le[1], ls[0].a, ls[1].a, ls[1].m);
+        print!("|b {} {} {} {}", v == u, u == v, w != n, u != [0, 0]);
+        v = [1, 2]; w = [1, -1, 0];
+        u = v; n = w;
+        v = [0, 0]; w = [0, 0, 0];
+        v = u; w = n;
+        print!("|c {} {} {} {} {} {} {} {} {} {}", u[0], u[1], n[0], n[1], n[2], v[0], v[1], w[0], w[1], w[2]);
+        let row: [integer<0..3>; 2] = mm[1];
+        mm[0] = row;
+        let xs: [integer<0..3>; 2] = sa.xs;
+        xs[1] = 2;
+        sa.xs = xs;
+        print!("|d {} {} {} {} {} {}", row[0], row[1], mm[0][0], mm[0][1], sa.xs[0], sa.xs[1]);
+        await 1ns;
+        let lq: [integer<-2..1>; 3] = q;
+        print!("|e {} {} {}", lq[0], lq[1], lq[2]);
+    }
+}
+"#,
+        true,
+    );
+    assert!(out.contains("|a 3 2 -2 1 -1 Halt Run 3 1/Run"), "{out}");
+    assert!(out.contains("|b true true false true"), "{out}");
+    assert!(out.contains("|c 1 2 1 -1 0 1 2 1 -1 0"), "{out}");
+    assert!(out.contains("|d 1 0 1 0 3 2"), "{out}");
+    assert!(out.contains("|e 1 -1 0"), "{out}");
+}

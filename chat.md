@@ -692,3 +692,11 @@ Hardware `TABLE[i].v`, a field of a constant table at a run-time index
 (E-P017): `src/ir/lower/**`. (3) The debugger's `$logic` view and waveforms
 of an array in a field of a struct element: `src/llvm/process/composites.rs`
 and `debug/logic.rs`, through `storage::companion_spans`.
+
+### 2026-12-18 — Claude — copies between frames, more table reads (wip/composite-gaps)
+
+Two more on wip/composite-gaps. (1) A whole array copied between a storage and
+a local whose element frames differ (`let v: [integer<0..3>; 2] = u` gave 11
+and 0) converts element by element, in both directions: Process IR lowering
+in `src/ir/lower/source_processes.rs` and `src/llvm/process/**`. (2) Hardware
+`TABLE[1].arr[1]` and a whole `TABLE[i]` (E-P017): `src/ir/lower/**`.

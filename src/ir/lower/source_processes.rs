@@ -6539,6 +6539,15 @@ fn layout_labels(range: crate::ir::LayoutRange) -> Option<Vec<i64>> {
     )
 }
 
+/// Whether a part of a place with `layout` is read in that frame rather than
+/// its type's: a scalar, and a fixed array of anything.
+fn in_frame(layout: &SourceLayout) -> bool {
+    matches!(
+        layout.kind,
+        LayoutKind::Scalar { .. } | LayoutKind::Array { range: Some(_), .. }
+    )
+}
+
 /// A projection of `layout` from an existing value, typed and laid out as the
 /// lowering of `value.field` would be.
 fn push_projection(
@@ -17719,9 +17728,10 @@ fn value_ref_with_type_inner(
                 // A scalar element is a place in its declaration's frame, as a
                 // variable is: an element of a testbench `[integer<0..3>; 2]`
                 // is 2 bits, not the 64 of its type, which its layout then
-                // contradicted.
+                // contradicted. So is an array of them, an element of
+                // `[[integer<0..3>; 2]; 2]`.
                 let scalar = (element.as_ref())
-                    .filter(|element| matches!(element.kind, LayoutKind::Scalar { .. }))
+                    .filter(|element| in_frame(element))
                     .and_then(SourceLayout::packed_width);
                 let width = scalar
                     .or_else(|| source_value_width(&kind, ty.as_ref(), process, context))
@@ -19254,6 +19264,16 @@ fn source_value_width(
         // So is an element of a fixed array of them, `[String; 2]` (#871).
         ProcessValueKind::Index { base, .. } if holds_handles(*base, context) => {
             return Some(64);
+        }
+        // A fixed array field is in its struct's frame: `xs` of `struct S {
+        // xs: [integer<0..3>; 2] }` is 4 bits, not the 128 of its type.
+        ProcessValueKind::Field { base, field } => {
+            if let Some(width) = field_layout(*base, field, process, context.process_ir)
+                .filter(|layout| matches!(layout.kind, LayoutKind::Array { range: Some(_), .. }))
+                .and_then(SourceLayout::packed_width)
+            {
+                return Some(width);
+            }
         }
         _ => {}
     }
