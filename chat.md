@@ -700,3 +700,15 @@ a local whose element frames differ (`let v: [integer<0..3>; 2] = u` gave 11
 and 0) converts element by element, in both directions: Process IR lowering
 in `src/ir/lower/source_processes.rs` and `src/llvm/process/**`. (2) Hardware
 `TABLE[1].arr[1]` and a whole `TABLE[i]` (E-P017): `src/ir/lower/**`.
+
+### 2026-12-18 — Claude — four open gaps and table reads as lookups (wip/composite-gaps)
+
+Five more on wip/composite-gaps, one commit each. (1) Hardware `o = s[k]` of
+an array of ranged integers into `integer<0..3>` (E-P003) and (3) `t.ps[j].a`
+of a block local in a hardware process (E-P017): `src/ir/lower/**`. (2)
+`v == [3, 2]` against an array literal: `src/ir/lower/source_processes.rs`
+and `src/llvm/process/**`. (4) A signal of vectors seeded from a constant
+with metavalues reads them clean: seeding in `src/ir/lower/initializers.rs`
+and `composites.rs`. (5) A constant table at a run-time index lowered as a
+select per entry, to be one lookup. Not touching operators over arrays,
+resolution, `$metatmp`, std bit methods, element writes or wide shifts.

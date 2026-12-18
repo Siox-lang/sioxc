@@ -297,10 +297,19 @@ impl<'a> Lowering<'a> {
                             // Their storage widths may differ across a normal
                             // assignment; range checking (static for constants,
                             // runtime for dynamic values) governs validity.
+                            // An element of an array of them (`s[k]`) is one too.
                             let integer_to_integer = self.out.signals[tid.0 as usize].integer
-                                && expr_path(value)
+                                && (expr_path(value)
                                     .and_then(|path| self.locals.get(&path))
-                                    .is_some_and(|id| self.out.signals[id.0 as usize].integer);
+                                    .is_some_and(|id| self.out.signals[id.0 as usize].integer)
+                                    || matches!(value, ast::Expr::Index { .. })
+                                        && matches!(
+                                            self.expr_types.get(&ast::expr_span(value)),
+                                            Some(
+                                                crate::types::Ty::Integer
+                                                    | crate::types::Ty::Natural
+                                            )
+                                        ));
                             if tw > 0 && sw > 0 && tw != sw && !integer_to_integer {
                                 self.sink.emit(
                                     crate::diag::Diagnostic::error(format!(

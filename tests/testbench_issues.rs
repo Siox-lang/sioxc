@@ -239,3 +239,51 @@ impl T {
     assert!(out.contains("|d 1 0 1 0 3 2"), "{out}");
     assert!(out.contains("|e 1 -1 0"), "{out}");
 }
+
+/// A hardware element of an array of ranged integers (`o = s[k]`) is a ranged
+/// integer as the target is: its type's 64 bits are no width to match, as a
+/// whole integer signal's are not. It reported a width mismatch, in a process
+/// too, and through fields and nested arrays.
+#[test]
+fn hardware_ranged_integer_elements_assign_to_ranged_integers() {
+    let out = compile(
+        "ranged_hardware_elements",
+        r#"module m;
+struct Q { pub v: integer<0..3>, pub xs: [integer<-2..1>; 2] }
+entity H {
+    k: integer<0..1> in, o: integer<0..3> out, p: integer<0..3> out, n: integer<-2..1> out,
+    f: integer<0..3> out, x: integer<-2..1> out
+}
+impl H {
+    let s: [integer<0..3>; 2] = [3, 2];
+    let mm: [[integer<0..3>; 2]; 2] = [[1, 2], [3, 0]];
+    let qs: [Q; 2] = [Q { .v = 1, .xs = [-2, 1] }, Q { .v = 2, .xs = [0, -1] }];
+    let q: Q = Q { .v = 3, .xs = [-1, 0] };
+    process {
+        o = s[k];
+        n = q.xs[k];
+    }
+    p = mm[k][1];
+    f = qs[k].v;
+    x = qs[k].xs[1];
+}
+#[test] entity T {}
+impl T {
+    let k: integer<0..1> = 0;
+    let o: integer<0..3>; let p: integer<0..3>; let n: integer<-2..1>;
+    let f: integer<0..3>; let x: integer<-2..1>;
+    let h: H = { .k = k, .o = o, .p = p, .n = n, .f = f, .x = x };
+    process {
+        await 1ns;
+        print!("|a {} {} {} {} {}", o, p, n, f, x);
+        k = 1;
+        await 1ns;
+        print!("|b {} {} {} {} {}", o, p, n, f, x);
+    }
+}
+"#,
+        true,
+    );
+    assert!(out.contains("|a 3 2 -1 1 1"), "{out}");
+    assert!(out.contains("|b 2 0 0 2 -1"), "{out}");
+}
