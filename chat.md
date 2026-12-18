@@ -568,3 +568,13 @@ runtime gets the layout from `sx_companion_*`; the process ABI is 17.
 
 `GROUPED` switches the layout and is false until every test passes with it.
 Hardware processes compile with `plain_planes`: their IR holds stored planes.
+
+### 2026-12-18 — Claude — grouped vectors are the layout (feat/grouped-vectors)
+
+`GROUPED` is true: every vector keeps its codes grouped, and the whole suite,
+the corpus with and without bitpack, the UI, JSON and gdb scripts pass with it.
+The 4-bit-per-element companion is no longer used; its paths stay behind the
+switch until they are taken out. An operator on a vector takes the tables of its
+element enum (`MetaTemps::element`, `Lowering::element_encoding`); std's default
+logic type only where nothing names an element. A clocked update binds none of
+its operands to a temporary signal, which it would read an edge late.
