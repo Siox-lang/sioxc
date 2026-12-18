@@ -911,3 +911,54 @@ impl T {
         ]
     );
 }
+
+/// A field of an element of an array of structs in a block local of a
+/// hardware process (`t.ps[j].a`), at a run-time index and a constant one,
+/// whatever the local holds: an array of structs is one value, so its element
+/// is the field the index selects, apart into its leaves, codes and all.
+#[test]
+fn block_locals_read_fields_of_elements_of_arrays_of_structs() {
+    let printed = run(
+        "block_local_elements",
+        r#"module t;
+use std::bits::unsigned;
+struct P { pub a: unsigned<2>, pub b: unsigned<2> }
+struct S { pub n: unsigned<4>, pub ps: [P; 2], pub xs: [unsigned<2>; 2] }
+const K: S = S { .n = 5, .ps = [P { .a = 1, .b = 2 }, P { .a = 3, .b = "Z0" }], .xs = [0, 1] };
+entity E {
+    j: integer<0..1> in, s: S in, o: unsigned<2> out, p: unsigned<2> out, q: unsigned<2> out,
+    r: unsigned<2> out, c: unsigned<2> out
+}
+impl E {
+    let w: S;
+    w = s;
+    process {
+        let t: S = w;
+        let u: S = K;
+        let arr: [P; 2] = s.ps;
+        o = t.ps[j].a;
+        p = u.ps[j].b;
+        q = arr[j].b;
+        r = t.xs[j];
+        c = t.ps[1].a;
+    }
+}
+#[test]
+entity T {}
+impl T {
+    let j: integer<0..1> = 0;
+    let s: S = S { .n = 1, .ps = [P { .a = 1, .b = "Z0" }, P { .a = "X1", .b = 2 }], .xs = ["1X", 3] };
+    let o: unsigned<2>; let p: unsigned<2>; let q: unsigned<2>; let r: unsigned<2>; let c: unsigned<2>;
+    let e: E = { .j = j, .s = s, .o = o, .p = p, .q = q, .r = r, .c = c };
+    process {
+        for z in 0..1 {
+            j = z;
+            await 1ns;
+            print!("| {}{} {}{} {}{} {}{} {}{}", o[1], o[0], p[1], p[0], q[1], q[0], r[1], r[0], c[1], c[0]);
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(printed, ["01 10 Z0 1X X1", "X1 Z0 10 11 X1"]);
+}
