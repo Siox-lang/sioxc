@@ -60,6 +60,16 @@ pub(super) struct MetaMerge {
     pub(super) bit: u32,
 }
 
+/// The codes propagation built for a computed operand that a comparison or
+/// an element read tests (`(a or b) != a`, `f(l)[0]`).
+#[derive(Clone)]
+pub(super) struct ComputedCodes {
+    /// The codes, whole: a value of the arena after the one that reads them.
+    pub(super) codes: ProcessValueId,
+    pub(super) elements: u32,
+    pub(super) encoding: Option<LogicEncoding>,
+}
+
 /// The companion a value has of its own, whatever its operands' say.
 #[derive(Clone)]
 pub(super) struct ExplicitMeta {

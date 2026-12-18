@@ -260,3 +260,43 @@ fn a_signed_shift_by_a_constant_makes_no_temporary_signal() {
         );
     }
 }
+
+/// A comparison of a computed operand (`(a or b) == "0101"`) and an element
+/// of a computed vector (`(a xor b)[1]`) test the codes propagation builds
+/// for that operand, after the comparison in the arena. They were driven
+/// into a temporary signal for the comparison to read; reconstruction takes
+/// them up before it now.
+#[test]
+fn a_comparison_of_a_computed_operand_makes_no_temporary_signal() {
+    let source = "module m;\n\
+                  use std::bits::unsigned;\n\
+                  entity E { a: unsigned<4> in, b: unsigned<4> in, eq: Bit out, ne: Bit out, \
+                  el: Logic out }\n\
+                  impl E {\n\
+                  eq = if (a or b) == \"0101\" { '1' } else { '0' };\n\
+                  ne = if (a and b) != a { '1' } else { '0' };\n\
+                  el = (a xor b)[1];\n\
+                  }\n\
+                  entity Top { eq: Bit out, ne: Bit out, el: Logic out }\n\
+                  impl Top {\n\
+                  let a: unsigned<4> = \"01X1\";\n\
+                  let b: unsigned<4> = \"0001\";\n\
+                  let e: E = { .a = a, .b = b, .eq = eq, .ne = ne, .el = el };\n\
+                  }\n";
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+            SourceInput::memory("/virtual/computed_compare.siox", source),
+            Emit::Ir,
+        ));
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let design = compilation.design.expect("digital IR");
+    assert!(
+        design.metavalue_temps.is_empty(),
+        "comparisons of computed operands made {} temporary signals",
+        design.metavalue_temps.len()
+    );
+}

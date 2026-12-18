@@ -385,12 +385,9 @@ struct Lowering<'a> {
     /// Such signals whose vectors hold metavalues no hardware write gives
     /// them: a testbench writes them, or they start with one.
     composite_inputs: std::collections::HashSet<u32>,
-    /// A computed comparison operand's companion (`(a or b) != a`): the
-    /// operand's canonical value -> (companion signal, elements). The
-    /// metavalue rule reads only signal companions when it is resolved.
-    compare_companions: HashMap<ProcessValueId, (u32, u32)>,
-    /// The enum of the elements of such a companion, by its signal.
-    compare_elements: HashMap<u32, String>,
+    /// A computed comparison operand's codes (`(a or b) != a`), by the
+    /// operand's canonical value.
+    compare_companions: HashMap<ProcessValueId, source_values::ComputedCodes>,
     /// Value names that resolved to nothing while lowering. Name
     /// resolution deliberately leaves plain value identifiers to later
     /// stages, and this is the stage that knows every signal, constant

@@ -6,6 +6,85 @@ use crate::ir::storage::{CODE_GROUPS, GROUPS};
 /// The value plane as it is stored, by the read of it as a number.
 type StoredPlanes = HashMap<ProcessValueId, ProcessValueId>;
 
+/// What no value has been rebuilt as yet.
+const UNMAPPED: ProcessValueId = ProcessValueId(u32::MAX);
+
+/// The order to rebuild `values` in: each after what it reads. That is the
+/// order they are in, but for a computed operand's codes (`(a or b) != a`),
+/// which propagation built after the comparison or element read that tests
+/// them: those are taken up, with what they read, before it.
+fn reconstruction_order(
+    values: &[ProcessValue],
+    computed: &HashMap<ProcessValueId, ComputedCodes>,
+    explicit_meta: &HashMap<ProcessValueId, ExplicitMeta>,
+) -> Vec<usize> {
+    if computed.is_empty() {
+        return (0..values.len()).collect();
+    }
+    // The root of the chain of slices `base` heads, as the rebuild finds it.
+    let slice_root = |mut root: ProcessValueId| {
+        while let ProcessValueKind::BitSlice { base, high, low } = &values[root.0 as usize].kind {
+            if high < low {
+                break;
+            }
+            root = *base;
+        }
+        root
+    };
+    let reads = |index: usize| {
+        let kind = &values[index].kind;
+        let mut reads = crate::ir::process::process_value_dependencies(kind);
+        match kind {
+            ProcessValueKind::MetaCompare { operands, .. } => {
+                reads.extend(
+                    operands
+                        .iter()
+                        .filter_map(|operand| Some(computed.get(operand)?.codes)),
+                );
+            }
+            ProcessValueKind::BitSlice { base, .. } => {
+                let root = slice_root(*base);
+                reads.extend(computed.get(&root).map(|codes| codes.codes));
+                if let Some(ExplicitMeta {
+                    meta: Expr::Canonical { value, .. },
+                    ..
+                }) = explicit_meta.get(&root)
+                {
+                    reads.push(*value);
+                }
+            }
+            _ => {}
+        }
+        reads
+    };
+    let mut done = vec![false; values.len()];
+    let mut order = Vec::with_capacity(values.len());
+    for start in 0..values.len() {
+        if done[start] {
+            continue;
+        }
+        done[start] = true;
+        let mut stack = vec![(start, reads(start), 0)];
+        while let Some((index, operands, next)) = stack.last_mut() {
+            match operands.get(*next) {
+                Some(operand) => {
+                    *next += 1;
+                    let operand = operand.0 as usize;
+                    if !done[operand] {
+                        done[operand] = true;
+                        stack.push((operand, reads(operand), 0));
+                    }
+                }
+                None => {
+                    order.push(*index);
+                    stack.pop();
+                }
+            }
+        }
+    }
+    order
+}
+
 impl SourceValues {
     /// Move dependencies once, then append any new guards after their operands.
     /// Unchanged nodes retain their entire format, including non-digital forms.
@@ -15,7 +94,7 @@ impl SourceValues {
         elems: &HashMap<u32, u32>,
         encodings: &HashMap<u32, LogicEncoding>,
         default_encoding: Option<&LogicEncoding>,
-        computed: &HashMap<ProcessValueId, (u32, u32)>,
+        computed: &HashMap<ProcessValueId, ComputedCodes>,
         layouts: &HashMap<u32, SourceLayout>,
     ) -> Vec<ProcessValueId> {
         let SourceValues {
@@ -25,7 +104,9 @@ impl SourceValues {
             holds,
             ..
         } = std::mem::take(self);
-        let mut mapped = Vec::with_capacity(old.values.len());
+        let order = reconstruction_order(&old.values, computed, &explicit_meta);
+        let mut mapped = vec![UNMAPPED; old.values.len()];
+        let mut values: Vec<Option<ProcessValue>> = old.values.into_iter().map(Some).collect();
         // Element reads now carrying their whole value (discriminant).
         let mut elements = HashSet::new();
         // Pre-remap root of each non-reversed BitSlice chain, so nested slices
@@ -36,7 +117,8 @@ impl SourceValues {
         let mut unknown_tests = HashMap::new();
         // The value plane as it is stored, of each one read as a number.
         let mut stored = StoredPlanes::new();
-        for (index, mut value) in old.values.into_iter().enumerate() {
+        for index in order {
+            let mut value = values[index].take().expect("each value is rebuilt once");
             // An element of a value with a literal's companion (`"01--"[0]`
             // inside a function) reads it, as an element of a signal reads
             // the signal's companion.
@@ -65,15 +147,13 @@ impl SourceValues {
                 Some((mapped[meta.0 as usize], explicit.elements))
             });
             crate::ir::process::remap_process_value_dependencies(&mut value.kind, |child| {
-                assert!(
-                    (child.0 as usize) < index,
-                    "source operands precede their users"
-                );
-                mapped[child.0 as usize]
+                let child = mapped[child.0 as usize];
+                assert!(child != UNMAPPED, "source operands precede their users");
+                child
             });
             let layout = old.value_layouts.get_mut(index).and_then(Option::take);
             crate::ir::process::remap_process_value_bindings(&mut value.kind, |child| {
-                mapped.get(child.0 as usize).copied()
+                (mapped.get(child.0 as usize).copied()).filter(|child| *child != UNMAPPED)
             });
             let span = value.span;
             let raw_bit = raw_bits.contains(&ProcessValueId(index as u32));
@@ -105,7 +185,7 @@ impl SourceValues {
                 let unknown = self.comparison_unknown(
                     operands,
                     &original_operands,
-                    (computed, &stored),
+                    (computed, &mapped, &stored),
                     span,
                     meta_of,
                     elems,
@@ -128,7 +208,7 @@ impl SourceValues {
                     }
                     None => ProcessValueKind::RawResize { operand: *inner },
                 };
-                mapped.push(self.push_node(value, layout));
+                mapped[index] = self.push_node(value, layout);
                 continue;
             }
             // A function returning an element read (`fn top(x: unsigned) ->
@@ -206,7 +286,7 @@ impl SourceValues {
                     .clone()
                     .or_else(|| declared.cloned());
                 stored.insert(number, original);
-                mapped.push(number);
+                mapped[index] = number;
                 continue;
             }
             // A one-bit resize of an element read (a function's argument or
@@ -218,7 +298,7 @@ impl SourceValues {
                 if elements.contains(&operand)
                     && self.ir.values[original.0 as usize].bit_width == Some(1)
                 {
-                    mapped.push(operand);
+                    mapped[index] = operand;
                     continue;
                 }
             }
@@ -245,7 +325,7 @@ impl SourceValues {
                     .comparison_unknown(
                         &[left, right],
                         &[],
-                        (computed, &stored),
+                        (computed, &mapped, &stored),
                         span,
                         meta_of,
                         elems,
@@ -293,13 +373,9 @@ impl SourceValues {
                         .is_none()
                         .then(|| computed.get(original_operands.first()?))
                         .flatten()
-                        .map(|&(companion, elements)| {
-                            let kind = ProcessValueKind::Signal {
-                                signals: vec![SignalId(companion)],
-                                state: ProcessSignalState::Current,
-                            };
-                            let encoding = encodings.get(&companion);
-                            (self.meta_kind(kind, span), elements, encoding)
+                        .map(|codes| {
+                            let whole = mapped[codes.codes.0 as usize];
+                            (whole, codes.elements, codes.encoding.as_ref())
                         });
                     let width = |companion| elems.get(&companion).copied();
                     let signal = stored.get(&signal).copied().unwrap_or(signal);
@@ -372,7 +448,7 @@ impl SourceValues {
             } else {
                 original
             };
-            mapped.push(result);
+            mapped[index] = result;
         }
         self.bind_uncomputed_numbers(stored);
         for (value, mut explicit) in explicit_meta {
@@ -477,7 +553,11 @@ impl SourceValues {
         &mut self,
         operands: &[ProcessValueId],
         original: &[ProcessValueId],
-        (computed, stored): (&HashMap<ProcessValueId, (u32, u32)>, &StoredPlanes),
+        (computed, mapped, stored): (
+            &HashMap<ProcessValueId, ComputedCodes>,
+            &[ProcessValueId],
+            &StoredPlanes,
+        ),
         span: crate::diag::Span,
         meta_of: &HashMap<u32, u32>,
         elems: &HashMap<u32, u32>,
@@ -496,24 +576,26 @@ impl SourceValues {
             let unknown = match key.and_then(|key| tests.get(&key)) {
                 Some(&unknown) => unknown,
                 None => {
-                    let of_signal = self.meta_companion(operand, span, meta_of);
-                    let companion = of_signal.or_else(|| {
-                        let &(companion, _) = computed.get(original.get(position)?)?;
-                        let kind = ProcessValueKind::Signal {
-                            signals: vec![SignalId(companion)],
-                            state: ProcessSignalState::Current,
-                        };
-                        Some((companion, self.meta_kind(kind, span)))
-                    });
-                    let Some((companion, meta)) = companion else {
+                    let companion = match self.meta_companion(operand, span, meta_of) {
+                        Some((companion, meta)) => {
+                            let elements = elems.get(&companion).copied().unwrap_or(0);
+                            Some((meta, elements, encodings.get(&companion), false))
+                        }
+                        None => (original.get(position))
+                            .and_then(|operand| computed.get(operand))
+                            .map(|codes| {
+                                let whole = mapped[codes.codes.0 as usize];
+                                (whole, codes.elements, codes.encoding.as_ref(), true)
+                            }),
+                    };
+                    let Some((meta, elements, encoding, whole)) = companion else {
                         continue;
                     };
-                    let unknown = match encodings.get(&companion) {
+                    let unknown = match encoding {
                         Some(encoding) => {
-                            let elements = elems.get(&companion).copied().unwrap_or(0);
                             let mut meta = self.reference(meta);
                             // A computed operand has its codes whole.
-                            if of_signal.is_none() {
+                            if whole {
                                 meta = self.stored_of(&meta, elements, span).1;
                             }
                             let unknown = self.unknown_elements(&meta, elements, encoding, span);

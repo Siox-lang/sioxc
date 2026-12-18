@@ -1617,8 +1617,8 @@ impl<'a> Lowering<'a> {
         temps.hoist = hoist;
 
         // A comparison whose operand is computed (`(a or b) != a`) tests that
-        // operand's companion, built here where every companion is known and
-        // driven into a signal the comparison can read when it is resolved.
+        // operand's companion, built here where every companion is known, for
+        // the comparison to read when it is resolved.
         // So does an element of a computed vector (`f(l)[0]`), which read
         // `'0'` for an `'X'`.
         let computed: Vec<(ProcessValueId, u32)> = {
@@ -1685,12 +1685,21 @@ impl<'a> Lowering<'a> {
             let Some(meta) = self.lower_meta_ir(&expression, width, &mut temps) else {
                 continue;
             };
-            if let Expr::Current(signal) = materialize(meta, self.code_bits(width), &mut temps) {
-                self.compare_companions.insert(operand, (signal.0, width));
-                if let Some(element) = temps.element.clone() {
-                    self.compare_elements.insert(signal.0, element);
-                }
-            }
+            // The codes come after the comparison in the arena: its
+            // reconstruction takes them up before it.
+            let bits = self.code_bits(width);
+            let codes = {
+                let mut arena = self.source_values.borrow_mut();
+                let codes = arena.at_width(&meta, bits, temps.anchor);
+                arena.append(&codes, temps.anchor, None)
+            };
+            let encoding = self.element_encoding(temps.element.as_deref()).cloned();
+            let codes = source_values::ComputedCodes {
+                codes,
+                elements: width,
+                encoding,
+            };
+            self.compare_companions.insert(operand, codes);
         }
 
         self.materialize_meta_temps(&mut temps);
@@ -1795,17 +1804,6 @@ impl<'a> Lowering<'a> {
             })
             .collect();
         let default_encoding = self.logic_encodings.get(DEFAULT_LOGIC_TYPE).cloned();
-        let mut elems = elems;
-        let mut encodings = encodings;
-        for &(companion, width) in self.compare_companions.values() {
-            elems.insert(companion, width);
-            let element = self.compare_elements.get(&companion).map(String::as_str);
-            if let Some(encoding) = self.element_encoding(element) {
-                encodings
-                    .entry(companion)
-                    .or_insert_with(|| encoding.clone());
-            }
-        }
         let computed = self.compare_companions.clone();
         let layouts: HashMap<u32, SourceLayout> = meta_of
             .keys()

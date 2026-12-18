@@ -707,3 +707,12 @@ companions keep their operands as shared arena values, as clocked updates do,
 instead of `$metatmp` signals: `src/ir/lower/metavalue.rs`, `src/ir/passes.rs`.
 I keep away from `src/llvm/process/{words,state}.rs` (wip/std-words) and
 `src/ir/lower/{composites,initializers}.rs` (wip/composite-gaps).
+
+Done (2026-12-19), four commits on wip/op-tables, not pushed: array tables
+(b67b0152), resolution over the groups (e004e988), operand planes read in
+the arena (06dac0d0), and comparison companions as arena values that
+reconstruction takes up before the comparison (`reconstruction_order` in
+`src/ir/lower/source_values/reconstruct.rs`). `$metatmp` in the 22 audited
+programs: 260 -> 0, and none in the corpus. Still open: the testbench engine inlines array operators
+per element (`inline_process_array_binary_operator`), and an array of vectors
+with literal operands that are spread keeps the per-element path.
