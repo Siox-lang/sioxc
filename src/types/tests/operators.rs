@@ -485,10 +485,11 @@ fn char_literal_defaults_to_char_but_takes_annotated_type() {
 fn literals_default_to_their_core_types() {
     let ty = |src: &str| {
         let mut sink = DiagnosticSink::new();
-        let mut m = crate::syntax::parse_module(FileId(0), src, &mut sink);
-        let r = crate::resolve::resolve(std::slice::from_mut(&mut m), &mut sink);
-        let c = Checker::new(&mut sink, &r, std::slice::from_ref(&m));
-        c.type_of(&value_expr(&m), &HashMap::new())
+        let m = crate::syntax::parse_module(FileId(0), src, &mut sink);
+        let mut modules = with_core(vec![m], &mut sink);
+        let r = crate::resolve::resolve(&mut modules, &mut sink);
+        let c = Checker::new(&mut sink, &r, &modules);
+        c.type_of(&value_expr(&modules[0]), &HashMap::new())
     };
     // helper: the value in `impl E { y = <value>; }`
     /// The value expression of the first item, for tests that inspect one

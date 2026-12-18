@@ -863,6 +863,8 @@ impl Expander<'_> {
             span,
         };
         // Fully qualified, so a local `Bool` cannot capture it (#892).
+        // stage-1 seam: removed by the checker slice (which expands to the
+        // Boolean-literal marker and updates the `--emit expanded` text).
         *expression = Expr::Path(Path {
             segments: vec![
                 segment("core"),

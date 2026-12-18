@@ -260,7 +260,10 @@ impl<'a> Checker<'a> {
         let expected = self.attr_value_kinds.get(name).copied();
         let ok = match expected {
             Some(AttrValueTy::Bool) => {
-                matches!(value, Expr::Path(p) if p.segments.len() == 2 && p.segments[0].text == "Bool")
+                // stage-1 seam: removed by the checker slice
+                // (the parser spells a bare `true` as a Boolean-literal path).
+                matches!(value, Expr::Path(p) if p.is_boolean_literal()
+                    || (p.segments.len() == 2 && p.segments[0].text == "Bool"))
             }
             Some(AttrValueTy::Str) => matches!(value, Expr::StrLit { .. }),
             Some(AttrValueTy::Integer) => matches!(value, Expr::Int { .. }),

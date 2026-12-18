@@ -649,6 +649,7 @@ impl<'a> FunctionIndex<'a> {
         self.resolved
             .declared(constant.name.span)
             .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Const))
+            .filter(|id| !self.impl_constant(*id))
             .and_then(|id| self.resolved.qualified_name(id))
             .unwrap_or_else(|| constant.name.text.clone())
     }
@@ -658,7 +659,9 @@ impl<'a> FunctionIndex<'a> {
     /// multi-segment non-constant paths (notably enum variants) return `None`.
     pub fn constant_path_key(&self, path: &ast::Path) -> Option<String> {
         if let Some(id) = self.resolved.resolved(path.span) {
-            if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Const) {
+            if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Const)
+                && !self.impl_constant(id)
+            {
                 return self.resolved.qualified_name(id);
             }
         }
@@ -666,6 +669,18 @@ impl<'a> FunctionIndex<'a> {
             [name] => Some(name.text.clone()),
             _ => None,
         }
+    }
+
+    /// An impl's own `const`: lowering keys it by leaf, and the resolver now
+    /// gives it a `Const` identity where main bound it as a local.
+    // stage-1 seam: removed by the checker slice
+    fn impl_constant(&self, id: crate::resolve::DefId) -> bool {
+        use crate::resolve::DefinitionPath;
+        matches!(
+            self.resolved.persistent_id(id).map(|id| &id.path),
+            Some(DefinitionPath::Named { parent: Some(parent), .. })
+                if matches!(**parent, DefinitionPath::Implementation { .. })
+        )
     }
 
     /// Constant key for scalar/struct paths (`N`, `a::N`, `K.field`). Indexing

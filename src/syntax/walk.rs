@@ -5,12 +5,11 @@
 
 use crate::syntax::ast::*;
 
-/// What a walk calls back: every expression (descending while it says so)
-/// and, before its parts, every type. A closure over expressions is one.
+/// Mutable callbacks for expression and type nodes.
 pub trait Visit {
-    /// Visit an expression; `false` skips its subexpressions.
+    /// Return false to skip an expression's children.
     fn expr(&mut self, e: &mut Expr) -> bool;
-    /// Visit a type, before the expressions and types inside it.
+    /// Observe or rewrite a type before visiting its contents.
     fn ty(&mut self, _ty: &mut Type) {}
 }
 
@@ -23,6 +22,12 @@ impl<F: FnMut(&mut Expr) -> bool> Visit for F {
 /// Visit every expression of an item, types' width expressions included.
 pub fn visit_item(item: &mut Item, f: &mut impl Visit) {
     match item {
+        Item::Using(using) => {
+            if let UsingKind::Alias { params, ty, .. } = &mut using.kind {
+                visit_params(params, f);
+                visit_type(ty, f);
+            }
+        }
         Item::Const(constant) => {
             visit_type(&mut constant.ty, f);
             visit_expr(&mut constant.value, f);
@@ -66,25 +71,16 @@ pub fn visit_item(item: &mut Item, f: &mut impl Visit) {
                 }
             }
         }
-        Item::Using(Using {
-            kind: UsingKind::Alias { params, ty, .. },
-            ..
-        }) => {
-            visit_params(params, f);
-            visit_type(ty, f);
-        }
         Item::View(view) => {
             visit_params(&mut view.params, f);
             visit_type(&mut view.target, f);
         }
-        Item::AttrDecl(attribute) => visit_attribute(attribute, f),
-        Item::AttrBinding(binding) => visit_expr(&mut binding.value, f),
         Item::Entity(entity) => {
             visit_params(&mut entity.params, f);
             visit_attrs(&mut entity.attrs, f);
             for port in &mut entity.ports {
-                visit_type(&mut port.ty, f);
                 visit_attrs(&mut port.attrs, f);
+                visit_type(&mut port.ty, f);
             }
         }
         Item::Impl(implementation) => {
@@ -93,6 +89,7 @@ pub fn visit_item(item: &mut Item, f: &mut impl Visit) {
             for argument in &mut implementation.trait_args {
                 visit_generic_arg(argument, f);
             }
+            visit_attrs(&mut implementation.attrs, f);
             for member in &mut implementation.items {
                 visit_impl_item(member, f);
             }
@@ -103,23 +100,9 @@ pub fn visit_item(item: &mut Item, f: &mut impl Visit) {
                 visit_fn(function, f);
             }
         }
-        _ => {}
-    }
-}
-
-fn visit_params(params: &mut Params, f: &mut impl Visit) {
-    for parameter in &mut params.params {
-        if let Some(bound) = &mut parameter.bound {
-            visit_type(bound, f);
-        }
-    }
-}
-
-fn visit_attrs(attrs: &mut [Attr], f: &mut impl Visit) {
-    for attribute in attrs {
-        if let Some(value) = &mut attribute.value {
-            visit_expr(value, f);
-        }
+        Item::AttrDecl(declaration) => visit_attribute(declaration, f),
+        Item::AttrBinding(binding) => visit_expr(&mut binding.value, f),
+        Item::Macro(_) | Item::MacroCall { .. } => {}
     }
 }
 
@@ -142,15 +125,8 @@ pub fn visit_impl_item(member: &mut ImplItem, f: &mut impl Visit) {
                 visit_impl_item(item, f);
             }
         }
-        ImplItem::Attr(attribute) => visit_attribute(attribute, f),
+        ImplItem::Attr(declaration) => visit_attribute(declaration, f),
         ImplItem::ModeField { .. } => {}
-    }
-}
-
-fn visit_attribute(attribute: &mut AttrDecl, f: &mut impl Visit) {
-    visit_type(&mut attribute.ty, f);
-    if let Some(value) = &mut attribute.default {
-        visit_expr(value, f);
     }
 }
 
@@ -177,6 +153,29 @@ pub fn visit_let(declaration: &mut LetDecl, f: &mut impl Visit) {
         visit_type(ty, f);
     }
     if let Some(value) = &mut declaration.value {
+        visit_expr(value, f);
+    }
+}
+
+fn visit_params(params: &mut Params, f: &mut impl Visit) {
+    for parameter in &mut params.params {
+        if let Some(bound) = &mut parameter.bound {
+            visit_type(bound, f);
+        }
+    }
+}
+
+fn visit_attrs(attrs: &mut [Attr], f: &mut impl Visit) {
+    for attr in attrs {
+        if let Some(value) = &mut attr.value {
+            visit_expr(value, f);
+        }
+    }
+}
+
+fn visit_attribute(attr: &mut AttrDecl, f: &mut impl Visit) {
+    visit_type(&mut attr.ty, f);
+    if let Some(value) = &mut attr.default {
         visit_expr(value, f);
     }
 }
@@ -221,6 +220,7 @@ pub fn visit_stmt(statement: &mut Stmt, f: &mut impl Visit) {
         Stmt::Match(nested) => {
             visit_expr(&mut nested.scrutinee, f);
             for arm in &mut nested.arms {
+                visit_pattern(&mut arm.pattern, f);
                 visit_block(&mut arm.body, f);
             }
         }
@@ -237,6 +237,22 @@ pub fn visit_stmt(statement: &mut Stmt, f: &mut impl Visit) {
                 visit_expr(value, f);
             }
         }
+    }
+}
+
+fn visit_pattern(pattern: &mut Pattern, f: &mut impl Visit) {
+    match pattern {
+        Pattern::Bounds { lo, hi, .. } => {
+            for bound in [lo, hi].into_iter().flatten() {
+                visit_expr(bound, f);
+            }
+        }
+        Pattern::Or { alts, .. } | Pattern::Tuple { elems: alts, .. } => {
+            for alternative in alts {
+                visit_pattern(alternative, f);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -317,6 +333,7 @@ pub fn visit_expr(e: &mut Expr, f: &mut impl Visit) {
         } => {
             visit_expr(scrutinee, f);
             for arm in arms {
+                visit_pattern(&mut arm.pattern, f);
                 visit_block(&mut arm.body, f);
             }
         }
@@ -411,4 +428,76 @@ pub fn walk_generic_arg(argument: &mut GenericArg, f: &mut impl FnMut(&mut Expr)
 /// [`visit_expr`] with a closure over expressions.
 pub fn walk_expr(e: &mut Expr, f: &mut impl FnMut(&mut Expr) -> bool) {
     visit_expr(e, f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutable_walk_covers_the_same_expression_sites_as_the_read_visitor() {
+        let mut sink = crate::diag::DiagnosticSink::new();
+        let mut module = crate::syntax::parse_module(
+            crate::diag::FileId(0),
+            r#"module walk_test;
+             type Alias = [integer; 2];
+             struct Data { value: [integer; 3] }
+             enum Code { One = 4 }
+             enum Packet<T: Shape<[integer; 28]>> { Plain(T), Words([integer; 29]), Named { count: [integer; 30] } }
+             attr size: integer for entity, let, port = 5;
+             extern "C" { fn external(x: [integer; 6]) -> [integer; 7]; }
+             attr size for Device = 8;
+             entity Device { value: [integer; 9] out }
+             impl Device {
+                 attr size = 10;
+                 attr local_size: integer = 11;
+                 attr size for stored = 12;
+                 let stored: [integer; 13] = 14;
+                 type Element = [integer; 23];
+                 nested: {
+                     let item: [integer; 24] = 25;
+                     deeper: { let value: [integer; 26] = 27; }
+                 }
+                 for i in 15..16 {
+                     process {
+                         while i < 17 {
+                             let temp: [integer; 18] = 19;
+                             match temp { 20..21 => { value = 22; }, _ => {} }
+                         }
+                     }
+                 }
+             }"#,
+            &mut sink,
+        );
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let mut read = Vec::new();
+        let mut integers = Vec::new();
+        crate::syntax::visit::read::modules(
+            std::slice::from_ref(&module),
+            &mut |_| {},
+            &mut |expression| {
+                read.push(expr_span(expression));
+                if let Expr::Int { text, .. } = expression {
+                    integers.push(text.clone());
+                }
+            },
+        );
+        let mut written = Vec::new();
+        for item in &mut module.items {
+            walk_item(item, &mut |expression| {
+                written.push(expr_span(expression));
+                true
+            });
+        }
+        read.sort_by_key(|span| (span.start, span.end));
+        written.sort_by_key(|span| (span.start, span.end));
+        assert!(!read.is_empty());
+        assert_eq!(read, written);
+        for value in ["23", "24", "25", "26", "27", "28", "29", "30"] {
+            assert!(
+                integers.iter().any(|integer| integer == value),
+                "{integers:?}"
+            );
+        }
+    }
 }

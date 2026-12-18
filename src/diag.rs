@@ -684,8 +684,7 @@ pub mod codes {
     pub const NON_EXHAUSTIVE_MATCH_VALUE: &str = "E-P039";
     /// The retired apostrophe attribute accessor; attributes now use `::`.
     pub const RETIRED_ATTRIBUTE_ACCESS: &str = "E-P041";
-    /// The retired postfix array type `T[N]`; arrays are `[T; N]`, and a
-    /// vector's bounds go in angle brackets (`unsigned<8>`, not `unsigned[8]`).
+    /// Postfix array types now use `[T; N]`, or `Family<N>` for vector bounds.
     pub const RETIRED_ARRAY_SUFFIX: &str = "E-P042";
 
     // Warnings
@@ -706,12 +705,10 @@ pub mod codes {
     /// A match that does not cover every value of the
     /// scrutinee's type and has no wildcard arm.
     pub const NON_EXHAUSTIVE_MATCH: &str = "W-P007";
-    /// A comparison against a metavalue that cannot behave
-    /// as written — `x == 'X'` is never true in `std_logic_1164`, which
-    /// defines no ordinary equality against an unknown.
+    /// An enum-valued operand compared to a bare integer literal, which
+    /// compares its discriminant rather than a source value/variant literal.
     pub const SUSPICIOUS_LOGIC_COMPARE: &str = "W-P008";
-    /// A reset branch that does not put the design in a known
-    /// state, such as one leaving registers undriven.
+    /// A reset checked through an edge helper instead of its asserted level.
     pub const SUSPICIOUS_RESET: &str = "W-P009";
     /// A combinational cycle with no register in it, which has
     /// no settled value and makes the delta-cycle loop oscillate.
@@ -748,7 +745,7 @@ pub mod codes {
     /// construction and no port write reaches: it is built, and simulates on
     /// its default inputs.
     pub const UNWIRED_INSTANCE: &str = "W-P021";
-    /// Retired: `unsigned[8]` for `unsigned<8>` is now [`RETIRED_ARRAY_SUFFIX`].
+    /// Retired: vector bounds in square brackets now produce E-P042.
     /// Kept so the `deprecated_syntax` lint name still parses.
     pub const DEPRECATED_SYNTAX: &str = "W-P022";
     }
