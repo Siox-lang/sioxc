@@ -267,6 +267,33 @@ impl SourceValues {
         ))
     }
 
+    /// Codes of `elements` whose value plane is that of `codes` as the result
+    /// of the call `call`, now bound as `source` says.
+    pub(in crate::ir::lower) fn called_codes(
+        &mut self,
+        call: ProcessValueId,
+        codes: &Expr,
+        source: ProcessValueInline,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let (plane, meta) = self.stored_of(&Expr::Const(0), codes, elements, span);
+        let operand = self.append(&plane, span, None);
+        let node = &self.ir.values[call.0 as usize];
+        let value = ProcessValue {
+            span: node.span,
+            ty: node.ty.clone(),
+            bit_width: self.ir.values[operand.0 as usize].bit_width,
+            kind: ProcessValueKind::InlineCall {
+                operand,
+                source: Box::new(source),
+            },
+        };
+        let layout = self.ir.value_layouts[call.0 as usize].clone();
+        let plane = self.push_node(value, layout);
+        self.paired(self.reference(plane), meta, elements, span)
+    }
+
     /// Whether `codes` of `elements` were put together from a value plane and
     /// a companion, or are a constant.
     pub(in crate::ir::lower) fn is_paired(&self, codes: &Expr, elements: u32) -> bool {
@@ -326,6 +353,9 @@ impl SourceValues {
                     self.raw_bits.contains(id) && self.is_read(&self.reference(base))
                 }
                 ProcessValueKind::RawResize { .. } => self.read_planes.contains(id),
+                ProcessValueKind::InlineCall { operand, .. } => {
+                    self.is_read_part(&self.reference(operand))
+                }
                 _ => self.is_read(value),
             },
             value => self.is_read(value),

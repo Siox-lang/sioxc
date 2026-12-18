@@ -646,6 +646,9 @@ pub(super) struct MetaTemps {
     /// The enum of the elements of the vector whose codes are being built:
     /// its tables decide what an operator gives for each element.
     pub(super) element: Option<String>,
+    /// Whether the value plane of the codes being built is the value that is
+    /// stored, so that a call computing it is the one the program makes.
+    pub(super) stores_value: bool,
 }
 
 /// The values both arms of a selection read, with its entry activity.
@@ -673,6 +676,7 @@ impl MetaTemps {
             shared: Vec::new(),
             unknown_tests: HashMap::new(),
             element: None,
+            stores_value: true,
         }
     }
 
@@ -695,6 +699,7 @@ impl MetaTemps {
             shared: Vec::new(),
             unknown_tests: HashMap::new(),
             element: None,
+            stores_value: true,
         }
     }
 }

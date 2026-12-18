@@ -567,6 +567,13 @@ impl<'a> Lowering<'a> {
                 let merge = self.source_values.borrow().merge_meta.get(value).cloned();
                 let mut guarded = false;
                 let outer_bound = std::mem::take(&mut temps.bound);
+                // Grouped, these codes give the value plane that is stored:
+                // what computes them is where `value` is in the source, as
+                // what computes `value` is, to a debugger.
+                let anchor = temps.anchor;
+                if GROUPED {
+                    temps.anchor = self.source_values.borrow().ir.values[value.0 as usize].span;
+                }
                 let meta = match merge {
                     Some(merge) => Some(self.merged_meta(&merge, width, temps)),
                     None if self.source_values.borrow().slice_merges.contains_key(value) => {
@@ -622,9 +629,11 @@ impl<'a> Lowering<'a> {
                     None => {
                         let node = self.source_values.borrow().operation(*value);
                         guarded = matches!(node, Expr::Select { .. });
-                        self.lower_meta_ir(&node, width, temps)
+                        (self.lower_meta_ir(&node, width, temps))
+                            .map(|codes| self.call_codes(*value, codes, width, temps))
                     }
                 };
+                temps.anchor = anchor;
                 let meta = meta.map(|expression| {
                     match self.bind_source_value(Val::Scalar(expression), temps.anchor, None) {
                         Val::Scalar(expression) => expression,
@@ -947,6 +956,55 @@ impl<'a> Lowering<'a> {
             value => value.clone(),
         };
         (self.source_values.borrow_mut()).plane_codes(&value, width, temps.anchor)
+    }
+
+    /// The codes of `width` elements of `value`, whose result has the codes
+    /// `codes`. Grouped, a vector stores the value plane of its codes, not
+    /// what the value's own operations give: where `value` is a call, it
+    /// stays around that plane, so a debugger still finds the call, and each
+    /// of its bindings shows the plane of the value it is bound to. Codes
+    /// whose plane is not stored as the value leave the call where it is.
+    fn call_codes(
+        &self,
+        value: ProcessValueId,
+        codes: Expr,
+        width: u32,
+        temps: &MetaTemps,
+    ) -> Expr {
+        let source = match &self.source_values.borrow().ir.values[value.0 as usize].kind {
+            ProcessValueKind::InlineCall { source, .. } if GROUPED && temps.stores_value => {
+                source.clone()
+            }
+            _ => return codes,
+        };
+        let mut source = *source;
+        for binding in source.parameters.iter_mut().chain(&mut source.locals) {
+            binding.value = (binding.value).map(|bound| self.bound_plane(bound, width, temps));
+        }
+        let mut arena = self.source_values.borrow_mut();
+        arena.called_codes(value, &codes, source, width, temps.anchor)
+    }
+
+    /// What a binding to `value` shows: the value plane of its codes, where
+    /// those were built, of as many elements as `value` has; `value` itself
+    /// where they were not, or it has none.
+    fn bound_plane(
+        &self,
+        value: ProcessValueId,
+        fallback: u32,
+        temps: &MetaTemps,
+    ) -> ProcessValueId {
+        let expression = self.source_values.borrow().reference(value);
+        let width = self.meta_expr_width(&expression, fallback);
+        let guarded = (value, width, temps.ctx, temps.guard);
+        let built =
+            (temps.free_meta.get(&(value, width))).or_else(|| temps.source_meta.get(&guarded));
+        let Some(Some(codes)) = built else {
+            return value;
+        };
+        let mut arena = self.source_values.borrow_mut();
+        let (plane, _) = arena.stored_of(&Expr::Const(0), codes, width, temps.anchor);
+        arena.append(&plane, temps.anchor, None)
     }
 
     /// The companion that the unknown test of an operand with the `codes` of
@@ -1624,6 +1682,9 @@ impl<'a> Lowering<'a> {
         };
         temps.cond = None;
         temps.guard = None;
+        // The operand itself is what the comparison reads; its codes give
+        // only what is unknown of it.
+        temps.stores_value = false;
         for (operand, _) in computed {
             let expression = self.source_values.borrow().reference(operand);
             // Widths are assigned later; the companion pass measures it.
