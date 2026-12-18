@@ -1,7 +1,10 @@
 //! Element operators consume canonical aggregate operands in written order.
 
 use super::source_operators::OperatorOperand;
+use super::source_values::ElementInput;
 use super::*;
+use crate::ir::logic_planes::{self, every_code, Elementwise};
+use crate::ir::storage::CODE_BITS;
 
 #[derive(Clone, Copy)]
 enum ArrayOperator<'a> {
@@ -63,6 +66,12 @@ impl Lowering<'_> {
         target: &SourceLayout,
         span: crate::diag::Span,
     ) -> Option<Val> {
+        let rhs_ref = rhs.as_ref().map(|(value, layout)| (value, layout));
+        if let Some(value) =
+            self.source_array_operator_table(operator, (&lhs, lhs_layout), rhs_ref, target, span)
+        {
+            return Some(value);
+        }
         // An operator takes one element at a time, so those that share a
         // register come apart for it.
         if target.is_packed_array() && target.field() > 1 {
@@ -202,6 +211,161 @@ impl Lowering<'_> {
             }
         };
         Some(self.bind_value_layout(value, target.clone(), span))
+    }
+}
+
+/// Where an array in one signal keeps the bits of its elements' codes, and
+/// of which enum they are.
+#[derive(PartialEq)]
+struct CodeLayout {
+    element: String,
+    width: u32,
+    starts: Vec<u64>,
+    stride: u32,
+    bits: u32,
+}
+
+impl Lowering<'_> {
+    /// Where `layout` keeps the codes of its elements: an array of an enum
+    /// each code in a field, its bits side by side; an array of vectors of
+    /// one each vector in a field, its elements' bits a group apart.
+    fn code_layout(&self, layout: &SourceLayout) -> Option<CodeLayout> {
+        let LayoutKind::Packed {
+            width,
+            field,
+            family,
+            element_enum,
+            element,
+            ..
+        } = &layout.kind
+        else {
+            return None;
+        };
+        if !family.is_empty() || *field == 0 {
+            return None;
+        }
+        let count = width / field;
+        let mut starts = vec![0u64; (*width as usize).div_ceil(64).max(1)];
+        let mut start = |at: u32| starts[at as usize / 64] |= 1 << (at % 64);
+        let (name, stride, bits) = match (element_enum, element.as_deref()) {
+            (Some(name), None) => {
+                (0..count).for_each(|position| start(position * field));
+                (name.clone(), 1, *field)
+            }
+            (
+                None,
+                Some(SourceLayout {
+                    kind:
+                        LayoutKind::Packed {
+                            width: length,
+                            family: vector,
+                            element_enum: Some(name),
+                            element: None,
+                            ..
+                        },
+                    ..
+                }),
+            ) if !vector.is_empty() => {
+                for position in 0..count {
+                    (0..*length).for_each(|at| start(position * field + at));
+                }
+                // A vector that holds no more than the binary values keeps its
+                // value plane alone.
+                let holds = crate::ir::storage::codes_held(&self.logic_encodings)(name);
+                (name.clone(), *length, if holds { CODE_BITS } else { 1 })
+            }
+            _ => return None,
+        };
+        Some(CodeLayout {
+            element: name,
+            width: *width,
+            starts,
+            stride,
+            bits,
+        })
+    }
+
+    /// `operator` on all elements of arrays in one signal at once, through
+    /// the table their enum's impl of it folds to: each bit of a result's
+    /// code is a sum of products over the bits of its operands' codes,
+    /// interleaved as the array keeps them. Operators on its results are
+    /// taken in as further steps of one table. `None` where the enum has no
+    /// table for the operator, an operand is kept otherwise, or a vector's
+    /// codes are not in its value yet.
+    fn source_array_operator_table(
+        &self,
+        operator: ArrayOperator<'_>,
+        (lhs, lhs_layout): (&Val, &SourceLayout),
+        rhs: Option<(&Val, &SourceLayout)>,
+        target: &SourceLayout,
+        span: crate::diag::Span,
+    ) -> Option<Val> {
+        let layout = self.code_layout(target)?;
+        let encoding = self.logic_encoding(&layout.element)?;
+        let element = layout.element.as_str();
+        // The table is of the impl the operator selects.
+        let first = |name: &str| (self.op_impls.get(name, element)?.first()).map(|(f, _)| *f);
+        let same = |chosen: Option<&ast::FnDecl>, name: &str| {
+            chosen
+                .zip(first(name))
+                .is_some_and(|(chosen, first)| std::ptr::eq(chosen, first))
+        };
+        // Operands kept as the target is, whose values hold their codes.
+        let operand = |value: &Val, kept: &SourceLayout| {
+            let Val::Scalar(value) = value else {
+                return None;
+            };
+            if self.code_layout(kept).as_ref() != Some(&layout) {
+                return None;
+            }
+            let arena = self.source_values.borrow();
+            // The codes of a vector computed into an element go there later.
+            let ids = arena.reachable(value);
+            if ids.iter().any(|id| arena.leaf_codes.contains_key(id)) {
+                return None;
+            }
+            let known = match value {
+                Expr::Canonical { value: id, .. } => arena.interleaved.get(id).cloned(),
+                _ => None,
+            };
+            let input = || Elementwise::input(ElementInput(value.clone()), every_code(encoding));
+            Some((value.clone(), known.unwrap_or_else(input)))
+        };
+        let (left_value, left) = operand(lhs, lhs_layout)?;
+        let expression = match (operator, rhs) {
+            (ArrayOperator::Unary(ast::UnOp::Not), None) => {
+                if !same(self.source_unary_operator("not", element), "not") {
+                    return None;
+                }
+                Elementwise::unary(encoding.unary_ops.get("not")?, &left)
+            }
+            (ArrayOperator::Binary(op), Some((rhs, rhs_layout))) => {
+                let spelling = crate::syntax::pretty::bin_op(op);
+                let chosen = self.source_binary_operator(spelling, element, Some(element), span);
+                if spelling == "resolve" || !same(chosen, spelling) {
+                    return None;
+                }
+                let table = encoding.binary_ops.get(spelling)?;
+                let (right_value, right) = operand(rhs, rhs_layout)?;
+                let whole = [left_value, right_value].map(ElementInput);
+                Elementwise::binary(table, [&left, &right], whole, encoding)
+            }
+            _ => return None,
+        };
+        let inputs: Vec<Expr> = expression.inputs().map(|input| input.0.clone()).collect();
+        let interleaved = logic_planes::Interleaved {
+            starts: &layout.starts,
+            stride: layout.stride,
+            bits: layout.bits,
+        };
+        let mut arena = self.source_values.borrow_mut();
+        let codes =
+            arena.interleaved_codes(&expression, &inputs, layout.width, &interleaved, span)?;
+        if let Expr::Canonical { value, .. } = &codes {
+            arena.interleaved.insert(*value, expression);
+        }
+        drop(arena);
+        Some(self.bind_value_layout(Val::Scalar(codes), target.clone(), span))
     }
 }
 

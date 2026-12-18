@@ -123,6 +123,9 @@ pub(super) struct SourceValues {
     pub(super) holds: HashSet<ProcessValueId>,
     /// What a value gives per element, by its element count.
     pub(super) elementwise: HashMap<(ProcessValueId, u32), Elementwise<ElementInput>>,
+    /// What an operator on arrays of codes in fields gives per element, by
+    /// the value it computed: an operator on it takes it in as its own steps.
+    pub(super) interleaved: HashMap<ProcessValueId, Elementwise<ElementInput>>,
     /// Leaves of arrays of vectors that hold the value plane of a vector
     /// written there, the vector, its elements and their enum: its codes go
     /// there once they are known (`Lowering::store_leaf_codes`).

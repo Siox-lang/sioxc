@@ -400,12 +400,24 @@ fn plan(cells: &Cells, holds: [Codes; 2]) -> Option<Rc<CodePlan>> {
     plan
 }
 
+/// Where the bits of an element's code are.
+#[derive(Clone, Copy)]
+enum Spread {
+    /// The lowest in the value plane, bit `b` in group `b - 1` of the
+    /// companion, a group as many bits as there are elements.
+    Grouped(u32),
+    /// Each in one value, bit `b` this many bits above the lowest.
+    Interleaved(u32),
+}
+
 /// The planes a sum of products reads, each built when first tested.
 struct CodeBits<'i, V> {
-    /// The value plane and the companion each bit is of.
+    /// The value plane and the companion each bit is of; for interleaved
+    /// codes, the codes twice.
     inputs: Vec<(&'i V, &'i V)>,
     planes: Vec<Option<V>>,
-    elements: u32,
+    spread: Spread,
+    /// A one where each element's lowest bit is.
     ones: V,
 }
 
@@ -419,23 +431,44 @@ impl<'i, V: Clone> CodeBits<'i, V> {
         Self {
             planes: vec![None; inputs.len() * CODE_BITS as usize],
             inputs,
-            elements,
+            spread: Spread::Grouped(elements),
             ones: ops.constant(mask(0..elements)),
         }
     }
 
-    /// One bit per element where `products` hold.
+    /// Over the bits of the codes of each of `inputs`, `stride` apart from
+    /// where `starts` has an element's lowest bit.
+    fn interleaved<O: PlaneOps<Value = V>>(
+        ops: &mut O,
+        inputs: &[&'i V],
+        starts: &[u64],
+        stride: u32,
+    ) -> Self {
+        Self {
+            planes: vec![None; inputs.len() * CODE_BITS as usize],
+            inputs: inputs.iter().map(|codes| (*codes, *codes)).collect(),
+            spread: Spread::Interleaved(stride),
+            ones: ops.constant(starts.to_vec()),
+        }
+    }
+
+    /// One bit per element where `products` hold, at its lowest bit.
     fn plane<O: PlaneOps<Value = V>>(&mut self, ops: &mut O, products: &Products) -> V {
         let used = tested([products]);
         for (variable, plane) in self.planes.iter_mut().enumerate() {
             if used >> variable & 1 == 1 && plane.is_none() {
                 let (value, meta) = self.inputs[variable / CODE_BITS as usize];
-                // What lies above a group is masked away with the result.
-                *plane = Some(match variable as u32 % CODE_BITS {
-                    0 => ops.fit(value),
-                    bit => {
+                // What lies between and above the bits read is masked away
+                // with the result.
+                *plane = Some(match (variable as u32 % CODE_BITS, self.spread) {
+                    (0, _) => ops.fit(value),
+                    (bit, Spread::Grouped(elements)) => {
                         let meta = ops.fit(meta);
-                        ops.shr(&meta, (bit - 1) * self.elements)
+                        ops.shr(&meta, (bit - 1) * elements)
+                    }
+                    (bit, Spread::Interleaved(stride)) => {
+                        let codes = ops.fit(value);
+                        ops.shr(&codes, bit * stride)
                     }
                 });
             }
@@ -501,6 +534,82 @@ pub(crate) fn companion<O: PlaneOps, L: Clone + PartialEq>(
         });
     }
     companion
+}
+
+/// Codes side by side, each element's bits `stride` apart from its lowest,
+/// which `starts` has a one for: the fields of an array of a logic enum
+/// (stride 1), or the planes of arrays of vectors in fields (stride the
+/// vector's length).
+pub(crate) struct Interleaved<'s> {
+    pub(crate) starts: &'s [u64],
+    pub(crate) stride: u32,
+    /// The bits of a code that are stored.
+    pub(crate) bits: u32,
+}
+
+/// The codes `expression` gives where its `inputs` are interleaved codes, at
+/// the same places: each bit of them one sum of products over the bits of
+/// all elements at once. `None` when a result is no code of `layout.bits`
+/// bits.
+pub(crate) fn interleaved_codes<O: PlaneOps, L: Clone + PartialEq>(
+    ops: &mut O,
+    expression: &Elementwise<L>,
+    inputs: &[&O::Value],
+    layout: &Interleaved,
+) -> Option<O::Value> {
+    let Interleaved {
+        starts,
+        stride,
+        bits,
+    } = *layout;
+    // A constant input holds the codes it has, no more; an input that is not
+    // there, one code, which no result depends on.
+    let holds = [0, 1].map(|side| {
+        let Some((_, holds)) = expression.inputs.get(side) else {
+            return 1;
+        };
+        let holds = *holds;
+        let Some(words) = inputs.get(side).and_then(|input| ops.words(input)) else {
+            return holds;
+        };
+        let code = |start: usize| {
+            let at = |b: u32| start + (b * stride) as usize;
+            (0..bits).fold(0u64, |code, b| code | u64::from(bit_of(&words, at(b))) << b)
+        };
+        let elements = (0..starts.len() * 64).filter(|&at| bit_of(starts, at));
+        code_set(&elements.map(code).collect::<Vec<_>>())
+    });
+    let plan = plan(&expression.cells, holds)?;
+    if plan[bits.min(CODE_BITS) as usize..]
+        .iter()
+        .any(|products| !products.is_empty())
+    {
+        return None;
+    }
+    let mut code_bits = CodeBits::interleaved(ops, inputs, starts, stride);
+    let mut codes: Option<O::Value> = None;
+    for (bit, products) in (0..).zip(&plan[..bits.min(CODE_BITS) as usize]) {
+        if products.is_empty() {
+            continue;
+        }
+        let plane = code_bits.plane(ops, products);
+        let placed = match bit {
+            0 => plane,
+            _ => ops.shl(&plane, bit * stride),
+        };
+        codes = Some(match codes {
+            Some(codes) => ops.or(&codes, &placed),
+            None => placed,
+        });
+    }
+    Some(codes.unwrap_or_else(|| ops.constant(vec![0])))
+}
+
+/// Whether bit `at` of `words` is set.
+fn bit_of(words: &[u64], at: usize) -> bool {
+    words
+        .get(at / 64)
+        .is_some_and(|word| word >> (at % 64) & 1 == 1)
 }
 
 /// One bit per element where its code is in `members`, told from the other
@@ -689,6 +798,72 @@ mod tests {
             assert_eq!(number >> at & 1 == 1, encoding.value_bits[code]);
         }
         assert_eq!(unknown.unwrap() >> elements, 0);
+    }
+
+    /// Codes in fields, and planes of vectors in fields, give what the table
+    /// gives each element, whatever lies beside it: the fields of `[E; 5]`
+    /// (stride 1), and `[V<3>; 2]` whose fields of 16 bits have their three
+    /// elements' planes 3 bits apart, with a bit to spare.
+    #[test]
+    fn interleaved_codes_are_what_the_table_gives_each_element() {
+        let all = [0u64, 1, 2, 3, 8, 9, 10, 12, 14];
+        let encoding = LogicEncoding {
+            value_bits: all.iter().map(|&code| (code, code == 1)).collect(),
+            binary: [0, 1].into(),
+            unknown: [8, 9, 10, 12, 14].into(),
+            ..Default::default()
+        };
+        let table: HashMap<(u64, u64), u64> = (all.iter())
+            .flat_map(|&left| all.iter().map(move |&right| (left, right)))
+            .map(|(l, r)| ((l, r), all[((l * 5 + r * 7 + l * r) % 9) as usize]))
+            .collect();
+        let not: HashMap<u64, u64> = (0..9).map(|at| (all[at], all[(at * 4 + 1) % 9])).collect();
+        // Element `e` of each layout: where its lowest bit is.
+        let layouts: [(Vec<u32>, u32); 2] = [((0..5).map(|e| 4 * e).collect(), 1), {
+            let starts = (0..2).flat_map(|field| (0..3).map(move |at| 16 * field + at));
+            (starts.collect(), 3)
+        }];
+        for (starts, stride) in layouts {
+            let mut ops = Numbers(64);
+            let place = |codes: &[u64]| {
+                let bits = starts.iter().zip(codes).flat_map(|(start, code)| {
+                    (0..CODE_BITS).map(move |b| (code >> b & 1) << (start + b * stride))
+                });
+                bits.fold(0u128, |all, bit| all | u128::from(bit))
+            };
+            let read = |codes: u128| {
+                let code = |start: &u32| {
+                    let bit = |b: u32| ((codes >> (start + b * stride)) & 1) as u64;
+                    (0..CODE_BITS).fold(0, |code, b| code | bit(b) << b)
+                };
+                starts.iter().map(code).collect::<Vec<_>>()
+            };
+            let pick = |seed: usize| {
+                let code = |at: usize| all[(at * 7 + seed * 3 + at * seed) % 9];
+                (0..starts.len()).map(code).collect::<Vec<_>>()
+            };
+            let mask = super::mask(starts.iter().copied());
+            let layout = Interleaved {
+                starts: &mask,
+                stride,
+                bits: CODE_BITS,
+            };
+            let input = |name| Elementwise::input(name, every_code(&encoding));
+            let (a, b) = (input("a"), input("b"));
+            let inverted = Elementwise::unary(&not, &a);
+            let both = Elementwise::binary(&table, [&inverted, &b], ["na", "b"], &encoding);
+            for seed in 0..3 {
+                let (left, right) = (pick(seed), pick(seed + 4));
+                let inputs = [place(&left), place(&right)];
+                let inputs = [&inputs[0], &inputs[1]];
+                let codes = interleaved_codes(&mut ops, &both, &inputs, &layout).unwrap();
+                let expected = left.iter().zip(&right).map(|(l, r)| table[&(not[l], *r)]);
+                assert_eq!(read(codes), expected.collect::<Vec<_>>());
+                let codes = interleaved_codes(&mut ops, &inverted, &inputs[..1], &layout);
+                let expected = left.iter().map(|l| not[l]);
+                assert_eq!(read(codes.unwrap()), expected.collect::<Vec<_>>());
+            }
+        }
     }
 
     /// An input without a companion holds `'0'` and `'1'` alone, so no bit of

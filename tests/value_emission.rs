@@ -324,3 +324,107 @@ fn the_cheapest_operators_stay_cheap() {
         }
     }
 }
+
+/// A logic type of the source's own, with tables unlike std's: `'Z'`
+/// dominates `and`, `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
+const OWN_LOGIC: &str = "use core::ops::LogicEncoding;\n\
+    enum Q { 'X' = 7, '0' = 3, '1' = 10, 'Z' = 12 }\n\
+    impl LogicEncoding for Q {\n\
+    \x20   fn to_bool() -> Bool { return self == '1'; }\n\
+    \x20   fn is_binary() -> Bool { return self == '0' or self == '1'; }\n\
+    \x20   fn is_high_impedance() -> Bool { return self == 'Z'; }\n\
+    \x20   fn to_x01() -> Q { if self == 'Z' { return 'X'; } return self; }\n\
+    }\n\
+    impl And<Q, Q> for Q {\n\
+    \x20   fn and(rhs: Q) -> Q {\n\
+    \x20       if self == 'Z' or rhs == 'Z' { return 'Z'; }\n\
+    \x20       if self == 'X' or rhs == 'X' { return 'X'; }\n\
+    \x20       if self == '1' and rhs == '1' { return '1'; }\n\
+    \x20       return '0';\n\
+    \x20   }\n\
+    }\n\
+    impl Or<Q, Q> for Q {\n\
+    \x20   fn or(rhs: Q) -> Q {\n\
+    \x20       if self == 'X' or rhs == 'X' { return 'X'; }\n\
+    \x20       if self == '1' or rhs == '1' { return '1'; }\n\
+    \x20       if self == 'Z' or rhs == 'Z' { return 'Z'; }\n\
+    \x20       return '0';\n\
+    \x20   }\n\
+    }\n\
+    impl Not<Q> for Q {\n\
+    \x20   fn not() -> Q {\n\
+    \x20       if self == '0' { return '1'; }\n\
+    \x20       if self == '1' { return '0'; }\n\
+    \x20       if self == 'X' { return 'Z'; }\n\
+    \x20       return 'X';\n\
+    \x20   }\n\
+    }\n";
+
+/// LLVM instructions of the hardware driver `y = operation` over values of
+/// the array type `ty`, beyond those of a copy.
+fn array_cost(ty: &str, operation: &str) -> usize {
+    let cost = |operation: &str| {
+        let name = format!(
+            "array_{}_{}",
+            ty.replace(|c: char| !c.is_ascii_alphanumeric(), "_"),
+            operation.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        );
+        let source = format!(
+            "module cost;\n\
+             use std::bits::unsigned;\n\
+             {OWN_LOGIC}\
+             entity E {{ x: {ty} in, z: {ty} in, y: {ty} out }}\n\
+             impl E {{ y = {operation}; }}\n\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n\
+             \x20   let x: {ty};\n\
+             \x20   let z: {ty};\n\
+             \x20   let y: {ty};\n\
+             \x20   let dut: E = {{ .x = x, .z = z, .y = y }};\n\
+             \x20   check: process {{ x = y; z = y; await 1ns; }}\n\
+             }}\n"
+        );
+        let design = compile(&name, &source, Emit::TestExecutable);
+        let ir = siox::llvm::emit_module_ir(&design).unwrap();
+        let body = |process: usize| {
+            let start = ir.find(&format!("define internal i8 @sx.process.{process}("))?;
+            let body = &ir[start..];
+            Some(instructions(&body[..body.find("\n}").unwrap()]))
+        };
+        // The stimulus is one process; every other one drives hardware.
+        (0..).map_while(body).sum::<usize>() - body(0).unwrap()
+    };
+    cost(operation) - cost("x")
+}
+
+/// An operator on an array of a logic enum, whose elements keep their codes
+/// in fields of one signal, is one truth table over all of them: each bit of
+/// a result's code is a sum of products over the bits of the operands' codes,
+/// which lie side by side at the field's stride, or a group apart in arrays
+/// of vectors. Its cost does not grow with the elements. Inlined element by
+/// element, std's scalar `xnor` took 99 machine instructions beyond a copy
+/// over three elements and 603 over sixteen, `not` of a `[[Logic; 3]; 2]` 78,
+/// and an array of a user's own logic type had std's tables, not its own.
+#[test]
+fn an_operator_on_an_array_of_a_logic_enum_is_one_table() {
+    for (ty, operation, budget) in [
+        ("[Logic; 3]", "x xnor z", 30),
+        ("[Logic; 3]", "not x", 16),
+        ("[Logic; 3]", "(not x) and z", 40),
+        ("[Logic; 16]", "x xnor z", 30),
+        ("[Logic; 16]", "x nand z", 30),
+        ("[Logic; 16]", "not x", 16),
+        ("[[Logic; 4]; 2]", "not x", 30),
+        ("[Q; 8]", "x and z", 24),
+        ("[Q; 8]", "not (x or z)", 42),
+        ("[unsigned<4>; 4]", "x xor z", 28),
+        ("[unsigned<4>; 4]", "not x", 16),
+    ] {
+        let cost = array_cost(ty, operation);
+        assert!(
+            cost <= budget,
+            "{operation} over {ty} takes {cost} instructions, over {budget}"
+        );
+    }
+}

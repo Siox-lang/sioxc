@@ -692,3 +692,18 @@ Hardware `TABLE[i].v`, a field of a constant table at a run-time index
 (E-P017): `src/ir/lower/**`. (3) The debugger's `$logic` view and waveforms
 of an array in a field of a struct element: `src/llvm/process/composites.rs`
 and `debug/logic.rs`, through `storage::companion_spans`.
+
+### 2026-12-18 — Claude — whole-array operator tables, whole-vector resolution, no `$metatmp` (wip/op-tables)
+
+Three costs of the machine-code audit, on top of step 6 (461145e6). (1) An
+operator on a packed array of a logic enum (`[Logic; N]`, nested arrays,
+arrays of vectors) applies the element enum's table to every element at once,
+on code bits interleaved at the field's stride, where it inlined std's scalar
+operator per element: `src/ir/logic_planes.rs`,
+`src/ir/lower/source_array_ops.rs`, `src/ir/lower/source_values/planes.rs`.
+(2) Several drivers of a vector resolve through `Resolve`'s table over the
+groups, not element by element: `src/ir/lower/resolution.rs`. (3) Combinational
+companions keep their operands as shared arena values, as clocked updates do,
+instead of `$metatmp` signals: `src/ir/lower/metavalue.rs`, `src/ir/passes.rs`.
+I keep away from `src/llvm/process/{words,state}.rs` (wip/std-words) and
+`src/ir/lower/{composites,initializers}.rs` (wip/composite-gaps).

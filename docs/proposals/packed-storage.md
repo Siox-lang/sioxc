@@ -149,6 +149,16 @@ element to the left one (`docs/proposals/conversions.md`). A port and a constant
 used to match labels where the elements were signals of their own; arrays of
 vectors and structs go by position too since step 6.
 
+An operator on an array of a logic enum takes its enum's table, as one on a
+vector does, and applies it to every element at once: the bits of the codes
+in the fields are planes interleaved at the field's stride, and each bit of a
+result's code is one sum of products over them
+(`logic_planes::interleaved_codes`); `(not a) and b` is one table. An array of
+vectors in fields does the same with its planes a group apart. `xnor` of three
+`Logic` took 110 machine instructions and of sixteen 612, inlining std's
+scalar operator per element; it takes about 30 for either. An operator whose
+enum has no table for it goes element by element through its impl.
+
 ### Arrays of vectors and structs (step 6)
 
 An array of vectors or structs is one packed signal too: `LayoutKind::Packed`

@@ -141,6 +141,27 @@ impl SourceValues {
         })
     }
 
+    /// The codes `expression` gives where its `inputs`, values of `width`
+    /// bits, hold interleaved codes as `layout` places them: at the same
+    /// places. `None` when a result is no code the layout holds.
+    pub(in crate::ir::lower) fn interleaved_codes(
+        &mut self,
+        expression: &Elementwise<ElementInput>,
+        inputs: &[Expr],
+        width: u32,
+        layout: &logic_planes::Interleaved,
+        span: crate::diag::Span,
+    ) -> Option<Expr> {
+        let mut planes = ArenaPlanes {
+            values: self,
+            width,
+            span,
+        };
+        let inputs = inputs.iter().collect::<Vec<_>>();
+        let codes = logic_planes::interleaved_codes(&mut planes, expression, &inputs, layout)?;
+        Some(self.at_width(&codes, width, span))
+    }
+
     /// What `value` is known to give per element; its own whole value if its
     /// companion is its own rather than its operands'.
     pub(in crate::ir::lower) fn known_elementwise(
