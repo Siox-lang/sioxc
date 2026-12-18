@@ -158,12 +158,12 @@ pub(super) fn process_value_in_layout<'ctx>(
         cache,
         (id, width, false, Some(layout.clone())),
     ) {
-        debug::capture_value(builder, design, cache, id, parameter);
+        debug::capture_plane(builder, design, cache, id, parameter);
         return Some(parameter);
     }
     let cache_key = cache.key(id, active, Some(width));
     if let Some(value) = cache.emitted_value(cache_key) {
-        debug::capture_value(builder, design, cache, id, value);
+        debug::capture_plane(builder, design, cache, id, value);
         return (value.get_type().get_bit_width() == width).then_some(value);
     }
     let value = design.process_ir.values.get(id.0 as usize)?;
@@ -187,6 +187,32 @@ pub(super) fn process_value_in_layout<'ctx>(
         );
     }
     let emitted = match &value.kind {
+        // The frame shows the call's number: the plane is its operand's.
+        ProcessValueKind::InlineCall { operand, .. }
+            if debug::frames_numbers(design, cache, id, layout) =>
+        {
+            process_value(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                active,
+                index_sites,
+                cache,
+            )?;
+            inline_operand_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                *operand,
+                (layout, width),
+                active,
+                index_sites,
+                cache,
+            )?
+        }
         ProcessValueKind::InlineCall { operand, source } => debug::inline_value(
             module,
             builder,
@@ -201,13 +227,13 @@ pub(super) fn process_value_in_layout<'ctx>(
             index_sites,
             cache,
             |builder, cache, active, operand| {
-                process_value_in_layout(
+                inline_operand_in_layout(
                     context,
                     module,
                     builder,
                     design,
                     operand,
-                    layout,
+                    (layout, width),
                     active,
                     index_sites,
                     cache,
@@ -734,8 +760,52 @@ pub(super) fn process_value_in_layout<'ctx>(
         },
     };
     cache.emitted.insert(cache_key, emitted);
-    debug::capture_value(builder, design, cache, id, emitted);
+    debug::capture_plane(builder, design, cache, id, emitted);
     Some(emitted)
+}
+
+/// A call's operand at the call's width in `layout`. A packed operand is read
+/// in its own layout, as its companion is, so the two are built once.
+#[allow(clippy::too_many_arguments)]
+fn inline_operand_in_layout<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    operand: ProcessValueId,
+    (layout, width): (&SourceLayout, u32),
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let own = packed_logic_layout(design, layout)
+        .and_then(|_| packed_operand_layout(design, layout, operand))
+        .filter(|own| own != layout);
+    let Some(own) = own else {
+        return process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            operand,
+            layout,
+            active,
+            index_sites,
+            cache,
+        );
+    };
+    let plane = process_value_in_layout(
+        context,
+        module,
+        builder,
+        design,
+        operand,
+        &own,
+        active,
+        index_sites,
+        cache,
+    )?;
+    fit(builder, plane, width)
 }
 
 /// Emit the scalar subset needed by direct CFG control. Values are dependency

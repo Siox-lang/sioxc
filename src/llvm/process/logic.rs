@@ -650,9 +650,15 @@ fn packed_shift<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     let (width, _) = packed_logic_layout(design, layout)?;
-    let left_layout = packed_arithmetic_operand_layout(design, layout, left)?;
+    let left_layout = packed_shift_operand_layout(design, layout, left)?;
     let (left_width, _) = packed_logic_layout(design, &left_layout)?;
+    // A wider operand shifts at its width, then gives the result's elements.
+    let at = width.max(left_width);
     let shift = if plane { shift_plane } else { shift_companion };
+    let narrow = |value| match plane {
+        true => fit(builder, value, width),
+        false => resize_companion(builder, value, width),
+    };
     let read = if plane {
         process_value_in_layout
     } else {
@@ -670,9 +676,9 @@ fn packed_shift<'ctx>(
         cache,
     )?;
     let mut left = if plane {
-        fit(builder, left, width)?
+        fit(builder, left, at)?
     } else {
-        resize_companion(builder, left, width)?
+        resize_companion(builder, left, at)?
     };
     // A narrower operand of an arithmetic shift is in the top first, so its
     // sign fills what it lacks.
@@ -697,7 +703,7 @@ fn packed_shift<'ctx>(
         index_sites,
         cache,
     )?;
-    shift(builder, left, operation, amount)
+    narrow(shift(builder, left, operation, amount)?)
 }
 
 /// The value plane of a packed value that is computed, where the plane holds
@@ -771,29 +777,48 @@ pub(super) fn process_packed_plane<'ctx>(
             return Some(plane);
         }
         // The bits are right wherever the result is known.
-        let bits = process_value_at(
+        let bits = match wrapping_planes(
+            context,
+            module,
+            builder,
+            design,
+            kind,
+            (layout, width, encoding),
+            active,
+            index_sites,
+            cache,
+        ) {
+            Some(bits) => bits,
+            None => process_value_at(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                width,
+                false,
+                active,
+                index_sites,
+                cache,
+            )?,
+        };
+        // Unknown where its companion is, which tested the operands once:
+        // no code but a binary one has a companion of zeros.
+        let companion = process_packed_meta_in_layout(
             context,
             module,
             builder,
             design,
             id,
-            width,
-            false,
-            active,
-            index_sites,
-            cache,
-        )?;
-        let unknown = arithmetic_unknown(
-            context,
-            module,
-            builder,
-            design,
-            &operands,
             layout,
             active,
             index_sites,
             cache,
         )?;
+        let known = companion.get_type().const_zero();
+        let unknown = builder
+            .build_int_compare(IntPredicate::NE, companion, known, "pv.plane.unknown")
+            .ok()?;
         let poisoned = match plane_bit(encoding, encoding.canonical_unknown()?)? {
             0 => ty.const_zero(),
             _ => ty.const_all_ones(),
@@ -863,6 +888,75 @@ pub(super) fn process_packed_plane<'ctx>(
         _ => return Some(None),
     };
     Some(Some(plane))
+}
+
+/// The bits of a wrapping `+ - *` over operands as wide as its result, from
+/// the operands' planes as they are. Where every operand is known its plane
+/// is the number it counts as, unless some code that is not unknown has a
+/// lowest bit other than its value; and where one is not, the result is
+/// poisoned, so the bits are not read. `None` where they have to be counted.
+#[allow(clippy::too_many_arguments)]
+fn wrapping_planes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    kind: &ProcessValueKind,
+    (layout, width, encoding): (&SourceLayout, u32, &siox::ir::LogicEncoding),
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let ProcessValueKind::Binary {
+        operation,
+        left,
+        right,
+    } = kind
+    else {
+        return None;
+    };
+    let counted = |code: &u64| {
+        encoding.unknown.contains(code) || plane_bit(encoding, *code) == encoding.value_bit(*code)
+    };
+    if !encoding.value_bits.keys().all(counted) {
+        return None;
+    }
+    let operands = [*left, *right].map(|operand| {
+        let operand_layout = packed_arithmetic_operand_layout(design, layout, operand)?;
+        let (operand_width, _) = packed_logic_layout(design, &operand_layout)?;
+        (operand_width == width).then_some((operand, operand_layout))
+    });
+    let [Some((left, left_layout)), Some((right, right_layout))] = operands else {
+        return None;
+    };
+    let mut plane = |operand, operand_layout: &SourceLayout| {
+        let plane = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            operand,
+            operand_layout,
+            active,
+            index_sites,
+            cache,
+        )?;
+        fit(builder, plane, width)
+    };
+    let (left, right) = (plane(left, &left_layout)?, plane(right, &right_layout)?);
+    let bits = match operation {
+        ProcessBinaryOp::Add | ProcessBinaryOp::SignedAdd => {
+            builder.build_int_add(left, right, "pv.plane.add")
+        }
+        ProcessBinaryOp::Sub | ProcessBinaryOp::SignedSub => {
+            builder.build_int_sub(left, right, "pv.plane.sub")
+        }
+        ProcessBinaryOp::Mul | ProcessBinaryOp::SignedMul => {
+            builder.build_int_mul(left, right, "pv.plane.mul")
+        }
+        _ => return None,
+    };
+    bits.ok()
 }
 
 /// Whether `operation` on packed vectors gives unknown elements throughout

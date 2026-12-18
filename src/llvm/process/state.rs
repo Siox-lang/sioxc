@@ -323,6 +323,52 @@ fn known_beside<'ctx>(companion: IntValue<'ctx>, elements: u32) -> Option<IntVal
     Some(context.custom_width_int_type(width).ok()?.const_zero())
 }
 
+/// [`companion_parts`] with the parts that lie side by side in both
+/// companions joined: all of a companion is one part, whatever its layout.
+fn joined_parts(total: u32, offset: u32, width: u32) -> Vec<CompanionPart> {
+    let mut joined: Vec<CompanionPart> = Vec::new();
+    for part in companion_parts(total, offset, width) {
+        match joined.last_mut() {
+            Some(last)
+                if last.whole + last.width == part.whole
+                    && last.alone + last.width == part.alone =>
+            {
+                last.width += part.width;
+            }
+            _ => joined.push(part),
+        }
+    }
+    joined
+}
+
+/// Pieces of bits, each with the bit it starts at, side by side in one value
+/// of `ty`. They do not overlap, and what none covers is zero.
+fn gathered<'ctx>(
+    builder: &Builder<'ctx>,
+    ty: inkwell::types::IntType<'ctx>,
+    pieces: impl IntoIterator<Item = Option<(IntValue<'ctx>, u32)>>,
+) -> Option<IntValue<'ctx>> {
+    let mut gathered: Option<IntValue<'ctx>> = None;
+    for piece in pieces {
+        let (bits, at) = piece?;
+        let bits = fit(builder, bits, ty.get_bit_width())?;
+        let bits = match at {
+            0 => bits,
+            _ => (builder.build_left_shift(
+                bits,
+                ty.const_int(u64::from(at), false),
+                "pv.meta.place",
+            ))
+            .ok()?,
+        };
+        gathered = Some(match gathered {
+            Some(gathered) => builder.build_or(gathered, bits, "pv.meta.join").ok()?,
+            None => bits,
+        });
+    }
+    Some(gathered.unwrap_or_else(|| ty.const_zero()))
+}
+
 /// The companion of the `width` elements from `offset` on.
 pub(super) fn extract_companion<'ctx>(
     builder: &Builder<'ctx>,
@@ -331,15 +377,16 @@ pub(super) fn extract_companion<'ctx>(
     width: u32,
 ) -> Option<IntValue<'ctx>> {
     let total = companion_elements(companion)?;
-    let mut result = known_beside(companion, width)?;
-    for part in companion_parts(total, offset, width) {
+    let ty = known_beside(companion, width)?.get_type();
+    let pieces = joined_parts(total, offset, width).into_iter().map(|part| {
         let bits = extract_region(builder, companion, part.whole, part.width)?;
-        result = insert_region(builder, result, bits, part.alone, part.width)?;
-    }
-    Some(result)
+        Some((bits, part.alone))
+    });
+    gathered(builder, ty, pieces)
 }
 
-/// `companion` with `part` for its elements from `offset` on.
+/// `companion` with `part` for its elements from `offset` on. One mask clears
+/// every place the part goes to.
 pub(super) fn insert_companion<'ctx>(
     builder: &Builder<'ctx>,
     companion: IntValue<'ctx>,
@@ -347,12 +394,20 @@ pub(super) fn insert_companion<'ctx>(
     offset: u32,
 ) -> Option<IntValue<'ctx>> {
     let (total, width) = (companion_elements(companion)?, companion_elements(part)?);
-    let mut result = companion;
-    for place in companion_parts(total, offset, width) {
-        let bits = extract_region(builder, part, place.alone, place.width)?;
-        result = insert_region(builder, result, bits, place.whole, place.width)?;
+    if offset == 0 && width == total {
+        return Some(part);
     }
-    Some(result)
+    let ty = companion.get_type();
+    let places = joined_parts(total, offset, width);
+    let pieces = places.iter().map(|place| {
+        let bits = extract_region(builder, part, place.alone, place.width)?;
+        Some((bits, place.whole))
+    });
+    let placed = gathered(builder, ty, pieces)?;
+    let mask = group_mask(GROUPS, total, offset, width);
+    let keep = ty.const_int_arbitrary_precision(&mask).const_not();
+    let cleared = builder.build_and(companion, keep, "pv.meta.clear").ok()?;
+    builder.build_or(cleared, placed, "pv.meta.insert").ok()
 }
 
 /// Where a companion as wide as `position` has a part of `width` elements that
@@ -360,7 +415,7 @@ pub(super) fn insert_companion<'ctx>(
 fn companion_offset<'ctx>(
     builder: &Builder<'ctx>,
     position: IntValue<'ctx>,
-    part: siox::ir::storage::CompanionPart,
+    part: CompanionPart,
     width: u32,
 ) -> Option<IntValue<'ctx>> {
     let ty = position.get_type();
@@ -382,13 +437,13 @@ pub(super) fn extract_dynamic_companion<'ctx>(
     let total = companion_elements(companion)?;
     // Widened before scaling: position 1 of two is one bit wide.
     let position = fit(builder, position, companion.get_type().get_bit_width())?;
-    let mut result = known_beside(companion, width)?;
-    for part in companion_parts(total, 0, width) {
+    let ty = known_beside(companion, width)?.get_type();
+    let pieces = companion_parts(total, 0, width).map(|part| {
         let offset = companion_offset(builder, position, part, width)?;
         let bits = extract_dynamic_region(builder, companion, offset, part.width)?;
-        result = insert_region(builder, result, bits, part.alone, part.width)?;
-    }
-    Some(result)
+        Some((bits, part.alone))
+    });
+    gathered(builder, ty, pieces)
 }
 
 /// Variable-position counterpart of [`insert_companion`].
@@ -418,14 +473,15 @@ fn change_companion<'ctx>(
     mut change: impl FnMut(IntValue<'ctx>, u32) -> Option<IntValue<'ctx>>,
 ) -> Option<IntValue<'ctx>> {
     let total = companion_elements(companion)?;
-    let mut result = known_beside(companion, elements)?;
+    let ty = known_beside(companion, elements)?.get_type();
     let into = companion_parts(elements, 0, elements);
-    for (from, into) in companion_parts(total, 0, total).zip(into) {
-        let group = extract_region(builder, companion, from.whole, from.width)?;
-        let group = change(group, from.width / total)?;
-        result = insert_region(builder, result, group, into.whole, into.width)?;
-    }
-    Some(result)
+    let groups = companion_parts(total, 0, total)
+        .zip(into)
+        .map(|(from, into)| {
+            let group = extract_region(builder, companion, from.whole, from.width)?;
+            Some((change(group, from.width / total)?, into.whole))
+        });
+    gathered(builder, ty, groups)
 }
 
 /// `companion` cut to `elements`, or with known ones above its own.
@@ -434,6 +490,9 @@ pub(super) fn resize_companion<'ctx>(
     companion: IntValue<'ctx>,
     elements: u32,
 ) -> Option<IntValue<'ctx>> {
+    if companion_elements(companion)? == elements {
+        return Some(companion);
+    }
     change_companion(builder, companion, elements, |group, bits| {
         fit(builder, group, elements.checked_mul(bits)?)
     })
@@ -694,7 +753,11 @@ pub(super) fn signal_value<'ctx>(
                 )
                 .ok()?
         };
-        value = builder.build_or(value, placed, "pv.join").ok()?;
+        // The first word is the value so far, which is no join.
+        value = match word {
+            0 => placed,
+            _ => builder.build_or(value, placed, "pv.join").ok()?,
+        };
     }
     Some(value)
 }
