@@ -600,3 +600,64 @@ impl Test {
         ]
     );
 }
+
+/// A constant table of structs seeds a signal with every field's codes, a
+/// vector's companion too: seeded with the value planes alone, a field of
+/// `"1X0Z"` read `1000`. At a constant index and at a run-time one, in
+/// hardware, a vector wider than a word among them, and in a testbench.
+#[test]
+fn constant_tables_of_structs_keep_their_codes() {
+    let printed = run(
+        "tables",
+        r#"module t;
+use std::bits::unsigned;
+enum Mode { Idle, Run, Halt }
+struct Entry { pub val: unsigned<8>, pub t: Logic, pub m: Mode, pub v: unsigned<4>, pub wide: unsigned<20> }
+const TABLE: [Entry; 2] = [
+    Entry { .val = 42, .t = '1', .m = Mode::Halt, .v = "1X0Z", .wide = "1X00000000000000000Z" },
+    Entry { .val = 99, .t = 'Z', .m = Mode::Run, .v = 5, .wide = 3 },
+];
+entity E {
+    i: integer<0..1> in, val: unsigned<8> out, t: Logic out, run: Bit out,
+    v: unsigned<4> out, w: unsigned<4> out, wide: unsigned<20> out
+}
+impl E {
+    let tab: [Entry; 2] = TABLE;
+    val = tab[i].val;
+    t = tab[i].t;
+    run = if tab[i].m == Mode::Run { '1' } else { '0' };
+    v = tab[i].v;
+    w = tab[0].v;
+    wide = tab[i].wide;
+}
+#[test]
+entity T {}
+impl T {
+    let i: integer<0..1> = 0;
+    let val: unsigned<8>; let t: Logic; let run: Bit; let v: unsigned<4>; let w: unsigned<4>; let wide: unsigned<20>;
+    let e: E = { .i = i, .val = val, .t = t, .run = run, .v = v, .w = w, .wide = wide };
+    process {
+        let local: [Entry; 2] = TABLE;
+        let k: integer<0..1> = 0;
+        await 1ns;
+        print!("| {} {} {} {}{}{}{} {}{}{}{} {}{}{}{}", val, t, run, v[3], v[2], v[1], v[0], w[3], w[2], w[1], w[0], wide[19], wide[18], wide[1], wide[0]);
+        print!("| {} {} {}{}{}{} {}{}{}{} {}{}{}{}", local[k].val, local[k].t, local[k].v[3], local[k].v[2], local[k].v[1], local[k].v[0], local[0].v[3], local[0].v[2], local[0].v[1], local[0].v[0], local[k].wide[19], local[k].wide[18], local[k].wide[1], local[k].wide[0]);
+        i = 1;
+        k = 1;
+        await 1ns;
+        print!("| {} {} {} {} {}", val, t, run, v, wide);
+        print!("| {} {} {} {}", local[k].val, local[k].t, local[k].v, local[k].wide);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "42 1 0 1X0Z 1X0Z 1X0Z",
+            "42 1 1X0Z 1X0Z 1X0Z",
+            "99 Z 1 5 3",
+            "99 Z 5 3"
+        ]
+    );
+}

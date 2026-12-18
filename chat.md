@@ -674,8 +674,8 @@ lost the binary codes, encoding or value plane they no longer read, and
 
 Three fixes on top of step 6. (1) A constant table of structs whose vector
 fields hold metavalues is seeded with every leaf's codes, companion included,
-through `src/ir/storage.rs`, in both engines (`src/ir/lower/initializers.rs`
-and the testbench's table seeding). (2) A constant table of structs with an
+through `src/ir/storage.rs` (`src/ir/lower/composites.rs`, where hardware
+seeds a table; the testbench engine kept them already). (2) A constant table of structs with an
 array field is probed and fixed if wrong. (3) A testbench index into an array
 by an `integer<0..2>` variable that fails "index 2 is outside declared range
 0..2". Built on wip/one-layout (137c18e1), which removed `GROUPED` and

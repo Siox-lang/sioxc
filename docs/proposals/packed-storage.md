@@ -220,7 +220,8 @@ each leaf's value plane to its signal and its codes to the signal's companion
 (`stored_binding_leaf`). A local array of structs in a function, and a
 constant table of them, are kept in fields the same way: a write of an
 element or of one of its fields replaces those bits of the local, and a table
-is seeded leaf by leaf from its folded constants.
+is seeded leaf by leaf from its folded constants, each vector's codes
+with its value plane.
 
 A delayed write (`ps[i].x[k] = d after t`) schedules what it writes as a value
 of its type has it, the codes of its vectors in the event's companion, so a

@@ -1028,20 +1028,11 @@ impl Lowering<'_> {
         let Some(element) = self.signal_composite(id).cloned() else {
             return false;
         };
-        let leaves = self.element_leaves(&element);
         let mut placed = Vec::new();
         for &(position, value) in elements {
             let Some(stored) = self.element_constant(value, &element) else {
                 return false;
             };
-            // A metavalue it starts with is read as one written would be.
-            let bit =
-                |at: u32| (stored.get(at as usize / 64)).is_some_and(|w| w >> (at % 64) & 1 == 1);
-            if (leaves.iter().filter(|leaf| leaf.codes))
-                .any(|leaf| (leaf.offset + leaf.value..leaf.offset + leaf.bits()).any(bit))
-            {
-                self.composite_inputs.insert(id.0);
-            }
             placed.push((position, stored));
         }
         self.seed_composite_words(id, &placed);
@@ -1064,19 +1055,55 @@ impl Lowering<'_> {
         for (label, position) in positions {
             let mut stored = vec![0; bits.div_ceil(64).max(1) as usize];
             for leaf in &leaves {
-                let words = (self
+                let value = self
                     .const_values
-                    .get(&format!("{table}[{label}]{}", leaf.path)))
-                .and_then(|value| self.constant_bits(value, leaf.value));
-                let Some(words) = words else {
+                    .get(&format!("{table}[{label}]{}", leaf.path));
+                let Some((words, width)) = value.and_then(|value| self.folded_leaf(value, leaf))
+                else {
                     return false;
                 };
-                place_bits(&mut stored, leaf.offset, &words, leaf.value);
+                place_bits(&mut stored, leaf.offset, &words, width);
             }
             placed.push((position, stored));
         }
         self.seed_composite_words(id, &placed);
         true
+    }
+
+    /// The stored bits of `leaf` whose constant is `value`, as a table's
+    /// leaves are folded (`TABLE[0].v`), and how many they are: its value
+    /// plane, and where it keeps codes, its codes, which a read of it has
+    /// as they are stored. `None` when it is not constant.
+    fn folded_leaf(&self, value: &Expr, leaf: &StoredLeaf) -> Option<(Vec<u64>, u32)> {
+        let codes = match value {
+            Expr::Canonical { value: id, .. } if leaf.codes => self.leaf_codes_of(*id, leaf.value),
+            _ => None,
+        };
+        match codes.and_then(|codes| self.constant_bits(&codes, leaf.bits())) {
+            Some(words) => Some((words, leaf.bits())),
+            None => Some((self.constant_bits(value, leaf.value)?, leaf.value)),
+        }
+    }
+
+    /// The codes of `id`, a vector of `elements` read from a leaf, where the
+    /// read recorded them: on it, or on what it was fitted from at its width.
+    fn leaf_codes_of(&self, mut id: ProcessValueId, elements: u32) -> Option<Expr> {
+        let arena = self.source_values.borrow();
+        loop {
+            let codes = (arena.explicit_meta.get(&id)).or_else(|| arena.leaf_reads.get(&id));
+            if let Some(codes) = codes.filter(|codes| codes.elements == elements) {
+                return Some(codes.meta.clone());
+            }
+            let node = &arena.ir.values[id.0 as usize];
+            match node.kind {
+                ProcessValueKind::RawResize { operand }
+                    if arena.ir.values[operand.0 as usize].bit_width == node.bit_width =>
+                {
+                    id = operand;
+                }
+                _ => return None,
+            }
+        }
     }
 
     /// Seed the elements of the array of vectors `id` from the numbers
@@ -1166,24 +1193,21 @@ impl Lowering<'_> {
         let Some(element) = self.signal_composite(id) else {
             return;
         };
-        let field = self.signal_field(id);
-        let width = self.out.signals[id.0 as usize].width;
-        let bit = |at: u32| (words.get(at as usize / 64)).is_some_and(|w| w >> (at % 64) & 1 == 1);
-        let leaves = self.element_leaves(element);
-        let codes = (0..width / field).any(|position| {
-            (leaves.iter().filter(|leaf| leaf.codes)).any(|leaf| {
-                let start = position * field + leaf.offset;
-                (start + leaf.value..start + leaf.bits()).any(bit)
-            })
-        });
-        if codes {
+        if self.stored_codes(element, &words, self.signal_field(id)) {
             self.composite_inputs.insert(id.0);
         }
         self.out.signals[id.0 as usize].init = words;
     }
 
-    /// Put each element's stored bits in the field at its position.
+    /// Put each element's stored bits in the field at its position. A
+    /// metavalue the array starts with is read as one written would be.
     fn seed_composite_words(&mut self, id: SignalId, elements: &[(u32, Vec<u64>)]) {
+        let Some(element) = self.signal_composite(id) else {
+            return;
+        };
+        if (elements.iter()).any(|(_, stored)| self.stored_codes(element, stored, 0)) {
+            self.composite_inputs.insert(id.0);
+        }
         let field = self.signal_field(id);
         let signal = &mut self.out.signals[id.0 as usize];
         signal
@@ -1192,6 +1216,24 @@ impl Lowering<'_> {
         for (position, stored) in elements {
             place_bits(&mut signal.init, position * field, stored, field);
         }
+    }
+
+    /// Whether `words`, elements of `element` side by side in fields of
+    /// `field` bits (one element where that is 0), hold a code beyond a value
+    /// plane.
+    fn stored_codes(&self, element: &SourceLayout, words: &[u64], field: u32) -> bool {
+        let bit = |at: u32| (words.get(at as usize / 64)).is_some_and(|w| w >> (at % 64) & 1 == 1);
+        let leaves = self.element_leaves(element);
+        let count = match field {
+            0 => 1,
+            field => (words.len() as u32 * 64).div_ceil(field),
+        };
+        (0..count).any(|position| {
+            (leaves.iter().filter(|leaf| leaf.codes)).any(|leaf| {
+                let start = position * field + leaf.offset;
+                (start + leaf.value..start + leaf.bits()).any(bit)
+            })
+        })
     }
 
     /// The default value of an array of vectors or structs: each element's
