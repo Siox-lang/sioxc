@@ -176,6 +176,9 @@ impl<'a> Lowering<'a> {
             if let Some(value) = self.source_block_aggregate_access(e, env) {
                 return value;
             }
+            if let Some(value) = self.source_composite_access(e, env) {
+                return value;
+            }
             if let Some(value) = self.source_signal_aggregate_access(e, env) {
                 return value;
             }
@@ -208,6 +211,9 @@ impl<'a> Lowering<'a> {
             // width (inline_op stashes it under the "param::attr" key).
             ast::Expr::SysAttr { base, attr, .. } => {
                 if attr.text == "old" {
+                    if let Some(value) = self.source_composite_read(base, env, true) {
+                        return value;
+                    }
                     if let Some(place) = self.source_place(base) {
                         if matches!(
                             place.layout.kind,
@@ -1012,6 +1018,13 @@ impl<'a> Lowering<'a> {
                 };
             }
             return Expr::Unknown;
+        }
+        if attr == "old" {
+            if let Some(Val::Scalar(value)) =
+                self.source_composite_read(base, &HashMap::new(), true)
+            {
+                return value;
+            }
         }
         if let Some((signal, part)) = self.packed_part(base) {
             let span = ast::expr_span(base);

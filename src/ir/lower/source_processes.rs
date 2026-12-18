@@ -6493,6 +6493,11 @@ fn array_element_layout(layout: &SourceLayout) -> Option<SourceLayout> {
     if matches!(&layout.kind, LayoutKind::Packed { family, .. } if !family.is_empty()) {
         return None;
     }
+    // An element of an array of vectors or structs is one as its type lays
+    // it out, an array of them in it in one signal too.
+    if let Some(element) = layout.composite_element() {
+        return Some(element.clone());
+    }
     let element = match &layout.kind {
         LayoutKind::Packed { .. } => layout.spread().kind,
         kind => kind.clone(),

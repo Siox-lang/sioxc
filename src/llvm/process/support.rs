@@ -602,7 +602,10 @@ pub(super) fn process_value_supported_for_target(
     let Some(root_layout) = place_root_layout(design, root) else {
         return true;
     };
-    if let Some((_, _, _, element, _)) = composite_index(design, target) {
+    let part = composite_index(design, target)
+        .map(|(_, _, _, element, _)| element)
+        .or_else(|| composite_part(design, target).map(|(_, part, _, _)| part));
+    if let Some(element) = part {
         return !layout_has_packed_metadata(design, element)
             || process_value_meta_supported(design, assigned, element, supported);
     }

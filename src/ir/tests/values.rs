@@ -980,15 +980,18 @@ fn design_persists_recursive_concrete_source_layouts() {
     let packets = design
         .source_layouts
         .get("E.packets")
-        .expect("the aggregate root keeps a layout despite having no signal");
+        .expect("the array keeps its layout");
     assert_eq!(
         packets.index_range(),
         Some(LayoutRange { left: 3, right: 1 })
     );
-    assert_eq!(packets.bit_width(), Some(75));
-    assert_eq!(packets.leaf_count(), Some(9));
-    let LayoutKind::Array { element, .. } = &packets.kind else {
-        panic!("packets should remain a source array: {packets:#?}");
+    // An array of structs is one signal, each element in a 128-bit field: a
+    // bit, eight digits and their 24-bit companion, sixteen digits and
+    // their 48-bit one, 97 bits.
+    assert_eq!(packets.bit_width(), Some(384));
+    assert_eq!(packets.leaf_count(), Some(1));
+    let Some(element) = packets.composite_element() else {
+        panic!("packets should be an array of structs in fields: {packets:#?}");
     };
     let LayoutKind::Struct { name, fields, .. } = &element.kind else {
         panic!("the array element should retain Packet: {element:#?}");
@@ -1010,12 +1013,11 @@ fn design_persists_recursive_concrete_source_layouts() {
         }
     ));
 
-    let code = design
-        .source_layouts
-        .get("E.packets[3].header.code")
-        .expect("every flattened leaf also has its own concrete layout");
+    let LayoutKind::Struct { fields: header, .. } = &fields[0].layout.kind else {
+        panic!("the header should retain Header: {:#?}", fields[0].layout);
+    };
     assert!(matches!(
-        code.kind,
+        header[1].layout.kind,
         LayoutKind::Packed {
             width: 8,
             range: Some(LayoutRange { left: 7, right: 0 }),
@@ -1057,21 +1059,20 @@ fn testbench_locals_persist_layouts_without_becoming_hardware_signals() {
         .source_layouts
         .get("T.pairs")
         .expect("testbench local should retain its concrete layout");
-    assert_eq!(root.bit_width(), Some(32));
-    assert_eq!(root.leaf_count(), Some(4));
+    // One value, each element in a 64-bit field: eight digits and their
+    // companion, twice.
+    assert_eq!(root.bit_width(), Some(128));
+    assert_eq!(root.leaf_count(), Some(1));
+    assert_eq!(root.index_range(), Some(LayoutRange { left: 2, right: 1 }));
+    let element = root
+        .composite_element()
+        .expect("an array of structs in fields");
+    let LayoutKind::Struct { fields, .. } = &element.kind else {
+        panic!("the element should retain Pair: {element:#?}");
+    };
     assert!(matches!(
-        root.kind,
-        LayoutKind::Array {
-            range: Some(LayoutRange { left: 2, right: 1 }),
-            ..
-        }
-    ));
-    assert!(matches!(
-        design
-            .source_layouts
-            .get("T.pairs[2].left")
-            .map(|layout| &layout.kind),
-        Some(LayoutKind::Packed { width: 8, .. })
+        fields[0].layout.kind,
+        LayoutKind::Packed { width: 8, .. }
     ));
     assert!(design
         .signals

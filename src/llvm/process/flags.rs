@@ -400,6 +400,17 @@ pub(super) fn emit_state_helpers<'ctx>(
             );
             let updated = insert_region(&builder, value, observed, offset, binding_width)
                 .expect("validated observed storage region");
+            let updated = observe_stored_codes(
+                context,
+                module,
+                &builder,
+                design,
+                storage.id,
+                &binding.projection,
+                binding.signal,
+                updated,
+            )
+            .expect("validated observed storage codes");
             value = match active {
                 Some(active) => builder
                     .build_select(active, updated, value, "overlay.obs")
@@ -534,6 +545,16 @@ pub(super) fn emit_state_helpers<'ctx>(
             }
             stage_signal(module, &builder, binding.signal, staged)
                 .expect("validated storage binding signal");
+            drive_stored_codes(
+                module,
+                &builder,
+                design,
+                storage.id,
+                &binding.projection,
+                binding.signal,
+                value,
+            )
+            .expect("validated storage binding codes");
             if let (Some(metadata), Some(companion)) =
                 (metadata, design.meta_of.get(&binding.signal.0).copied())
             {
@@ -643,6 +664,17 @@ pub(super) fn emit_state_helpers<'ctx>(
             );
             let updated = insert_region(&builder, current, observed, offset, binding_width)
                 .expect("validated observed storage region");
+            let updated = observe_stored_codes(
+                context,
+                module,
+                &builder,
+                design,
+                storage.id,
+                &binding.projection,
+                binding.signal,
+                updated,
+            )
+            .expect("validated observed storage codes");
             current = match active {
                 Some(active) => builder
                     .build_select(active, updated, current, "overlay.obs")

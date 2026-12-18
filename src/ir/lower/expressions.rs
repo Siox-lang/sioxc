@@ -257,6 +257,9 @@ impl<'a> Lowering<'a> {
                 if let Some(Val::Scalar(value)) = self.block_local_value(e) {
                     return value;
                 }
+                if let Some(Val::Scalar(value)) = self.source_composite_access(e, &HashMap::new()) {
+                    return value;
+                }
                 if let Some(Val::Scalar(value)) = self.computed_field(e, &HashMap::new()) {
                     return value;
                 }
@@ -761,10 +764,12 @@ impl<'a> Lowering<'a> {
                 .count() as u32
                 * crate::syntax::bits_per_digit(*base))
             .max(1),
-            // A signal reference (name, struct field, constant array element).
+            // A signal reference (name, struct field, constant array element),
+            // or a part of an element of an array of structs in one signal.
             _ => expr_path(e)
                 .and_then(|p| self.locals.get(&p))
                 .map(|&id| self.out.signals[id.0 as usize].width)
+                .or_else(|| self.composite_part_width(e))
                 .unwrap_or(1),
         }
     }

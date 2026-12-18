@@ -851,24 +851,7 @@ impl<'a> Lowering<'a> {
                             // as `y[3..0] = c.y;` would. Without a signal to
                             // name, the connection was dropped and `y` reported
                             // as never driven.
-                            let span = ast::expr_span(value);
-                            let name = format!("$port{}", child_id.0);
-                            self.locals.insert(name.clone(), child_id);
-                            let saved = self.cur_ctx;
-                            self.next_ctx();
-                            self.ctx_span.insert(self.cur_ctx, span);
-                            let statement = ast::Stmt::Assign {
-                                label: None,
-                                target: value.clone(),
-                                value: ast::Expr::Path(ast::Path {
-                                    segments: vec![ast::Ident { text: name, span }],
-                                    span,
-                                }),
-                                after: None,
-                                span,
-                            };
-                            self.lower_stmt(&statement, None);
-                            self.cur_ctx = saved;
+                            self.connect_output_place(value, child_id);
                         }
                     } else {
                         let expr = self.lower_for_signal(value, child_id);
@@ -1009,6 +992,30 @@ impl<'a> Lowering<'a> {
                         None => suffix.to_string(),
                     };
                     let Some(&parent_id) = self.locals.get(&format!("{base}{suffix}")) else {
+                        // A leaf of an element of an array of structs in one
+                        // signal has no signal of its own: the connection
+                        // reads or writes it in place, as `wires[0].sel`.
+                        let place = (relabel.is_none())
+                            .then(|| self.composite_place(value, &suffix))
+                            .flatten();
+                        match place {
+                            Some(place) if dir == Some(ast::Direction::Out) => {
+                                self.connect_output_place(&place, child_id);
+                            }
+                            Some(place) => {
+                                let expr = self.lower_for_signal(&place, child_id);
+                                let ctx = self.next_ctx_at(ast::expr_span(value));
+                                self.hardware.drivers.push(Driver {
+                                    span: self.cur_span,
+                                    target: child_id,
+                                    cond: None,
+                                    expr,
+                                    ctx,
+                                    part: Vec::new(),
+                                });
+                            }
+                            None => {}
+                        }
                         continue;
                     };
                     // An `inout` leaf is already aliased to this parent net (same

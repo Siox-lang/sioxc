@@ -632,3 +632,23 @@ fields (`debug/logic.rs`, `shows_logic`). Tests: `tests/packed_composites.rs`.
 Note for anyone running the suite through `scripts/guarded-run.sh`: it does not
 forward `RUST_MIN_STACK`; use `env RUST_MIN_STACK=8388608 cargo test ...` inside
 the job, or `logic_vector_conversions` overflows the default 2 MB test stack.
+
+### 2026-12-18 — Claude — step 6: arrays of structs in fields (wip/step6)
+
+`PACKED_STRUCTS` is on: an array of structs is one packed signal, each element's
+fields side by side in its field; a struct with a view or a field direction,
+and a generate scope's record (`Entity#label`), keep a signal per leaf
+(`storage::kept_apart`). Touches hardware lowering of field places after an
+index (`composites.rs`, `writes.rs`, `source_bindings.rs`, `source_places.rs`
+for procedures on an element, `calls.rs` for function locals,
+`initializers.rs` for constant tables), the metavalue arena (a leaf read that
+keeps no codes has no companion: `leaf_plain` in `source_values.rs`), and the
+testbench engine (field places, `composite_part`; storage bindings to
+separate signals, `stored_binding_leaf` in `bindings.rs` and `flags.rs`;
+delayed writes into elements, `CompositeWrite` in `process/composites.rs`,
+wired through `schedule_sites`, `emit_schedule_call` and
+`emit_scheduled_apply`). A scheduled write without codes into a storage with
+a companion now keeps the companion (`write_scheduled_place_masked`).
+Correction to the entry above: `logic_vector_conversions` passes on the default
+stack again since 71ad5ee3 (`host_call_value` out of line); do not raise
+`RUST_MIN_STACK` for it.

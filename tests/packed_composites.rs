@@ -1,9 +1,10 @@
-//! An array of vectors is one signal, each element in a field of it: its
-//! value plane, then its companion (`docs/proposals/packed-storage.md`, step
-//! 6). Its elements still read, write, hold, resolve and connect as signals of
-//! their own, in either engine, and the debugger and waves show them as digits.
-//! Each expected line is worked out here from the elements, never from another
-//! form of the same design.
+//! An array of vectors or structs is one signal, each element in a field of
+//! it: a vector's value plane, then its companion, and a struct's fields in
+//! turn (`docs/proposals/packed-storage.md`, step 6). Its elements still read,
+//! write, hold, resolve and connect as signals of their own, in either engine,
+//! and the debugger and waves show them as digits. Each expected line is
+//! worked out here from the elements, never from another form of the same
+//! design.
 #![cfg(feature = "llvm")]
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
@@ -298,9 +299,11 @@ use std::bits::unsigned;
 use std::logic::Bit;
 struct W([Bit]);
 struct P { pub x: unsigned<3>, pub f: Bit }
+struct B { pub s: Bit, pub r: Bit }
+view Req for B { s out, r in }
 entity E {
     i: integer<0..3> in, v: unsigned<8> in, s: Bit in, y: unsigned<8> out, q: P out,
-    wide: [unsigned<128>; 2] out, bits: [W<8>; 4] out
+    wide: [unsigned<128>; 2] out, bits: [W<8>; 4] out, bus: [B; 2] Req
 }
 impl E {
     let mem: [unsigned<8>; 4];
@@ -311,6 +314,7 @@ impl E {
     q = ps[0];
     wide[0] = 5; wide[1] = 6;
     bits[0] = W(x"01"); bits[1] = W(x"02"); bits[2] = W(x"03"); bits[3] = W(x"04");
+    bus[0].s = s; bus[1].s = s;
 }
 "#;
     let mut request = CompileRequest::new(SourceInput::memory("signals.siox", source), Emit::Ir);
@@ -333,6 +337,13 @@ impl E {
             .count()
     };
     assert_eq!(paths("E.mem"), 1);
+    // An array of structs too: three digits and their nine-bit companion, then
+    // a bit, in a 16-bit field.
+    assert_eq!(width("E.ps"), Some(32));
+    assert_eq!(paths("E.ps"), 1);
+    // A view gives each field of each element its own direction: a signal
+    // per leaf.
+    assert_eq!(paths("E.bus"), 4);
     // A runtime index writes the one signal, with one driver.
     let mem = design
         .signals
@@ -343,6 +354,76 @@ impl E {
         .iter()
         .filter(|driver| Some(driver.target.0 as usize) == mem);
     assert_eq!(writers.count(), 1);
+}
+
+/// An array of structs, one with a struct in it, read and written by element
+/// and by field at a runtime index and at a constant one, in hardware and in
+/// a testbench, gives the same fields: a vector's metavalues, a character, a
+/// number, and the whole element read into a struct.
+#[test]
+fn engines_agree_on_struct_elements_and_their_fields() {
+    let printed = run(
+        "structs",
+        r#"module t;
+use std::bits::unsigned;
+struct In { pub a: unsigned<4>, pub n: integer }
+struct P { pub x: unsigned<4>, pub tag: Char, pub inner: In }
+entity E {
+    clk: Logic in, i: integer in, d: unsigned<4> in,
+    q: P out, x: unsigned<4> out, n: integer out, all: [P; 3] out
+}
+impl E {
+    let ps: [P; 3] = [
+        { .x = "1XZ0", .tag = 'a', .inner = { .a = 1, .n = 10 } },
+        { .x = 2, .tag = 'b', .inner = { .a = 2, .n = 20 } },
+        { .x = 3, .tag = 'c', .inner = { .a = 3, .n = 30 } }
+    ];
+    if clk.rising() { ps[i].x = d; ps[i].inner.n = ps[i].inner.n + 1; ps[2].tag = 'z'; }
+    q = ps[i];
+    x = ps[i].x;
+    n = ps[0].inner.n;
+    all = ps;
+}
+#[test]
+entity T {}
+impl T {
+    let clk: Logic = '0'; let i: integer = 0; let d: unsigned<4> = 0;
+    let q: P; let x: unsigned<4>; let n: integer; let all: [P; 3];
+    let e: E = { .clk = clk, .i = i, .d = d, .q = q, .x = x, .n = n, .all = all };
+    run: process {
+        let ps: [P; 3] = [
+            { .x = "1XZ0", .tag = 'a', .inner = { .a = 1, .n = 10 } },
+            { .x = 2, .tag = 'b', .inner = { .a = 2, .n = 20 } },
+            { .x = 3, .tag = 'c', .inner = { .a = 3, .n = 30 } }
+        ];
+        await 1ns;
+        print!("| {}{}{}{} {} {} {} {} {}", x[3], x[2], x[1], x[0], q.tag, q.inner.n, n, all[2].tag, all[1].inner.a);
+        let p: P = ps[i];
+        print!("| {}{}{}{} {} {} {} {} {}", ps[i].x[3], ps[i].x[2], ps[i].x[1], ps[i].x[0], p.tag, p.inner.n, ps[0].inner.n, ps[2].tag, ps[1].inner.a);
+        for k in 1..2 {
+            i = k; d = unsigned<4>(k + 4);
+            await 1ns; clk = '1'; await 1ns; clk = '0';
+            ps[i].x = d; ps[i].inner.n = ps[i].inner.n + 1; ps[2].tag = 'z';
+        }
+        await 1ns;
+        print!("| {} {} {} {} {} {} {}", x, q.tag, q.inner.n, n, all[2].tag, all[1].x, all[1].inner.n);
+        let r: P = ps[i];
+        print!("| {} {} {} {} {} {} {}", ps[i].x, r.tag, r.inner.n, ps[0].inner.n, ps[2].tag, ps[1].x, ps[1].inner.n);
+    }
+}
+"#,
+    );
+    // Element 1 takes 5 and counts 20 up to 21, element 2 takes 6, counts 30
+    // up to 31 and its tag becomes 'z'; element 0 keeps its metavalues.
+    assert_eq!(
+        printed,
+        [
+            "1XZ0 a 10 10 c 2",
+            "1XZ0 a 10 10 c 2",
+            "6 z 31 10 z 5 21",
+            "6 z 31 10 z 5 21"
+        ]
+    );
 }
 
 /// A waveform shows each element under its label, by its digits.
@@ -391,4 +472,131 @@ impl T {
     assert_eq!(changes("all[1]"), ["0000"]);
     assert_eq!(changes("all[2]"), ["z01x", "0110"]);
     assert_eq!(changes("all[3]"), ["0101"]);
+}
+
+/// A waveform shows each field of each element of an array of structs under
+/// its label and name: a vector by its digits, a nested struct's fields in
+/// its own scope.
+#[test]
+fn waveforms_show_struct_elements_by_field() {
+    let dir = build(
+        "struct_waves",
+        r#"module t;
+use std::bits::unsigned;
+struct In { pub a: unsigned<2> }
+struct P { pub x: unsigned<4>, pub inner: In }
+entity E { i: integer in, d: unsigned<4> in, all: [P; 2] out }
+impl E {
+    let ps: [P; 2] = [{ .x = "1XZ0", .inner = { .a = 1 } }, { .x = 0, .inner = { .a = 2 } }];
+    ps[i].x = d;
+    all = ps;
+}
+#[test] entity T {}
+impl T {
+    let i: integer = 1; let d: unsigned<4> = "Z01X";
+    let all: [P; 2];
+    let e: E = { .i = i, .d = d, .all = all };
+    run: process { await 1ns; d = "0110"; await 1ns; }
+}
+"#,
+    );
+    let wave = dir.join("waves.vcd");
+    let status = Command::new(dir.join("test")).arg("-o").arg(&wave).output();
+    assert!(status.unwrap().status.success());
+    let text = std::fs::read_to_string(wave).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    // The changes of the variable `name` in the scope `scope`, its parents'
+    // `$scope module` lines in order.
+    let changes = |scopes: &[&str], name: &str| {
+        let mut open = Vec::new();
+        let mut id = None;
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.as_slice() {
+                ["$scope", "module", scope, "$end"] => open.push(*scope),
+                ["$upscope", "$end"] => {
+                    open.pop();
+                }
+                ["$var", "wire", _, code, var, "$end"]
+                    if *var == name && open.ends_with(scopes) =>
+                {
+                    assert!(id.replace(code.to_string()).is_none(), "two {name}: {text}");
+                }
+                _ => {}
+            }
+        }
+        let id = id.unwrap_or_else(|| panic!("no {name}: {text}"));
+        let values = text.lines().filter_map(|line| {
+            let (value, of) = line.split_once(' ')?;
+            (of == id).then(|| value.trim_start_matches('b').to_string())
+        });
+        values.collect::<Vec<_>>()
+    };
+    assert_eq!(changes(&["all[0]"], "x"), ["1xz0"]);
+    assert_eq!(changes(&["all[1]"], "x"), ["z01x", "0110"]);
+    assert_eq!(changes(&["all[0]", "inner"], "a"), ["01"]);
+    assert_eq!(changes(&["all[1]", "inner"], "a"), ["10"]);
+}
+
+/// Delayed writes of elements, of their fields and of digits of those keep
+/// each digit's codes with it, and each scalar has one waveform whichever
+/// statement writes it: a digit written to change sooner cancels the later
+/// change a write of its whole field scheduled for it, and for it alone. A
+/// delayed write of an element bound to a port drives the port.
+#[test]
+fn delayed_writes_keep_codes_and_one_waveform_per_scalar() {
+    let printed = run(
+        "delayed",
+        r#"module t;
+use std::bits::unsigned;
+struct In { pub a: unsigned<4>, pub c: Char }
+struct Pk { pub x: unsigned<6>, pub inner: In, pub t: Logic }
+entity Inv { a: [unsigned<4>; 2] in, y: [unsigned<4>; 2] out }
+impl Inv { y = not a; }
+#[test] entity Test {}
+impl Test {
+    let ps: [Pk; 0..2] = [{.x=0,.inner={.a=0,.c='a'},.t='0'}, {.x=0,.inner={.a=0,.c='b'},.t='0'}, {.x=0,.inner={.a=0,.c='c'},.t='0'}];
+    let vs: [unsigned<8>; 2..0] = [0, 0, 0];
+    let a: [unsigned<4>; 2] = ["0011", "0000"];
+    let inv: Inv = { .a = a };
+    process {
+        let i: integer = 1;
+        let k: integer = 2;
+        ps[i] = {.x=5,.inner={.a=9,.c='q'},.t='Z'} after 3ns;
+        ps[2].inner.a = 7 after 3ns;
+        ps[2].inner.c = 'w' after 4ns;
+        ps[0].x[5..2] = "1X0Z" after 2ns;
+        ps[0].inner.a[k] = 'W' after 2ns;
+        vs[i][7..4] = "Z01X" after 1ns;
+        vs[k] = 200 after 1ns;
+        a[i][2] = 'Z' after 1ns;
+        a[0] = "1X01" after 2ns;
+        await 5ns;
+        print!("| {} {} {} {} {}", ps[1].x, ps[1].inner.a, ps[1].inner.c, ps[1].t, ps[0].t);
+        print!("| {} {} {} {}", ps[2].inner.a, ps[2].inner.c, ps[2].x, ps[0].inner.c);
+        print!("| {} {} {} {} {} {}", ps[0].x[5], ps[0].x[4], ps[0].x[3], ps[0].x[2], ps[0].x[1], ps[0].inner.a[2]);
+        print!("| {} {} {} {} {} {}", vs[1][7], vs[1][6], vs[1][5], vs[1][4], vs[1][3], vs[2]);
+        print!("| {}{}{}{} {}{}{}{}", inv.y[0][3], inv.y[0][2], inv.y[0][1], inv.y[0][0], inv.y[1][3], inv.y[1][2], inv.y[1][1], inv.y[1][0]);
+        ps[i].inner = {.a=3,.c='z'} after 2ns;
+        ps[i].inner.a[1] = 'X' after 1ns;
+        await 3ns;
+        print!("| {} {} {} {}", ps[1].inner.a[1], ps[1].inner.a[0], ps[1].inner.c, ps[1].x);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "5 9 q Z 0",
+            "7 w 0 a",
+            "1 X 0 Z 0 W",
+            "Z 0 1 X 0 200",
+            // `not "1X01"` and `not "0Z00"`.
+            "0X10 1X11",
+            // `inner.a[1]` turns X at 1ns, which cancels its part of the
+            // write of 3 at 2ns.
+            "X 1 z 5",
+        ]
+    );
 }

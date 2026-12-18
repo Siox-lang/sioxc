@@ -136,6 +136,10 @@ pub(super) struct SourceValues {
     /// Leaf reads given their codes: a read of a value rather than a signal
     /// has them once the codes stored there are put in.
     pub(super) leaf_given: Vec<ProcessValueId>,
+    /// Leaves read from arrays of structs that keep no codes (a `Char`, an
+    /// `integer` field): values with no companion, whatever the bits they
+    /// are read from would be given as one.
+    leaf_plain: HashSet<ProcessValueId>,
     /// What the elements of a signal are before its first write, by whether
     /// a clocked block writes it. See [`Self::link`].
     pub(super) seeds: HashMap<(SignalId, bool), Expr>,
@@ -151,6 +155,12 @@ impl SourceValues {
         let meta = self.append(&explicit.meta, span, None);
         explicit.meta = self.reference(meta);
         self.explicit_meta.insert(value, explicit);
+        self.meta_presence.clear();
+    }
+    /// Mark `value`, a leaf read from an array of structs that keeps no
+    /// codes, as having no companion.
+    pub(super) fn set_leaf_plain(&mut self, value: ProcessValueId) {
+        self.leaf_plain.insert(value);
         self.meta_presence.clear();
     }
     pub(super) fn set_merge_meta(&mut self, value: ProcessValueId, merge: MetaMerge) {
@@ -318,22 +328,22 @@ impl SourceValues {
             .skip(self.meta_presence.len())
         {
             let id = ProcessValueId(index as u32);
-            let has_meta = self.explicit_meta.contains_key(&id)
-                || self
-                    .merge_meta
-                    .get(&id)
-                    .is_some_and(|merge| merge.metavalue || merge.discriminant)
-                || match &node.kind {
-                    ProcessValueKind::Signal { signals, state } => {
-                        !matches!(state, ProcessSignalState::Event)
-                            && signals.iter().any(|signal| meta_of.contains_key(&signal.0))
-                    }
-                    kind => {
-                        super::super::process::any_process_value_dependency(kind, |dependency| {
-                            self.meta_presence[dependency.0 as usize]
-                        })
-                    }
-                };
+            let has_meta = !self.leaf_plain.contains(&id)
+                && (self.explicit_meta.contains_key(&id)
+                    || self
+                        .merge_meta
+                        .get(&id)
+                        .is_some_and(|merge| merge.metavalue || merge.discriminant)
+                    || match &node.kind {
+                        ProcessValueKind::Signal { signals, state } => {
+                            !matches!(state, ProcessSignalState::Event)
+                                && signals.iter().any(|signal| meta_of.contains_key(&signal.0))
+                        }
+                        kind => super::super::process::any_process_value_dependency(
+                            kind,
+                            |dependency| self.meta_presence[dependency.0 as usize],
+                        ),
+                    });
             self.meta_presence.push(has_meta);
         }
         self.meta_presence[id.0 as usize]

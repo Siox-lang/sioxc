@@ -103,7 +103,7 @@ impl Dut {
         design.validate().is_empty(),
         "canonical history must validate"
     );
-    let mut old_leaves = std::collections::HashSet::new();
+    let mut old_packets = false;
     let mut current_index = false;
     for node in &design.process_ir.values {
         let siox::ir::ProcessValueKind::Signal { signals, state } = &node.kind else {
@@ -111,8 +111,8 @@ impl Dut {
         };
         for signal in signals {
             let path = &design.signals[signal.0 as usize].path;
-            if *state == siox::ir::ProcessSignalState::Old && path.contains(".packets[") {
-                old_leaves.insert(path.clone());
+            if *state == siox::ir::ProcessSignalState::Old && path.ends_with(".packets") {
+                old_packets = true;
             }
             if path.ends_with(".index") {
                 assert_eq!(*state, siox::ir::ProcessSignalState::Current);
@@ -120,11 +120,8 @@ impl Dut {
             }
         }
     }
-    assert_eq!(
-        old_leaves.len(),
-        4,
-        "both fields of both packets retain old state"
-    );
+    // An array of structs is one signal: both fields of both packets.
+    assert!(old_packets, "the packets retain old state");
     assert!(
         current_index,
         "dynamic selection must read the current index"

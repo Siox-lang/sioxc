@@ -234,6 +234,13 @@ impl<'a> Lowering<'a> {
         // `TABLE[0].a`), not as one row, and seeded nothing (#618): each
         // leaf seeds the signal's leaf of the same path.
         if let Some(key) = self.free_fns.constant_expr_key(value) {
+            // An array of structs in one signal: each element's leaves in
+            // its field.
+            if let Some(&id) = self.locals.get(prefix) {
+                if self.seed_composite_leaves(prefix, id, &key) {
+                    return;
+                }
+            }
             let mut leaves: Vec<(String, u64)> = self
                 .const_values
                 .iter()

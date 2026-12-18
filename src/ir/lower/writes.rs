@@ -135,7 +135,9 @@ impl<'a> Lowering<'a> {
         }
         let mut targets = Vec::new();
         self.dynamic_write_targets(&root, &steps, None, &mut targets)?;
-        let expr = self.lower_expr(value);
+        // Lowered once, where a target takes it as one value: a struct is
+        // lowered by its fields.
+        let lowered = std::cell::OnceCell::new();
         let target_span = ast::expr_span(target);
         let mut updates = Vec::new();
         for target in targets {
@@ -144,13 +146,71 @@ impl<'a> Lowering<'a> {
                     span: self.cur_span,
                     target: signal,
                     cond: self.source_write_guard(cond, hit, target_span),
-                    expr: self.coerce_to_target(signal, expr.clone()),
+                    expr: self.coerce_to_target(
+                        signal,
+                        lowered.get_or_init(|| self.lower_expr(value)).clone(),
+                    ),
                     part: Vec::new(),
                 }),
                 DynamicWriteTarget::PackedElement {
                     signal,
                     position,
                     hit,
+                    within: Some(within),
+                } => {
+                    let (layout, offset) = *within;
+                    let width = self.out.signals[signal.0 as usize].width;
+                    let field = self.signal_field(signal);
+                    let bits = self
+                        .element_leaves(&layout)
+                        .iter()
+                        .map(|leaf| leaf.bits())
+                        .sum();
+                    let base = self.slice_write_base(signal, sequential, pending);
+                    let written = self.element_written(value, &lowered, &layout);
+                    let stored = self.element_stored(&written, &layout, target_span);
+                    let (expr, part) = match position {
+                        Expr::Const(position) => {
+                            let lo = u32::try_from(position).ok()? * field + offset;
+                            let hi = lo + bits - 1;
+                            let merged = self.merge_slice(base, hi, lo, stored, width, target_span);
+                            (merged, vec![(hi, lo)])
+                        }
+                        position => {
+                            let lowest = self.field_position(position, field, target_span);
+                            let lowest = match offset {
+                                0 => lowest,
+                                offset => self.source_binary(
+                                    BinOp::Add,
+                                    &lowest,
+                                    &Expr::Const(u64::from(offset)),
+                                    target_span,
+                                ),
+                            };
+                            let merged = self.merge_dynamic_slice(
+                                base,
+                                lowest,
+                                bits,
+                                stored,
+                                width,
+                                target_span,
+                            );
+                            (merged, Vec::new())
+                        }
+                    };
+                    updates.push(NextUpdate {
+                        span: self.cur_span,
+                        target: signal,
+                        cond: self.source_write_guard(cond, hit.clone(), target_span),
+                        expr,
+                        part,
+                    });
+                }
+                DynamicWriteTarget::PackedElement {
+                    signal,
+                    position,
+                    hit,
+                    within: None,
                 } => {
                     let width = self.out.signals[signal.0 as usize].width;
                     let field = self.signal_field(signal);
@@ -161,12 +221,13 @@ impl<'a> Lowering<'a> {
                     };
                     let fixed = fixed.map(|position| ElementSpan::one(position, field));
                     let expr = if let Some(element) = self.signal_composite(signal) {
-                        let value = Val::Scalar(expr.clone());
-                        self.element_stored(&value, element, target_span)
+                        let written = self.element_written(value, &lowered, element);
+                        self.element_stored(&written, element, target_span)
                     } else if self.code_elements.contains_key(&signal.0) {
                         self.lower_signal_element(value, signal)
                     } else {
-                        self.value_bit_element(value, &expr, signal)
+                        let expr = lowered.get_or_init(|| self.lower_expr(value));
+                        self.value_bit_element(value, expr, signal)
                     };
                     let expr = match fixed {
                         Some(part) => self.merge_elements(base, part, expr, width, target_span),
@@ -565,15 +626,20 @@ impl<'a> Lowering<'a> {
                     }
                     return Some(());
                 }
-                if !rest.is_empty()
-                    || matches!(
-                        index,
-                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                    )
-                {
+                if matches!(
+                    index,
+                    ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                ) {
                     return None;
                 }
                 let signal = *self.locals.get(path)?;
+                // A field of an element of an array of structs, in place.
+                let within = match rest {
+                    [] => None,
+                    steps => Some(Box::new(
+                        self.element_part(self.signal_composite(signal)?, steps)?,
+                    )),
+                };
                 let positions = self.packed_positions(path)?;
                 if let Some(logical) = self.eval_const(index, &self.cur_env) {
                     let position = positions
@@ -583,6 +649,7 @@ impl<'a> Lowering<'a> {
                         signal,
                         position: Expr::Const(u64::from(position)),
                         hit: hit.unwrap_or(Expr::Const(1)),
+                        within,
                     });
                     return Some(());
                 }
@@ -607,6 +674,7 @@ impl<'a> Lowering<'a> {
                     signal,
                     position,
                     hit: hit.unwrap_or(Expr::Const(1)),
+                    within,
                 });
                 Some(())
             }

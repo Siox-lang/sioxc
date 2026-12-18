@@ -63,6 +63,20 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         {
             return Some(ty.const_zero());
         }
+        // An element of an array of vectors or structs, read out of its field.
+        if composite_index(self.design, id).is_some() {
+            let (_, meta) = composite_read(
+                self.context,
+                self.module,
+                self.builder,
+                self.design,
+                id,
+                active,
+                self.index_sites,
+                self.cache,
+            )?;
+            return Some(meta.unwrap_or(ty.const_zero()));
+        }
         if aggregate_metadata_projection(self.design, id) {
             return self.projection(id, layout, active);
         }
@@ -438,6 +452,10 @@ pub(super) fn process_value_meta_supported(
         .unwrap_or(false)
     {
         return true;
+    }
+    if let Some((_, index, _, element, _)) = composite_index(design, id) {
+        return layout_width(element) == Some(elements)
+            && supported.get(index.0 as usize).copied().unwrap_or(false);
     }
     if aggregate_metadata_projection(design, id) {
         return process_aggregate_projection_meta_supported(design, id, layout, supported);

@@ -955,13 +955,8 @@ impl Lowering<'_> {
         );
         if let Some(element) = layout.composite_element().filter(|_| !range) {
             let field = self.composite_field_at(&value, layout, index, env)?;
-            let element_layout = element.clone();
-            return Some(match self.element_value(&field, element, span) {
-                Val::Scalar(value) => {
-                    self.bind_value_layout(Val::Scalar(value), element_layout, span)
-                }
-                fields => fields,
-            });
+            let value = self.element_value(&field, element, span);
+            return Some(self.bind_value_layout(value, element.clone(), span));
         }
         let result = if range {
             let part = self.source_packed_slice_bounds(layout, index, env)?;
@@ -1082,6 +1077,61 @@ impl Lowering<'_> {
         &self,
         expression: &ast::Expr,
         env: &HashMap<String, Val>,
+        value: Val,
+        layout: Option<SourceLayout>,
+    ) -> Option<Val> {
+        let (_, steps) = access_steps(expression)?;
+        self.source_access_steps(&steps, env, value, layout)
+    }
+
+    /// A read through an element of an array of vectors or structs in one
+    /// signal (`ps[i].x`, `s.ps[i].v[3]`): that signal's value, then each
+    /// step from it.
+    pub(super) fn source_composite_access(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, Val>,
+    ) -> Option<Val> {
+        self.source_composite_read(expression, env, false)
+    }
+
+    /// [`Self::source_composite_access`], of the signal's previous value
+    /// where `old` (`ps[i]::old`).
+    pub(super) fn source_composite_read(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, Val>,
+        old: bool,
+    ) -> Option<Val> {
+        let (root, steps) = access_steps(expression)?;
+        if env.contains_key(&root) {
+            return None;
+        }
+        // A block local holds its value whole.
+        if let Some((_, binding)) = self.block_local_named(&root) {
+            let layout = self.source_layout(&binding.ty, &self.cur_env);
+            if old || steps.is_empty() || layout.composite_element().is_none() {
+                return None;
+            }
+            let value @ Val::Scalar(_) = binding.value else {
+                return None;
+            };
+            return self.source_access_steps(&steps, env, value, Some(layout));
+        }
+        let (signal, path, at) = self.composite_root(expression)?;
+        let layout = self.persisted_layout(&path)?.clone();
+        let value = Val::Scalar(match old {
+            true => Expr::Old(signal),
+            false => Expr::Current(signal),
+        });
+        self.source_access_steps(&steps[at..], env, value, Some(layout))
+    }
+
+    /// `value`, of `layout`, read through `steps`.
+    fn source_access_steps(
+        &self,
+        steps: &[AccessStep<'_>],
+        env: &HashMap<String, Val>,
         mut value: Val,
         mut layout: Option<SourceLayout>,
     ) -> Option<Val> {
@@ -1119,8 +1169,7 @@ impl Lowering<'_> {
                 ),
             }
         }
-        let (_, steps) = access_steps(expression)?;
-        for step in steps {
+        for &step in steps {
             match step {
                 AccessStep::Field(name) => {
                     value = project(&value, name)?;
@@ -1217,9 +1266,9 @@ impl Lowering<'_> {
                                 ),
                                 candidate,
                                 otherwise,
-                                ast::expr_span(expression),
+                                span,
                             ),
-                            ast::expr_span(expression),
+                            span,
                             None,
                         ));
                     }

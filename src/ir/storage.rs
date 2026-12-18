@@ -162,7 +162,7 @@ fn layout_words(layout: (u32, u32), skipped: u32, codes: &[u64]) -> Vec<u64> {
 pub const PACKED_VECTORS: bool = true;
 
 /// Whether arrays of structs are packed signals, each element in a field.
-pub const PACKED_STRUCTS: bool = false;
+pub const PACKED_STRUCTS: bool = true;
 
 /// Whether a vector of elements of `encoding` keeps codes beyond its value
 /// plane: whether they can be more than the two binary values.
@@ -274,7 +274,7 @@ pub fn element_field(bits: u32) -> Option<u32> {
 pub fn composite_field(layout: &SourceLayout, holds_codes: &dyn Fn(&str) -> bool) -> Option<u32> {
     let composite = match &layout.kind {
         LayoutKind::Packed { family, .. } => PACKED_VECTORS && !family.is_empty(),
-        LayoutKind::Struct { .. } => PACKED_STRUCTS,
+        LayoutKind::Struct { .. } => PACKED_STRUCTS && !kept_apart(layout),
         _ => false,
     };
     if !composite {
@@ -282,6 +282,23 @@ pub fn composite_field(layout: &SourceLayout, holds_codes: &dyn Fn(&str) -> bool
     }
     let leaves = stored_leaves(layout, holds_codes)?;
     element_field(leaves.iter().map(StoredLeaf::bits).sum())
+}
+
+/// Whether the leaves of `layout`, or of a struct in it, stay signals of
+/// their own: a view or a direction gives each its own direction, and a
+/// labelled generate's record (`Entity#label`, `syntax::generate`) is a scope
+/// whose signals its iterations' processes drive, not a value.
+fn kept_apart(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Struct { name, view, fields } => {
+            name.contains('#')
+                || view.is_some()
+                || (fields.iter())
+                    .any(|field| field.direction.is_some() || kept_apart(&field.layout))
+        }
+        LayoutKind::Array { element, .. } => kept_apart(element),
+        _ => false,
+    }
 }
 
 /// Where each bit of a value of `layout`, an array of vectors or structs,

@@ -1,6 +1,7 @@
 //! Storage bindings, operand layouts, and default values.
 
 use super::*;
+use siox::ir::storage::StoredLeaf;
 
 /// Follow a flattened storage-binding suffix such as `.payload[2].valid`.
 pub(super) fn projection_slice<'a>(
@@ -52,6 +53,13 @@ pub(super) fn storage_binding_layout_slice<'a>(
     storage: ProcessStorageId,
     projection: &str,
 ) -> Option<LayoutSlice<'a>> {
+    if let Some(leaf) = stored_binding_leaf(design, storage, projection) {
+        return Some(LayoutSlice {
+            layout: leaf.layout,
+            offset: leaf.offset,
+            width: leaf.value,
+        });
+    }
     let layout = design
         .process_ir
         .storages
@@ -59,6 +67,89 @@ pub(super) fn storage_binding_layout_slice<'a>(
         .layout
         .as_ref()?;
     projection_slice(layout, projection)
+}
+
+/// A vector or scalar that a binding names inside an element of an array of
+/// vectors or structs in one storage, where its field holds it.
+pub(super) struct StoredBindingLeaf<'a> {
+    /// Its own layout.
+    pub(super) layout: &'a SourceLayout,
+    /// The lowest bit of its value plane in the storage.
+    pub(super) offset: u32,
+    /// The bits of its value plane.
+    pub(super) value: u32,
+    /// The bits of its codes, after the value plane, when it keeps them.
+    pub(super) codes: Option<u32>,
+}
+
+/// The leaf `projection` names in `storage`, when that is in an element of
+/// an array of vectors or structs, each in a field; `None` otherwise.
+pub(super) fn stored_binding_leaf<'a>(
+    design: &'a Design,
+    storage: ProcessStorageId,
+    projection: &str,
+) -> Option<StoredBindingLeaf<'a>> {
+    let mut layout = design
+        .process_ir
+        .storages
+        .get(storage.0 as usize)?
+        .layout
+        .as_ref()?;
+    let mut offset = 0u32;
+    let mut stored = false;
+    let mut rest = projection;
+    while !rest.is_empty() {
+        if let Some(field) = rest.strip_prefix('.') {
+            let boundary = field.find(['.', '[']).unwrap_or(field.len());
+            let (name, tail) = field.split_at(boundary);
+            rest = tail;
+            if !stored {
+                let child = field_slice(layout, name)?;
+                offset = offset.checked_add(child.offset)?;
+                layout = child.layout;
+                continue;
+            }
+            let LayoutKind::Struct { fields, .. } = &layout.kind else {
+                return None;
+            };
+            let at = fields.iter().position(|known| known.name == name)?;
+            for before in &fields[..at] {
+                let bits: u32 = (element_leaves(design, &before.layout).iter())
+                    .map(StoredLeaf::bits)
+                    .sum();
+                offset = offset.checked_add(bits)?;
+            }
+            layout = &fields[at].layout;
+        } else if let Some(index) = rest.strip_prefix('[') {
+            let (index, tail) = index.split_once(']')?;
+            rest = tail;
+            let label = index.parse().ok()?;
+            if let Some((element, _)) = composite_element(layout) {
+                offset = offset.checked_add(packed_span(layout, label, label)?.bits().1)?;
+                layout = element;
+                stored = true;
+                continue;
+            }
+            if stored {
+                return None;
+            }
+            let child = array_slice(layout, label)?;
+            offset = offset.checked_add(child.offset)?;
+            layout = child.layout;
+        } else {
+            return None;
+        }
+    }
+    if !stored {
+        return None;
+    }
+    let [leaf] = element_leaves(design, layout).try_into().ok()?;
+    leaf.path.is_empty().then_some(StoredBindingLeaf {
+        layout,
+        offset: offset.checked_add(leaf.offset)?,
+        value: leaf.value,
+        codes: leaf.codes.then(|| leaf.bits() - leaf.value),
+    })
 }
 
 pub(super) fn scalar_logic_encoding<'a>(
@@ -399,4 +490,65 @@ pub(super) fn local_default(
             .and_then(|process| process.locals.get(local.0 as usize))
             .and_then(|local| local.layout.as_ref()),
     )
+}
+
+/// `value`, the bits of `storage`, with the codes of the vector `signal`
+/// observes put where the leaf `projection` keeps them, when it is one in an
+/// element of an array of vectors or structs. A signal with no companion
+/// holds known values only.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn observe_stored_codes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+    projection: &str,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let Some(leaf) = stored_binding_leaf(design, storage, projection) else {
+        return Some(value);
+    };
+    let Some(codes) = leaf.codes else {
+        return Some(value);
+    };
+    let observed = match design.meta_of.get(&signal.0) {
+        Some(&companion) => signal_value(
+            context,
+            module,
+            builder,
+            design,
+            &[SignalId(companion)],
+            ProcessSignalState::Current,
+            codes,
+        )?,
+        None => context
+            .custom_width_int_type(std::num::NonZeroU32::new(codes)?)
+            .ok()?
+            .const_zero(),
+    };
+    insert_region(builder, value, observed, leaf.offset + leaf.value, codes)
+}
+
+/// Stage the codes the leaf `projection` of `storage` keeps in `value`, the
+/// storage's bits, on the companion of the vector `signal` it drives, when it
+/// is one in an element of an array of vectors or structs.
+pub(super) fn drive_stored_codes<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+    projection: &str,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+) -> Option<()> {
+    let Some(leaf) = stored_binding_leaf(design, storage, projection) else {
+        return Some(());
+    };
+    let (Some(codes), Some(&companion)) = (leaf.codes, design.meta_of.get(&signal.0)) else {
+        return Some(());
+    };
+    let staged = extract_region(builder, value, leaf.offset + leaf.value, codes)?;
+    stage_signal(module, builder, SignalId(companion), staged)
 }

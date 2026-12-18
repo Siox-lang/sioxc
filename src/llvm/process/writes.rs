@@ -296,7 +296,18 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                         .ok()?,
                 )
             } else {
-                None
+                // A write without codes (into the field of an element of an
+                // array, which holds its own) keeps the companion's.
+                match storage_meta_width(design, storage) {
+                    Some(meta_width) => Some(state_value(
+                        context,
+                        module,
+                        builder,
+                        &storage_meta_name(storage),
+                        meta_width,
+                    )?),
+                    None => None,
+                }
             };
             let current = state_value(
                 context,
@@ -749,7 +760,9 @@ pub(super) fn emit_schedule_call<'ctx>(
     if place != site.place || place.width != site.width || site.lanes.is_empty() {
         return None;
     }
-    let offset = if let Some(dynamic) = dynamic_place(design, target) {
+    let offset = if composite_write(design, target).is_some() {
+        composite_event_offset(context, module, builder, design, target, index_sites, cache)?
+    } else if let Some(dynamic) = dynamic_place(design, target) {
         let offset = dynamic_place_offset(
             context,
             module,
@@ -763,29 +776,42 @@ pub(super) fn emit_schedule_call<'ctx>(
     } else {
         context.i32_type().const_int(u64::from(place.offset), false)
     };
-    let captured = assignment_value(
-        context,
-        module,
-        builder,
-        design,
-        target,
-        value,
-        place.width,
-        index_sites,
-        cache,
-    )?;
-    let metadata = assignment_metadata(
-        context,
-        module,
-        builder,
-        design,
-        place.root,
-        target,
-        value,
-        place.width,
-        index_sites,
-        cache,
-    )?;
+    let (captured, metadata) = match composite_write(design, target) {
+        Some(_) => composite_event_value(
+            context,
+            module,
+            builder,
+            design,
+            (target, value),
+            index_sites,
+            cache,
+        )?,
+        None => (
+            assignment_value(
+                context,
+                module,
+                builder,
+                design,
+                target,
+                value,
+                place.width,
+                index_sites,
+                cache,
+            )?,
+            assignment_metadata(
+                context,
+                module,
+                builder,
+                design,
+                place.root,
+                target,
+                value,
+                place.width,
+                index_sites,
+                cache,
+            )?,
+        ),
+    };
     if metadata.is_some() != site.metadata_width.is_some() {
         return None;
     }

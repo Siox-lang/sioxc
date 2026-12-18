@@ -147,8 +147,7 @@ zero, whatever labels it was cut from.
 Connecting or assigning an array of another range goes by position, the left
 element to the left one (`docs/proposals/conversions.md`). A port and a constant
 used to match labels where the elements were signals of their own; arrays of
-vectors go by position too since step 6, and arrays of structs still match
-labels until they are stored in fields.
+vectors and structs go by position too since step 6.
 
 ### Arrays of vectors and structs (step 6)
 
@@ -173,7 +172,11 @@ What an element holds is its stored form (`storage::stored_leaves`), which
   a struct value is laid out, with nothing between them.
 
 A part of an element no field of which can be stored so (a handle, a payload
-enum, an array of separate signals) keeps the array a signal per element.
+enum, an array of separate signals) keeps the array a signal per element. So
+does a struct with a view or a direction on a field (`down: [Bus; N]
+Requester`): each field of each element has its own direction, so its own
+signal. So does the record of a labelled generate scope (`Entity#label`):
+its fields are the scope's signals, each its own.
 Whether a vector holds codes depends on its type, not on what is written to it:
 the container is chosen by what the element can hold.
 
@@ -204,6 +207,30 @@ Contested elements resolve one by one: where drivers of the array write the
 same element, each of its leaves resolves digit by digit through its enum's
 `Resolve`, as separate signals' drivers did; an element one driver writes is
 that driver's.
+
+A field of a struct element is a place as an element is: `ps[i].x = d`
+writes the leaf's bits in element `i`'s field, at a run-time index too, and
+`ps[i].inner.n` the bits of a nested struct's field. A procedure whose `self`
+is such an element (`rows[k].set(v)`) writes its leaves the same way, and a
+struct literal initializes an element leaf by leaf. A leaf that keeps no codes
+(a `Char`, an `integer`) has no companion: reading one gives its bits and
+nothing more, whatever the element's other leaves hold. A testbench storage of
+such an array bound to separate signals (an array port with a view) copies
+each leaf's value plane to its signal and its codes to the signal's companion
+(`stored_binding_leaf`). A local array of structs in a function, and a
+constant table of them, are kept in fields the same way: a write of an
+element or of one of its fields replaces those bits of the local, and a table
+is seeded leaf by leaf from its folded constants.
+
+A delayed write (`ps[i].x[k] = d after t`) schedules what it writes as a value
+of its type has it, the codes of its vectors in the event's companion, so a
+digit and its codes stay one scalar: the event's lanes are the written
+scalars, and its offset is where the element starts in its root plus where
+the written bits are in the element's value. An element's value takes no more
+bits than its field, so no two scalars of a root share an offset, and a write
+of a whole field and a later write of one of its digits meet on that digit's
+waveform as writes of separate signals would. When the event expires, what it
+still drives goes back into the field (`write_scheduled_composite`).
 
 A file holds an element's value bits, not its field: `read<T>` of an array of
 vectors and `read<Vec<T>>` of such elements take the elements' bits side by
@@ -243,7 +270,10 @@ information.
    with metavalues is a 32-bit field. Designed above.
    - Arrays of vectors in fields, in both engines, the runtime, waves and the
      debugger (`tests/packed_composites.rs`). *Done.*
-   - Arrays of structs in fields. In progress.
+   - Arrays of structs in fields: field places after an index, nested
+     structs, initializers, procedures on an element, function locals and
+     constant tables, testbench bindings, delayed writes, waves by field.
+     *Done.*
 
 Each step keeps the corpus green in both configurations, the IEEE 1164 tables
 in `tests/wide_logic_planes.rs`, and the instruction limits in

@@ -625,6 +625,10 @@ enum DynamicWriteTarget {
         position: Expr,
         /// Condition selecting this packed leaf through enclosing arrays.
         hit: Expr,
+        /// The part of an element of an array of structs that a field names
+        /// (`ps[i].x`): its layout and its lowest bit in the element's field.
+        /// `None` for the whole element.
+        within: Option<Box<(SourceLayout, u32)>>,
     },
 }
 

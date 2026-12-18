@@ -2096,6 +2096,50 @@ impl<'a> Lowering<'a> {
     /// replaces. Each shape was split at its first `.` as if that were the
     /// local's name, which none of these are (#456). `None` leaves the write
     /// to the other forms.
+    /// `pts[i].x = v` or `pts[i] = p` where `pts` is the function's own array
+    /// of structs, one value: that part of the element at `i` replaced.
+    fn composite_part_assign(
+        &self,
+        target: &ast::Expr,
+        value: &ast::Expr,
+        env: &mut HashMap<String, Val>,
+    ) -> Option<()> {
+        let mut fields = Vec::new();
+        let mut base = target;
+        while let ast::Expr::Field {
+            base: inner, field, ..
+        } = base
+        {
+            fields.push(AccessStep::Field(&field.text));
+            base = inner;
+        }
+        fields.reverse();
+        let ast::Expr::Index { base, index, span } = base else {
+            return None;
+        };
+        let ast::Expr::Path(path) = base.as_ref() else {
+            return None;
+        };
+        let [name] = path.segments.as_slice() else {
+            return None;
+        };
+        let Some(Val::Scalar(old)) = env.get(&name.text) else {
+            return None;
+        };
+        let layout = self.source_bound_layout(&name.text)?;
+        // A whole vector is written as a value of the array's elements is.
+        let structs = layout
+            .composite_element()
+            .is_some_and(|element| matches!(element.kind, LayoutKind::Struct { .. }));
+        if fields.is_empty() && !structs {
+            return None;
+        }
+        let new = self.composite_replace_part(old, &layout, index, &fields, value, env, *span)?;
+        let new = self.bind_source_expression(new, *span);
+        env.insert(name.text.clone(), Val::Scalar(new));
+        Some(())
+    }
+
     fn nested_leaf_assign(
         &self,
         target: &ast::Expr,
@@ -2213,6 +2257,9 @@ impl<'a> Lowering<'a> {
                 ..
             } = stmt
             {
+                if self.composite_part_assign(target, value, env).is_some() {
+                    continue;
+                }
                 if self.nested_leaf_assign(target, value, env).is_some() {
                     continue;
                 }

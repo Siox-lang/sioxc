@@ -1226,19 +1226,33 @@ pub(super) fn emit_scheduled_apply<'ctx>(
                 } else {
                     None
                 };
-                write_scheduled_place_masked(
-                    context,
-                    module,
-                    &builder,
-                    design,
-                    site.place,
-                    value,
-                    mask,
-                    metadata,
-                    offset,
-                    site.span,
-                    range_sites,
-                )
+                match composite_write(design, site.target) {
+                    Some(_) => write_scheduled_composite(
+                        context,
+                        module,
+                        &builder,
+                        design,
+                        site.place,
+                        site.target,
+                        (value, mask),
+                        metadata,
+                        offset,
+                        (site.span, range_sites),
+                    ),
+                    None => write_scheduled_place_masked(
+                        context,
+                        module,
+                        &builder,
+                        design,
+                        site.place,
+                        value,
+                        mask,
+                        metadata,
+                        offset,
+                        site.span,
+                        range_sites,
+                    ),
+                }
             });
         builder
             .build_return(Some(&i8.const_int(
