@@ -6,7 +6,7 @@ use super::*;
 impl<'a> Checker<'a> {
     /// Type-check one top-level item.
     pub(super) fn check_item(&mut self, item: &Item) {
-        self.check_item_type_layouts(item);
+        self.check_item_shapes(item);
         let sym = HashMap::new();
         let sym = &sym;
         match item {
@@ -24,106 +24,8 @@ impl<'a> Checker<'a> {
                         self.check_expr(val, sym);
                     }
                 }
-                // Variants are values: two sharing a discriminant compare equal
-                // and are indistinguishable at runtime (and in a waveform).
-                // Implicit numbering counts on from the previous variant, as
-                // lowering numbers them, so it can collide with an explicit
-                // value too (`Zero, One, Two = 1`, #184).
-                // In `i128`, so a discriminant from `2^63` to `u64::MAX` is
-                // read and counted on from like any other (#421).
-                let mut seen: HashMap<i128, &str> = HashMap::new();
-                let mut next = Some(0i128);
-                for v in &e.variants {
-                    let n = match &v.value {
-                        Some(val) => match Self::fit_literal(val).or_else(|| self.const_int(val)) {
-                            Some(n) => n,
-                            None => {
-                                // An integer literal no 64-bit value holds
-                                // (`0x1_0000_0000_0000_0000`) is past a
-                                // discriminant's range, not unknown (#475).
-                                let wide = matches!(val, Expr::Int { text, .. }
-                                    if !text.contains('.') && unsigned_lit_text(text).is_none());
-                                if wide {
-                                    self.error(
-                                        codes::TYPE_MISMATCH,
-                                        expr_span(val),
-                                        format!(
-                                            "`{}::{}` has the discriminant {}, past the 64 \
-                                             bits a discriminant holds",
-                                            e.name.text,
-                                            v.name.text,
-                                            crate::syntax::pretty::expr_string(val)
-                                        ),
-                                    );
-                                } else {
-                                    // A string, a real, an array or a runtime
-                                    // call was skipped and numbering counted on
-                                    // past it, colliding with later ones (#480).
-                                    self.error_with_help(
-                                        codes::TYPE_MISMATCH,
-                                        expr_span(val),
-                                        format!(
-                                            "`{}::{}` has the discriminant `{}`, which is not \
-                                             a constant integer",
-                                            e.name.text,
-                                            v.name.text,
-                                            crate::syntax::pretty::expr_string(val)
-                                        ),
-                                        "a discriminant is an integer literal or a constant \
-                                         integer expression"
-                                            .to_string(),
-                                    );
-                                }
-                                // Not a literal: the count is unknown from here.
-                                next = None;
-                                continue;
-                            }
-                        },
-                        None => match next {
-                            Some(n) => n,
-                            None => continue,
-                        },
-                    };
-                    next = n.checked_add(1);
-                    let val = v.value.as_ref();
-                    if n > i128::from(u64::MAX) {
-                        self.error(
-                            codes::TYPE_MISMATCH,
-                            val.map(expr_span).unwrap_or(v.name.span),
-                            format!(
-                                "`{}::{}` has the discriminant {n}, past the 64 bits a \
-                                 discriminant holds",
-                                e.name.text, v.name.text
-                            ),
-                        );
-                        continue;
-                    }
-                    // Discriminants are unsigned: the enum's width is what
-                    // its largest one needs. A negative one was dropped in
-                    // lowering and numbered from zero instead (#166).
-                    if n < 0 {
-                        self.error(
-                            codes::TYPE_MISMATCH,
-                            val.map(expr_span).unwrap_or(v.name.span),
-                            format!(
-                                "`{}::{}` has the negative discriminant {n}; an enum's \
-                                 discriminants start at 0",
-                                e.name.text, v.name.text
-                            ),
-                        );
-                        continue;
-                    }
-                    if let Some(prev) = seen.insert(n, v.name.text.as_str()) {
-                        self.error(
-                            codes::DUPLICATE_ITEM,
-                            v.name.span,
-                            format!(
-                                "`{}::{}` and `{}::{prev}` both have the value {n}",
-                                e.name.text, v.name.text, e.name.text
-                            ),
-                        );
-                    }
-                }
+                self.enum_values
+                    .check_declaration(e, self.resolved, self.sink, None);
             }
             Item::Entity(e) => {
                 // A test is a root nothing instantiates: a port has nothing
@@ -145,12 +47,16 @@ impl<'a> Checker<'a> {
                 for port in &e.ports {
                     self.check_applied_view(&port.ty);
                     for a in &port.attrs {
-                        self.check_attr_target(a, "port", type_head_name(&port.ty));
+                        self.check_attr_target(
+                            a,
+                            "port",
+                            crate::resolve::attributes::type_identity(&port.ty, self.resolved),
+                        );
                         self.check_attr_value(a);
                     }
                 }
                 for a in &e.attrs {
-                    self.check_attr_target(a, "entity", Some(e.name.text.as_str()));
+                    self.check_attr_target(a, "entity", self.resolved.declared(e.name.span));
                     self.check_attr_value(a);
                     if let Some(v) = &a.value {
                         self.check_expr(v, sym);
@@ -166,14 +72,13 @@ impl<'a> Checker<'a> {
             Item::Trait(t) => {
                 for f in &t.items {
                     if let Some(b) = &f.body {
-                        let saved =
-                            self.push_type_params(f.generics.params.iter().map(|p| &p.name.text));
+                        let saved = self.push_generic_scope(&f.generics);
                         // The std operator/literal hook traits use an empty
                         // body as an intrinsic placeholder. A real default
                         // body, however, is ordinary inlined code and must
                         // return on every path like any other function.
                         self.check_function_block(f, b, None, !b.stmts.is_empty());
-                        *self.type_params.borrow_mut() = saved;
+                        self.in_generic_scope.set(saved);
                     }
                 }
             }
@@ -341,7 +246,7 @@ impl<'a> Checker<'a> {
     /// Whether `ty` is `std::ffi::Handle`, an opaque C pointer passed by
     /// value.
     pub(super) fn is_c_handle(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Named(id, ..) if self.resolved.lang_of(*id) == Some("c_handle"))
+        matches!(ty, Ty::Named(id, _) if self.resolved.lang_of(*id) == Some("c_handle"))
     }
 
     /// Why `ty` cannot cross to C as an aggregate, or `None`: a struct or
@@ -351,6 +256,8 @@ impl<'a> Checker<'a> {
         if depth > 16 {
             return Some("it nests too deeply".to_string());
         }
+        let ty = self.declarations.normalize_type(ty)?;
+        let ty = ty.as_ref();
         match self.ast_ty(ty) {
             Ty::Integer | Ty::Natural | Ty::Real | Ty::Error => None,
             // A packed value: one word, or little-endian words by pointer.
@@ -365,26 +272,20 @@ impl<'a> Checker<'a> {
                 Type::Indexed { base, .. } => self.c_aggregate_problem(base, depth + 1),
                 _ => Some("an array needs a declared length".to_string()),
             },
-            Ty::Named(id, ..) => {
+            Ty::Named(id, _) => {
                 let key = self.definition_key(id)?;
-                if self
-                    .structs
-                    .get(&key)
-                    .is_some_and(|(base, _)| base.is_some())
-                {
-                    return Some(format!("`{key}` derives from another type"));
-                }
-                let Some(fields) = self.struct_field_types.get(&key) else {
+                let Some(declaration) = self.declarations.structure(id) else {
                     return Some(format!("`{key}` is not a struct of C scalars"));
                 };
-                if fields.is_empty() {
+                if declaration.base.is_some() {
+                    return Some(format!("`{key}` derives from another type"));
+                }
+                if declaration.fields.is_empty() {
                     return Some(format!("`{key}` has no fields"));
                 }
-                let types = self.field_decl_types.get(&key)?;
-                fields.iter().find_map(|(name, _, _)| {
-                    let field = types.get(name)?;
-                    self.c_aggregate_problem(field, depth + 1)
-                        .map(|problem| format!("field `{name}`: {problem}"))
+                declaration.fields.iter().find_map(|field| {
+                    self.c_aggregate_problem(&field.ty, depth + 1)
+                        .map(|problem| format!("field `{}`: {problem}", field.name.text))
                 })
             }
             Ty::Char => Some("Char has no declared C character ABI".to_string()),
@@ -447,12 +348,11 @@ impl<'a> Checker<'a> {
             } if len > 64 => {
                 format!("packed value is {len} bits, but the current C ABI carries one 64-bit word")
             }
-            Ty::Array { .. } | Ty::Named(..) | Ty::Tuple(_) => {
+            Ty::Array { .. } | Ty::Named(_, _) | Ty::Tuple(_) => {
                 "aggregate and nominal values have no C layout mapping".to_string()
             }
             Ty::Char => "Char has no declared C character ABI".to_string(),
             Ty::Void => "void is not a value ABI type".to_string(),
-            Ty::Value(_) => "a value argument is not a type".to_string(),
             Ty::Integer | Ty::Natural | Ty::Real | Ty::Error => unreachable!(),
         };
         self.error_with_help(
@@ -466,72 +366,6 @@ impl<'a> Checker<'a> {
             "use `real`, `integer`, or a packed numeric type of at most 64 bits; wrap other C signatures in a scalar C adapter"
                 .to_string(),
         );
-    }
-
-    /// Validate constant layout bounds before elaboration/lowering tries to
-    /// flatten them. Symbolic widths are checked after substitution; here we
-    /// catch source constants that cannot fit the compiler's `u32` layout
-    /// representation and would otherwise truncate or attempt an impossible
-    /// allocation during error recovery.
-    /// A struct that contains itself, directly or through other structs, has
-    /// no finite layout. Elaboration flattens a struct into leaf signals, so
-    /// one of these recursed until the process aborted with no diagnostic —
-    /// `struct A { f: B } struct B { f: A }` was enough.
-    pub(super) fn check_struct_field_cycles(&mut self) {
-        let mut names: Vec<String> = self.struct_field_types.keys().cloned().collect();
-        names.sort();
-        let mut found = Vec::new();
-        for name in &names {
-            if let Some((field, span, through)) = self.self_containing(name) {
-                found.push((name.clone(), field, span, through));
-            }
-        }
-        for (name, field, span, through) in found {
-            let path = if through == name {
-                format!("`{name}` contains itself")
-            } else {
-                format!("`{name}` contains itself through `{through}`")
-            };
-            self.error_with_help(
-                codes::TYPE_MISMATCH,
-                span,
-                format!("{path}, so it has no finite layout"),
-                format!(
-                    "field `{field}` would have to hold another `{name}`, without end; \
-                     hardware has no indirection to break the cycle"
-                ),
-            );
-        }
-    }
-
-    /// The field that closes a containment cycle back to `start`, with the
-    /// struct it goes through. Breadth-first so the shortest cycle is found.
-    pub(super) fn self_containing(&self, start: &str) -> Option<(String, Span, String)> {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut queue: Vec<(String, String, Span, String)> = self
-            .struct_field_types
-            .get(start)?
-            .iter()
-            .map(|(f, head, span)| (head.clone(), f.clone(), *span, head.clone()))
-            .collect();
-        while !queue.is_empty() {
-            let mut next = Vec::new();
-            for (current, field, span, through) in queue {
-                if current == start {
-                    return Some((field, span, through));
-                }
-                if !seen.insert(current.clone()) {
-                    continue;
-                }
-                if let Some(fields) = self.struct_field_types.get(&current) {
-                    for (_, head, _) in fields {
-                        next.push((head.clone(), field.clone(), span, through.clone()));
-                    }
-                }
-            }
-            queue = next;
-        }
-        None
     }
 
     /// Reject a type whose layout cannot be computed, such as an unconstrained
@@ -569,7 +403,7 @@ impl<'a> Checker<'a> {
                 generic
                     || self
                         .type_key(base)
-                        .is_some_and(|key| self.array_families.contains(&key))
+                        .is_some_and(|key| self.is_array_family(&key))
             }
             _ => true,
         };
@@ -599,13 +433,10 @@ impl<'a> Checker<'a> {
             .as_ref()
             .and_then(|path| path.segments.last())
             .is_some_and(|segment| segment.text == "Resolve");
-        let Some(key) = self.type_key(&implementation.target) else {
-            return;
-        };
         let record = self
-            .structs
-            .get(&key)
-            .is_some_and(|(base, fields)| base.is_none() && !fields.is_empty());
+            .struct_type_id(&implementation.target)
+            .and_then(|owner| self.declarations.structure(owner))
+            .is_some_and(|structure| structure.base.is_none() && !structure.fields.is_empty());
         if !is_resolve || !record {
             return;
         }
@@ -622,65 +453,39 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// A signal, port or local holds bits: a struct with no fields has none,
-    /// and storing one reached lowering with no width (#210). Such a struct
-    /// is still a type (`Unicode::code(c)`, a `Formatter` parameter).
-    /// The growable type (`Vec` or `String`) a named type holds through an
-    /// alias or its struct fields, and the name it is held through.
-    fn growable_through(
-        &self,
-        key: &str,
-        seen: &mut std::collections::HashSet<String>,
-    ) -> Option<(&'static str, String)> {
-        if !seen.insert(key.to_string()) {
-            return None;
+    /// Follow stored declaration dependencies without expanding recursive structs.
+    pub(super) fn growable_in(&self, ty: &Type) -> Option<&'static str> {
+        let mut pending = Vec::new();
+        self.held_layout_types(ty, &self.stored_layout_parameters, &mut pending);
+        let mut seen = HashSet::new();
+        let mut fields = Vec::new();
+        while let Some(owner) = pending.pop() {
+            if !seen.insert(owner) {
+                continue;
+            }
+            match self.resolved.lang_of(owner) {
+                Some("vec") => return Some("Vec"),
+                Some("String") => return Some("String"),
+                _ => {}
+            }
+            if let Some(bound) = self.type_bindings.borrow().get(&owner) {
+                self.held_checked_layout_types(bound, &mut pending);
+            }
+            for layout in self.declarations.layout_types(owner) {
+                self.held_layout_types(layout, &self.stored_layout_parameters, &mut fields);
+            }
+            // Written arguments already account for a struct's stored parameters.
+            // Rebinding its abstract fields here would leak the caller's Self arguments.
+            pending.extend(
+                fields
+                    .drain(..)
+                    .filter(|id| self.resolved.kind_of(*id) != Some(DefKind::Param)),
+            );
         }
-        let short = key.rsplit("::").next().unwrap_or(key).to_string();
-        if let Some(alias) = self.aliases.get(key).cloned() {
-            return self.growable_in(&alias, seen).map(|what| (what, short));
-        }
-        let fields = self.struct_field_types.get(key)?.clone();
-        fields
-            .iter()
-            .find_map(|(_, head, _)| self.growable_key(head, seen))
-            .map(|what| (what, short))
+        None
     }
 
-    /// The growable type a type expression holds, through arrays, tuples,
-    /// aliases and struct fields.
-    pub(super) fn growable_in(
-        &self,
-        ty: &Type,
-        seen: &mut std::collections::HashSet<String>,
-    ) -> Option<&'static str> {
-        match ty {
-            Type::Indexed { base, .. } => self.growable_in(base, seen),
-            Type::Tuple { elems, .. } => elems.iter().find_map(|elem| self.growable_in(elem, seen)),
-            Type::Path(_) | Type::Generic { .. } => self.growable_key(&self.type_key(ty)?, seen),
-            _ => None,
-        }
-    }
-
-    fn growable_key(
-        &self,
-        key: &str,
-        seen: &mut std::collections::HashSet<String>,
-    ) -> Option<&'static str> {
-        let is = |lang: &str| {
-            self.resolved
-                .lang(lang)
-                .and_then(|id| self.definition_key(id))
-                .is_some_and(|found| found == key)
-        };
-        if is("String") {
-            return Some("String");
-        }
-        if is("vec") {
-            return Some("Vec");
-        }
-        self.growable_through(key, seen).map(|(what, _)| what)
-    }
-
+    /// Signals, ports and locals need storage; growable values are testbench-only.
     pub(super) fn check_storable(&mut self, ty: &Type) {
         match ty {
             Type::Indexed { base, .. } => self.check_storable(base),
@@ -690,63 +495,30 @@ impl<'a> Checker<'a> {
                 }
             }
             Type::Path(_) | Type::Generic { .. } => {
-                let Some(key) = self.type_key(ty) else { return };
-                // `Vec<T>` and `String` are stored by the simulator, not field
-                // by field: testbench storage, with no hardware form.
-                let string = self
-                    .resolved
-                    .lang("String")
-                    .and_then(|id| self.definition_key(id))
-                    .is_some_and(|string| string == key);
-                if string && !self.in_testbench.get() {
-                    self.error_with_help(
-                        codes::TYPE_MISMATCH,
-                        crate::syntax::ast::type_span(ty),
-                        "a `String` grows at run time, so it has no hardware form".to_string(),
-                        "use it in a `#[test]` entity, or fixed text: `[Char; N]`".to_string(),
-                    );
-                    return;
-                }
-                if string {
-                    return;
-                }
-                if self.vec_key().as_deref() == Some(key.as_str()) {
+                if let Some(what) = self.growable_in(ty) {
                     if !self.in_testbench.get() {
+                        let through = self.type_key(ty).unwrap_or_default();
+                        let through = self.key_leaf(&through);
                         self.error_with_help(
                             codes::TYPE_MISMATCH,
-                            crate::syntax::ast::type_span(ty),
-                            "a `Vec` grows at run time, so it has no hardware form".to_string(),
-                            "use it in a `#[test]` entity, or give the array a fixed length \
-                             (`[T; N]`)"
-                                .to_string(),
-                        );
-                    }
-                    return;
-                }
-                // Behind an alias or in a struct field, a `Vec` or `String`
-                // is still one (#773).
-                if !self.in_testbench.get() {
-                    if let Some((what, through)) =
-                        self.growable_through(&key, &mut std::collections::HashSet::new())
-                    {
-                        self.error_with_help(
-                            codes::TYPE_MISMATCH,
-                            crate::syntax::ast::type_span(ty),
+                            type_span(ty),
                             format!("a `{what}` grows at run time, so it has no hardware form"),
                             format!(
                                 "`{through}` holds one; use it in a `#[test]` entity, or \
                                  fixed-length storage (`[T; N]`, `[Char; N]`)"
                             ),
                         );
-                        return;
                     }
+                    return;
                 }
-                if self
-                    .structs
-                    .get(&key)
-                    .is_some_and(|(base, fields)| base.is_none() && fields.is_empty())
-                {
-                    let name = key.rsplit("::").next().unwrap_or(&key).to_string();
+                let Some(structure) = self
+                    .struct_type_id(ty)
+                    .and_then(|owner| self.declarations.structure(owner))
+                else {
+                    return;
+                };
+                if structure.base.is_none() && structure.fields.is_empty() {
+                    let name = &structure.name.text;
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         crate::syntax::ast::type_span(ty),
@@ -767,310 +539,27 @@ impl<'a> Checker<'a> {
                 if path.segments.last().is_some_and(|s| s.text == "Char")))
     }
 
-    /// [`Self::record_type_attr_reads`] for every index of a declared type.
+    /// Record custom attribute reads in a type's indices before expansion.
     pub(super) fn record_type_attr_reads_in(&mut self, ty: &Type, sym: &HashMap<String, Ty>) {
-        match ty {
-            Type::Indexed { base, index, .. } => {
-                self.record_type_attr_reads_in(base, sym);
-                if let Some(index) = index {
-                    self.record_type_attr_reads(index, sym);
+        crate::syntax::visit::read::ty(ty, &mut |_| {}, &mut |expression| {
+            if let Expr::SysAttr { base, attr, span } = expression {
+                if let Some((owner, declaration, _)) = self.type_attr(base, &attr.text, sym) {
+                    let receiver = self.type_attr_receiver(base, sym);
+                    self.check_type_attr_read(owner, declaration, *span, receiver.as_ref());
                 }
             }
-            Type::Generic { base, .. } => self.record_type_attr_reads_in(base, sym),
-            Type::Tuple { elems, .. } => {
-                for elem in elems {
-                    self.record_type_attr_reads_in(elem, sym);
-                }
-            }
-            Type::View { target, .. } => self.record_type_attr_reads_in(target, sym),
-            Type::Path(_) => {}
-        }
+        });
     }
 
-    pub(super) fn check_type_layout(&mut self, ty: &Type) {
-        match ty {
-            Type::Path(_) => {}
-            Type::Indexed {
-                base, index, span, ..
-            } => {
-                self.check_type_layout(base);
-                let Some(index) = index.as_deref() else {
-                    return;
-                };
-                // `signed<1>` is a sign bit and nothing else: a one-bit value
-                // is a `Bit`.
-                let one_bit = match index {
-                    Expr::Range { lo, hi, .. } => self
-                        .const_int(lo)
-                        .zip(self.const_int(hi))
-                        .is_some_and(|(left, right)| left == right),
-                    _ => self.const_int(index) == Some(1),
-                };
-                if one_bit
-                    && matches!(base.as_ref(), Type::Path(path)
-                        if path.segments.last().is_some_and(|last| last.text == "signed"))
-                {
-                    self.error_with_help(
-                        codes::TYPE_MISMATCH,
-                        *span,
-                        "a one-bit `signed` holds only its sign bit".to_string(),
-                        "use `Bit` for one bit, or give `signed` two bits or more".to_string(),
-                    );
-                }
-                match index {
-                    // A named constant or constant expression is checked as
-                    // its value, as a literal is (#453).
-                    Expr::Range { lo, hi, .. } => {
-                        let (Some(left), Some(right)) = (self.const_int(lo), self.const_int(hi))
-                        else {
-                            return;
-                        };
-                        let length = (left - right).unsigned_abs() + 1;
-                        if length > u128::from(u32::MAX) {
-                            self.error(
-                                codes::TYPE_MISMATCH,
-                                expr_span(index),
-                                format!(
-                                    "range contains {length} elements, exceeding the compiler \
-                                     layout maximum of {}",
-                                    u32::MAX
-                                ),
-                            );
-                        }
-                    }
-                    _ => {
-                        let Some(width) = self.const_int(index) else {
-                            self.check_type_index_expr(index);
-                            // A literal past every machine word is past the
-                            // layout maximum too; it used to pass silently
-                            // (#149).
-                            if let Expr::Int { text, .. } = index {
-                                if !text.contains('.') {
-                                    self.error(
-                                        codes::TYPE_MISMATCH,
-                                        expr_span(index),
-                                        format!(
-                                            "type width {text} exceeds the compiler layout \
-                                             maximum of {}",
-                                            u32::MAX
-                                        ),
-                                    );
-                                }
-                            }
-                            return;
-                        };
-                        if width < 0 {
-                            self.error(
-                                codes::TYPE_MISMATCH,
-                                expr_span(index),
-                                "a type width cannot be negative".to_string(),
-                            );
-                        } else if width == 0 {
-                            // An empty vector has no storage to simulate, and
-                            // a zero length elsewhere means "unsized" (#146).
-                            self.error(
-                                codes::TYPE_MISMATCH,
-                                expr_span(index),
-                                "a type width must be at least 1".to_string(),
-                            );
-                        } else if u32::try_from(width).is_err() {
-                            self.error(
-                                codes::TYPE_MISMATCH,
-                                expr_span(index),
-                                format!(
-                                    "type width {width} exceeds the compiler layout maximum of {}",
-                                    u32::MAX
-                                ),
-                            );
-                        }
-                    }
-                }
-            }
-            Type::Generic { base, args, span } => {
-                self.check_type_layout(base);
-                for argument in args {
-                    match argument {
-                        GenericArg::PositionalType(ty) | GenericArg::NamedType { ty, .. } => {
-                            self.check_type_layout(ty);
-                        }
-                        GenericArg::Positional(value) | GenericArg::Named { value, .. } => {
-                            if self.const_int(value).is_none() {
-                                self.check_type_index_expr(value);
-                            }
-                        }
-                    }
-                }
-                self.check_instantiated_layout(base, args, *span);
-            }
-            Type::View { target, .. } => self.check_type_layout(target),
-            Type::Tuple { elems, .. } => {
-                for elem in elems {
-                    self.check_type_layout(elem);
-                }
-            }
-        }
-    }
-
-    /// A width or argument that is not a constant still has to name values
-    /// that exist and not divide by zero: `unsigned<nonexistent>` and
-    /// `unsigned<10 / 0>` passed and broke lowering (#526).
-    fn check_type_index_expr(&mut self, index: &Expr) {
-        let mut problems: Vec<(Span, String, &'static str)> = Vec::new();
-        let mut visit = |e: &Expr, problems: &mut Vec<(Span, String, &'static str)>| match e {
-            Expr::Path(path) if path.segments.len() == 1 => {
-                if self.resolved.resolved(path.span).is_none() {
-                    problems.push((
-                        path.span,
-                        format!(
-                            "cannot find value `{}` in this scope",
-                            path.segments[0].text
-                        ),
-                        codes::UNKNOWN_NAME,
-                    ));
-                }
-            }
-            Expr::Binary {
-                op: BinOp::Div | BinOp::Rem,
-                rhs,
-                span,
-                ..
-            } if self.const_int(rhs) == Some(0) => {
-                problems.push((
-                    *span,
-                    "division by a constant zero".to_string(),
-                    codes::TYPE_MISMATCH,
-                ));
-            }
-            _ => {}
-        };
-        fn walk(
-            e: &Expr,
-            visit: &mut impl FnMut(&Expr, &mut Vec<(Span, String, &'static str)>),
-            problems: &mut Vec<(Span, String, &'static str)>,
-        ) {
-            visit(e, problems);
-            match e {
-                Expr::Binary { lhs, rhs, .. } => {
-                    walk(lhs, visit, problems);
-                    walk(rhs, visit, problems);
-                }
-                Expr::Unary { rhs, .. } => walk(rhs, visit, problems),
-                Expr::Range { lo, hi, .. } => {
-                    walk(lo, visit, problems);
-                    walk(hi, visit, problems);
-                }
-                Expr::Call { args, .. } => {
-                    for argument in args {
-                        walk(argument, visit, problems);
-                    }
-                }
-                _ => {}
-            }
-        }
-        walk(index, &mut visit, &mut problems);
-        for (span, message, code) in problems {
-            self.error(code, span, message);
-        }
-        self.record_type_attr_reads(index, &HashMap::new());
-    }
-
-    /// A type attribute sizing a type (`unsigned<Packet::total_bytes>`, or
-    /// `unsigned<p::total_bytes>` with `p` in `sym`) is a read like any
-    /// other, expanded before lowering: unrecorded, the width stayed
-    /// unresolved and a testbench read it as 64 (#606).
-    pub(super) fn record_type_attr_reads(&mut self, index: &Expr, sym: &HashMap<String, Ty>) {
-        let mut reads = Vec::new();
-        let mut pending = vec![index];
-        while let Some(e) = pending.pop() {
-            match e {
-                Expr::SysAttr { base, attr, span } => {
-                    if let Some((owner, declaration)) = self.type_attr(base, &attr.text, sym) {
-                        reads.push((owner, declaration.clone(), *span));
-                    }
-                }
-                Expr::Binary { lhs, rhs, .. } => pending.extend([lhs.as_ref(), rhs.as_ref()]),
-                Expr::Unary { rhs, .. } => pending.push(rhs),
-                Expr::Range { lo, hi, .. } => pending.extend([lo.as_ref(), hi.as_ref()]),
-                Expr::Call { args, .. } => pending.extend(args.iter()),
-                _ => {}
-            }
-        }
-        for (owner, declaration, span) in reads {
-            self.check_type_attr_read(&owner, &declaration, span, None);
-        }
-    }
-
-    /// `MyVec<0>` for `struct MyVec<N: integer>(unsigned<N>)`: the struct's
-    /// layout with the value arguments substituted is checked as written
-    /// types are, reported at the instantiation; a zero or negative width
-    /// passed and crashed lowering (#533).
-    fn check_instantiated_layout(&mut self, base: &Type, args: &[GenericArg], span: Span) {
-        let Some(key) = self.type_key(base) else {
-            return;
-        };
-        let Some(params) = self.struct_params.get(&key).cloned() else {
-            return;
-        };
-        let mut bindings = HashMap::new();
-        for (position, argument) in args.iter().enumerate() {
-            if let GenericArg::Positional(value) = argument {
-                if self.const_int(value).is_none() {
-                    continue;
-                }
-                if let Some(name) = params.get(position) {
-                    bindings.insert(name.clone(), argument.clone());
-                }
-            }
-        }
-        if bindings.is_empty() {
-            return;
-        }
-        let mut layouts: Vec<Type> = self
-            .structs
-            .get(&key)
-            .and_then(|(base, _)| base.clone())
-            .into_iter()
-            .collect();
-        if let Some(fields) = self.field_decl_types.get(&key) {
-            layouts.extend(fields.values().cloned());
-        }
-        let start = self.sink.diagnostics().len();
-        for mut layout in layouts {
-            crate::syntax::imports::substitute_type(&mut layout, &bindings);
-            self.check_type_layout(&layout);
-        }
-        self.sink.relocate_from(start, span);
-    }
-
-    /// Check the type layouts in a function signature.
-    pub(super) fn check_fn_type_layouts(&mut self, function: &FnDecl) {
-        self.check_param_type_layouts(&function.generics);
-        for parameter in &function.params {
-            if let Some(ty) = &parameter.ty {
-                self.check_type_layout(ty);
-            }
-        }
-        if let Some(ret) = &function.ret {
-            self.check_type_layout(ret);
-            self.reject_entity_return(function, ret);
-        }
-    }
-
-    /// A function cannot return an entity: an instance is hardware, built
-    /// once where it is declared, and a call is evaluated wherever it is
-    /// made, so it would have to bring an instance into being (owner rule).
-    fn reject_entity_return(&mut self, function: &FnDecl, ret: &Type) {
-        let Some(head) = self.type_key(ret) else {
-            return;
-        };
-        if !self.entities.contains_key(&head)
-            || self.type_params.borrow().contains(self.key_leaf(&head))
-        {
+    /// A function returns values, not structural hardware instances.
+    fn reject_entity_return(&mut self, function: &FnDecl) {
+        let Some(ret) = &function.ret else { return };
+        if self.declarations.entity_type_id(ret).is_none() {
             return;
         }
         self.error_with_help(
             codes::INSTANCE_PLACEMENT,
-            crate::syntax::ast::type_span(ret),
+            type_span(ret),
             format!("`{}` cannot return an entity", function.name.text),
             "an instance is hardware, built once where it is declared: instantiate it at the \
              top of an entity body and wire it through ports, or return the values it \
@@ -1079,53 +568,49 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Check the type layouts in a generic parameter list's bounds.
-    pub(super) fn check_param_type_layouts(&mut self, parameters: &Params) {
-        for parameter in &parameters.params {
-            if let Some(bound) = &parameter.bound {
-                self.check_type_layout(bound);
-            }
-        }
-    }
-
-    /// Check the type layouts an item declares.
-    pub(super) fn check_item_type_layouts(&mut self, item: &Item) {
+    /// Representation checks beyond the shared source-layout pass.
+    pub(super) fn check_item_shapes(&mut self, item: &Item) {
         match item {
-            Item::Using(using) => {
-                if let UsingKind::Alias { ty, .. } = &using.kind {
-                    self.check_type_layout(ty);
+            Item::Fn(function) => self.reject_entity_return(function),
+            Item::Trait(declaration) => {
+                for function in &declaration.items {
+                    self.reject_entity_return(function);
                 }
             }
-            Item::Const(constant) => self.check_type_layout(&constant.ty),
-            Item::Fn(function) => self.check_fn_type_layouts(function),
             Item::ExternBlock { fns, .. } => {
                 for function in fns {
-                    self.check_fn_type_layouts(function);
+                    self.reject_entity_return(function);
                 }
             }
             Item::Struct(structure) => {
-                self.check_param_type_layouts(&structure.params);
+                // A field sized by a type attribute (`unsigned<Meter::width>`,
+                // a sum type's payload too) expands to its value as a
+                // local's type does; lowering lays fields (and ports, below)
+                // out from the AST.
+                for ty in structure.fields.iter().map(|field| &field.ty) {
+                    self.record_type_attr_reads_in(ty, &HashMap::new());
+                }
                 if let Some(base) = &structure.base {
-                    self.check_type_layout(base);
                     // `struct Box<T>(T)` derives from a type it does not know:
                     // no representation to share, `?` widths and a test that
                     // did not lower (#220). A value parameter sizing a known
                     // base (`float<W, M>([Logic; ..])`) is fine.
-                    let type_params: Vec<&str> = structure
-                        .params
-                        .params
-                        .iter()
-                        .filter(|p| {
-                            p.bound
-                                .as_ref()
-                                .is_none_or(|b| type_head_name(b).is_none_or(|h| h != "integer"))
-                        })
-                        .map(|p| p.name.text.as_str())
-                        .collect();
-                    if crate::syntax::pretty::type_str(base)
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|word| type_params.contains(&word))
-                    {
+                    let normalized = self.declarations.normalize_type(base);
+                    let mut head = normalized.as_deref().unwrap_or(base);
+                    while let Type::Generic { base, .. } | Type::Indexed { base, .. } = head {
+                        head = base;
+                    }
+                    let parameter = match head {
+                        Type::Path(path) => self.resolved.resolved(path.span),
+                        _ => None,
+                    };
+                    if parameter.is_some_and(|id| {
+                        self.resolved.parameter_kind(id)
+                            == Some(crate::resolve::ParameterKind::Type)
+                            && structure.params.params.iter().any(|parameter| {
+                                self.resolved.declared(parameter.name.span) == Some(id)
+                            })
+                    }) {
                         self.error_with_help(
                             codes::TYPE_MISMATCH,
                             structure.name.span,
@@ -1154,21 +639,9 @@ impl<'a> Checker<'a> {
                         };
                         let packed = match inner.as_ref() {
                             Type::Path(path) => match self.path_key(path) {
-                                Some(mut key) => {
-                                    // An alias of an enum (`type MyBit = Bit`)
-                                    // is that enum (#771).
-                                    for _ in 0..8 {
-                                        let Some(Type::Path(target)) = self.aliases.get(&key)
-                                        else {
-                                            break;
-                                        };
-                                        let Some(next) = self.path_key(target) else {
-                                            break;
-                                        };
-                                        key = next;
-                                    }
-                                    self.enum_variants.contains_key(&key)
-                                        || self.array_families.contains(&key)
+                                Some(key) => {
+                                    self.is_enum_ty(&self.path_ty(path))
+                                        || self.is_array_family(&key)
                                         || path.segments.len() == 1
                                             && generic(&path.segments[0].text)
                                 }
@@ -1197,7 +670,6 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for field in &structure.fields {
-                    self.check_type_layout(&field.ty);
                     // `data: [unsigned<8>]` sizes no field: the struct had
                     // no layout, and its signals were dropped (#212).
                     if Self::unsized_field(&field.ty) {
@@ -1216,65 +688,36 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Item::View(view) => {
-                self.check_param_type_layouts(&view.params);
-                self.check_type_layout(&view.target);
-            }
-            Item::Enum(en) => {
-                if let Some(repr) = &en.repr {
-                    self.check_type_layout(repr);
-                }
-            }
             Item::Entity(entity) => {
-                self.check_param_type_layouts(&entity.params);
                 for port in &entity.ports {
-                    self.check_type_layout(&port.ty);
                     self.check_storable(&port.ty);
                     self.report_bare_generic(&port.ty);
+                    self.record_type_attr_reads_in(&port.ty, &HashMap::new());
                 }
             }
             Item::Impl(implementation) => {
-                self.check_param_type_layouts(&implementation.params);
-                self.check_type_layout(&implementation.target);
                 if implementation.trait_.is_some() {
                     self.check_trait_impl_target(implementation);
                     self.check_struct_resolve(implementation);
                 }
                 for item in &implementation.items {
-                    match item {
-                        ImplItem::Type { .. } => {}
-                        ImplItem::Const(constant) => self.check_type_layout(&constant.ty),
-                        ImplItem::Let(declaration) => {
-                            if let Some(ty) = &declaration.ty {
-                                self.check_type_layout(ty);
-                                // A test entity's body is testbench code: a
-                                // `String` or `Vec` there is runtime storage.
-                                let test = self
-                                    .type_key(&implementation.target)
-                                    .is_some_and(|key| self.test_entities.contains(&key));
-                                let saved = self.in_testbench.replace(test);
-                                self.check_storable(ty);
-                                self.in_testbench.set(saved);
-                            }
+                    if let ImplItem::Fn(function) = item {
+                        self.reject_entity_return(function);
+                    }
+                    if let ImplItem::Let(declaration) = item {
+                        if let Some(ty) = &declaration.ty {
+                            let test = self
+                                .declarations
+                                .entity_type_id(&implementation.target)
+                                .is_some_and(|id| self.test_entities.contains(&id));
+                            let saved = self.in_testbench.replace(test);
+                            self.check_storable(ty);
+                            self.in_testbench.set(saved);
                         }
-                        ImplItem::Fn(function) => self.check_fn_type_layouts(function),
-                        ImplItem::ModeField { .. }
-                        | ImplItem::Process(_)
-                        | ImplItem::Stmt(_)
-                        | ImplItem::AttrBinding(_)
-                        | ImplItem::Attr(_)
-                        | ImplItem::Block(_) => {}
                     }
                 }
             }
-            Item::Trait(trait_) => {
-                self.check_param_type_layouts(&trait_.params);
-                for function in &trait_.items {
-                    self.check_fn_type_layouts(function);
-                }
-            }
-            Item::AttrDecl(attribute) => self.check_type_layout(&attribute.ty),
-            Item::AttrBinding(_) | Item::Macro(_) | Item::MacroCall { .. } => {}
+            _ => {}
         }
     }
 
@@ -1285,7 +728,7 @@ impl<'a> Checker<'a> {
             return;
         };
         let target_name = self.key_leaf(&target).to_string();
-        if !self.structs.contains_key(&target) {
+        let Some(owner) = self.struct_type_id(target_ty) else {
             self.error(
                 codes::TYPE_MISMATCH,
                 type_head_span(target_ty).unwrap_or(view.span),
@@ -1295,8 +738,8 @@ impl<'a> Checker<'a> {
                 ),
             );
             return;
-        }
-        let fields = self.base_struct_fields(target_ty);
+        };
+        let fields = self.base_struct_fields_of(owner);
         let mut seen = HashSet::new();
         for f in &view.fields {
             if !fields.iter().any(|n| n == &f.name.text) {
@@ -1311,7 +754,7 @@ impl<'a> Checker<'a> {
                     f.name.span,
                     format!("view field `{}` is declared more than once", f.name.text),
                 );
-            } else if let Some(visibility) = self.field_visibility_for(&target, &f.name.text) {
+            } else if let Some(visibility) = self.field_visibility_for(owner, &f.name.text) {
                 // A view is allowed to make private storage part of an
                 // interface only when it is declared by that storage's own
                 // module. Otherwise a foreign module could publish private
@@ -1353,18 +796,24 @@ impl<'a> Checker<'a> {
         let Some(view_name) = view.segments.last().map(|i| i.text.as_str()) else {
             return;
         };
-        let Some(key) = self.type_key(ty) else {
+        let Some(view_id) = self.resolved.resolved(view.span) else {
             return;
         };
-        if !self.views.contains_key(&key) {
+        let Some(target_id) = type_head_span(target).and_then(|span| self.resolved.resolved(span))
+        else {
+            return;
+        };
+        if self.declarations.applied_view(ty).is_none() {
             let target_name = type_head_name(target).unwrap_or("<error>");
             let msg = format!("view `{view_name}` is not declared for struct `{target_name}`");
             // The two names in the reverse order is the pre-migration spelling
             // (`impl Source Stream`). Naming that outright beats a message that
             // reads backwards from what was written.
             if self
-                .views
-                .contains_key(&format!("{target_name}@{view_name}"))
+                .declarations
+                .nominal_owner(view_id)
+                .and_then(|backing| self.declarations.view_for(target_id, backing))
+                .is_some()
             {
                 self.error_with_help(
                     codes::TYPE_MISMATCH,
@@ -1387,19 +836,36 @@ impl<'a> Checker<'a> {
     /// the `Pll` entity or on declarations/instances of `Pll` (per-instance
     /// vendor metadata, preserved for external tools). Unknown attribute
     /// names on entities are reported by name resolution.
-    pub(super) fn check_attr_target(&mut self, a: &Attr, kind: &str, type_name: Option<&str>) {
+    pub(super) fn check_attr_target(&mut self, a: &Attr, kind: &str, type_id: Option<DefId>) {
         let name = a
             .name
             .segments
             .last()
             .map(|s| s.text.as_str())
             .unwrap_or("");
-        let verdict = self.attr_targets.get(name).map(|targets| {
-            let ok = targets
-                .iter()
-                .any(|t| t == kind || Some(t.as_str()) == type_name);
-            (ok, targets.join(", "))
-        });
+        let verdict = self
+            .attr_identity(a)
+            .and_then(|id| self.attr_targets.get(&id))
+            .map(|targets| {
+                let ok = targets.iter().any(|t| {
+                    t.text == kind
+                        || (!crate::resolve::attributes::is_target_kind(&t.text)
+                            && type_id.is_some()
+                            && self
+                                .resolved
+                                .resolved(t.span)
+                                .map(|id| self.resolved.entity_id(id).unwrap_or(id))
+                                == type_id)
+                });
+                (
+                    ok,
+                    targets
+                        .iter()
+                        .map(|t| t.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            });
         if let Some((false, allowed)) = verdict {
             self.error(
                 codes::INVALID_ATTR_TARGET,
@@ -1407,24 +873,29 @@ impl<'a> Checker<'a> {
                 format!("attribute `{name}` cannot be applied to this {kind} (allowed: {allowed})"),
             );
         }
-        self.warn_unimplemented_attr(name, a.name.span);
+        self.warn_unimplemented_attr(a);
     }
 
     /// Attributes `std::attrs` declares and the compiler resolves, but which
     /// no stage reads. Writing one has no effect, and nothing else says so —
     /// `#[name = "foo"]` looks like it renames the emitted entity and does
     /// nothing at all.
-    pub(super) fn warn_unimplemented_attr(&mut self, name: &str, span: Span) {
-        let purpose = match name {
-            "keep" => "preserving a signal through optimization",
-            "library" => "the emitted library name",
-            "name" => "the emitted entity name",
+    pub(super) fn warn_unimplemented_attr(&mut self, attr: &Attr) {
+        let Some(id) = self.attr_identity(attr) else {
+            return;
+        };
+        let purpose = match self.resolved.lang_of(id) {
+            Some("metadata_keep") => "preserving a signal through optimization",
+            Some("metadata_library") => "the emitted library name",
+            Some("metadata_name") => "the emitted entity name",
             _ => return,
         };
+        let name = self.resolved.def(id).map_or("", |d| d.name.as_str());
+        let message = format!("attribute `{name}` has no effect yet");
         self.warn(
             codes::UNIMPLEMENTED_ATTR,
-            span,
-            format!("attribute `{name}` has no effect yet"),
+            attr.name.span,
+            message,
             &format!("it is reserved for {purpose}; nothing reads it today"),
         );
     }
@@ -1486,10 +957,41 @@ impl Checker<'_> {
         if !im.params.params.is_empty() {
             return;
         }
-        let Some(key) = im.trait_.as_ref().and_then(|tr| self.trait_key(tr)) else {
+        let Some(declaration) = im
+            .trait_
+            .as_ref()
+            .and_then(|path| self.resolved.resolved(path.span))
+            .and_then(|owner| self.declarations.trait_decl(owner))
+        else {
             return;
         };
-        let Some(defaults) = self.trait_default_bodies.get(&key).cloned() else {
+        let owner = self.ast_ty(self_ty(im));
+        let Some(arguments) = self
+            .with_impl_scope(&owner, im, || {
+                let mut arguments = match &owner {
+                    Ty::Named(_, Some(arguments)) => arguments.to_vec(),
+                    _ => Vec::new(),
+                };
+                for parameter in &declaration.params.params {
+                    let id = self.resolved.declared(parameter.name.span)?;
+                    let argument = match self.resolved.parameter_kind(id)? {
+                        crate::resolve::ParameterKind::Type => TypeArgument::Type(
+                            self.type_bindings
+                                .borrow()
+                                .get(&id)
+                                .cloned()
+                                .unwrap_or(Ty::Error),
+                        ),
+                        crate::resolve::ParameterKind::Value => {
+                            TypeArgument::Value(self.value_bindings.borrow().get(&id).cloned())
+                        }
+                    };
+                    arguments.push((id, argument));
+                }
+                Some(arguments)
+            })
+            .flatten()
+        else {
             return;
         };
         let own: HashSet<&str> = im
@@ -1500,15 +1002,27 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect();
-        for f in &defaults {
+        let saved_self = self.current_self_ty.replace(Some(owner));
+        let saved_arguments = self.bind_arguments(Some(&arguments));
+        let saved_cache = std::mem::take(self.type_cache.get_mut());
+        // stage-2 seam: removed by the lowering slice. One default body is
+        // checked once per inheriting type; main's lowering reads its
+        // expression types by span, so keep only the types every
+        // inheriting type agrees on, as a generic instantiation does.
+        let expression_types = self.expr_types.borrow().clone();
+        for f in &declaration.items {
             let Some(body) = &f.body else { continue };
             if body.stmts.is_empty() || own.contains(f.name.text.as_str()) {
                 continue;
             }
-            let saved = self.push_type_params(f.generics.params.iter().map(|p| &p.name.text));
+            let saved = self.push_generic_scope(&f.generics);
             self.check_function_block(f, body, Some(&im.target), true);
-            *self.type_params.borrow_mut() = saved;
+            self.in_generic_scope.set(saved);
         }
+        self.keep_instantiation_types(expression_types);
+        *self.type_cache.get_mut() = saved_cache;
+        self.restore_arguments(saved_arguments);
+        self.current_self_ty.replace(saved_self);
     }
 }
 
@@ -1522,33 +1036,35 @@ impl Checker<'_> {
             let Some(value) = &declaration.default else {
                 return Vec::new();
             };
-            let mut value = value.clone();
             let mut out = Vec::new();
-            crate::syntax::walk::walk_expr(&mut value, &mut |e| {
+            crate::syntax::visit::read::expr(value, &mut |_| {}, &mut |e| {
                 if let Expr::SysAttr { base, attr, .. } = e {
                     if matches!(base.as_ref(), Expr::Path(p) if p.segments.len() == 1 && p.segments[0].text == "self")
                     {
                         out.push(attr.text.clone());
                     }
                 }
-                true
             });
             out
         };
         let mut cyclic: Vec<(Span, String)> = Vec::new();
-        for ((owner, name), declaration) in &self.type_attrs {
-            let mut stack = reads(declaration);
-            let mut seen = HashSet::new();
-            while let Some(next) = stack.pop() {
-                if next == *name {
-                    cyclic.push((declaration.name.span, name.clone()));
-                    break;
-                }
-                if !seen.insert(next.clone()) {
-                    continue;
-                }
-                if let Some(read) = self.type_attrs.get(&(owner.clone(), next)) {
-                    stack.extend(reads(read));
+        for contracts in self.type_attrs.values() {
+            for contract in contracts {
+                let declaration = contract.declaration;
+                let receiver = self.ast_ty(&contract.implementation.target);
+                let mut stack = reads(declaration);
+                let mut seen = HashSet::new();
+                while let Some(next) = stack.pop() {
+                    if !seen.insert(next.clone()) {
+                        continue;
+                    }
+                    if let Some((_, read, _)) = self.select_type_attr(&receiver, &next) {
+                        if std::ptr::eq(read, declaration) {
+                            cyclic.push((declaration.name.span, declaration.name.text.clone()));
+                            break;
+                        }
+                        stack.extend(reads(read));
+                    }
                 }
             }
         }
@@ -1560,6 +1076,211 @@ impl Checker<'_> {
                 format!("type attribute `{name}` is defined in terms of itself"),
                 "break the cycle: a type attribute cannot depend on itself".to_string(),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diag::FileId;
+
+    #[test]
+    fn growable_storage_follows_only_stored_original_arguments_and_bound_types() {
+        let mut sources = [
+            "module std::heap;
+             pub struct Buffer<T> { pub len: integer }
+             attr lang for Buffer = \"vec\";
+             pub struct Text { pub len: integer }
+             attr lang for Text = \"String\";",
+            "module other; pub struct Buffer<T> { pub value: integer }",
+            "module model;
+             struct Store<T> { value: T }
+             struct Ignore<T> { value: integer }
+             struct Relay<T> { value: Store<T> }
+             struct Select<Unused, Stored> { value: Stored }
+             type Direct = std::heap::Buffer<integer>;
+             type Nested = Store<Store<std::heap::Buffer<integer>>>;
+             type Forwarded = Relay<std::heap::Text>;
+             type Phantom = Ignore<std::heap::Text>;
+             type Selected = Select<Stored = std::heap::Text, Unused = integer>;
+             type Unstored = Select<std::heap::Text, integer>;
+             type Repeated = (Store<integer>, Store<std::heap::Text>);
+             type Array = [std::heap::Text; 2];
+             type Namesake = other::Buffer<std::heap::Text>;
+             type Concrete = Store<integer>;
+             fn probe<T>() { let local: T; }",
+        ];
+        for _ in 0..2 {
+            let mut sink = DiagnosticSink::default();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+                })
+                .collect();
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let mut checker = Checker::new(&mut sink, &resolved, &modules);
+            checker.collect(&modules);
+            checker.check_struct_field_cycles();
+            assert!(
+                !checker.sink.has_errors(),
+                "{:?}",
+                checker.sink.diagnostics()
+            );
+            let mut checked = 0;
+            let mut bound = None;
+            for item in modules.iter().flat_map(|module| &module.items) {
+                let Item::Using(Using {
+                    kind: UsingKind::Alias { name, ty, .. },
+                    ..
+                }) = item
+                else {
+                    continue;
+                };
+                let expected = match name.text.as_str() {
+                    "Direct" | "Nested" => Some("Vec"),
+                    "Forwarded" | "Selected" | "Repeated" | "Array" => Some("String"),
+                    "Phantom" | "Unstored" | "Namesake" | "Concrete" => None,
+                    name => panic!("unexpected alias {name}"),
+                };
+                assert_eq!(checker.growable_in(ty), expected, "{}", name.text);
+                let start = checker.sink.error_count();
+                checker.check_storable(ty);
+                assert_eq!(
+                    checker.sink.error_count() - start,
+                    usize::from(expected.is_some())
+                );
+                checker.in_testbench.set(true);
+                let start = checker.sink.error_count();
+                checker.check_storable(ty);
+                assert_eq!(checker.sink.error_count(), start, "testbench {}", name.text);
+                checker.in_testbench.set(false);
+                if name.text == "Nested" {
+                    bound = Some(checker.ast_ty(ty));
+                }
+                checked += 1;
+            }
+            assert_eq!(checked, 10);
+            let (store, concrete) = modules.iter().flat_map(|module| &module.items).fold(
+                (None, None),
+                |(store, concrete), item| match item {
+                    Item::Struct(structure) if structure.name.text == "Store" => {
+                        (Some(structure), concrete)
+                    }
+                    Item::Using(Using {
+                        kind: UsingKind::Alias { name, ty, .. },
+                        ..
+                    }) if name.text == "Concrete" => (store, Some(ty)),
+                    _ => (store, concrete),
+                },
+            );
+            let parameter = resolved
+                .declared(store.unwrap().params.params[0].name.span)
+                .unwrap();
+            let saved = checker.bind_arguments(Some(&[(
+                parameter,
+                TypeArgument::Type(bound.clone().unwrap()),
+            )]));
+            assert_eq!(
+                checker.growable_in(concrete.unwrap()),
+                None,
+                "an unrelated caller binding must not replace Store<integer>'s argument"
+            );
+            checker.restore_arguments(saved);
+            let function = modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .find_map(|item| {
+                    if let Item::Fn(function) = item {
+                        Some(function)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let id = resolved
+                .declared(function.generics.params[0].name.span)
+                .unwrap();
+            let Stmt::Let(local) = &function.body.as_ref().unwrap().stmts[0] else {
+                panic!("local")
+            };
+            let local = local.ty.as_ref().unwrap();
+            assert_eq!(checker.growable_in(local), None);
+            let saved = checker.bind_arguments(Some(&[(id, TypeArgument::Type(bound.unwrap()))]));
+            assert_eq!(checker.growable_in(local), Some("Vec"));
+            checker.restore_arguments(saved);
+            assert_eq!(checker.growable_in(local), None);
+            sources.reverse();
+        }
+    }
+
+    #[test]
+    fn c_aggregate_contracts_borrow_declarations_without_legacy_struct_maps() {
+        let mut sources = [
+            "module allowed;
+             pub struct Cell { pub word: integer }
+             pub type CellAlias = Cell;
+             pub type Samples = [real; 2];
+             pub type SamplesAlias = Samples;
+             pub struct Packet { pub first: CellAlias, pub samples: SamplesAlias }",
+            "module rejected;
+             pub struct Packet { pub byte: Char }
+             pub struct Empty {}
+             pub struct Derived(integer);
+             pub enum Tag { A, B }",
+            "module client;
+             type Good = allowed::Packet;
+             type Bad = rejected::Packet;
+             extern \"C\" {
+                 fn good(value: Good);
+                 fn samples(value: allowed::SamplesAlias);
+                 fn bad(value: Bad);
+                 fn empty(value: rejected::Empty);
+                 fn derived(value: rejected::Derived);
+                 fn tag(value: rejected::Tag);
+             }",
+        ];
+        for _ in 0..2 {
+            let mut sink = DiagnosticSink::default();
+            let mut modules = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+                })
+                .collect::<Vec<_>>();
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let mut checker = Checker::new(&mut sink, &resolved, &modules);
+            checker.collect(&modules);
+            let mut checked = 0;
+            for function in modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .filter_map(|item| match item {
+                    Item::ExternBlock { fns, .. } => Some(fns),
+                    _ => None,
+                })
+                .flatten()
+            {
+                let problem =
+                    checker.c_aggregate_problem(function.params[0].ty.as_ref().unwrap(), 0);
+                let expected = match function.name.text.as_str() {
+                    "good" | "samples" => None,
+                    "bad" => Some("field `byte`: Char has no declared C character ABI"),
+                    "empty" => Some("`rejected::Empty` has no fields"),
+                    "derived" => Some("`rejected::Derived` derives from another type"),
+                    "tag" => Some("`rejected::Tag` is not a struct of C scalars"),
+                    name => panic!("unexpected extern {name}"),
+                };
+                assert_eq!(problem.as_deref(), expected, "{}", function.name.text);
+                checked += 1;
+            }
+            assert_eq!(checked, 6);
+            sources.reverse();
         }
     }
 }

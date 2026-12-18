@@ -4,6 +4,139 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// Resolve `Matrix<T, R, C>(rows)` from the nominal result and the
+    /// source impl's original binders, never from a wildcard array key.
+    pub(super) fn check_applied_array_from(&mut self, call: &Expr, sym: &HashMap<String, Ty>) {
+        let Expr::Call {
+            callee,
+            type_args,
+            args,
+            qualifier: None,
+            bang: false,
+            span,
+        } = call
+        else {
+            return;
+        };
+        let (Expr::Path(path), [operand]) = (callee.as_ref(), args.as_slice()) else {
+            return;
+        };
+        if type_args.is_empty() || self.function_id(path).is_some() {
+            return;
+        }
+        let written = Type::Generic {
+            base: Box::new(Type::Path(path.clone())),
+            args: type_args.clone(),
+            span: *span,
+        };
+        let target = self.ast_ty(&written);
+        let Ty::Named(owner, _) = &target else { return };
+        let Some(role) = self.resolved.lang("from") else {
+            return;
+        };
+        let mut selected = None;
+        let mut ambiguous = false;
+        let mut has_array = false;
+        let mut has_other = false;
+        for implementation in self.declarations.implementations_for(*owner) {
+            if implementation
+                .trait_
+                .as_ref()
+                .and_then(|path| self.resolved.resolved(path.span))
+                != Some(role)
+            {
+                continue;
+            }
+            let Some(source) = implementation
+                .trait_args
+                .first()
+                .and_then(GenericArg::as_type)
+            else {
+                continue;
+            };
+            if !self
+                .declarations
+                .normalize_type(&source)
+                .is_some_and(|ty| matches!(ty.as_ref(), Type::Indexed { vector: false, .. }))
+            {
+                has_other = true;
+                continue;
+            }
+            has_array = true;
+            let concrete = if let Expr::Array { elems, .. } = operand {
+                let mut expected = self.ast_ty_for_impl(&source, &target, implementation);
+                // In `Vec<T>([...])`, the result binds T, but only the
+                // literal supplies the impl's N. Keep contextual element
+                // typing (notably String) while retaining the actual extent.
+                if let Ty::Array {
+                    len, family: None, ..
+                } = &mut expected
+                {
+                    if *len == 0 {
+                        let Ok(length) = u32::try_from(elems.len()) else {
+                            continue;
+                        };
+                        *len = length;
+                    }
+                }
+                self.assignable(&expected, operand, sym).then_some(expected)
+            } else {
+                let actual = self.type_of(operand, sym);
+                self.with_impl_operand_scope(
+                    &target,
+                    implementation,
+                    Some((&source, &actual)),
+                    || {
+                        Self::into_type_matches(&self.ast_ty(&source), &actual)
+                            .then_some(actual.clone())
+                    },
+                )
+                .flatten()
+            };
+            let Some(source) = concrete
+                .filter(|ty| matches!(ty, Ty::Array { family: None, .. }) && !ty.contains_error())
+            else {
+                continue;
+            };
+            let Some(function) = implementation.items.iter().find_map(|item| match item {
+                ImplItem::Fn(function) if function.name.text == "from" => {
+                    self.resolved.declared(function.name.span)
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            if selected.is_some() {
+                ambiguous = true;
+                break;
+            }
+            selected = Some(ArrayFromCall {
+                source,
+                target: target.clone(),
+                function,
+            });
+        }
+        if ambiguous {
+            self.error(
+                codes::TYPE_MISMATCH,
+                *span,
+                "more than one array conversion matches this call".into(),
+            );
+        } else if let Some(selected) = selected {
+            self.array_from_calls.insert(*span, selected);
+        } else if has_array && !has_other {
+            let actual = self.type_of(operand, sym);
+            if !actual.contains_error() {
+                self.error(
+                    codes::TYPE_MISMATCH,
+                    expr_span(operand),
+                    format!("no array conversion from `{}` to `{}` matches the declared element type and dimensions",
+                        self.ty_display(&actual), self.ty_display(&target)),
+                );
+            }
+        }
+    }
+
     /// Reject a named conversion unless its exact source/target pair is
     /// provided by `From` or by a total nominal derivation. Hardware lowering
     /// used to perform this check as a side effect, which meant test-only
@@ -19,10 +152,11 @@ impl<'a> Checker<'a> {
         if self.function_id(path).is_some() {
             return;
         }
-        let Some(target) = self.path_key(path) else {
+        let target_ty = self.path_ty(path);
+        let Some(target) = self.type_kind_name(&target_ty) else {
             return;
         };
-        if !self.structs.contains_key(&target) && !self.enum_variants.contains_key(&target) {
+        if !self.is_struct_ty(&target_ty) && !self.is_enum_ty(&target_ty) {
             return;
         }
         // Nominal packed-array newtypes use the same explicit raw-resize
@@ -35,7 +169,7 @@ impl<'a> Checker<'a> {
         let Some(source) = self.type_kind_name(&source_ty) else {
             return;
         };
-        if self.conversion_exists(&target, &source) {
+        if self.conversion_exists(&target_ty, &source_ty) {
             return;
         }
         self.error_with_help(
@@ -70,15 +204,18 @@ impl<'a> Checker<'a> {
             },
             _ => return,
         };
-        let [head] = path.segments.as_slice() else {
-            return;
-        };
-        let target = head.text.as_str();
-        let kernel = matches!(target, "integer" | "natural" | "real" | "Char");
-        let family = self
-            .path_key(path)
-            .is_some_and(|key| self.is_array_family(&key));
-        if !kernel && !family {
+        let target_ty = self.path_ty(path);
+        if !matches!(
+            target_ty,
+            Ty::Integer
+                | Ty::Natural
+                | Ty::Real
+                | Ty::Char
+                | Ty::Array {
+                    family: Some(_),
+                    ..
+                }
+        ) {
             return;
         }
         if let Expr::Path(path) = callee {
@@ -118,30 +255,15 @@ impl<'a> Checker<'a> {
         if !recorded {
             self.expr_types.borrow_mut().remove(&span);
         }
-        let short = |key: &str| key.rsplit("::").next().unwrap_or(key).to_string();
-        let source = match &source_ty {
-            Ty::Named(id, ..) => {
-                let key = self.definition_key(*id);
-                let record = key.as_ref().is_some_and(|key| {
-                    self.structs
-                        .get(key)
-                        .is_some_and(|(_, fields)| !fields.is_empty())
-                });
-                if !record {
-                    return;
-                }
-                key
-            }
-            Ty::Array {
-                family: None, elem, ..
-            } => self.ty_head(elem),
-            _ => return,
+        let composite = match &source_ty {
+            Ty::Named(id, _) => self
+                .declarations
+                .structure(*id)
+                .is_some_and(|structure| !structure.fields.is_empty()),
+            Ty::Array { family: None, .. } => self.checked_conversion_head(&source_ty).is_some(),
+            _ => false,
         };
-        let Some(source) = source else { return };
-        let routed = self.conversion_sigs.iter().any(|(to, from)| {
-            short(to) == target && (short(from) == short(&source) || from == "*")
-        });
-        if routed {
+        if !composite || self.has_explicit_conversion(&target_ty, &source_ty, true) {
             return;
         }
         self.error_with_help(
@@ -160,26 +282,26 @@ impl<'a> Checker<'a> {
 
     /// Whether `target(x)` is defined for an `x` of type `source`: an
     /// `impl From<source> for target`, or a total nominal derivation.
-    pub(super) fn conversion_exists(&self, target: &str, source: &str) -> bool {
-        target == source
-            || self
-                .conversion_sigs
-                .contains(&(target.to_string(), source.to_string()))
-            || self
-                .conversion_sigs
-                .contains(&(target.to_string(), "*".to_string()))
+    pub(super) fn conversion_exists(&self, target: &Ty, source: &Ty) -> bool {
+        use super::conversion_heads::ConversionHead::Definition;
+        matches!((self.checked_conversion_head(target), self.checked_conversion_head(source)),
+            (Some(Definition(a)), Some(Definition(b))) if a == b)
+            || self.has_explicit_conversion(target, source, true)
             || self.enum_conversion_is_total(target, source)
             || self.struct_conversion_is_total(target, source)
     }
 
     /// A chain-connected enum conversion is total only when every source
     /// variant also exists in the target domain.
-    fn enum_conversion_is_total(&self, target: &str, source: &str) -> bool {
-        let ancestor = |ancestor: &str, descendant: &str| {
+    fn enum_conversion_is_total(&self, target: &Ty, source: &Ty) -> bool {
+        let (Ty::Named(target, _), Ty::Named(source, _)) = (target, source) else {
+            return false;
+        };
+        let ancestor = |ancestor: DefId, descendant: DefId| {
             let mut current = descendant;
             let mut seen = HashSet::new();
-            while let Some(base) = self.enum_bases.get(current) {
-                if !seen.insert(current.to_string()) {
+            while let Some(base) = self.declarations.enum_base(current) {
+                if !seen.insert(current) {
                     return false;
                 }
                 if base == ancestor {
@@ -189,61 +311,47 @@ impl<'a> Checker<'a> {
             }
             false
         };
-        let connected = ancestor(target, source) || ancestor(source, target);
+        let connected = ancestor(*target, *source) || ancestor(*source, *target);
         connected
             && self
-                .enum_variants
-                .get(source)
-                .zip(self.enum_variants.get(target))
+                .enum_values
+                .members(*source)
+                .zip(self.enum_values.members(*target))
                 .is_some_and(|(source, target)| {
-                    source.iter().all(|variant| target.contains(variant))
+                    source
+                        .iter()
+                        .all(|(variant, _)| target.iter().any(|(member, _)| member == variant))
                 })
-    }
-
-    /// Whether `name` derives transitively from `base` as a struct.
-    fn struct_derives_from(&self, name: &str, base: &str) -> bool {
-        let mut current = name.to_string();
-        let mut seen = HashSet::new();
-        while seen.insert(current.clone()) {
-            let Some((Some(parent), _)) = self.structs.get(&current) else {
-                return false;
-            };
-            let Some(parent) = self.type_key(parent) else {
-                return false;
-            };
-            if parent == base {
-                return true;
-            }
-            current = parent;
-        }
-        false
     }
 
     /// A derived struct can always project to its base. Constructing in the
     /// other direction is representation-total only across fieldless newtype
     /// links such as `struct time(integer)`.
-    fn struct_conversion_is_total(&self, target: &str, source: &str) -> bool {
-        if self.struct_derives_from(source, target) {
-            return true;
-        }
-        let mut current = target.to_string();
-        let mut seen = HashSet::new();
-        while seen.insert(current.clone()) {
-            let Some((Some(parent), fields)) = self.structs.get(&current) else {
-                return false;
-            };
-            if !fields.is_empty() {
-                return false;
+    fn struct_conversion_is_total(&self, target: &Ty, source: &Ty) -> bool {
+        let ancestor = |descendant: &Ty, base: &Ty, fieldless: bool| {
+            let mut current = descendant.clone();
+            let mut seen = HashSet::new();
+            while let Ty::Named(owner, _) = current {
+                if !seen.insert(owner) {
+                    return false;
+                }
+                let Some(structure) = self.declarations.structure(owner) else {
+                    return false;
+                };
+                if fieldless && !structure.fields.is_empty() {
+                    return false;
+                }
+                let Some(parent) = structure.base.as_ref() else {
+                    return false;
+                };
+                current = self.ast_ty(parent);
+                if &current == base {
+                    return true;
+                }
             }
-            let Some(parent) = self.type_key(parent) else {
-                return false;
-            };
-            if parent == source {
-                return true;
-            }
-            current = parent;
-        }
-        false
+            false
+        };
+        ancestor(source, target, false) || ancestor(target, source, true)
     }
 
     /// Compile-time fit check for conversion expressions with constant
@@ -256,7 +364,7 @@ impl<'a> Checker<'a> {
                     Expr::Path(path) => self.path_key(path),
                     _ => return,
                 };
-                if !head.is_some_and(|key| self.array_families.contains(&key)) {
+                if !head.is_some_and(|key| self.is_array_family(&key)) {
                     return;
                 }
                 // A named constant or constant expression (`unsigned<W>`)
@@ -305,29 +413,10 @@ impl<'a> Checker<'a> {
         if width > 64 {
             return;
         }
-        /// Fold a constant integer expression, or `None` when it is not constant.
-        fn const_fold(e: &Expr) -> Option<i64> {
-            match e {
-                Expr::Binary { op, lhs, rhs, .. } => {
-                    let (a, b) = (const_fold(lhs)?, const_fold(rhs)?);
-                    match op {
-                        BinOp::Add => a.checked_add(b),
-                        BinOp::Sub => a.checked_sub(b),
-                        BinOp::Mul => a.checked_mul(b),
-                        BinOp::Div => a.checked_div(b),
-                        BinOp::Rem => a.checked_rem(b),
-                        _ => None,
-                    }
-                }
-                _ => signed_lit(e),
-            }
-        }
-        let Some(v) = args.first().and_then(|arg| {
-            const_fold(arg)
-                .or_else(|| self.constant_value(arg))
-                .map(i128::from)
-                .or_else(|| Self::fit_literal(arg))
-        }) else {
+        let Some(v) = args
+            .first()
+            .and_then(|arg| self.const_int(arg).or_else(|| Self::fit_literal(arg)))
+        else {
             return;
         };
         self.check_fits_width(v, width as u32, expr_span(site));
@@ -348,12 +437,12 @@ impl<'a> Checker<'a> {
                 let associated = self
                     .associated_owner_key(path)
                     .is_some_and(|owner| self.methods.contains_key(&(owner, name.clone())));
-                let target = self.path_key(path).unwrap_or_else(|| name.clone());
-                !associated && self.function_id(path).is_none() && self.is_conversion_name(&target)
+                !associated
+                    && self.function_id(path).is_none()
+                    && self.conversion_ty(path).is_some()
             }
             Expr::Index { base, .. } => {
-                matches!(base.as_ref(), Expr::Path(path) if self.path_key(path)
-                    .is_some_and(|name| self.is_conversion_name(&name)))
+                matches!(base.as_ref(), Expr::Path(path) if self.conversion_ty(path).is_some())
             }
             _ => false,
         };
@@ -434,7 +523,7 @@ impl<'a> Checker<'a> {
             } => matches!(elem.as_ref(), Ty::Char),
             _ => false,
         };
-        let enumeration = matches!(&ty, Ty::Named(id, ..)
+        let enumeration = matches!(&ty, Ty::Named(id, _)
             if self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Enum));
         let message = if spec.kind.is_radix() && matches!(ty, Ty::Real) {
             Some("a radix form (`x`, `X`, `b`, `o`) writes integers; this argument is a `real`")
@@ -464,22 +553,33 @@ impl<'a> Checker<'a> {
     /// only say "a named type" — never show that to a user.
     pub(super) fn ty_display(&self, t: &Ty) -> String {
         match t {
-            // A value argument tells two instances apart, so it is shown:
-            // `SrcPkt<8>`, not a bare `SrcPkt` for both (#779).
-            Ty::Named(id, arguments) if arguments.iter().any(|a| matches!(a, Ty::Value(_))) => {
+            Ty::Named(id, arguments) => {
                 let name = self
                     .resolved
                     .def(*id)
-                    .map_or_else(|| ty_name(t), |d| d.name.clone());
-                let arguments: Vec<String> = arguments.iter().map(|a| self.ty_display(a)).collect();
-                format!("{name}<{}>", arguments.join(", "))
+                    .map(|d| d.name.clone())
+                    .unwrap_or_else(|| ty_name(t));
+                // A value argument tells two instances apart, so it is shown:
+                // `SrcPkt<8>`, not a bare `SrcPkt` for both (#779). Type
+                // arguments alone are not: diagnostics name `Source`.
+                match arguments {
+                    Some(arguments)
+                        if arguments
+                            .iter()
+                            .any(|(_, argument)| matches!(argument, TypeArgument::Value(_))) =>
+                    {
+                        format!(
+                            "{name}<{}>",
+                            arguments
+                                .iter()
+                                .map(|(_, argument)| self.type_argument_display(argument))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                    _ => name,
+                }
             }
-            Ty::Value(value) => value.to_string(),
-            Ty::Named(id, ..) => self
-                .resolved
-                .def(*id)
-                .map(|d| d.name.clone())
-                .unwrap_or_else(|| ty_name(t)),
             // A length of 0 is a family whose width is not known here (a
             // width-generic parameter): its name says it, not `sfixed[0]`.
             Ty::Array {
@@ -540,14 +640,13 @@ impl<'a> Checker<'a> {
         let Some(function) = self.function_id(path) else {
             return self.runtime_call_return_type(name);
         };
-        let Some(declared) = self.fn_return_types.get(&function) else {
+        let Some(declaration) = self.callee_declaration(function) else {
             return self.runtime_call_return_type(name);
         };
-        let Some(declared) = declared else {
+        let Some(declared) = &declaration.ret else {
             return Ty::Void;
         };
-        let declared = declared.clone();
-        self.call_return_type(&declared, function, args, sym)
+        self.call_return_type(declared, function, args, sym)
     }
 
     /// One declared return type at a call site: a bare generic parameter
@@ -597,25 +696,30 @@ impl<'a> Checker<'a> {
                 vector,
                 span,
             } if self.value_generic(index, function).is_some() => {
-                let name = self.value_generic(index, function).unwrap_or_default();
-                let Some((_, params)) = self.generic_fns.get(&function) else {
+                let parameter = self.value_generic(index, function).unwrap();
+                let Some(declaration) = self.callee_declaration(function) else {
                     return Ty::Error;
                 };
-                let length = params.iter().zip(args).find_map(|(parameter, argument)| {
-                    let Some(Type::Indexed {
-                        index: Some(declared),
-                        ..
-                    }) = parameter
-                    else {
-                        return None;
-                    };
-                    (self.value_generic(declared, function).as_deref() == Some(name.as_str()))
-                        .then(|| match self.type_of(argument, sym) {
-                            Ty::Array { len, .. } => Some(len),
-                            _ => None,
-                        })
-                        .flatten()
-                });
+                let length = declaration
+                    .params
+                    .iter()
+                    .filter(|p| !p.is_self)
+                    .zip(args)
+                    .find_map(|(parameter_decl, argument)| {
+                        let Some(Type::Indexed {
+                            index: Some(declared),
+                            ..
+                        }) = parameter_decl.ty.as_ref()
+                        else {
+                            return None;
+                        };
+                        (self.value_generic(declared, function) == Some(parameter))
+                            .then(|| match self.type_of(argument, sym) {
+                                Ty::Array { len, .. } => Some(len),
+                                _ => None,
+                            })
+                            .flatten()
+                    });
                 let Some(length) = length else {
                     return self.ast_ty(declared);
                 };
@@ -630,25 +734,18 @@ impl<'a> Checker<'a> {
                 })
             }
             Type::Path(path) if path.segments.len() == 1 => {
-                let parameter_name = &path.segments[0].text;
-                match self.generic_fns.get(&function) {
-                    Some((generics, params))
-                        if generics
-                            .iter()
-                            .any(|parameter| parameter.name.text == *parameter_name) =>
+                let Some(parameter_id) = self.resolved.resolved(path.span) else {
+                    return self.ast_ty(declared);
+                };
+                match self.declarations.module_function(function) {
+                    Some(declaration)
+                        if declaration.generics.params.iter().any(|parameter| {
+                            self.resolved.declared(parameter.name.span) == Some(parameter_id)
+                        }) =>
                     {
                         // Bound where it appears in a parameter, directly
                         // (`x: T`) or as an element (`arr: [T; 4]`, `p: (T, U)`).
-                        params
-                            .iter()
-                            .zip(args)
-                            .find_map(|(parameter, argument)| {
-                                Self::bind_type_param(
-                                    parameter.as_ref()?,
-                                    &self.type_of(argument, sym),
-                                    parameter_name,
-                                )
-                            })
+                        self.infer_type_argument(declaration, parameter_id, args, sym)
                             .unwrap_or(Ty::Error)
                     }
                     _ => self.ast_ty(declared),
@@ -657,110 +754,138 @@ impl<'a> Checker<'a> {
             // `-> Option<unsigned<W>>`, `-> Option<T>`: each type argument
             // bound as a bare return type is. Unbound, `W` was left open,
             // and the result had no width.
-            Type::Generic { args: written, .. } => {
-                let Ty::Named(id, mut arguments) = self.ast_ty(declared) else {
+            Type::Generic { .. } => {
+                let Ty::Named(id, Some(mut arguments)) = self.ast_ty(declared) else {
                     return self.ast_ty(declared);
                 };
-                if arguments.len() == written.len() {
-                    for (argument, written) in arguments.iter_mut().zip(written) {
-                        let Some(ty) = written.as_type() else {
-                            continue;
-                        };
-                        let bound = self.call_return_type(&ty, function, args, sym);
-                        if !matches!(bound, Ty::Error) {
-                            *argument = bound;
-                        }
+                let unchanged = || Ty::Named(id, Some(arguments.clone()));
+                let Some(normalized) = self.declarations.normalize_type(declared) else {
+                    return unchanged();
+                };
+                let Type::Generic { args: written, .. } = normalized.as_ref() else {
+                    return unchanged();
+                };
+                let Some(parameters) = self.declarations.layout_params(id) else {
+                    return unchanged();
+                };
+                let Ok(written) = self.declarations.arguments(parameters, written) else {
+                    return unchanged();
+                };
+                for position in 0..arguments.len() {
+                    let (parameter, argument) = &arguments[position];
+                    let (Some(ty), TypeArgument::Type(current)) =
+                        (written.type_argument(*parameter), argument)
+                    else {
+                        continue;
+                    };
+                    let bound = self.call_return_type(ty, function, args, sym);
+                    if !matches!(bound, Ty::Error) && &bound != current {
+                        std::sync::Arc::make_mut(&mut arguments)[position].1 =
+                            TypeArgument::Type(bound);
                     }
                 }
-                Ty::Named(id, arguments)
+                Ty::Named(id, Some(arguments))
             }
             _ => self.ast_ty(declared),
         }
     }
 
-    /// What `name` stands for when a parameter written `ty` takes an argument
-    /// of type `argument`.
-    /// The value parameter (`W` of `<W: integer>`) `index` names, if any.
-    fn value_generic(&self, index: &Expr, function: DefId) -> Option<String> {
+    /// A width variable must be this function's original integer parameter.
+    fn value_generic(&self, index: &Expr, function: DefId) -> Option<DefId> {
         let Expr::Path(path) = index else {
             return None;
         };
-        let [segment] = path.segments.as_slice() else {
-            return None;
-        };
-        let (generics, _) = self.generic_fns.get(&function)?;
-        generics
+        let id = self.resolved.resolved(path.span)?;
+        self.declarations
+            .function(function)?
+            .generics
+            .params
             .iter()
-            .any(|parameter| {
-                parameter.name.text == segment.text
-                    && parameter
-                        .bound
-                        .as_ref()
-                        .and_then(type_head_name)
-                        .is_some_and(|head| head == "integer")
-            })
-            .then(|| segment.text.clone())
+            .find(|parameter| self.resolved.declared(parameter.name.span) == Some(id))
+            .and_then(|parameter| parameter.bound.as_ref())
+            .filter(|bound| matches!(self.ast_ty(bound), Ty::Integer))
+            .map(|_| id)
     }
 
-    /// Every type `name` takes where it appears inside `ty` (`(T, T)` gives
-    /// two), for bound and consistency checks.
-    /// Each type `name` takes inside a declared parameter type, with the
-    /// expression that gives it where the argument spells that position
-    /// (`(42, true)`'s `42`), so a literal can be told from a typed value.
-    /// A generic struct's arguments (`Box<T>` of a `Box<integer>`) count,
-    /// as `Ty` carries them (#622).
-    pub(super) fn type_param_occurrences<'e>(
-        ty: &Type,
-        argument: &Ty,
-        expression: Option<&'e Expr>,
-        name: &str,
-        out: &mut Vec<(Ty, Option<&'e Expr>)>,
-    ) {
-        match (ty, argument) {
-            _ if Self::is_direct_type_param(ty, name) => out.push((argument.clone(), expression)),
-            (Type::Indexed { base, .. }, Ty::Array { elem, .. }) => {
-                Self::type_param_occurrences(base, elem, None, name, out)
-            }
-            (Type::Tuple { elems, .. }, Ty::Tuple(arguments)) => {
-                let parts = match expression {
-                    Some(Expr::Tuple { elems, .. }) if elems.len() == arguments.len() => {
-                        elems.iter().map(Some).collect()
-                    }
-                    _ => vec![None; arguments.len()],
+    /// Prefer a known non-literal binding; preserve partial information when
+    /// no complete argument is available, then fall back to contextual literals.
+    pub(super) fn infer_type_argument(
+        &self,
+        declaration: &crate::syntax::ast::FnDecl,
+        parameter: DefId,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) -> Option<Ty> {
+        let mut inferred = None;
+        let mut best = u8::MAX;
+        for (declared, argument) in declaration
+            .params
+            .iter()
+            .filter(|parameter| !parameter.is_self)
+            .zip(args)
+        {
+            let Some(declared) = declared.ty.as_ref() else {
+                continue;
+            };
+            let mut occurrences = Vec::new();
+            self.type_param_occurrences(
+                declared,
+                &self.type_of(argument, sym),
+                Some(argument),
+                parameter,
+                &mut occurrences,
+            );
+            for (ty, position) in occurrences {
+                if matches!(ty, Ty::Error) {
+                    continue;
+                }
+                let priority = if position.is_some_and(Self::is_contextual_literal) {
+                    2
+                } else if ty.contains_error() {
+                    1
+                } else {
+                    0
                 };
-                for ((elem, argument), part) in elems.iter().zip(arguments).zip(parts) {
-                    Self::type_param_occurrences(elem, argument, part, name, out);
-                }
-            }
-            (Type::Generic { args, .. }, Ty::Named(_, arguments)) => {
-                for (arg, argument) in args.iter().zip(arguments) {
-                    if let Some(arg) = arg.as_type() {
-                        Self::type_param_occurrences(&arg, argument, None, name, out);
+                if priority < best {
+                    inferred = Some(ty);
+                    best = priority;
+                    if best == 0 {
+                        return inferred;
                     }
                 }
             }
-            _ => {}
         }
+        inferred
     }
 
-    pub(super) fn bind_type_param(ty: &Type, argument: &Ty, name: &str) -> Option<Ty> {
+    /// What a resolved parameter stands for when `ty` takes an argument
+    /// of type `argument`.
+    pub(super) fn bind_type_param(&self, ty: &Type, argument: &Ty, parameter: DefId) -> Option<Ty> {
         match (ty, argument) {
-            _ if Self::is_direct_type_param(ty, name) => {
+            _ if self.is_direct_type_param(ty, parameter) => {
                 (!matches!(argument, Ty::Error)).then(|| argument.clone())
             }
             (Type::Indexed { base, .. }, Ty::Array { elem, .. }) => {
-                Self::bind_type_param(base, elem, name)
+                self.bind_type_param(base, elem, parameter)
             }
             (Type::Tuple { elems, .. }, Ty::Tuple(arguments)) => elems
                 .iter()
                 .zip(arguments)
-                .find_map(|(elem, argument)| Self::bind_type_param(elem, argument, name)),
-            // `a: Vector<T, 3>` given a `Vector<integer, 3>` (#886).
-            (Type::Generic { args, .. }, Ty::Named(_, arguments))
-                if args.len() == arguments.len() =>
-            {
-                args.iter().zip(arguments).find_map(|(arg, argument)| {
-                    Self::bind_type_param(&arg.as_type()?, argument, name)
+                .find_map(|(elem, argument)| self.bind_type_param(elem, argument, parameter)),
+            (Type::Generic { base, args, .. }, Ty::Named(owner, Some(actual))) => {
+                let Type::Path(path) = base.as_ref() else {
+                    return None;
+                };
+                if self.resolved.resolved(path.span) != Some(*owner) {
+                    return None;
+                }
+                let params = self.declarations.layout_params(*owner)?;
+                let applied = self.declarations.arguments(params, args).ok()?;
+                actual.iter().find_map(|(id, argument)| match argument {
+                    TypeArgument::Type(ty) => {
+                        self.bind_type_param(applied.type_argument(*id)?, ty, parameter)
+                    }
+                    TypeArgument::Value(_) => None,
                 })
             }
             _ => None,
@@ -769,11 +894,15 @@ impl<'a> Checker<'a> {
 
     /// Whether `ty` names one of `function`'s type parameters.
     fn mentions_type_param(&self, ty: &Type, function: DefId) -> bool {
-        let Some((generics, _)) = self.generic_fns.get(&function) else {
+        let Some(declaration) = self.declarations.module_function(function) else {
             return false;
         };
-        generics.iter().any(|parameter| {
-            Self::bind_type_param(ty, &Ty::Integer, &parameter.name.text).is_some()
+        declaration.generics.params.iter().any(|parameter| {
+            self.resolved
+                .declared(parameter.name.span)
+                .is_some_and(|parameter| {
+                    self.bind_type_param(ty, &Ty::Integer, parameter).is_some()
+                })
         })
     }
 
@@ -784,15 +913,12 @@ impl<'a> Checker<'a> {
         match name {
             "rand" | "randint" => Ty::Integer,
             "uniform" => Ty::Real,
-            "exists" => self.ty_from_head("Bool"),
+            "exists" => self.bool_ty(),
             "seed" | "print" | "assert" | "warn" | "write" | "await" | "wait" | "tick"
             | "clock" | "stop" | "finish" => Ty::Void,
             "read" | "resize" => Ty::Error,
             // `format!`: a `String` (alloc proposal).
-            "format" => self
-                .resolved
-                .lang("String")
-                .map_or(Ty::Error, |string| Ty::Named(string, Vec::new())),
+            "format" => self.resolved.lang("String").map_or(Ty::Error, Ty::named),
             _ => Ty::Error,
         }
     }
@@ -817,7 +943,7 @@ impl<'a> Checker<'a> {
                 .methods
                 .contains_key(&(owner.clone(), name.text.clone()))
                 || (matches!(name.text.as_str(), "default" | "new")
-                    && self.is_conversion_name(&owner))
+                    && self.associated_conversion_ty(p).is_some())
             {
                 return;
             }
@@ -829,7 +955,6 @@ impl<'a> Checker<'a> {
             // so a misspelled or unimported call passed every stage and failed
             // in the backend as "unsupported call `abs` in testbench
             // expression", blaming the emitter for a missing `use`.
-            let callee_key = self.path_key(p).unwrap_or_else(|| name.text.clone());
             // `rising(clk)`: a method called as a free function. The checker
             // took any method name for one, which no lowering supports, and
             // hardware failed (E-P017) (#634). Methods are called on their
@@ -838,8 +963,8 @@ impl<'a> Checker<'a> {
             // lowering supports either; a `static fn` is called through its
             // type, not on a receiver (#710).
             let method_only = p.segments.len() == 1
-                && self.callee_is_declared(&callee_key)
-                && !self.callee_is_declared_as_function(&callee_key);
+                && self.callee_is_declared(p)
+                && !self.callee_is_declared_as_function(p);
             if method_only {
                 let shown = |arguments: &[Expr]| {
                     arguments
@@ -848,14 +973,12 @@ impl<'a> Checker<'a> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
-                let (message, help) = match self.static_owners.get(&name.text) {
+                let (message, help) = match self.static_method_owner(&name.text) {
                     Some(owner) => (
                         format!("`{}` is an associated function, not a function", name.text),
                         format!(
                             "call it through its type: `{}::{}({})`",
-                            owner
-                                .as_deref()
-                                .map_or("Type", |owner| self.key_leaf(owner)),
+                            owner.map_or("Type", |owner| self.key_leaf(owner)),
                             name.text,
                             shown(args)
                         ),
@@ -876,7 +999,7 @@ impl<'a> Checker<'a> {
                 self.error_with_help(codes::UNKNOWN_NAME, expr_span(callee), message, help);
                 return;
             }
-            if !self.callee_is_declared(&callee_key) {
+            if !self.callee_is_declared(p) {
                 self.error_with_help(
                     codes::UNKNOWN_NAME,
                     expr_span(callee),
@@ -888,7 +1011,15 @@ impl<'a> Checker<'a> {
             }
             return;
         };
-        if self.receiver_members.contains(&function) && p.segments.len() == 1 {
+        let Some(declaration) = self.callee_declaration(function) else {
+            return;
+        };
+        let receiver_member = self.methods.values().any(|method| {
+            std::ptr::eq(method.function, declaration)
+                && method.has_receiver()
+                && !self.is_entity_ty(&self.ast_ty(&method.implementation.target))
+        });
+        if receiver_member && p.segments.len() == 1 {
             self.error_with_help(
                 codes::INVALID_METHOD_CALL,
                 expr_span(callee),
@@ -903,9 +1034,11 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let Some(&want) = self.fn_arity.get(&function) else {
-            return;
-        };
+        let want = declaration
+            .params
+            .iter()
+            .filter(|parameter| !parameter.is_self)
+            .count();
         if args.len() != want {
             self.error(
                 codes::TYPE_MISMATCH,
@@ -932,15 +1065,23 @@ impl<'a> Checker<'a> {
         args: &[Expr],
         sym: &HashMap<String, Ty>,
     ) {
-        let Some(params) = self.fn_param_types.get(&function).cloned() else {
+        let Some(declaration) = self.callee_declaration(function) else {
             return;
         };
         // A generic callee binds its own parameters: inside an instantiation
         // (`f((x, x))` in `f<T>` with `T = integer`) the outer binding does
         // not apply to its `x: T`.
-        let generic = self.generic_fns.contains_key(&function);
-        for (arg, pty) in args.iter().zip(params.iter()) {
-            let Some(pty) = pty else { continue };
+        let generic = self
+            .declarations
+            .module_function(function)
+            .is_some_and(|declaration| !declaration.generics.params.is_empty());
+        for (arg, parameter) in args.iter().zip(
+            declaration
+                .params
+                .iter()
+                .filter(|parameter| !parameter.is_self),
+        ) {
+            let Some(pty) = &parameter.ty else { continue };
             let saved = generic.then(|| self.type_bindings.replace(HashMap::new()));
             let want = self.ast_ty(pty);
             if let Some(saved) = saved {
@@ -997,7 +1138,7 @@ impl<'a> Checker<'a> {
                 .methods
                 .contains_key(&(owner.clone(), name.text.clone()))
                 || (matches!(name.text.as_str(), "default" | "new")
-                    && self.is_conversion_name(&owner))
+                    && self.associated_conversion_ty(path).is_some())
             {
                 return;
             }
@@ -1054,7 +1195,7 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
-                let requested = runtime_view(&declared);
+                let requested = runtime_view(&declared, self.resolved.lang("vec"));
                 // A runtime array's element: `integer`, a sized packed
                 // numeric, or a fixed array of them (`[[unsigned<8>; 4]]`).
                 fn element(ty: &Ty) -> bool {
@@ -1075,7 +1216,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // `read<[Logic]>`: a character enum reads as text.
-                let symbols = |ty: &Ty| matches!(ty, Ty::Named(id, ..) if self.is_char_enum(*id));
+                let symbols = |ty: &Ty| matches!(ty, Ty::Named(id, _) if self.is_char_enum(*id));
                 let supported = matches!(requested, Ty::Integer)
                     // `read<String>`: the file's text.
                     || self.is_string(&requested)
@@ -1120,9 +1261,7 @@ impl<'a> Checker<'a> {
                     "`read<T>` needs a type, not a value".to_string(),
                 );
             }
-        } else if !type_args.is_empty()
-            && !self.is_conversion_name(&self.path_key(path).unwrap_or_else(|| name.text.clone()))
-        {
+        } else if !type_args.is_empty() && self.conversion_ty(path).is_none() {
             // A conversion names its target's arguments: `Vector<integer,
             // 3>([1, 2, 3])` as `unsigned<8>(x)` does.
             self.error(
@@ -1251,7 +1390,7 @@ impl<'a> Checker<'a> {
             "write" => {
                 // `write!(f, "fmt", ..)` appends to a `Display::fmt` output.
                 let formatter = self.type_of(&args[0], sym);
-                let is_formatter = matches!(&formatter, Ty::Named(id, ..)
+                let is_formatter = matches!(&formatter, Ty::Named(id, _)
                     if self.resolved.def(*id).is_some_and(|d| d.name == "Formatter"));
                 if !is_formatter {
                     self.error_with_help(
@@ -1277,6 +1416,7 @@ impl<'a> Checker<'a> {
                 let Some(argument) = args.first() else {
                     return;
                 };
+                let delay = self.await_operand_is_time(argument, sym);
                 // `await <condition> for <time>`: the timeout is a time and
                 // the awaited thing an edge or condition, not a time.
                 if let Some(timeout) = args.get(1) {
@@ -1289,7 +1429,7 @@ impl<'a> Checker<'a> {
                                 .to_string(),
                         );
                     }
-                    if self.await_operand_is_time(argument, sym) {
+                    if delay {
                         self.error_with_help(
                             codes::TYPE_MISMATCH,
                             expr_span(argument),
@@ -1300,14 +1440,11 @@ impl<'a> Checker<'a> {
                         return;
                     }
                 }
-                // A suffixed literal (`5ns`) is a time; lowering checks its
-                // range.
-                if matches!(argument, Expr::SuffixLit { .. }) {
+                if delay {
                     return;
                 }
                 let ty = self.type_of(argument, sym);
-                if self.await_operand_is_time(argument, sym) {
-                } else if matches!(ty, Ty::Integer | Ty::Real) {
+                if matches!(ty, Ty::Integer | Ty::Real) {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         expr_span(argument),
@@ -1338,26 +1475,35 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether an `await` operand is a time: a suffixed literal (`5ns`) or a
-    /// value of `time`.
-    fn await_operand_is_time(&mut self, operand: &Expr, sym: &HashMap<String, Ty>) -> bool {
-        if matches!(operand, Expr::SuffixLit { .. }) {
-            return true;
-        }
+    fn await_operand_is_time(&self, operand: &Expr, sym: &HashMap<String, Ty>) -> bool {
         let ty = self.type_of(operand, sym);
-        self.type_kind_name(&ty)
-            .is_some_and(|name| name.rsplit("::").next() == Some("time"))
+        is_time_operand(operand, Some(&ty), self.resolved)
     }
 
     /// Whether a bare call name is something the language declares somewhere:
     /// a `fn`, a type used as a conversion, or one of the runtime-provided std
-    /// functions that never reach `fn_arity`. Anything else does not exist.
-    pub(super) fn callee_is_declared(&self, name: &str) -> bool {
+    /// functions with no source declaration. Anything else does not exist.
+    pub(super) fn callee_is_declared(&self, path: &Path) -> bool {
+        self.callee_is_declared_as_function(path)
+            || path.segments.last().is_some_and(|last| {
+                self.method_overloads
+                    .keys()
+                    .any(|(_, method)| method == &last.text)
+            })
+    }
+
+    /// Runtime primitives and source-selected value/function declarations, without methods.
+    pub(super) fn callee_is_declared_as_function(&self, path: &Path) -> bool {
+        let Some(last) = path.segments.last() else {
+            return false;
+        };
+        let key = self.path_key(path);
+        let name = key.as_deref().unwrap_or(&last.text);
         // Runtime-provided (std::rand, std::fs) — declared by the runtime, not
         // by a `fn`. Kept beside `check_runtime_call_arity`'s list.
         if matches!(
             name,
-            "rand" | "uniform" | "randint" | "seed" | "exists" | "read"
+            "rand" | "uniform" | "randint" | "seed" | "exists" | "read" | "format"
         ) {
             return true;
         }
@@ -1383,35 +1529,22 @@ impl<'a> Checker<'a> {
         }
         // A conversion names a value type. Entities are instantiated with a
         // struct literal and are never callable values.
-        if self.is_conversion_name(name) {
+        if self.conversion_ty(path).is_some() {
             return true;
         }
-        // A method reached through UFCS-ish sugar, or a trait method the
-        // receiver supplies: if any type implements a method of this name it
-        // is not an unknown *function*.
-        self.callee_is_declared_as_function(name) || self.methods.keys().any(|(_, m)| m == name)
+        self.function_id(path).is_some()
     }
 
-    /// [`Self::callee_is_declared`] without the method fallback: a runtime
-    /// function, a compiler primitive or a conversion.
-    pub(super) fn callee_is_declared_as_function(&self, name: &str) -> bool {
-        matches!(
-            name,
-            "rand" | "uniform" | "randint" | "seed" | "exists" | "read"
-        ) || matches!(
-            name,
-            "print"
-                | "assert"
-                | "warn"
-                | "write"
-                | "await"
-                | "wait"
-                | "tick"
-                | "clock"
-                | "stop"
-                | "finish"
-                | "resize"
-        ) || self.is_conversion_name(name)
+    /// A unique static owner improves the suggestion; ambiguity must not pick one.
+    pub(super) fn static_method_owner(&self, name: &str) -> Option<Option<&str>> {
+        let mut owners = self
+            .methods
+            .iter()
+            .filter_map(|((owner, method), contract)| {
+                (method == name && contract.function.is_static).then_some(owner.as_str())
+            });
+        let first = owners.next()?;
+        Some(owners.all(|owner| owner == first).then_some(first))
     }
 
     /// The definition a call's path names, when it resolves to a function.
@@ -1419,27 +1552,59 @@ impl<'a> Checker<'a> {
         self.resolved.resolved(path.span).filter(|id| {
             self.resolved.kind_of(*id) == Some(DefKind::Fn)
                 // An impl member called by its bare name (#391).
-                || (path.segments.len() == 1 && self.fn_arity.contains_key(id))
+                || (path.segments.len() == 1 && self.bare_member(*id).is_some())
         })
     }
 
-    /// Whether `name` is one of the built-in conversions rather than an ordinary
-    /// call.
-    pub(super) fn is_conversion_name(&self, name: &str) -> bool {
-        if matches!(name, "integer" | "natural" | "real" | "Char")
-            || self.is_array_family(name)
-            || self.structs.contains_key(name)
-            || self.enum_variants.contains_key(name)
-        {
-            return true;
-        }
-        let Some(alias) = self.aliases.get(name) else {
-            return false;
+    /// A non-generic member of a non-generic impl: its own impl's bodies call
+    /// it by its bare name, checked like a free function's call (#391); a
+    /// generic one is left to its qualified calls.
+    fn bare_member(&self, id: DefId) -> Option<&'a FnDecl> {
+        self.declarations
+            .impl_method(id)
+            .filter(|(function, implementation)| {
+                implementation.params.params.is_empty() && function.generics.params.is_empty()
+            })
+            .map(|(function, _)| function)
+    }
+
+    /// The declaration behind [`Self::function_id`]: a free function or a
+    /// bare-called impl member.
+    pub(super) fn callee_declaration(&self, function: DefId) -> Option<&'a FnDecl> {
+        self.declarations
+            .function(function)
+            .or_else(|| self.bare_member(function))
+    }
+
+    /// A conversion target is the checked, alias-normalized value type selected
+    /// by the source path, never another declaration with the same leaf name.
+    pub(super) fn conversion_ty(&self, path: &Path) -> Option<Ty> {
+        self.checked_conversion_ty(self.path_ty(path))
+    }
+
+    fn checked_conversion_ty(&self, ty: Ty) -> Option<Ty> {
+        let value_type = match &ty {
+            Ty::Integer | Ty::Natural | Ty::Real | Ty::Char => true,
+            Ty::Array { .. } => {
+                let mut element = &ty;
+                while let Ty::Array { elem, .. } = element {
+                    element = elem;
+                }
+                self.entity_id(element).is_none()
+            }
+            Ty::Named(id, _) => {
+                self.resolved.kind_of(*id) == Some(DefKind::Struct)
+                    || self.is_enum_ty(&ty)
+                    || self.resolved.builtin("string") == Some(*id)
+            }
+            _ => false,
         };
-        self.resolve_alias_type(alias)
-            .as_ref()
-            .and_then(|ty| self.type_key(ty))
-            .is_some_and(|head| !self.entities.contains_key(&head))
+        value_type.then_some(ty)
+    }
+
+    /// Preserve the qualifier's resolver span for synthetic `T::new()` calls.
+    pub(super) fn associated_conversion_ty(&self, path: &Path) -> Option<Ty> {
+        self.checked_conversion_ty(self.associated_owner_ty(path)?)
     }
 
     /// The write restrictions `self` carries inside an impl on a view: each
@@ -1447,30 +1612,21 @@ impl<'a> Checker<'a> {
     /// be driven. Empty for any other impl target, where `self` is plain data.
     pub(super) fn self_view_dirs(&self, target: &Type) -> PortDirs {
         let mut dirs = PortDirs::default();
-        let Some(key) = self.type_key(target) else {
+        let Some((_, view)) = self.declarations.applied_view(target) else {
             return dirs;
         };
-        let Some(leaves) = self.view_dirs.get(&key) else {
-            return dirs;
-        };
-        for (field, dir) in leaves {
-            if *dir == Direction::In {
-                dirs.illegal.insert(format!("self.{field}"));
+        for field in &view.fields {
+            if field.dir == Direction::In {
+                dirs.illegal.insert(format!("self.{}", field.name.text));
             }
         }
         dirs
     }
 
-    /// Bring `names` into scope as generic parameters, returning the previous
-    /// set for the caller to restore.
-    pub(super) fn push_type_params<'n>(
-        &self,
-        names: impl Iterator<Item = &'n String>,
-    ) -> HashSet<String> {
-        let mut scope = self.type_params.borrow_mut();
-        let saved = scope.clone();
-        scope.extend(names.cloned());
-        saved
+    /// Retain an enclosing generic scope; the caller restores the old flag.
+    pub(super) fn push_generic_scope(&self, params: &Params) -> bool {
+        self.in_generic_scope
+            .replace(self.in_generic_scope.get() || !params.params.is_empty())
     }
 
     /// An entity may be instantiated only at the root layer of another
@@ -1487,14 +1643,12 @@ impl<'a> Checker<'a> {
     /// Instantiating from a function would also mean a function could bring a
     /// process into being, which only an entity may do.
     pub(super) fn check_instance_placement(&mut self, l: &LetDecl) {
-        let Some(head) = l.ty.as_ref().and_then(|ty| self.type_key(ty)) else {
+        let Some(_) =
+            l.ty.as_ref()
+                .and_then(|ty| self.declarations.entity_type_id(ty))
+        else {
             return;
         };
-        if !self.entities.contains_key(&head)
-            || self.type_params.borrow().contains(self.key_leaf(&head))
-        {
-            return;
-        }
         if l.is_static {
             self.error_with_help(
                 codes::INSTANCE_PLACEMENT,
@@ -1530,7 +1684,7 @@ impl<'a> Checker<'a> {
     /// Whether `t` names an entity — i.e. an array of it is an *instance*
     /// array, which is always declared with a plain element count.
     pub(super) fn is_entity_ty(&self, t: &Ty) -> bool {
-        matches!(t, Ty::Named(id, ..)
+        matches!(t, Ty::Named(id, _)
             if self.resolved.def(*id).map(|d| d.kind) == Some(DefKind::Entity))
     }
 }

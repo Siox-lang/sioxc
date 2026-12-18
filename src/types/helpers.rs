@@ -48,7 +48,9 @@ pub(super) fn collect_char_patterns(p: &Pattern, out: &mut Vec<(char, Span)>) {
 pub(super) fn pattern_covers(p: &Pattern) -> (Vec<String>, bool) {
     match p {
         Pattern::Wildcard => (Vec::new(), true),
-        Pattern::Path(pp) if pp.segments.len() >= 2 => (vec![pp.segments[1].text.clone()], false),
+        Pattern::Path(pp) if pp.segments.len() >= 2 => {
+            (vec![pp.segments.last().unwrap().text.clone()], false)
+        }
         // A char-valued enum declares its variants as character literals
         // (`enum Logic { '0', '1', … }`), so the pattern names one directly.
         Pattern::CharLit { ch, .. } => (vec![format!("'{ch}'")], false),
@@ -218,26 +220,21 @@ pub(super) fn is_comparison(op: &BinOp) -> bool {
     )
 }
 
-// std's `Vec` (the `vec` lang item) for the check under way: a `Vec<T>`
-// and a runtime `[T]` still assign to one another while `[T]` is retired
-// (vec phases 2 and 5).
-thread_local! {
-    pub(super) static VEC: std::cell::Cell<Option<crate::resolve::DefId>> =
-        const { std::cell::Cell::new(None) };
-}
-
 /// The element of a `Vec<T>`, when `ty` is one.
-pub(super) fn vec_element(ty: &Ty) -> Option<&Ty> {
+pub(super) fn vec_element(ty: &Ty, vec: Option<DefId>) -> Option<&Ty> {
     match ty {
-        Ty::Named(id, arguments) if VEC.with(|vec| vec.get()) == Some(*id) => arguments.first(),
+        Ty::Named(id, Some(arguments)) if Some(*id) == vec => match arguments.as_ref() {
+            [(_, TypeArgument::Type(element))] => Some(element),
+            _ => None,
+        },
         _ => None,
     }
 }
 
 /// A `Vec<T>` as the runtime array `[T]` it is stored as; anything else as
 /// it is.
-pub(super) fn runtime_view(ty: &Ty) -> Ty {
-    match vec_element(ty) {
+pub(super) fn runtime_view(ty: &Ty, vec: Option<DefId>) -> Ty {
+    match vec_element(ty, vec) {
         Some(element) => Ty::Array {
             elem: Box::new(element.clone()),
             len: 0,
@@ -251,18 +248,34 @@ pub(super) fn runtime_view(ty: &Ty) -> Ty {
 /// Whether a value of type `rhs` may be assigned to `lhs` with no conversion.
 /// A width of `0` is "not yet known" (parametric) and assumed compatible — the
 /// concrete width check happens after elaboration.
-pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
+pub(super) fn compatible(lhs: &Ty, rhs: &Ty, vec: Option<DefId>) -> bool {
     use Ty::*;
     if matches!(lhs, Error) || matches!(rhs, Error) {
         return true;
     }
-    if vec_element(lhs).is_some() != vec_element(rhs).is_some() {
-        // A `Vec<T>` copies to and from a plain array of `T`, fixed or
-        // not; a copy into a `[T; N]` checks the length when it runs (#457).
-        let (lhs, rhs) = (runtime_view(lhs), runtime_view(rhs));
-        if matches!(lhs, Array { family: None, .. }) && matches!(rhs, Array { family: None, .. }) {
-            return compatible(&lhs, &rhs);
-        }
+    // Vec copies to/from a plain array; fixed target lengths are checked at
+    // runtime. Compare borrowed elements without building temporary array types.
+    if let (
+        Some(left),
+        Array {
+            elem: right,
+            family: None,
+            ..
+        },
+    ) = (vec_element(lhs, vec), rhs)
+    {
+        return compatible(left, right, vec);
+    }
+    if let (
+        Array {
+            elem: left,
+            family: None,
+            ..
+        },
+        Some(right),
+    ) = (lhs, vec_element(rhs, vec))
+    {
+        return compatible(left, right, vec);
     }
     match (lhs, rhs) {
         (Real, Real) | (Char, Char) | (Natural, Natural) => true,
@@ -281,19 +294,10 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
             },
             Integer,
         ) => true,
-        // Type arguments agree position by position; a side without them
-        // (an unapplied or not-yet-applied name) takes any.
-        (Named(a, x), Named(b, y)) => {
-            a == b
-                && (x.is_empty()
-                    || y.is_empty()
-                    || x.len() == y.len() && x.iter().zip(y).all(|(x, y)| compatible(x, y)))
-        }
+        (Named(..), Named(..)) => lhs.same_known_type(rhs),
         (Tuple(a), Tuple(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| compatible(a, b))
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| compatible(a, b, vec))
         }
-        // A value argument (`8` of `Packet<8>`) agrees only with itself.
-        (Value(a), Value(b)) => a == b,
         // All indexed collections use the same shape. Nominal families do not
         // gate assignment; their behavior lives in trait implementations.
         // A binary point does: a fixed or float format keeps its fraction at
@@ -314,7 +318,7 @@ pub(super) fn compatible(lhs: &Ty, rhs: &Ty) -> bool {
                 low: low_b,
             },
         ) => {
-            compatible(ea, eb)
+            compatible(ea, eb, vec)
                 && (*la == 0 || *lb == 0 || la == lb)
                 && (*la == 0
                     || *lb == 0
@@ -337,7 +341,7 @@ pub(super) fn strlit_help(lhs: &Ty, value: &Expr) -> Option<String> {
         return None;
     };
     match lhs {
-        Ty::Char | Ty::Named(..) => Some(if text.chars().count() == 1 {
+        Ty::Char | Ty::Named(_, _) => Some(if text.chars().count() == 1 {
             format!("`\"{text}\"` is a string; for a single {} value use a character literal `'{text}'`", ty_name(lhs))
         } else {
             format!("`\"{text}\"` is a string (a `Char` array); a {} is one character, written `'c'`", ty_name(lhs))
@@ -360,7 +364,7 @@ pub(super) fn ty_name(t: &Ty) -> String {
         Ty::Integer => "integer".to_string(),
         Ty::Natural => "natural".to_string(),
         Ty::Char => "Char".to_string(),
-        Ty::Named(..) => "a named type".to_string(),
+        Ty::Named(_, _) => "a named type".to_string(),
         Ty::Array {
             family: Some(name),
             len: 0,
@@ -380,19 +384,8 @@ pub(super) fn ty_name(t: &Ty) -> String {
             elems.iter().map(ty_name).collect::<Vec<_>>().join(", ")
         ),
         Ty::Void => "no value".to_string(),
-        Ty::Value(value) => value.to_string(),
         Ty::Error => "<unknown>".to_string(),
     }
-}
-
-/// The value of an integer literal, allowing a leading unary minus.
-/// Only a plain local name can be looked up; a field or nested index has no
-/// entry, and is skipped rather than guessed at.
-pub(super) fn declared_bounds_of(
-    base: &Expr,
-    bounds: &std::cell::RefCell<HashMap<String, (i64, i64)>>,
-) -> Option<(i64, i64)> {
-    declared_labels_of(base, bounds).map(|(left, right)| (left.min(right), left.max(right)))
 }
 
 /// A declared array name's labels in written order, `'left` then `'right`.
@@ -426,7 +419,19 @@ pub(super) fn signed_lit(e: &Expr) -> Option<i64> {
 /// An unsigned integer literal's value, honouring radix prefixes and `_`
 /// separators.
 pub(super) fn unsigned_lit_text(text: &str) -> Option<u64> {
-    crate::syntax::unsigned_literal_value(text)
+    u64::try_from(unsigned_lit_magnitude(text)?).ok()
+}
+
+/// Preserve the analysis domain before a consumer chooses its ABI boundary.
+pub(super) fn unsigned_lit_magnitude(text: &str) -> Option<u128> {
+    let text = text.replace('_', "");
+    if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u128::from_str_radix(digits, 16).ok()
+    } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+        u128::from_str_radix(digits, 2).ok()
+    } else {
+        text.parse().ok()
+    }
 }
 
 /// The element count an explicit range covers, when both bounds are
@@ -442,39 +447,73 @@ pub(super) fn explicit_range_len(e: &Expr) -> Option<u32> {
         .checked_add(1)
 }
 
-/// An impl target's constant arguments by position (`impl<T> Vector<T, 3>`
-/// is `[None, Some(3)]`); `None` when every argument is a bound name.
-pub(crate) fn specialization_pattern(target: &Type) -> Option<Vec<Option<i128>>> {
-    let Type::Generic { args, .. } = target else {
-        return None;
-    };
-    let pattern: Vec<Option<i128>> = args
-        .iter()
-        .map(|argument| match argument {
-            GenericArg::Positional(Expr::Int { text, .. }) => {
-                unsigned_lit_text(text).map(i128::from)
-            }
-            _ => None,
-        })
-        .collect();
-    pattern.iter().any(Option::is_some).then_some(pattern)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// `Vector<_, 3>`: a specialized impl's owner key.
-pub(super) fn specialized_key(head: &str, pattern: &[Option<i128>]) -> String {
-    format!("{head}<{}>", pattern_text(pattern, ", "))
-}
-
-/// The name a specialized impl's method takes after checking, unique per
-/// impl: `cross` of `impl<T> Vector<T, 3>` is `cross$_3`.
-pub(crate) fn specialized_method_name(name: &str, pattern: &[Option<i128>]) -> String {
-    format!("{name}${}", pattern_text(pattern, "_"))
-}
-
-fn pattern_text(pattern: &[Option<i128>], separator: &str) -> String {
-    pattern
-        .iter()
-        .map(|value| value.map_or_else(|| "_".to_string(), |value| value.to_string()))
-        .collect::<Vec<_>>()
-        .join(separator)
+    #[test]
+    fn vec_views_use_explicit_identity_and_preserve_element_contracts() {
+        let vector = |owner, parameter, element| {
+            Ty::Named(
+                DefId(owner),
+                Some(vec![(DefId(parameter), TypeArgument::Type(element))].into()),
+            )
+        };
+        let array = |element, len| Ty::Array {
+            elem: Box::new(element),
+            len,
+            family: None,
+            low: 0,
+        };
+        let first = vector(10, 11, Ty::Integer);
+        let second = vector(20, 21, Ty::Real);
+        let snapshot = first.clone();
+        let integers = array(Ty::Integer, 4);
+        for _ in 0..2 {
+            assert_eq!(vec_element(&first, Some(DefId(10))), Some(&Ty::Integer));
+            assert_eq!(vec_element(&second, Some(DefId(20))), Some(&Ty::Real));
+            assert_eq!(vec_element(&first, Some(DefId(20))), None);
+            assert_eq!(vec_element(&first, None), None);
+            assert_eq!(runtime_view(&first, Some(DefId(10))), array(Ty::Integer, 0));
+            assert_eq!(runtime_view(&first, Some(DefId(20))), first);
+            assert!(compatible(&first, &integers, Some(DefId(10))));
+            assert!(compatible(&integers, &first, Some(DefId(10))));
+            assert!(!compatible(&first, &integers, None));
+            assert!(!compatible(&second, &integers, Some(DefId(20))));
+        }
+        assert!(compatible(
+            &Ty::Tuple(vec![first.clone(), Ty::Char]),
+            &Ty::Tuple(vec![integers.clone(), Ty::Char]),
+            Some(DefId(10)),
+        ));
+        let packed = |len| Ty::Array {
+            elem: Box::new(Ty::Integer),
+            family: Some("model::Bits".into()),
+            len,
+            low: 0,
+        };
+        let sized = vector(10, 11, packed(8));
+        assert!(compatible(&sized, &array(packed(8), 3), Some(DefId(10))));
+        assert!(!compatible(&sized, &array(packed(16), 3), Some(DefId(10))));
+        let unknown_value = Ty::Named(
+            DefId(10),
+            Some(vec![(DefId(11), TypeArgument::Value(None))].into()),
+        );
+        assert_eq!(vec_element(&unknown_value, Some(DefId(10))), None);
+        let extra = Ty::Named(
+            DefId(10),
+            Some(
+                vec![
+                    (DefId(11), TypeArgument::Type(Ty::Integer)),
+                    (DefId(12), TypeArgument::Value(None)),
+                ]
+                .into(),
+            ),
+        );
+        assert_eq!(vec_element(&extra, Some(DefId(10))), None);
+        assert_eq!(
+            first, snapshot,
+            "queries cannot modify source argument records"
+        );
+    }
 }

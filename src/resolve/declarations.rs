@@ -18,7 +18,6 @@ mod substitute;
 pub(super) use substitute::parameter_kind;
 pub(crate) use substitute::ArgumentError;
 
-#[allow(dead_code)] // used by the checker/lowering slice that follows
 enum Declaration<'a> {
     Struct(&'a StructDecl),
     Entity(&'a EntityDecl),
@@ -45,8 +44,8 @@ pub(crate) struct AppliedArguments<'a> {
     bindings: HashMap<DefId, substitute::Argument<'a>>,
 }
 
-#[allow(dead_code)] // used by the checker/lowering slice that follows
 impl<'a> AppliedArguments<'a> {
+    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn is_empty(&self) -> bool {
         self.bindings.is_empty()
     }
@@ -83,7 +82,6 @@ impl Expansion {
     }
 }
 
-#[allow(dead_code)] // used by the checker/lowering slice that follows
 impl<'a> DeclarationIndex<'a> {
     pub(crate) fn resolved(&self) -> &'a Resolved {
         self.resolved
@@ -476,6 +474,7 @@ impl<'a> DeclarationIndex<'a> {
     }
 
     /// A lexical associated qualifier, with transparent aliases and impl `Self`.
+    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn associated_owner(&self, path: &Path) -> Option<DefId> {
         let qualifier = path.segments.get(path.segments.len().checked_sub(2)?)?;
         self.nominal_owner(self.resolved.resolved(qualifier.span)?)
@@ -721,6 +720,7 @@ impl<'a> DeclarationIndex<'a> {
     }
 
     /// Specialize a hardware inline directly from its original binder IDs.
+    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn instantiate_function(
         &self,
         function: &FnDecl,

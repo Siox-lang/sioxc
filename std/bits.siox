@@ -15,6 +15,8 @@ use std::logic::Logic;
 // type declares. A type named neither would behave the same as its impls say.
 pub struct unsigned([Logic]);
 pub struct signed([Logic]);
+// Select the default packed storage; the operator implementations still define its behavior.
+attr lang for unsigned = "packed_word";
 
 //   unsigned<N>  N bits, wrapping on overflow           (VHDL `unsigned`)
 //   signed<N>    N bits, two's complement               (VHDL `signed`)

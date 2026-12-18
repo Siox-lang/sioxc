@@ -4,6 +4,65 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    pub(super) fn register_index_contract(&mut self, path: &Path, implementation: &'a ImplDecl) {
+        let Some(hook) = self.resolved.resolved(path.span) else {
+            return;
+        };
+        if !matches!(self.resolved.lang_of(hook), Some("index" | "index_assign")) {
+            return;
+        }
+        let hook = self.trait_capability_id(hook);
+        if let Some(owner) = self.written_nominal_owner(&implementation.target) {
+            self.index_sigs
+                .entry((hook, owner))
+                .or_default()
+                .push(implementation);
+        }
+    }
+
+    pub(super) fn index_contracts(&self, receiver: &Ty, role: &str) -> &[&'a ImplDecl] {
+        let Some(hook) = self.resolved.lang(role) else {
+            return &[];
+        };
+        self.checked_nominal_owner(receiver)
+            .and_then(|owner| self.index_sigs.get(&(hook, owner)))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Instantiate the selected overload without erasing widths, values or tuple shape.
+    pub(super) fn index_contract_type(
+        &self,
+        implementation: &ImplDecl,
+        owner: &Ty,
+        position: usize,
+    ) -> Ty {
+        let Some(contract) = implementation
+            .trait_
+            .as_ref()
+            .and_then(|path| self.resolved.resolved(path.span))
+            .and_then(|id| self.declarations.trait_decl(id))
+        else {
+            return Ty::Error;
+        };
+        let Some(parameter) = contract
+            .params
+            .params
+            .get(position)
+            .and_then(|parameter| self.resolved.declared(parameter.name.span))
+        else {
+            return Ty::Error;
+        };
+        let Ok(arguments) = self
+            .declarations
+            .arguments(&contract.params, &implementation.trait_args)
+        else {
+            return Ty::Error;
+        };
+        arguments.type_argument(parameter).map_or(Ty::Error, |ty| {
+            self.ast_ty_for_impl(ty, owner, implementation)
+        })
+    }
+
     /// A constant that cannot be represented in `width` bits is an error
     /// wherever it meets a sized vector — a conversion or a comparison. No
     /// signedness: a literal fits an N-bit vector if it lands in the union of
@@ -39,27 +98,16 @@ impl<'a> Checker<'a> {
     /// Const-fold a literal arithmetic expression (`3`, `0 - 3`). `None` once
     /// any operand is a runtime value.
     pub(super) fn const_literal(e: &Expr) -> Option<i64> {
-        match e {
-            Expr::Binary { op, lhs, rhs, .. } => {
-                let (a, b) = (Self::const_literal(lhs)?, Self::const_literal(rhs)?);
-                Some(match op {
-                    BinOp::Add => a.checked_add(b)?,
-                    BinOp::Sub => a.checked_sub(b)?,
-                    BinOp::Mul => a.checked_mul(b)?,
-                    BinOp::Div if b != 0 => a / b,
-                    BinOp::Rem if b != 0 => a % b,
-                    _ => return None,
-                })
-            }
-            _ => signed_lit(e),
-        }
+        consteval::integer(e, |_| None)
+            .ok()
+            .and_then(|n| i64::try_from(n).ok())
     }
 
     /// A literal or named integer constant's value (`300`, `OFFSET + 1`):
     /// the width, bound and division checks read named constants too, and
     /// `let k: unsigned<8> = LIMIT` with `LIMIT = 300` stored 44 (#233).
     pub(super) fn constant_value(&self, e: &Expr) -> Option<i64> {
-        Self::const_literal(e).or_else(|| self.const_int(e).and_then(|n| i64::try_from(n).ok()))
+        self.const_int(e).and_then(|n| i64::try_from(n).ok())
     }
 
     /// Whether a type may be used as an index. `Ty::Error` is admitted so one
@@ -126,6 +174,41 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Written labels for a resolved constant or a local, in source order.
+    pub(super) fn declared_array_labels(&self, base: &Expr) -> Option<(i64, i64)> {
+        if let Expr::Path(path) = base {
+            if let Some(constant) = self.declarations.constant_path(path) {
+                return self.declared_index_bounds(&constant.ty);
+            }
+        }
+        if let Expr::Call { callee, .. } = base {
+            if let Expr::Path(path) = callee.as_ref() {
+                if let Some(result) = self
+                    .function_id(path)
+                    .and_then(|id| self.callee_declaration(id))
+                    .and_then(|function| function.ret.as_ref())
+                    .and_then(|ty| self.declared_index_bounds(ty))
+                {
+                    return Some(result);
+                }
+            }
+        }
+        declared_labels_of(base, &self.array_bounds)
+    }
+
+    /// Inference and diagnostics consume the same array index domain.
+    pub(super) fn known_index_bounds(&self, base: &Expr, ty: &Ty) -> Option<(i64, i64)> {
+        let Ty::Array { len, low, .. } = ty else {
+            return None;
+        };
+        self.declared_array_labels(base)
+            .map(|(left, right)| (left.min(right), left.max(right)))
+            .or_else(|| {
+                let offset = len.checked_sub(1)?;
+                Some((*low, low.checked_add(i64::from(offset))?))
+            })
+    }
+
     /// A constant bit index or slice outside a packed vector's width has no
     /// hardware meaning — it lowered to `Unknown` and surfaced much later as a
     /// generic "no engine can run this design". Both packed vectors and data
@@ -137,68 +220,21 @@ impl<'a> Checker<'a> {
         index: &Expr,
         sym: &HashMap<String, Ty>,
     ) {
-        // What we can bound-check, and how to name it. A packed vector, a
-        // data array or an instance array may carry nonzero declared labels.
-        let (lo, hi, noun) = match self.type_of(base, sym) {
+        let ty = self.type_of(base, sym);
+        let Some((lo, hi)) = self.known_index_bounds(base, &ty) else {
+            return;
+        };
+        let noun = match &ty {
             Ty::Array {
-                len,
-                family: Some(_),
-                low,
-                ..
-            } => declared_bounds_of(base, &self.array_bounds)
-                .map(|(lo, hi)| (lo, hi, "bit"))
-                .unwrap_or((low, low + len as i64 - 1, "bit")),
-            // `[Sub; 10..12]` is `s[10]` to `s[12]` (#485).
-            Ty::Array {
-                elem,
-                len,
-                family: None,
-                low,
-            } if self.is_entity_ty(&elem) => (low, low + len as i64 - 1, "instance"),
-            // A data array's bounds come from its declaration, not its
-            // length: `[Logic; 15..8]` is indexed `8..15`.
-            // An array literal (`[10, 20, 30][5]`) is labelled from 0. It was
-            // not checked at all and failed to lower (#198, #213). A field or
-            // element of a declaration keeps labels its checked type lacks.
-            Ty::Array {
-                family: None, len, ..
-            } => match declared_bounds_of(base, &self.array_bounds) {
-                Some((lo, hi)) => (lo, hi, "element"),
-                None if len > 0 && matches!(base, Expr::Array { .. }) => {
-                    (0, len as i64 - 1, "element")
-                }
-                // A constant array (`ARR[999]`) has its declared labels;
-                // hardware read past them as 0 in silence (#228).
-                None => match base {
-                    Expr::Path(path) => match self
-                        .const_def(path)
-                        .and_then(|id| self.const_types.get(&id))
-                        .and_then(|ty| self.declared_index_bounds(ty))
-                    {
-                        Some((left, right)) => (left.min(right), left.max(right), "element"),
-                        None => return,
-                    },
-                    // `get_arr()[3]` of `fn get_arr() -> [integer; 3..5]` (#894).
-                    Expr::Call { callee, .. } => match callee.as_ref() {
-                        Expr::Path(path) => match self
-                            .function_id(path)
-                            .and_then(|id| self.fn_return_types.get(&id)?.as_ref())
-                            .and_then(|ty| self.declared_index_bounds(ty))
-                        {
-                            Some((left, right)) => (left.min(right), left.max(right), "element"),
-                            None => return,
-                        },
-                        _ => return,
-                    },
-                    _ => return,
-                },
-            },
-            _ => return,
+                family: Some(_), ..
+            } => "bit",
+            Ty::Array { elem, .. } if self.is_entity_ty(elem) => "instance",
+            _ => "element",
         };
         if hi < lo {
             return; // parametric: not known yet
         }
-        let len = hi - lo + 1;
+        let len = i128::from(hi) - i128::from(lo) + 1;
         let positions: Vec<&Expr> = match index {
             Expr::Range { lo, hi, .. } => vec![lo.as_ref(), hi.as_ref()],
             Expr::PartialRange { lo, hi, .. } => lo
@@ -252,7 +288,7 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
-        let base_ty = runtime_view(&self.type_of(base, sym));
+        let base_ty = runtime_view(&self.type_of(base, sym), self.resolved.lang("vec"));
         // A `String` indexes as text does: a `Char` (alloc proposal).
         if matches!(base_ty, Ty::Array { .. }) || self.is_string(&base_ty) {
             return;
@@ -270,17 +306,13 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let input = if matches!(index, Expr::Range { .. } | Expr::PartialRange { .. }) {
-            self.type_kind_name(&self.ty_from_head("Range"))
-        } else {
-            self.type_kind_name(&self.type_of(index, sym))
-        };
+        let input = self.type_kind_name(&self.type_of(index, sym));
         let found = self
-            .index_sigs
-            .get(&("Index".to_string(), owner.clone()))
-            .is_some_and(|sigs| {
-                sigs.iter()
-                    .any(|(i, _, _)| self.index_type_matches(i, input.as_deref(), &owner, &base_ty))
+            .index_contracts(&base_ty, "index")
+            .iter()
+            .any(|implementation| {
+                let expected = self.index_contract_type(implementation, &base_ty, 0);
+                self.assignable(&expected, index, sym)
             });
         if !found {
             self.error(

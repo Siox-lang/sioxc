@@ -875,7 +875,7 @@ impl Compiler {
                 "",
             )
         });
-        let resolved = crate::resolve::resolve_with_module_crates(
+        let mut resolved = crate::resolve::resolve_with_module_crates(
             &mut result.modules,
             &mut result.diagnostics,
             &identity,
@@ -892,16 +892,29 @@ impl Compiler {
         );
         crate::types::inline_loop_ranges(&mut result.modules, &resolved);
         let mut typed = crate::types::check(&result.modules, &resolved, &mut result.diagnostics);
+        crate::types::fold_metadata_constants(&mut result.modules, &typed);
         // `x::integers` -> `x::high + 1`: later stages see system attributes only.
         crate::types::expand_type_attrs(&mut result.modules, &typed);
         crate::types::expand_constructor_formats(&mut result.modules, &typed);
         crate::types::expand_partial_ranges(&mut result.modules, &typed);
-        crate::types::fold_value_lengths(&mut result.modules, &typed);
+        crate::types::fold_value_lengths(&mut result.modules, &resolved, &typed);
         crate::types::fold_type_attributes(&mut result.modules, &resolved, &mut result.diagnostics);
         crate::types::flatten_slice_chains(&mut result.modules, &typed, &mut result.diagnostics);
         // Tuples become the generic structs they are; see `types::tuples`.
-        crate::types::lower_tuples(&mut result.modules, &mut typed);
-        crate::types::rename_specialized_methods(&mut result.modules, &typed);
+        crate::types::lower_tuples(
+            &mut result.modules,
+            &mut typed,
+            &mut resolved,
+            &mut result.sources,
+        );
+        result.stats.definitions = Some(resolved.defs().len());
+        crate::types::refresh_enum_values(
+            &result.modules,
+            &resolved,
+            &mut typed,
+            &mut result.diagnostics,
+        );
+        crate::types::rename_specialized_methods(&mut result.modules, &resolved, &typed);
         crate::types::type_instance_slots(&mut result.modules, &resolved);
         result.resolved = Some(resolved);
         result.typed = Some(typed);

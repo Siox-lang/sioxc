@@ -56,13 +56,14 @@ fn decimal_literals_require_real_context_or_explicit_conversion() {
                let i: integer = 1.5;\n\
                let bits: unsigned<8> = 1.5;\n\
                let r: real = 1.5;\n\
+               let narrowed: integer = real(1);\n\
                let converted: integer = integer(r);\n\
                y = '0';\n\
              }\n",
     );
     assert_eq!(
-        errors, 2,
-        "a decimal literal is real and narrowing remains explicit"
+        errors, 3,
+        "decimal literals and real conversions cannot narrow implicitly"
     );
 }
 
@@ -163,13 +164,13 @@ fn string_literal_gets_a_targeted_hint() {
         span: sp,
     };
     // A named scalar points at the character literal.
-    let h = strlit_help(&Ty::Named(crate::resolve::DefId(0), Vec::new()), &s("0")).unwrap();
+    let h = strlit_help(&Ty::named(crate::resolve::DefId(0)), &s("0")).unwrap();
     assert!(h.contains("'0'"), "{h}");
     // A bit vector points at a binary literal, which exists, not `b"..."`,
     // which does not (#534).
     let h = strlit_help(
         &Ty::Array {
-            elem: Box::new(Ty::Named(crate::resolve::DefId(0), Vec::new())),
+            elem: Box::new(Ty::named(crate::resolve::DefId(0))),
             family: Some("unsigned".to_string()),
             len: 4,
             low: 0,
@@ -351,6 +352,39 @@ fn operator_overloads_match_the_declared_input_type() {
 }
 
 #[test]
+fn operator_receiver_aliases_keep_their_declaration_identity() {
+    let left = "module left; use core::ops::Add;
+        pub struct Token { pub value: integer }
+        type Alias = Token;
+        impl Add<Token, integer> for Alias {
+            fn add(rhs: Token) -> integer { return self.value + rhs.value; }
+        }";
+    let right = "module right; pub struct Token { pub value: integer }";
+    let good = "module top;
+        fn run(a: left::Token, b: left::Token) -> integer { return a + b; }";
+    let bad = "module top;
+        fn run(a: right::Token, b: right::Token) -> right::Token { return a + b; }";
+    for (first, second) in [(left, right), (right, left)] {
+        let sources = [
+            (first, FileId(0)),
+            (second, FileId(1)),
+            (CORE_OPS, FileId(2)),
+        ];
+        let accepted = check_modules(&[sources[0], sources[1], sources[2], (good, FileId(3))]);
+        assert!(!accepted.has_errors(), "{:?}", accepted.diagnostics());
+        let rejected = check_modules(&[sources[0], sources[1], sources[2], (bad, FileId(3))]);
+        assert_eq!(rejected.error_count(), 1, "{:?}", rejected.diagnostics());
+        assert!(
+            rejected
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == Some(codes::TYPE_MISMATCH)
+                    && d.message.contains("no `+` operator"))
+        );
+    }
+}
+
+#[test]
 /// Struct equality comes from an `Eq` impl; the retired three-way `<=>` impl
 /// is rejected with a pointer to `Eq`/`Ord`.
 fn struct_equality_comes_from_an_eq_impl() {
@@ -513,8 +547,7 @@ fn literals_default_to_their_core_types() {
         ty("module m;\nimpl E { y = \"abc\"; }\n"),
         Ty::Array { .. }
     ));
-    // `true`/`false` desugar to `Bool::true`/`Bool::false`, so std's `Bool`
-    // The enum must be in scope for them to resolve as a named type.
+    // The registered core type, not the same-leaf user enum.
     assert!(matches!(
         ty("module m;\nenum Bool { false, true }\nimpl E { y = true; }\n"),
         Ty::Named(..)
@@ -578,7 +611,6 @@ fn logical_operator_template_controls_output_type() {
 /// A custom operator selects both its input and output templates.
 fn custom_operator_selects_input_and_output_templates() {
     let ok = "module m;\n\
-            attr precedence: integer for impl;\n\
             enum Left { L } enum Right { R } enum Result { Yes }\n\
             impl BinaryOperator<\"merge\", Right, Result> for Left {\n\
               attr precedence = 45;\n\
@@ -648,9 +680,90 @@ fn constant_zero_divisor_is_rejected() {
 }
 
 #[test]
+fn constrained_operator_outputs_keep_their_declared_width() {
+    let source = "module m;\n\
+        impl BinaryOperator<\"clip\", unsigned, unsigned<3>> for unsigned {\n\
+            attr precedence = 35;\n\
+            fn apply(rhs: unsigned) -> unsigned<3> { return 0; }\n\
+        }\n\
+        impl Not<unsigned<3>> for unsigned {\n\
+            fn not() -> unsigned<3> { return 0; }\n\
+        }\n\
+        entity E { a: unsigned<8> in, b: unsigned<8> in, x: unsigned<3> out, y: unsigned<3> out }\n\
+        impl E { x = a clip b; y = not a; }\n";
+    assert_eq!(check_src(source), 0, "the output is three bits, not eight");
+    let bad = source.replace("x: unsigned<3> out", "x: unsigned<8> out");
+    assert_eq!(
+        check_src(&bad),
+        1,
+        "constrained output is not widened implicitly"
+    );
+    let literal_left = source.replace("x = a clip b", "x = 1 clip b");
+    assert_eq!(
+        check_src(&literal_left),
+        0,
+        "literal-left output stays constrained"
+    );
+    let directed = source.replace("unsigned<3>", "unsigned<2..0>");
+    assert_eq!(
+        check_src(&directed),
+        0,
+        "explicit result ranges stay constrained"
+    );
+    let aliased = format!(
+        "{}\ntype Narrow = Shape;\ntype Shape = unsigned<2..0>;\n",
+        source.replace("unsigned<3>", "Narrow")
+    );
+    assert_eq!(
+        check_src(&aliased),
+        0,
+        "forward alias chains preserve binary and unary result constraints"
+    );
+    assert_eq!(
+        check_src(&aliased.replace("x = a clip b", "x = 1 clip b")),
+        0,
+        "literal-left outputs expand aliases too"
+    );
+    assert_eq!(
+        check_src(&aliased.replace("x: Narrow out", "x: unsigned<8> out")),
+        1,
+        "an aliased constrained output cannot silently widen"
+    );
+}
+
+#[test]
+fn ranged_constructors_reject_implicit_output_widening() {
+    for (range, wider) in [
+        ("2..0", "7..0"),
+        ("6..4", "11..4"),
+        ("-1..-3", "4..-3"),
+        ("-3..-1", "-3..4"),
+    ] {
+        let source = format!(
+            "module m; entity E {{ a: unsigned<8> in, y: unsigned<{range}> out }}\n\
+             impl E {{ y = unsigned<{range}>(a); }}\n"
+        );
+        assert_eq!(
+            check_src(&source),
+            0,
+            "a three-bit constructor fits ({range}): {:?}",
+            check_modules(&[(&format!("{source}{VEC}"), FileId(0))]).diagnostics()
+        );
+        assert_eq!(
+            check_src(&source.replace(
+                &format!("y: unsigned<{range}>"),
+                &format!("y: unsigned<{wider}>"),
+            )),
+            1,
+            "a ranged constructor is not an unconstrained output"
+        );
+    }
+}
+
+#[test]
 /// Operators the grammar reserves cannot be overloaded.
 fn reserved_operators_cannot_be_overloaded() {
-    let header = "module m;\nattr precedence: integer for impl;\n\
+    let header = "module m;\n\
             enum A { A0 }\n";
     // Grammar symbols (assignment, path, ranges) and the derived
     // comparisons cannot be claimed by an operator impl.
@@ -674,7 +787,7 @@ fn reserved_operators_cannot_be_overloaded() {
 /// A custom operator must declare a precedence, and declare it consistently
 /// across impls.
 fn custom_operator_precedence_is_required_and_consistent() {
-    let header = "module m;\nattr precedence: integer for impl;\n\
+    let header = "module m;\n\
             enum A { A0 } enum B { B0 }\n";
     let missing = format!(
             "{header}impl BinaryOperator<\"join\", A, A> for A {{ fn apply(rhs: A) -> A {{ return self; }} }}\n"
@@ -687,4 +800,21 @@ fn custom_operator_precedence_is_required_and_consistent() {
              impl BinaryOperator<\"join\", B, B> for B {{ attr precedence = 30; fn apply(rhs: B) -> B {{ return self; }} }}\n"
         );
     assert_eq!(check_src(&conflict), 1);
+
+    let shadowed = format!(
+        "{header}attr precedence: integer for impl = 40;
+         impl BinaryOperator<\"join\", A, A> for A {{
+             attr precedence = 40;
+             fn apply(rhs: A) -> A {{ return self; }}
+         }}"
+    );
+    let sink = check_modules(&[(&shadowed, FileId(0))]);
+    assert_eq!(sink.error_count(), 1, "{:?}", sink.diagnostics());
+    assert!(
+        sink.diagnostics().iter().any(|d| d
+            .message
+            .contains("requires the core attribute binding `attr precedence = N;`")),
+        "{:?}",
+        sink.diagnostics()
+    );
 }
