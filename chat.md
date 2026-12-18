@@ -554,3 +554,17 @@ New is `src/ir/element_loops.rs`, which turns element loops of hardware
 processes into operations on words, in builds without debug information. Partial
 writes now build on the write before them (`SourceValues::link`), and each value
 and companion is computed once.
+
+### 2026-12-18 — Claude — vectors with their codes grouped, step 4 (feat/grouped-vectors)
+
+Working in `src/ir/storage.rs`, `src/ir/lower/**`, `src/ir/logic_planes/**`,
+`src/llvm/process/**` and `runtime/**` (wip/group-hw, wip/group-tb, merged here).
+A vector of a logic enum keeps one code per element, its bits grouped: the value
+plane is bit 0 of every code, and the companion is the other bits, a group of N
+for each. Where those bits are is in `storage.rs` (`companion_width`,
+`companion_parts`, `group_parts`, `code_words`) and `LogicEncoding::packed`:
+read and write a companion through them, never as 4 bits per element. The
+runtime gets the layout from `sx_companion_*`; the process ABI is 17.
+
+`GROUPED` switches the layout and is false until every test passes with it.
+Hardware processes compile with `plain_planes`: their IR holds stored planes.
