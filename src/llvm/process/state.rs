@@ -244,14 +244,29 @@ pub(super) fn insert_region<'ctx>(
     builder.build_or(cleared, part, "pv.aggregate.insert").ok()
 }
 
-/// Variable-offset counterpart of [`extract_region`]. The caller derives a
-/// bounded offset from the selected layout before extracting a region.
-pub(super) fn extract_dynamic_region<'ctx>(
+/// Variable-offset counterpart of [`extract_region`], at an offset that is a
+/// multiple of `2^aligned`. The caller derives a bounded offset from the
+/// selected layout before extracting a region. Of a wide base it reads the
+/// word that holds the region, and the next only when the region can reach
+/// into it; a base only in registers keeps the shift then, which costs less
+/// than two lanes.
+pub(super) fn extract_dynamic_aligned<'ctx>(
     builder: &Builder<'ctx>,
     base: IntValue<'ctx>,
     offset: IntValue<'ctx>,
     width: u32,
+    aligned: u32,
 ) -> Option<IntValue<'ctx>> {
+    if base.get_type().get_bit_width() > NARROW_BITS && width <= super::super::ABI_WORD_BITS {
+        let straddle = can_straddle(width, aligned);
+        let loaded = base
+            .as_instruction()
+            .is_some_and(|base| base.get_opcode() == inkwell::values::InstructionOpcode::Load);
+        if !straddle || loaded {
+            let words = Words::of(builder, base)?;
+            return read_window(builder, &words, offset, width, straddle, true);
+        }
+    }
     let offset = fit(builder, offset, base.get_type().get_bit_width())?;
     let shifted = builder
         .build_right_shift(base, offset, false, "pv.dynamic.extract")
@@ -268,9 +283,27 @@ pub(super) fn insert_dynamic_region<'ctx>(
     offset: IntValue<'ctx>,
     width: u32,
 ) -> Option<IntValue<'ctx>> {
+    insert_dynamic_aligned(builder, base, part, offset, width, 0)
+}
+
+/// [`insert_dynamic_region`] at an offset that is a multiple of
+/// `2^aligned`. Of a wide base it changes the word that holds the region,
+/// and the next only when the region can reach into it.
+pub(super) fn insert_dynamic_aligned<'ctx>(
+    builder: &Builder<'ctx>,
+    base: IntValue<'ctx>,
+    part: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+    aligned: u32,
+) -> Option<IntValue<'ctx>> {
     let total = base.get_type().get_bit_width();
     if width == 0 || width > total || offset.get_type() != base.get_type() {
         return None;
+    }
+    if total > NARROW_BITS && width <= super::super::ABI_WORD_BITS {
+        let straddle = can_straddle(width, aligned);
+        return write_window(builder, base, part, offset, width, straddle);
     }
     let ty = base.get_type();
     let low_mask = builder
@@ -427,6 +460,13 @@ fn companion_offset<'ctx>(
     builder.build_int_add(scaled, start, "pv.meta.offset").ok()
 }
 
+/// The power of two that [`companion_offset`] of `part` is a multiple of.
+fn companion_aligned(part: CompanionPart, width: u32) -> u32 {
+    (part.width / width)
+        .trailing_zeros()
+        .min(part.whole.trailing_zeros())
+}
+
 /// Variable-position counterpart of [`extract_companion`].
 pub(super) fn extract_dynamic_companion<'ctx>(
     builder: &Builder<'ctx>,
@@ -440,7 +480,50 @@ pub(super) fn extract_dynamic_companion<'ctx>(
     let ty = known_beside(companion, width)?.get_type();
     let pieces = companion_parts(total, 0, width).map(|part| {
         let offset = companion_offset(builder, position, part, width)?;
-        let bits = extract_dynamic_region(builder, companion, offset, part.width)?;
+        let aligned = companion_aligned(part, width);
+        let bits = extract_dynamic_aligned(builder, companion, offset, part.width, aligned)?;
+        Some((bits, part.alone))
+    });
+    gathered(builder, ty, pieces)
+}
+
+/// [`extract_dynamic_companion`] of the companion of `total` elements that
+/// `words` holds: only the words of the parts read are.
+pub(super) fn extract_companion_words<'ctx>(
+    builder: &Builder<'ctx>,
+    words: &Words<'ctx>,
+    total: u32,
+    position: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let position = fit(builder, position, super::super::ABI_WORD_BITS)?;
+    let ty = position
+        .get_type()
+        .get_context()
+        .custom_width_int_type(std::num::NonZeroU32::new(companion_width(width)?)?)
+        .ok()?;
+    // Each part is read from the words of its own group, when one starts a
+    // word: a group is a part of the companion that LLVM loads alone.
+    let group = companion_width(total)? / GROUPS;
+    let pieces = companion_parts(total, 0, width).map(|part| {
+        let start = part.whole - part.whole % group;
+        let (words, start) = match words.narrow(start, group) {
+            Some(words) => (words, start),
+            None => (*words, 0),
+        };
+        let offset = companion_offset(builder, position, part, width)?;
+        let offset = match start {
+            0 => offset,
+            _ => builder
+                .build_int_sub(
+                    offset,
+                    offset.get_type().const_int(u64::from(start), false),
+                    "pv.meta.offset",
+                )
+                .ok()?,
+        };
+        let straddle = can_straddle(part.width, companion_aligned(part, width));
+        let bits = read_window(builder, &words, offset, part.width, straddle, true)?;
         Some((bits, part.alone))
     });
     gathered(builder, ty, pieces)
@@ -459,7 +542,8 @@ pub(super) fn insert_dynamic_companion<'ctx>(
     for place in companion_parts(total, 0, width) {
         let offset = companion_offset(builder, position, place, width)?;
         let bits = extract_region(builder, part, place.alone, place.width)?;
-        result = insert_dynamic_region(builder, result, bits, offset, place.width)?;
+        let aligned = companion_aligned(place, width);
+        result = insert_dynamic_aligned(builder, result, bits, offset, place.width, aligned)?;
     }
     Some(result)
 }
