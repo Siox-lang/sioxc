@@ -474,6 +474,10 @@ impl Compilation {
     }
 }
 
+/// Stack for the compiler thread. Like rustc, compile on a thread with room;
+/// only the pages actually touched are committed.
+pub const COMPILER_STACK: usize = 1 << 30;
+
 /// Reusable compiler configuration. It is intentionally backend-neutral when
 /// the crate is built without the `llvm` feature.
 #[derive(Clone, Debug)]
@@ -497,7 +501,23 @@ impl Compiler {
 
     /// Run the requested pipeline. No output is printed and generated
     /// executables are never run.
+    ///
+    /// Lowering and codegen recurse along value chains, one level per link,
+    /// so the pipeline runs on its own thread with [`COMPILER_STACK`]: an
+    /// embedder's thread (a 2 MiB test thread) overflowed on `float::sqrt`.
     pub fn compile(&self, request: CompileRequest) -> Compilation {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("siox-compile".into())
+                .stack_size(COMPILER_STACK)
+                .spawn_scoped(scope, || self.compile_here(request))
+                .expect("start the compiler thread")
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+
+    fn compile_here(&self, request: CompileRequest) -> Compilation {
         let Some(path) = request.dependency_info.clone() else {
             return self.compile_inner(request);
         };
@@ -647,6 +667,7 @@ impl Compiler {
             .collect::<Vec<_>>()
             .join("::");
         let mut module_crates = HashMap::new();
+        let mut source_module_names = HashMap::new();
         // Retain the tokens for editor consumers. Re-lexing is deterministic
         // and avoids cloning every token before the parser takes ownership.
         result.entry_tokens = Lexer::new(file, &source).tokenize(&mut DiagnosticSink::new());
@@ -657,6 +678,9 @@ impl Compiler {
         let mut mismatches = Vec::new();
         for dependency in dependencies {
             let module_name = dependency.module.join("::");
+            if let Some(source_name) = dependency.source_module {
+                source_module_names.insert(module_name.clone(), source_name);
+            }
             if let Some(identity) = module_inputs::owner(&module_name, &request.module_sources) {
                 if module_name == entry_module {
                     result.failure = Some(CompileFailure::new(
@@ -875,11 +899,12 @@ impl Compiler {
                 "",
             )
         });
-        let mut resolved = crate::resolve::resolve_with_module_crates(
+        let mut resolved = crate::resolve::resolve_mounted_modules(
             &mut result.modules,
             &mut result.diagnostics,
             &identity,
             &module_crates,
+            &source_module_names,
         );
         crate::resolve::rewrite_implicit_fields(&mut result.modules, &resolved);
         result.stats.definitions = Some(resolved.defs().len());
@@ -914,7 +939,6 @@ impl Compiler {
             &mut typed,
             &mut result.diagnostics,
         );
-        crate::types::rename_specialized_methods(&mut result.modules, &resolved, &typed);
         crate::types::type_instance_slots(&mut result.modules, &resolved);
         result.resolved = Some(resolved);
         result.typed = Some(typed);
@@ -1453,6 +1477,8 @@ struct DependencySource {
     /// The module path an import asked for, which chose `path`. The file's
     /// own `module` declaration must match it.
     module: Vec<String>,
+    /// Original module path when the dependency is mounted under an alias.
+    source_module: Option<String>,
     /// Full source text of the dependency.
     source: String,
     /// Whether the loader read a file rather than using compiler-embedded source.
@@ -1575,6 +1601,10 @@ fn discover_dependencies(
         let rename = module
             .first()
             .and_then(|alias| Some((renames.get(alias)?.clone(), alias.clone())));
+        let source_module = rename
+            .as_ref()
+            .and_then(|_| declared_path(&source))
+            .map(|segments| segments.join("::"));
         let mut discovery_sink = DiagnosticSink::new();
         let tokens = Lexer::new(FileId(0), &source).tokenize(&mut discovery_sink);
         // The scans read the mounted text; the parse reads the file's own,
@@ -1592,6 +1622,7 @@ fn discover_dependencies(
         dependencies.push(DependencySource {
             path,
             module,
+            source_module,
             source,
             on_disk,
             rename,
@@ -2084,8 +2115,7 @@ mod tests {
         ];
         let mut modules = modules;
         let resolved = resolve::resolve(&mut modules, &mut sink);
-        crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
-        crate::resolve::attributes::fold_reads(&mut modules, &resolved, &mut sink);
+        resolve::attributes::attach(&mut modules, &resolved, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
         let crate::syntax::ast::Item::Entity(preferred) = &modules[0].items[0] else {
             panic!("expected preferred entity");

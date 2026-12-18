@@ -181,13 +181,11 @@ pub(crate) struct SelectedFunction<'a> {
 }
 
 impl<'a> SelectedFunction<'a> {
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn is_function(&self, function: &FnDecl) -> bool {
         std::ptr::eq(self.function, function)
     }
 
     /// An ordinary body is usable only when no source application would be lost.
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn closed_body(&self) -> Option<(&'a FnDecl, Option<&'a ImplDecl>)> {
         if self
             .applied
@@ -423,7 +421,6 @@ pub(crate) fn evaluate_value(
 }
 
 /// Evaluate a constant at its declared type boundary, before physical projection.
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_constant(
     declaration: &ConstDecl,
     environment: &dyn Environment,
@@ -447,7 +444,6 @@ pub(crate) fn evaluate_typed(
 }
 
 /// Query a type's source-defined default without constructing a synthetic call.
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_default(
     ty: &Type,
     environment: &dyn Environment,
@@ -462,7 +458,6 @@ pub(crate) fn evaluate_default(
 }
 
 /// Evaluate control flow without projecting a source Boolean into an integer.
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_condition(
     expression: &Expr,
     environment: &dyn Environment,
@@ -478,7 +473,6 @@ pub(crate) fn evaluate_condition(
 }
 
 /// Compare borrowed bounds through the same source order as a match pattern.
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_range_order(
     left: &Expr,
     right: &Expr,
@@ -496,7 +490,6 @@ pub(crate) fn evaluate_range_order(
     interpreter.range_order(&a, &b, expr_span(left).to(expr_span(right)), depth)
 }
 
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_value_statements(
     statements: &[Stmt],
     environment: &dyn Environment,
@@ -511,7 +504,6 @@ pub(crate) fn evaluate_value_statements(
     .statements(statements, expected_enum, depth)
 }
 
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_function(
     function: &FnDecl,
     arguments: Vec<Value>,
@@ -527,7 +519,6 @@ pub(crate) fn evaluate_function(
 }
 
 /// Execute a selected source implementation, retaining Self and trait arguments.
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_impl_function(
     function: &FnDecl,
     implementation: &crate::syntax::ast::ImplDecl,
@@ -551,7 +542,6 @@ pub(crate) fn evaluate_impl_function(
 }
 
 /// Evaluate an existing call's borrowed parts without erasing argument types.
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) fn evaluate_call(
     callee: &Expr,
     arguments: &[Expr],
@@ -1258,7 +1248,6 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    #[allow(dead_code)] // used by the lowering slice that follows
     fn invoke(
         &mut self,
         function: &'a FnDecl,

@@ -143,10 +143,8 @@ impl<'a> Lowering<'a> {
             _ => None,
         };
         if let Some(values) = self
-            .free_fns
-            .constant_expr_key(value)
-            .and_then(|key| self.const_arrays.get(&key))
-            .cloned()
+            .const_array_for(value)
+            .map(|table| table.values.clone())
             .or_else(slice)
         {
             let indices = self.local_array.get(prefix).cloned().unwrap_or_default();
@@ -281,7 +279,7 @@ impl<'a> Lowering<'a> {
             }
         }
         let fields: Vec<(String, ast::Type)> = struct_name
-            .and_then(|h| self.structs.get(h))
+            .and_then(|h| self.free_fns.structure_by_key(h))
             .map(|sd| {
                 sd.fields
                     .iter()
@@ -444,7 +442,9 @@ impl<'a> Lowering<'a> {
             },
             _ => return None,
         };
-        let family = self.structs.get(&self.free_fns.struct_path_key(path)?)?;
+        let family = self
+            .free_fns
+            .structure_by_key(&self.free_fns.struct_path_key(path)?)?;
         (family.fields.is_empty() && matches!(family.base, Some(ast::Type::Indexed { .. })))
             .then_some(elems.as_slice())
     }
@@ -602,7 +602,7 @@ impl<'a> Lowering<'a> {
         let ast::Expr::Concat { parts, span } = value else {
             return None;
         };
-        let declared = self.structs.get(struct_name)?;
+        let declared = self.free_fns.structure_by_key(struct_name)?;
         Some(
             parts
                 .iter()
@@ -624,20 +624,28 @@ impl<'a> Lowering<'a> {
         struct_name: &str,
         value: &ast::Expr,
     ) -> Option<Vec<ast::ConnectArg>> {
-        let declared = self.structs.get(struct_name)?;
+        let declared = self.free_fns.structure_by_key(struct_name)?;
         let [field] = declared.fields.as_slice() else {
             return None;
         };
-        if field.name.text != "0" {
+        if field.name.text != "0"
+            || !matches!(self.resolve_alias(&field.ty), ast::Type::Indexed { .. })
+        {
             return None;
         }
         let array = match value {
             ast::Expr::Array { .. } => value,
-            ast::Expr::Call { callee, args, .. }
-                if matches!(callee.as_ref(), ast::Expr::Path(path)
-                    if path.segments.last().map(|s| s.text.as_str())
-                        == struct_name.rsplit("::").next()) =>
-            {
+            ast::Expr::Call { callee, args, .. } => {
+                let ast::Expr::Path(path) = callee.as_ref() else {
+                    return None;
+                };
+                let (_, converted) = self
+                    .free_fns
+                    .declarations()
+                    .structure_for_type(&ast::Type::Path(path.clone()))?;
+                if !std::ptr::eq(declared, converted) {
+                    return None;
+                }
                 match args.as_slice() {
                     [array @ ast::Expr::Array { .. }] => array,
                     _ => return None,
@@ -712,7 +720,9 @@ impl<'a> Lowering<'a> {
         ty: &ast::Type,
         args: &[ast::ConnectArg],
     ) -> Option<Vec<(String, ast::Expr)>> {
-        let declared = self.structs.get(&self.free_fns.type_head_key(ty)?)?;
+        let declared = self
+            .free_fns
+            .structure_by_key(&self.free_fns.type_head_key(ty)?)?;
         let mut out = Vec::new();
         for (position, arg) in args.iter().enumerate() {
             let field = match &arg.field {
@@ -786,6 +796,34 @@ impl<'a> Lowering<'a> {
                 let els = self.lower_const_value(els, scope)?;
                 Some(self.source_select(&cond, &then, &els, span))
             }
+            ast::Expr::Call { .. } => {
+                // Packed contracts need typed lowering before any word projection.
+                let first = self.source_values.borrow().ir.values.len();
+                let value = self.lower_scalar_env(expression, &HashMap::new());
+                let mut arena = self.source_values.borrow_mut();
+                let id = arena.append(&value, span, None);
+                // Even unused arguments/locals must be closed and effect-free.
+                let no_signal_meta = HashMap::new();
+                for index in first..arena.ir.values.len() {
+                    if arena.may_have_meta(ProcessValueId(index as u32), &no_signal_meta) {
+                        return None;
+                    }
+                    crate::ir::arena_constant_integer_with_layouts(
+                        ProcessValueId(index as u32),
+                        &arena.ir.values,
+                        &arena.ir.value_layouts,
+                    )?;
+                }
+                let value = crate::ir::arena_constant_integer_with_layouts(
+                    id,
+                    &arena.ir.values,
+                    &arena.ir.value_layouts,
+                )?;
+                let value = u64::try_from(value)
+                    .ok()
+                    .or_else(|| i64::try_from(value).ok().map(|value| value as u64))?;
+                Some(Expr::Const(value))
+            }
             // A user `impl Suffix` (`4kB`) is its function's value, and a
             // fractional number scales exactly (`1.5ns` is 1_500_000 fs).
             // Only an integer one with a fixed scale folded, so `const MEM:
@@ -796,13 +834,16 @@ impl<'a> Lowering<'a> {
                 // read as unscaled 1.5 and did not fold, and `2.0scale10` as
                 // 2 (#716). The fixed-scale units keep the exact path below.
                 if builtin.is_none() {
-                    if let Some(value) =
-                        self.suffix_impls
-                            .get(&suffix.text)
-                            .and_then(|(_, function)| {
-                                super::source_processes::fold_real_suffix(function, text)
-                            })
-                    {
+                    if let Some(value) = self.suffix_impls.get(&suffix.text).and_then(
+                        |(implementation, function)| {
+                            super::source_processes::fold_real_suffix(
+                                function,
+                                implementation,
+                                self.free_fns.declarations(),
+                                text,
+                            )
+                        },
+                    ) {
                         return Some(Expr::Real(value));
                     }
                     if let Some(Val::Scalar(value)) = self.inline_suffix(expression) {
@@ -949,7 +990,7 @@ impl<'a> Lowering<'a> {
                     ast::Expr::Path(path) => self.free_fns.struct_path_key(path),
                     _ => None,
                 })
-                .and_then(|name| self.structs.get(&name).cloned())
+                .and_then(|name| self.free_fns.structure_by_key(&name))
                 .is_some_and(|s| s.fields.is_empty() && s.base.is_some()) =>
             {
                 self.const_init_value(args.first()?, target, is_char)
@@ -959,9 +1000,9 @@ impl<'a> Lowering<'a> {
     }
 
     /// Fold each `impl Default for T { fn default() -> T { return <const>; } }` to the
-    /// type's uninitialized default value. Runs after `impls`/`enum_variants`
+    /// type's uninitialized default value. Runs after impls and shared enum facts
     /// are collected.
-    pub(super) fn compute_new_defaults(&self) -> HashMap<String, u64> {
+    pub(super) fn compute_explicit_defaults(&self) -> HashMap<DefId, u64> {
         let mut out = HashMap::new();
         // Trait impls land in `op_impls` keyed by (trait, type); `impl Default for T`
         // has a `default()` whose constant body is `T`'s uninitialized default.
@@ -969,17 +1010,20 @@ impl<'a> Lowering<'a> {
             if tr != "Default" {
                 continue;
             }
-            for (f, _) in fns {
+            for (f, _, implementation) in fns {
                 if f.name.text != "default" {
                     continue;
                 }
+                let Some(owner) = self.source_default_owner(&implementation.target) else {
+                    continue;
+                };
                 if let Some(body) = &f.body {
                     for st in &body.stmts {
                         if let ast::Stmt::Return { value: Some(e), .. } = st {
-                            let is_char = ty == "Char"
-                                || struct_derives_kernel(ty, "Char", &self.structs, &self.free_fns);
+                            let is_char = self.resolved.builtin("Char") == Some(owner)
+                                || struct_derives_kernel(ty, "Char", &self.free_fns);
                             if let Some(v) = self.const_init_value(e, Some(ty), is_char) {
-                                out.insert(ty.to_owned(), v);
+                                out.insert(owner, v);
                             }
                         }
                     }
@@ -987,5 +1031,27 @@ impl<'a> Lowering<'a> {
             }
         }
         out
+    }
+
+    /// Find a default's nominal owner without treating a plain array as its
+    /// element type or turning a transparent alias into a second owner.
+    pub(super) fn source_default_owner(&self, ty: &ast::Type) -> Option<DefId> {
+        let normalized = self.free_fns.normalize_type(ty)?;
+        let mut head = normalized.as_ref();
+        while let ast::Type::Generic { base, .. }
+        | ast::Type::Indexed {
+            base, vector: true, ..
+        } = head
+        {
+            head = base;
+        }
+        self.free_fns.declarations().scalar_type_id(head)
+    }
+
+    pub(super) fn source_type_default(&self, owner: DefId) -> Option<u64> {
+        self.explicit_defaults
+            .get(&owner)
+            .copied()
+            .or_else(|| self.free_fns.first_enum_value(owner))
     }
 }

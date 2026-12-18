@@ -19,14 +19,10 @@ impl Lowering<'_> {
             range: Some(range), ..
         } = &layout.kind
         {
-            if let Some(values) = self
-                .free_fns
-                .constant_expr_key(expression)
-                .and_then(|key| self.const_arrays.get(&key))
-            {
+            if let Some(table) = self.const_array_for(expression) {
                 let fields = loop_range(range.left, range.right)
                     .into_iter()
-                    .zip(values)
+                    .zip(&table.values)
                     .map(|(index, value)| (format!("[{index}]"), value.clone()))
                     .collect();
                 return self.bind_value_layout(

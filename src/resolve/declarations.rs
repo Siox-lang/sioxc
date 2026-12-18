@@ -45,7 +45,6 @@ pub(crate) struct AppliedArguments<'a> {
 }
 
 impl<'a> AppliedArguments<'a> {
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn is_empty(&self) -> bool {
         self.bindings.is_empty()
     }
@@ -474,7 +473,6 @@ impl<'a> DeclarationIndex<'a> {
     }
 
     /// A lexical associated qualifier, with transparent aliases and impl `Self`.
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn associated_owner(&self, path: &Path) -> Option<DefId> {
         let qualifier = path.segments.get(path.segments.len().checked_sub(2)?)?;
         self.nominal_owner(self.resolved.resolved(qualifier.span)?)
@@ -720,7 +718,6 @@ impl<'a> DeclarationIndex<'a> {
     }
 
     /// Specialize a hardware inline directly from its original binder IDs.
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn instantiate_function(
         &self,
         function: &FnDecl,

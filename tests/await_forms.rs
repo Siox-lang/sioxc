@@ -11,8 +11,9 @@ fn compile(name: &str, statement: &str) -> (bool, String) {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.siox"));
     let source = format!(
-        "module m;\n#[test] entity T {{}}\nimpl T {{ let clk: Bit = '0'; clk = not clk after 5ns; \
-         check: process {{ let n: integer = 2; let t: time = 3ns; {statement} }} }}\n"
+        "module m;\nstruct time(integer);\n#[test] entity T {{}}\n\
+         impl T {{ let clk: Bit = '0'; clk = not clk after 5ns; \
+         check: process {{ let n: integer = 2; let t: std::sim::time = 3ns; {statement} }} }}\n"
     );
     std::fs::write(&file, source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_sioxc"))
@@ -32,6 +33,25 @@ fn await_rejects_a_bare_number() {
         let (ok, text) = compile("number", statement);
         assert!(!ok && text.contains("not a number"), "{statement}: {text}");
     }
+}
+
+#[test]
+fn await_rejects_frequency_and_unrelated_time_types() {
+    for (name, statement) in [
+        ("frequency", "await 1MHz;"),
+        ("lookalike", "let other: time = time(3); await other;"),
+    ] {
+        let (ok, text) = compile(name, statement);
+        assert!(
+            !ok && text.contains("cannot be used directly as a condition"),
+            "{statement}: {text}"
+        );
+    }
+    let (ok, text) = compile("timeout_frequency", "await n == 2 for 1MHz;");
+    assert!(
+        !ok && text.contains("timeout after `for` must be a time"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -129,6 +149,7 @@ fn await_for_resumes_at_the_condition_or_the_timeout() {
     }
 }
 
+#[cfg(feature = "llvm")]
 const AWAIT_FOR: &str = r#"module probe;
 
 #[test]

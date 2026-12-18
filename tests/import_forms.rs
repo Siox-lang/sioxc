@@ -4,7 +4,7 @@
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
-/// The modules every test imports from.
+/// Auxiliary modules, loaded on demand; recursive declarations are negative fixtures.
 const SHAPES: &[(&str, &str)] = &[
     (
         "shapes/geometry.siox",
@@ -13,8 +13,16 @@ const SHAPES: &[(&str, &str)] = &[
          pub struct Packet<T> { pub valid: Bit, pub data: T }\n\
          pub type Pair<T> = Packet<T>;\n\
          pub type Hue = super::colors::Color;\n\
+         pub type ChainedWord = WordAlias;\n\
+         pub type WordAlias = WordBase;\n\
+         pub type WordBase = unsigned<6..4>;\n\
          pub fn double(x: integer) -> integer { return x * 2; }\n\
          pub const SIDES: integer = 4;\n",
+    ),
+    (
+        "shapes/recursive.siox",
+        "module shapes::recursive;\n\
+         pub type Recursive<T> = (T, Recursive<(T, T)>);\n",
     ),
     (
         "shapes/colors.siox",
@@ -28,6 +36,138 @@ const SHAPES: &[(&str, &str)] = &[
         "module shapes::facade;\npub use std::math;\npub use super::geometry::*;\n",
     ),
 ];
+
+#[test]
+fn block_type_imports_qualify_enum_members_through_aliases() {
+    let (rendered, ok) = compile(
+        "block_type_prefix",
+        "module main; use shapes::colors;
+         fn f(value: shapes::colors::Color) -> integer {
+             use Local = shapes::geometry::Hue;
+             return match value { Local::Red => 1, Local::Green => 2 };
+         }",
+    );
+    assert!(ok, "qualified block imports retain their owner: {rendered}");
+}
+
+#[test]
+fn qualified_block_patterns_still_require_the_scrutinees_enum_owner() {
+    let (rendered, ok) = compile(
+        "wrong_block_type_prefix",
+        "module main; use shapes::colors;
+         fn f(value: shapes::colors::Color) -> integer {
+             use Local = shapes::geometry::Corner;
+             return match value { Local::NorthEast => 1, _ => 2 };
+         }",
+    );
+    assert!(!ok, "an unrelated enum must not match: {rendered}");
+    assert!(rendered.contains("belongs to enum"), "{rendered}");
+    assert!(!rendered.contains("error[E-P009]"), "{rendered}");
+}
+
+#[test]
+fn a_local_value_shadows_a_block_import_used_as_a_prefix() {
+    let (rendered, ok) = compile(
+        "shadowed_block_type_prefix",
+        "module main; use shapes::colors;
+         fn f() -> integer {
+             use Local = shapes::geometry::Hue;
+             let Local: integer = 3;
+             return integer(Local::Red);
+         }",
+    );
+    assert!(
+        !ok,
+        "a local value must not name the imported type: {rendered}"
+    );
+}
+
+#[test]
+fn chained_alias_constructors_keep_their_declaration_scope() {
+    let (rendered, ok) = compile(
+        "chained_constructor",
+        "module main;\n\
+         use shapes::geometry::ChainedWord;\n\
+         use shapes::colors;\n\
+         type WordBase = unsigned<8>;\n\
+         fn f() -> unsigned<3> { return ChainedWord(1); }\n",
+    );
+    assert!(
+        ok,
+        "constructor follows the alias's home scope:\n{rendered}"
+    );
+}
+
+#[test]
+fn cyclic_alias_constructors_report_an_error_without_expanding_forever() {
+    let (rendered, ok) = compile(
+        "cyclic_constructor",
+        "module main;\ntype A = B;\ntype B = A;\n\
+         fn f() -> integer { return integer(A(1)); }\n",
+    );
+    assert!(!ok, "a cyclic constructor must be rejected");
+    assert!(rendered.contains("error[E-P002]"), "{rendered}");
+    assert!(
+        rendered.contains("is defined in terms of itself"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn recursive_generic_aliases_report_an_error_without_expanding_forever() {
+    for (name, source) in [
+        (
+            "generic_direct_cycle",
+            "module main; type Tree<T> = Tree<T>; entity Top { x: Tree<integer> in }",
+        ),
+        (
+            "generic_unused_cycle",
+            "module main; type Tree<T> = (T, Tree<(T, T)>); fn valid() -> integer { return 1; }",
+        ),
+        (
+            "generic_growing_cycle",
+            "module main; type Tree<T> = (T, Tree<(T, T)>); entity Top { x: Tree<integer> in }",
+        ),
+        (
+            "generic_mutual_cycle",
+            "module main; type A<T> = B<(T, T)>; type B<T> = A<(T, T)>; entity Top { x: A<integer> in }",
+        ),
+        (
+            "generic_imported_cycle",
+            "module main; use shapes::recursive::Recursive; entity Top { x: Recursive<integer> in }",
+        ),
+        (
+            "generic_constructor_cycle",
+            "module main; type Tree<T> = (T, Tree<(T, T)>); fn f() -> integer { return integer(Tree<integer>(1)); }",
+        ),
+    ] {
+        let (rendered, ok) = compile(name, source);
+        assert!(!ok, "{name}: a recursive alias must be rejected");
+        assert!(rendered.contains("error[E-P002]"), "{name}: {rendered}");
+        assert!(
+            rendered.contains("is defined in terms of itself"),
+            "{name}: {rendered}"
+        );
+    }
+}
+
+#[test]
+fn finite_nested_and_repeated_generic_aliases_still_expand() {
+    let (rendered, ok) = compile(
+        "generic_finite_nesting",
+        "module main;\n\
+         use shapes::geometry::Pair;\n\
+         use shapes::colors;\n\
+         type Identity<T> = T;\n\
+         type Twice<T> = (Identity<T>, Identity<T>);\n\
+         fn f(x: Twice<Identity<Identity<integer>>>, y: Twice<real>,\n\
+              p: Pair<Pair<unsigned<8>>>) -> integer { return x.0 + x.1; }\n",
+    );
+    assert!(
+        ok,
+        "finite alias applications must remain valid:\n{rendered}"
+    );
+}
 
 /// Compile `main` beside the shapes modules; the rendered diagnostics, and
 /// whether the compilation succeeded.

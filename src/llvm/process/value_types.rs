@@ -685,8 +685,11 @@ pub(super) fn layout_for_type<'a>(
                 .filter_map(|local| local.layout.as_ref()),
         );
     let first = candidates.next()?;
+    // Same shape, declared in different places (`v: unsigned<8>` and a
+    // function's `-> unsigned<8>`), is one layout: spans only anchor
+    // diagnostics (#483).
     candidates
-        .all(|candidate| candidate == first)
+        .all(|candidate| candidate.kind == first.kind)
         .then_some(first)
 }
 

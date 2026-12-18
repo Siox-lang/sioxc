@@ -216,7 +216,6 @@ impl EnumValues {
         u64::try_from(value).ok()
     }
 
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn width(&self, owner: DefId) -> Option<u32> {
         let members = self.members(owner)?;
         let largest = members.iter().try_fold(0u128, |largest, (_, value)| {

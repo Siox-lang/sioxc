@@ -3,6 +3,7 @@
 //! function-body forms they rely on: loops, reassignment and width-generic
 //! locals.
 
+#[cfg(feature = "llvm")]
 use std::process::Command;
 
 #[cfg(feature = "llvm")]

@@ -753,12 +753,7 @@ impl<'a> Lowering<'a> {
         // A constant table (`TABLE[1..2]`, `COPY`) is an array of values,
         // with no storage layout; read whole or sliced it had no hardware
         // form (#261).
-        let table = |e: &ast::Expr| {
-            self.free_fns
-                .constant_expr_key(e)
-                .and_then(|key| self.const_arrays.get(&key))
-                .map(Vec::len)
-        };
+        let table = |e: &ast::Expr| self.const_array_for(e);
         let array = |e: &ast::Expr| {
             matches!(layout(e), Some(LayoutKind::Array { .. })) || table(e).is_some()
         };
@@ -813,9 +808,10 @@ impl<'a> Lowering<'a> {
                 };
                 bounds(lo, hi)?.into_iter().map(|n| at(source, n)).collect()
             }
-            whole if table(whole).is_some() => {
-                (0..table(whole)? as i64).map(|n| at(whole, n)).collect()
-            }
+            whole if table(whole).is_some() => table(whole)?
+                .labelled()
+                .map(|(label, _)| at(whole, label))
+                .collect(),
             _ => return None,
         };
         if elements.len() != targets.len() {
@@ -1023,10 +1019,8 @@ impl<'a> Lowering<'a> {
             .map(|position| {
                 let ty = self.operand_type_name(position)?;
                 Some(
-                    self.enum_variants
-                        .get(&ty)?
-                        .keys()
-                        .cloned()
+                    self.enum_members(&ty)?
+                        .map(|(name, _)| name.to_owned())
                         .collect::<Vec<_>>(),
                 )
             })

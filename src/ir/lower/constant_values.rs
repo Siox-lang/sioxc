@@ -1,0 +1,540 @@
+//! Borrow identity-selected phase facts for the shared typed interpreter.
+
+use super::*;
+use crate::resolve::DefKind;
+use crate::types::consteval::{self, Environment, Value};
+
+impl Lowering<'_> {
+    /// Consume the interpreter's checked value, rather than re-lowering its AST.
+    pub(super) fn fold_typed_constant(
+        &mut self,
+        name: &str,
+        declaration: &ast::ConstDecl,
+        scope: &HashMap<String, i64>,
+    ) -> bool {
+        let Some(value) = eval_declared_const(declaration, scope, &self.free_fns) else {
+            return false;
+        };
+        let mut layout = self.source_layout(&declaration.ty, scope);
+        let Some(value) = self.materialize_constant(&value, &mut layout) else {
+            return false;
+        };
+        match &value {
+            Val::Scalar(value) => match value {
+                Expr::Const(word) => {
+                    let signed = matches!(
+                        layout.kind,
+                        LayoutKind::Scalar {
+                            domain: ScalarDomain::Integer,
+                            ..
+                        }
+                    );
+                    if signed {
+                        self.consts.insert(name.to_string(), *word as i64);
+                    } else if let Ok(word) = i64::try_from(*word) {
+                        self.consts.insert(name.to_string(), word);
+                    }
+                }
+                Expr::Real(_) => {}
+                _ => return false,
+            },
+            Val::Fields(fields) => {
+                for (field, value) in fields {
+                    if let Expr::Const(word) = value {
+                        if let Ok(word) = i64::try_from(*word) {
+                            let separator = if field.starts_with('[') { "" } else { "." };
+                            self.consts
+                                .insert(format!("{name}{separator}{field}"), word);
+                        }
+                    }
+                }
+            }
+        }
+        let value = self.bind_value_layout(value, layout, ast::expr_span(&declaration.value));
+        match value {
+            Val::Scalar(value) => {
+                self.const_values.insert(name.to_string(), value);
+                true
+            }
+            Val::Fields(fields) => self.insert_const_leaves(name, declaration, fields),
+        }
+    }
+
+    fn materialize_constant(&self, value: &Value, layout: &mut SourceLayout) -> Option<Val> {
+        materialize_value(value, layout, &self.free_fns, &mut FlatConstant)
+    }
+}
+
+/// Two consumers share checked source shapes, not independent AST evaluators.
+pub(super) trait ConstantTarget {
+    type Output;
+
+    fn scalar(
+        &mut self,
+        value: &Value,
+        layout: &SourceLayout,
+        number: ProcessNumber,
+    ) -> Option<Self::Output>;
+
+    fn aggregate(
+        &mut self,
+        value: &Value,
+        layout: &SourceLayout,
+        fields: Vec<Self::Output>,
+    ) -> Option<Self::Output>;
+}
+
+pub(super) fn materialize_value<T: ConstantTarget>(
+    value: &Value,
+    layout: &mut SourceLayout,
+    functions: &FunctionIndex<'_>,
+    target: &mut T,
+) -> Option<T::Output> {
+    let original = value;
+    let mut value = value;
+    // A newtype changes identity, not its base's physical representation.
+    while let Value::Record { owner, fields } = value {
+        let declaration = functions.declarations().structure(*owner)?;
+        if declaration.base.is_none() {
+            break;
+        }
+        if !declaration.fields.is_empty() {
+            return None;
+        }
+        let [base] = fields.as_ref() else { return None };
+        value = base;
+    }
+    let number = match (value, &mut layout.kind) {
+        (
+            Value::Integer(value),
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Integer,
+                ..
+            },
+        ) => ProcessNumber::Integer(vec![i64::try_from(*value).ok()? as u64]),
+        (
+            Value::Natural(value),
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Natural,
+                ..
+            },
+        ) => ProcessNumber::Integer(vec![*value]),
+        (
+            Value::Real(value),
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Real,
+                ..
+            },
+        ) => ProcessNumber::Real(value.to_bits()),
+        (
+            Value::Character(value),
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Character,
+                ..
+            },
+        ) => ProcessNumber::Integer(vec![u64::from(u32::from(*value))]),
+        (
+            Value::Enum { .. } | Value::Variant { .. },
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Enum(_),
+                ..
+            },
+        ) => ProcessNumber::Integer(vec![functions.constant_source().word(value.clone())? as u64]),
+        (
+            Value::Record {
+                owner,
+                fields: values,
+            },
+            LayoutKind::Struct { fields, .. },
+        ) => {
+            let declaration = functions.declarations().structure(*owner)?;
+            if declaration.fields.len() != values.len() || fields.len() != values.len() {
+                return None;
+            }
+            let values = declaration
+                .fields
+                .iter()
+                .zip(values.iter())
+                .zip(fields)
+                .map(|((declaration, value), field)| {
+                    if declaration.name.text != field.name {
+                        return None;
+                    }
+                    materialize_value(value, &mut field.layout, functions, target)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return target.aggregate(original, layout, values);
+        }
+        (Value::Tuple(values), LayoutKind::Struct { fields, .. }) => {
+            if values.len() != fields.len() {
+                return None;
+            }
+            let values = values
+                .iter()
+                .zip(fields)
+                .enumerate()
+                .map(|(index, (value, field))| {
+                    if field.name != index.to_string() {
+                        return None;
+                    }
+                    materialize_value(value, &mut field.layout, functions, target)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return target.aggregate(original, layout, values);
+        }
+        (
+            Value::Array {
+                values,
+                left,
+                descending,
+                ..
+            },
+            LayoutKind::Array { range, element },
+        ) => {
+            if range.is_none() {
+                let extent = i64::try_from(values.len().checked_sub(1)?).ok()?;
+                *range = Some(LayoutRange {
+                    left: *left,
+                    right: if *descending {
+                        left.checked_sub(extent)?
+                    } else {
+                        left.checked_add(extent)?
+                    },
+                });
+            }
+            let range = range.as_ref()?;
+            if range.left != *left
+                || range.ascending() == *descending
+                || range.len()? != u64::try_from(values.len()).ok()?
+            {
+                return None;
+            }
+            let values = values
+                .iter()
+                .map(|value| materialize_value(value, element, functions, target))
+                .collect::<Option<Vec<_>>>()?;
+            return target.aggregate(original, layout, values);
+        }
+        // Packed/open/generic representations retain their existing consumers.
+        _ => return None,
+    };
+    target.scalar(original, layout, number)
+}
+
+struct FlatConstant;
+
+impl ConstantTarget for FlatConstant {
+    type Output = Val;
+
+    fn scalar(
+        &mut self,
+        _value: &Value,
+        _layout: &SourceLayout,
+        number: ProcessNumber,
+    ) -> Option<Val> {
+        Some(Val::Scalar(match number {
+            ProcessNumber::Integer(words) => {
+                let [word] = words.as_slice() else {
+                    return None;
+                };
+                Expr::Const(*word)
+            }
+            ProcessNumber::Real(bits) => Expr::Real(f64::from_bits(bits)),
+        }))
+    }
+
+    fn aggregate(
+        &mut self,
+        _value: &Value,
+        layout: &SourceLayout,
+        values: Vec<Val>,
+    ) -> Option<Val> {
+        let mut leaves = Vec::new();
+        match &layout.kind {
+            LayoutKind::Struct { fields, .. } => {
+                for (field, value) in fields.iter().zip(values) {
+                    Lowering::prefix_block_value(&field.name, value, &mut leaves);
+                }
+            }
+            LayoutKind::Array {
+                range: Some(range), ..
+            } => {
+                for (offset, value) in values.into_iter().enumerate() {
+                    let label = range.label_at(offset)?;
+                    Lowering::prefix_block_value(&format!("[{label}]"), value, &mut leaves);
+                }
+            }
+            _ => return None,
+        }
+        Some(Val::Fields(leaves))
+    }
+}
+
+pub(super) struct EnumConstants<'l, 'a> {
+    lowering: &'l Lowering<'a>,
+}
+
+impl<'l, 'a> EnumConstants<'l, 'a> {
+    pub(super) fn new(lowering: &'l Lowering<'a>) -> Self {
+        Self { lowering }
+    }
+
+    #[cfg(test)]
+    pub(super) fn owner(&self, key: &str) -> Option<DefId> {
+        let owner = self.lowering.free_fns.enum_key_id(key)?;
+        self.lowering.free_fns.enum_members(owner)?;
+        Some(owner)
+    }
+
+    pub(super) fn constant(&self, declaration: &ast::ConstDecl) -> Option<Value> {
+        let owner = self.enum_type(&declaration.ty, None);
+        if owner.is_none() && !self.primitive_type(&declaration.ty, "Char") {
+            return None;
+        }
+        let value = consteval::evaluate_value(&declaration.value, self, owner, 0);
+        self.stored(value.ok()?)
+    }
+
+    pub(super) fn predicate(
+        &self,
+        function: &ast::FnDecl,
+        owner: DefId,
+        value: u64,
+    ) -> Option<bool> {
+        self.evaluate(function, owner, value, None)
+            .and_then(|result| self.condition_value(&result))
+    }
+
+    pub(super) fn enumeration(
+        &self,
+        function: &ast::FnDecl,
+        owner: DefId,
+        left: u64,
+        right: Option<u64>,
+    ) -> Option<u64> {
+        match self.evaluate(function, owner, left, right) {
+            Some(Value::Enum {
+                owner: actual,
+                discriminant,
+            }) if owner == actual => Some(discriminant),
+            _ => None,
+        }
+    }
+
+    pub(super) fn binary(
+        &self,
+        functions: &[(&ast::FnDecl, Option<String>, &ast::ImplDecl)],
+        owner: DefId,
+        left: u64,
+        right: u64,
+    ) -> Option<u64> {
+        let values = [
+            Value::Enum {
+                owner,
+                discriminant: left,
+            },
+            Value::Enum {
+                owner,
+                discriminant: right,
+            },
+        ];
+        let mut matching = functions
+            .iter()
+            .filter_map(|(function, _, _)| self.matches(function, &values).then_some(*function));
+        let function = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        self.enumeration(function, owner, left, Some(right))
+    }
+
+    fn evaluate(
+        &self,
+        function: &ast::FnDecl,
+        owner: DefId,
+        left: u64,
+        right: Option<u64>,
+    ) -> Option<Value> {
+        let mut values = vec![Value::Enum {
+            owner,
+            discriminant: left,
+        }];
+        values.extend(right.map(|discriminant| Value::Enum {
+            owner,
+            discriminant,
+        }));
+        if !self.matches(function, &values) {
+            return None;
+        }
+        let value = consteval::evaluate_function(function, values, self, 0);
+        self.stored(value.ok()?)
+    }
+
+    fn stored(&self, value: Value) -> Option<Value> {
+        if let Value::Variant { owner, .. } = value {
+            Some(Value::Enum {
+                owner,
+                discriminant: self.lowering.free_fns.constant_source().word(value)? as u64,
+            })
+        } else {
+            Some(value)
+        }
+    }
+
+    fn primitive_type(&self, ty: &ast::Type, name: &str) -> bool {
+        let Some(ty) = self.lowering.free_fns.declarations().normalize_type(ty) else {
+            return false;
+        };
+        let ast::Type::Path(path) = ty.as_ref() else {
+            return false;
+        };
+        self.lowering
+            .resolved
+            .resolved(path.span)
+            .and_then(|id| self.lowering.resolved.def(id))
+            .is_some_and(|definition| {
+                definition.kind == DefKind::Builtin && definition.name == name
+            })
+    }
+
+    fn supported_type(&self, ty: &ast::Type, receiver: Option<DefId>) -> bool {
+        self.enum_type(ty, receiver).is_some()
+            || self.primitive_type(ty, "integer")
+            || self.primitive_type(ty, "Char")
+    }
+
+    fn supported_function(&self, function: &ast::FnDecl, receiver: Option<DefId>) -> bool {
+        function.generics.params.is_empty()
+            && function
+                .ret
+                .as_ref()
+                .is_some_and(|ty| self.supported_type(ty, receiver))
+            && function.params.iter().all(|parameter| {
+                parameter.is_self
+                    || parameter
+                        .ty
+                        .as_ref()
+                        .is_some_and(|ty| self.supported_type(ty, receiver))
+            })
+    }
+
+    fn matches(&self, function: &ast::FnDecl, values: &[Value]) -> bool {
+        let receiver = values.first().and_then(|value| value.enum_owner());
+        self.supported_function(function, receiver)
+            && function.params.len() == values.len()
+            && function
+                .params
+                .iter()
+                .zip(values)
+                .all(|(parameter, value)| {
+                    if parameter.is_self {
+                        return true;
+                    }
+                    let Some(ty) = &parameter.ty else {
+                        return false;
+                    };
+                    match value {
+                        Value::Enum { owner, .. } | Value::Variant { owner, .. } => {
+                            self.enum_type(ty, receiver) == Some(*owner)
+                        }
+                        Value::Integer(_) => self.primitive_type(ty, "integer"),
+                        Value::Character(_) => self.primitive_type(ty, "Char"),
+                        Value::Natural(_)
+                        | Value::Real(_)
+                        | Value::Array { .. }
+                        | Value::Record { .. }
+                        | Value::Tuple(_) => false,
+                    }
+                })
+    }
+}
+
+impl Environment for EnumConstants<'_, '_> {
+    fn source(&self) -> Option<consteval::Source<'_, '_>> {
+        Some(self.lowering.free_fns.constant_source())
+    }
+
+    fn domain(&self) -> consteval::IntegerDomain {
+        consteval::IntegerDomain::NativeWord
+    }
+
+    fn function(&self, callee: &ast::Expr) -> Option<&ast::FnDecl> {
+        let function = self.lowering.free_fns.get(callee)?;
+        self.supported_function(function, None).then_some(function)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_constant_materialization_keeps_written_ranges_and_real_bits() {
+        let resolved = Resolved::default();
+        let functions = FunctionIndex::new(&resolved);
+        let span = crate::diag::Span {
+            file: crate::diag::FileId(0),
+            start: 0,
+            end: 1,
+        };
+        let element = SourceLayout {
+            span,
+            kind: LayoutKind::Scalar {
+                width: 64,
+                domain: ScalarDomain::Integer,
+                nominal: None,
+                value_range: None,
+            },
+        };
+        let value = Value::Array {
+            element: std::sync::Arc::new(crate::types::Ty::Integer),
+            values: std::sync::Arc::from([Value::Integer(3), Value::Integer(5)]),
+            left: 1,
+            descending: true,
+        };
+        let mut layout = SourceLayout {
+            span,
+            kind: LayoutKind::Array {
+                range: Some(LayoutRange { left: 1, right: 0 }),
+                element: Box::new(element),
+            },
+        };
+        let Some(Val::Fields(fields)) =
+            materialize_value(&value, &mut layout, &functions, &mut FlatConstant)
+        else {
+            panic!("constant leaves");
+        };
+        assert_eq!(fields[0].0, "[1]");
+        assert_eq!(fields[1].0, "[0]");
+        assert!(matches!(&fields[0].1, Expr::Const(3)));
+        assert!(matches!(&fields[1].1, Expr::Const(5)));
+        let LayoutKind::Array { range, .. } = &mut layout.kind else {
+            unreachable!()
+        };
+        *range = Some(LayoutRange { left: 0, right: 1 });
+        assert!(
+            materialize_value(&value, &mut layout, &functions, &mut FlatConstant).is_none(),
+            "equal widths do not make different labels/directions the same layout"
+        );
+
+        let bits = 0x7ff8_0000_0000_0007;
+        let mut layout = SourceLayout {
+            span,
+            kind: LayoutKind::Scalar {
+                width: 64,
+                domain: ScalarDomain::Real,
+                nominal: None,
+                value_range: None,
+            },
+        };
+        let Some(Val::Scalar(Expr::Real(value))) = materialize_value(
+            &Value::Real(f64::from_bits(bits)),
+            &mut layout,
+            &functions,
+            &mut FlatConstant,
+        ) else {
+            panic!("real constant");
+        };
+        assert_eq!(value.to_bits(), bits);
+    }
+}

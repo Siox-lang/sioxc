@@ -1005,11 +1005,6 @@ impl Checker<'_> {
         let saved_self = self.current_self_ty.replace(Some(owner));
         let saved_arguments = self.bind_arguments(Some(&arguments));
         let saved_cache = std::mem::take(self.type_cache.get_mut());
-        // stage-2 seam: removed by the lowering slice. One default body is
-        // checked once per inheriting type; main's lowering reads its
-        // expression types by span, so keep only the types every
-        // inheriting type agrees on, as a generic instantiation does.
-        let expression_types = self.expr_types.borrow().clone();
         for f in &declaration.items {
             let Some(body) = &f.body else { continue };
             if body.stmts.is_empty() || own.contains(f.name.text.as_str()) {
@@ -1019,7 +1014,6 @@ impl Checker<'_> {
             self.check_function_block(f, body, Some(&im.target), true);
             self.in_generic_scope.set(saved);
         }
-        self.keep_instantiation_types(expression_types);
         *self.type_cache.get_mut() = saved_cache;
         self.restore_arguments(saved_arguments);
         self.current_self_ty.replace(saved_self);

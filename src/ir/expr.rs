@@ -219,13 +219,15 @@ impl CScalar {
         alias: impl Fn(&crate::syntax::ast::Path) -> Option<&'t crate::syntax::ast::Type>,
     ) -> Option<Self> {
         let mut ty = ty;
-        // The bound stops an alias cycle, which the checker reports.
-        for _ in 0..64 {
+        // Original source nodes detect cycles without truncating valid alias chains.
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(ty as *const crate::syntax::ast::Type) {
             let crate::syntax::ast::Type::Path(path) = ty else {
                 return None;
             };
             if let Some(role) = resolved
                 .resolved(path.span)
+                .or_else(|| resolved.declared(path.span))
                 .and_then(|id| resolved.lang_of(id))
             {
                 return Self::from_lang(role);

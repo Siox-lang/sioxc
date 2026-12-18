@@ -14,9 +14,9 @@ const CLK_PRELUDE: &str = "\n\
         impl LogicEncoding for Logic { fn to_bool() -> Bool { return self == '1' or self == 'H'; } fn is_binary() -> Bool { return self == '0' or self == '1'; } fn is_high_impedance() -> Bool { return self == 'Z'; } fn to_x01() -> Logic { if self == '0' or self == 'L' { return '0'; } if self == '1' or self == 'H' { return '1'; } return 'X'; } }\n\
         impl Boolean for Bit { fn as_bool() -> Bool { return true; } }\n\
         impl Boolean for Bool { fn as_bool() -> Bool { return self; } }\n\
-        impl And<Bool, Bool> for Bool { fn and(rhs: Bool) -> Bool { return self; } }\n\
-        impl Or<Bool, Bool> for Bool { fn or(rhs: Bool) -> Bool { return self; } }\n\
-        impl Not<Bool> for Bool { fn not() -> Bool { return self; } }\n\
+        impl And<Bool, Bool> for Bool { fn and(rhs: Bool) -> Bool { if self { return rhs; } return false; } }\n\
+        impl Or<Bool, Bool> for Bool { fn or(rhs: Bool) -> Bool { if self { return true; } return rhs; } }\n\
+        impl Not<Bool> for Bool { fn not() -> Bool { if self { return false; } return true; } }\n\
         trait ClockLike { fn rising() -> Bool; fn falling() -> Bool; fn edge() -> Bool; }\n\
         impl ClockLike for Bit { fn rising() -> Bool { return self::event and self::old == '0' and self == '1'; } fn falling() -> Bool { return self::event and self::old == '1' and self == '0'; } fn edge() -> Bool { return self::event; } }\n";
 
@@ -266,6 +266,7 @@ const COUNTER: &str = "module m;\n\
         }\n";
 
 mod behavior;
+mod constant_values;
 mod control;
 mod diagnostics;
 mod identity;

@@ -56,7 +56,6 @@ impl<'i, 'a> Source<'i, 'a> {
     }
 
     /// Project a typed scalar only where a consumer requires its stored word.
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn word(&self, value: Value) -> Option<i64> {
         match value {
             Value::Integer(value) => i64::try_from(value).ok(),

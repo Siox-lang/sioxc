@@ -4,6 +4,8 @@
 use super::*;
 use std::collections::HashMap;
 
+mod format_bounds;
+
 pub(super) fn lower_value_calls(process: &mut ProcessCfg, context: &mut LoweringContext<'_>) {
     // Inlined bodies normalize their own new blocks while their recursion
     // guard is active; do not revisit them as separate call sites.
@@ -451,12 +453,23 @@ fn normalize_value(
             });
             // A deferred call can acquire its concrete width during CFG
             // expansion. Its enclosing value must not retain an unknown width.
-            let width = node
-                .bit_width
+            let projected = match &kind {
+                ProcessValueKind::Field { base, field } => {
+                    field_layout(*base, field, process, context.process_ir).cloned()
+                }
+                _ => None,
+            };
+            let width = projected
+                .as_ref()
+                .and_then(SourceLayout::packed_width)
+                .or(node.bit_width)
                 .or_else(|| source_value_width(&kind, node.ty.as_ref(), process, context));
+            let layout =
+                projected.or_else(|| context.process_ir.value_layouts[value.0 as usize].clone());
             let result = push_value(node.span, node.ty, width, kind, context);
-            context.process_ir.value_layouts[result.0 as usize] =
-                context.process_ir.value_layouts[value.0 as usize].clone();
+            if layout.is_some() {
+                context.process_ir.value_layouts[result.0 as usize] = layout;
+            }
             // Host/foreign effects belong at this source evaluation boundary,
             // including inside a selected conditional arm. Capture them once
             // in a CFG instruction instead of leaving an eager LLVM select.
@@ -767,24 +780,38 @@ fn inline_call_once(
     context: &mut LoweringContext<'_>,
     memo: &mut HashMap<ProcessValueId, ProcessValueId>,
 ) -> Option<ProcessValueId> {
-    let (function, receiver) = match context.process_ir.values[callee.0 as usize].kind.clone() {
-        ProcessValueKind::Definition(definition) => {
-            match context.functions.get_definition(definition) {
+    let operator = context
+        .selected_operator_calls
+        .binary_search_by_key(&call.0, |(value, _)| value.0)
+        .ok()
+        .map(|index| context.selected_operator_calls[index].1);
+    let (function, receiver) = match (
+        context.process_ir.values[callee.0 as usize].kind.clone(),
+        operator,
+    ) {
+        (ProcessValueKind::Field { base, .. }, Some(instance)) => (instance.function, Some(base)),
+        (ProcessValueKind::Definition(definition), None) => {
+            match context
+                .functions
+                .get_definition(definition)
+                .or_else(|| context.functions.impl_method(definition))
+            {
                 Some(function) => (function, None),
                 // `Target(value)`: the `From` body converting the argument's type.
                 None => {
                     let [argument] = arguments else { return None };
-                    let target = context.process_ir.values[call.0 as usize]
-                        .ty
-                        .as_ref()
-                        .and_then(|ty| process_type_key(ty, context))?;
-                    let source = process_value_type(*argument, context)
-                        .and_then(|ty| conversion_source_key(&ty, context))?;
-                    (context.functions.get_conversion(&target, &source)?, None)
+                    let target = context.process_ir.values[call.0 as usize].ty.as_ref()?;
+                    let source = process_value_type(*argument, context)?;
+                    (context.functions.get_conversion(target, &source)?, None)
                 }
             }
         }
-        ProcessValueKind::Field { base, field } => {
+        (ProcessValueKind::Field { base, field }, None) => {
+            let selected = context
+                .typed
+                .specialized_calls()
+                .get(&context.process_ir.values[callee.0 as usize].span)
+                .copied();
             // A receiver that is itself a call left for the CFG
             // (`self.buf.pop().unwrap()`) is typed once it is expanded.
             let pending = matches!(
@@ -796,37 +823,39 @@ fn inline_call_once(
             } else {
                 base
             };
-            // A store field in a generic body (`self.keys.remove(at)` of
-            // `impl<K, V> ..`): its layout at this call names the store.
-            let owner = process_value_type(base, context)
-                .and_then(|ty| process_type_key(&ty, context))
-                .or_else(|| {
-                    let layout = store_field_layout(base, process, context.process_ir)?;
-                    process_type_key(
-                        &process_type_from_layout(layout, context.resolved)?,
-                        context,
-                    )
-                })
-                // A fixed array has the blanket impls' methods only.
-                .unwrap_or_else(|| "*".to_string());
+            let owner = process_method_owner(base, process, context);
             (
-                context.functions.get_associated(&owner, &field)?,
+                match selected {
+                    Some(id) => context.functions.impl_method(id),
+                    None => context.functions.get_associated(&owner, &field),
+                }?,
                 Some(base),
             )
         }
-        ProcessValueKind::Intrinsic(name) => {
+        (ProcessValueKind::Intrinsic(name), None) => {
             let (owner, method) = name.rsplit_once("::")?;
             let owner = context.functions.canonical_type_key(owner);
             (context.functions.get_associated(&owner, method)?, None)
         }
         _ => return None,
     };
+    let format = match context.process_ir.values[callee.0 as usize].kind {
+        ProcessValueKind::Definition(definition)
+            if context.functions.get_definition(definition).is_none() =>
+        {
+            process_value_source_layout(call, context.process_ir)
+                .filter(|layout| returns_self_format(function, layout))
+                .map(|_| call)
+        }
+        _ => None,
+    };
     let body = function.body.as_ref()?;
     // A procedure (no result) comes here when it recurses, for the frame a
     // statement-level expansion has no means to keep (#392); its result is
     // an unread integer.
     let procedure = function.ret.is_none();
-    if context.inline_functions.contains(&function.span) {
+    let key = operator.map_or_else(|| InlineFunctionKey::plain(function), FunctionInstance::key);
+    if context.active_function(key) {
         if let Some(frame) = context
             .frames
             .iter()
@@ -870,16 +899,21 @@ fn inline_call_once(
     let mut frame_parameters = Vec::new();
     let mut frame_arguments = Vec::new();
     let mut bindings = HashMap::new();
-    for (parameter, argument) in parameters.iter().zip(arguments) {
+    let mut lowered_arguments = std::borrow::Cow::Borrowed(arguments);
+    for (position, (parameter, original)) in parameters.iter().zip(arguments).enumerate() {
         let definition = context.resolved.declared(parameter.name.as_ref()?.span)?;
-        let argument = normalize_value(*argument, true, block, process, context, memo)?;
+        let argument = normalize_value(*original, true, block, process, context, memo)?;
         // `key: K` of a `BTreeMap<String, integer>`: the receiver binds `K`
         // to `String`, so fixed text (`m.insert("b", 2)`) is stored as one.
-        let converted = text_for_string_parameter(parameter, argument, receiver, process, context);
+        let converted =
+            text_for_string_parameter(function, parameter, argument, receiver, process, context);
         // A converted text is a fresh string the parameter owns: a local, as
         // a written parameter's argument is, not a value read again.
         let owned = converted != argument;
         let argument = converted;
+        if argument != *original {
+            lowered_arguments.to_mut()[position] = argument;
+        }
         let argument = if framed {
             frame_arguments.push(argument);
             let copy = frame_copy(argument, process, context, *block);
@@ -891,6 +925,9 @@ fn inline_call_once(
         };
         bindings.insert(definition, argument);
     }
+    // A nested call's original arena node may lack the concrete application
+    // and layout discovered by normalization. Use its result for the frame.
+    let arguments = lowered_arguments.as_ref();
     let span = context.process_ir.values[call.0 as usize].span;
     for (definition, value) in length_generics(
         function,
@@ -912,13 +949,16 @@ fn inline_call_once(
     // expects of a method it calls next (`return self.buf.pop().unwrap();`).
     let declared_struct = declared_generic_struct(function, context);
     // `-> Matrix<T, C, R>` with the receiver's and arguments' generics put in.
-    let generics = generic_bindings(function, receiver, arguments, process, context);
-    context.type_bindings.push(generics);
-    let bound_return: Option<crate::types::Ty> = function
-        .ret
-        .as_ref()
-        .and_then(|ty| bound_declared_type(ty, context));
-    let generics = context.type_bindings.pop().unwrap_or_default();
+    let generics = call_generic_arguments(function, receiver, arguments, process, context, span);
+    bind_generic_values(&generics, span, &mut bindings, context);
+    context.generic_arguments.push(generics);
+    let bound_return = context
+        .generic_arguments
+        .last()
+        .filter(|arguments| !arguments.is_empty())
+        .and_then(|_| process_declared_type(function.ret.as_ref()?, context))
+        .filter(|ty| is_concrete_type(ty, context));
+    let generics = context.generic_arguments.pop().unwrap_or_default();
     node.ty = node
         .ty
         .filter(|ty| is_concrete_type(ty, context))
@@ -926,7 +966,11 @@ fn inline_call_once(
             Some(definition) => matches!(ty, crate::types::Ty::Named(own, _) if *own == definition),
             None => true,
         })
-        .or(bound_return.clone())
+        .filter(|ty| {
+            !matches!((ty, &bound_return),
+            (crate::types::Ty::Named(a, None), Some(crate::types::Ty::Named(b, Some(_)))) if a == b)
+        })
+        .or(bound_return)
         .or_else(|| applied_return_type(function, receiver, arguments, process, context))
         .or_else(|| generic_argument.and_then(|value| process_value_type(value, context)))
         .or_else(|| {
@@ -942,13 +986,12 @@ fn inline_call_once(
     let result = result_local(&node, call, process, context);
     // `Ty` retains element count, not the source labels/direction. A return
     // frame must keep the function's declared shape, including nested ranges.
+    context.generic_arguments.push(generics);
     let declared_layout = node
         .ty
         .as_ref()
         .and_then(|ty| {
-            let mut layout = process_layout_for_type(ty, node.span, context)
-                .filter(|layout| layout.packed_width().is_some())
-                .or_else(|| bound_type_layout(ty, node.span, context))?;
+            let mut layout = process_layout_for_type(ty, node.span, context)?;
             apply_process_declared_ranges(
                 &mut layout,
                 function.ret.as_ref()?,
@@ -964,12 +1007,15 @@ fn inline_call_once(
         .or_else(|| {
             applied_return_layout(function, receiver, arguments, node.span, process, context)
         });
+    let generics = context.generic_arguments.pop().unwrap_or_default();
     let inherited_layout = receiver
         .filter(|receiver| returns_receiver_type(function, *receiver, context))
         .or(generic_argument)
         .or_else(|| same_type_argument(function, arguments, context))
         .and_then(|receiver| process_value_source_layout(receiver, context.process_ir).cloned());
-    if let Some(layout) = inherited_layout.or(declared_layout) {
+    let format_layout =
+        format.and_then(|format| process_value_source_layout(format, context.process_ir).cloned());
+    if let Some(layout) = format_layout.or(inherited_layout).or(declared_layout) {
         let ProcessValueKind::Local { local, .. } =
             context.process_ir.values[result.0 as usize].kind
         else {
@@ -995,9 +1041,9 @@ fn inline_call_once(
         frame_push(site, process, context, *block);
     }
     process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(entry);
-    context.inline_functions.insert(function.span);
+    context.enter_function(key);
     context.value_bindings.push(bindings);
-    context.type_bindings.push(generics);
+    context.generic_arguments.push(generics);
     context.inline_self_values.push(receiver);
     context.inline_return_types.push(node.ty);
     context
@@ -1017,7 +1063,13 @@ fn inline_call_once(
     }
     let first_body_block = entry.0 as usize;
     let first_body_value = context.process_ir.values.len();
+    if let Some(format) = format {
+        context.self_formats.push(format);
+    }
     let tail = lower_statements(&body.stmts, context, process, entry);
+    if format.is_some() {
+        context.self_formats.pop();
+    }
     // Before normalization adds the recursive sites' own argument bindings.
     let mut writes_parameter = false;
     if framed {
@@ -1129,9 +1181,9 @@ fn inline_call_once(
     context.inline_return_blocks.pop();
     context.inline_return_types.pop();
     context.inline_self_values.pop();
-    context.type_bindings.pop();
+    context.generic_arguments.pop();
     context.value_bindings.pop();
-    context.inline_functions.remove(&function.span);
+    context.inline_functions.remove(&key);
     context.inline_scope = previous_scope;
     if !supported {
         return None;
@@ -1441,6 +1493,335 @@ fn writes_local(
     })
 }
 
+/// Recover lowered operand arguments for an already selected function.
+/// Only the original function/impl parameters can acquire a binding.
+pub(super) fn call_generic_arguments(
+    function: &ast::FnDecl,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+    call: crate::diag::Span,
+) -> GenericArguments {
+    use crate::types::TypeArgument;
+
+    let implementation = context.functions.owner(function);
+    let parameters = function
+        .generics
+        .params
+        .iter()
+        .chain(
+            implementation
+                .into_iter()
+                .flat_map(|owner| &owner.params.params),
+        )
+        .filter_map(|param| Some((context.resolved.declared(param.name.span)?, param)))
+        .collect::<HashMap<_, _>>();
+    if parameters.is_empty() {
+        return Vec::new();
+    }
+
+    let mut bindings = HashMap::new();
+    if receiver.is_none() {
+        if let Some((site, owner, arguments)) = context.qualified_arguments.last() {
+            if call == *site && context.resolved.declared(function.name.span) == Some(*owner) {
+                bindings.extend(arguments.iter().cloned());
+            }
+        }
+    }
+    let mut conflicts = std::collections::HashSet::new();
+    let mut bind = |path: &ast::Path, value: TypeArgument| {
+        let Some(id) = context.resolved.resolved(path.span) else {
+            return;
+        };
+        let kind = match value {
+            TypeArgument::Type(ref ty) if is_concrete_type(ty, context) => {
+                crate::resolve::ParameterKind::Type
+            }
+            TypeArgument::Value(Some(_)) => crate::resolve::ParameterKind::Value,
+            _ => return,
+        };
+        if parameters.contains_key(&id) && context.resolved.parameter_kind(id) == Some(kind) {
+            match bindings.entry(id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(value);
+                }
+                std::collections::hash_map::Entry::Occupied(entry) if entry.get() != &value => {
+                    conflicts.insert(id);
+                }
+                _ => {}
+            }
+        }
+    };
+
+    let operand_type = |id| {
+        process_value_type(id, context)
+            .filter(|ty| is_concrete_type(ty, context))
+            .or_else(|| {
+                let layout = operand_source_layout(id, process, context)?;
+                process_type_from_layout(&layout, context.resolved)
+            })
+    };
+    if let Some((implementation, ty)) = implementation.zip(receiver.and_then(operand_type)) {
+        bind_call_pattern(&implementation.target, &ty, &parameters, &mut bind, context);
+        if let Some(layout) = receiver.and_then(|id| operand_source_layout(id, process, context)) {
+            bind_format_pattern(
+                &implementation.target,
+                &layout,
+                &parameters,
+                &mut bind,
+                context,
+            );
+        }
+    }
+    for (parameter, actual) in function
+        .params
+        .iter()
+        .filter(|parameter| !parameter.is_self)
+        .zip(arguments)
+    {
+        if let (Some(pattern), Some(ty)) = (&parameter.ty, operand_type(*actual)) {
+            bind_call_pattern(pattern, &ty, &parameters, &mut bind, context);
+            if let Some(layout) = operand_source_layout(*actual, process, context)
+                .or_else(|| process_layout_for_type(&ty, call, context))
+            {
+                bind_format_pattern(pattern, &layout, &parameters, &mut bind, context);
+            }
+        }
+    }
+    let mut bindings = bindings
+        .into_iter()
+        .filter(|(id, _)| !conflicts.contains(id))
+        .collect::<Vec<_>>();
+    bindings.sort_unstable_by_key(|(id, _)| id.0);
+    bindings
+}
+
+/// Bind the impl's original parameters to an explicit qualifier, not a
+/// receiver value. The same source pattern handles both call forms.
+pub(super) fn qualified_impl_arguments(
+    function: &ast::FnDecl,
+    applied: &crate::types::Ty,
+    context: &LoweringContext<'_>,
+) -> GenericArguments {
+    let Some(implementation) = context.functions.owner(function) else {
+        return Vec::new();
+    };
+    let parameters = implementation
+        .params
+        .params
+        .iter()
+        .filter_map(|param| Some((context.resolved.declared(param.name.span)?, param)))
+        .collect::<HashMap<_, _>>();
+    let mut bindings = Vec::new();
+    bind_call_pattern(
+        &implementation.target,
+        applied,
+        &parameters,
+        &mut |path, value| {
+            if let Some(id) = context.resolved.resolved(path.span) {
+                if parameters.contains_key(&id) {
+                    bindings.push((id, value));
+                }
+            }
+        },
+        context,
+    );
+    bindings
+}
+
+/// Bind the scalar portions of a checked generic frame to executable values.
+pub(super) fn bind_generic_values(
+    generics: &GenericArguments,
+    span: crate::diag::Span,
+    bindings: &mut HashMap<crate::resolve::DefId, ProcessValueId>,
+    context: &mut LoweringContext<'_>,
+) {
+    for (definition, argument) in generics {
+        use crate::types::{consteval::Value, Ty, TypeArgument};
+        let TypeArgument::Value(Some(value)) = argument else {
+            continue;
+        };
+        let (ty, word, negative) = match value.value() {
+            Value::Integer(value) => {
+                let Ok(value) = i64::try_from(*value) else {
+                    continue;
+                };
+                (Ty::Integer, value.unsigned_abs(), value.is_negative())
+            }
+            Value::Natural(value) => (Ty::Natural, *value, false),
+            _ => continue,
+        };
+        let literal = push_value(
+            span,
+            Some(ty.clone()),
+            Some(64),
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![word])),
+            context,
+        );
+        let value = if negative {
+            push_value(
+                span,
+                Some(ty),
+                Some(64),
+                ProcessValueKind::Unary {
+                    operation: ProcessUnaryOp::Neg,
+                    operand: literal,
+                },
+                context,
+            )
+        } else {
+            literal
+        };
+        bindings.insert(*definition, value);
+    }
+}
+
+fn bind_format_pattern(
+    pattern: &ast::Type,
+    actual: &SourceLayout,
+    parameters: &HashMap<crate::resolve::DefId, &ast::Param>,
+    bind: &mut impl FnMut(&ast::Path, crate::types::TypeArgument),
+    context: &LoweringContext<'_>,
+) {
+    use crate::types::{consteval::Value, ConstantArgument, Ty, TypeArgument};
+    let declarations = context.functions.declarations();
+    let Some(written) = declarations.normalize_type(pattern) else {
+        return;
+    };
+    let Some(range) = actual.index_range() else {
+        return;
+    };
+    let representation = match (written.as_ref(), &actual.kind) {
+        (ast::Type::Indexed { .. }, LayoutKind::Array { .. } | LayoutKind::Packed { .. }) => {
+            written
+        }
+        (ast::Type::Generic { base, .. }, LayoutKind::Packed { family, .. }) => {
+            let Some(owner) = declarations.scalar_type_id(base) else {
+                return;
+            };
+            if context.functions.nominal_type_key(owner).as_deref() != Some(family.as_str()) {
+                return;
+            }
+            let Some(representation) = declarations.array_representation(&written) else {
+                return;
+            };
+            std::borrow::Cow::Owned(representation.into_owned())
+        }
+        _ => return,
+    };
+    let ast::Type::Indexed {
+        index: Some(index), ..
+    } = representation.as_ref()
+    else {
+        return;
+    };
+    if matches!(index.as_ref(), ast::Expr::Path(_)) {
+        // The ordinary width binder already reads a single parameter.
+        return;
+    }
+    let Some(inferred) = format_bounds::infer(index, range, parameters, context) else {
+        return;
+    };
+    for (id, path, value) in inferred {
+        let value = match parameters[&id]
+            .bound
+            .as_ref()
+            .and_then(|ty| process_declared_type(ty, context))
+        {
+            Some(Ty::Integer) => Value::Integer(value),
+            Some(Ty::Natural) => match u64::try_from(value) {
+                Ok(value) => Value::Natural(value),
+                Err(_) => continue,
+            },
+            _ => continue,
+        };
+        bind(
+            path,
+            TypeArgument::Value(Some(ConstantArgument::from_value(value))),
+        );
+    }
+}
+
+fn bind_call_pattern(
+    pattern: &ast::Type,
+    actual: &crate::types::Ty,
+    parameters: &HashMap<crate::resolve::DefId, &ast::Param>,
+    bind: &mut impl FnMut(&ast::Path, crate::types::TypeArgument),
+    context: &LoweringContext<'_>,
+) {
+    use crate::types::{consteval::Value, ConstantArgument, Ty, TypeArgument};
+
+    let declarations = context.functions.declarations();
+    let Some(pattern) = declarations.normalize_type(pattern) else {
+        return;
+    };
+    match (pattern.as_ref(), actual) {
+        (ast::Type::Path(path), actual) => bind(path, TypeArgument::Type(actual.clone())),
+        (ast::Type::Generic { base, args, .. }, Ty::Named(owner, Some(actual)))
+            if declarations.scalar_type_id(base) == Some(*owner) =>
+        {
+            let Some(params) = declarations.layout_params(*owner) else {
+                return;
+            };
+            let Ok(applied) = declarations.arguments(params, args) else {
+                return;
+            };
+            for (id, value) in actual.iter() {
+                match value {
+                    TypeArgument::Type(ty) => {
+                        if let Some(pattern) = applied.type_argument(*id) {
+                            bind_call_pattern(pattern, ty, parameters, bind, context);
+                        }
+                    }
+                    TypeArgument::Value(_) => {
+                        if let Some(ast::Expr::Path(path)) = applied.value(*id) {
+                            bind(path, value.clone());
+                        }
+                    }
+                }
+            }
+        }
+        (ast::Type::Generic { base, args, .. }, Ty::Tuple(actual))
+            if tuple_type_base(base) == Some(actual.len()) =>
+        {
+            for (arg, ty) in args.iter().zip(actual) {
+                if let Some(pattern) = arg.as_type() {
+                    bind_call_pattern(&pattern, ty, parameters, bind, context);
+                }
+            }
+        }
+        (
+            ast::Type::Indexed { base, index, .. },
+            Ty::Array {
+                elem, len, family, ..
+            },
+        ) => {
+            if family.is_none() {
+                bind_call_pattern(base, elem, parameters, bind, context);
+            }
+            if let Some(ast::Expr::Path(path)) = index.as_deref().filter(|_| *len != 0) {
+                let bound = context
+                    .resolved
+                    .resolved(path.span)
+                    .and_then(|id| parameters.get(&id))
+                    .and_then(|parameter| parameter.bound.as_ref())
+                    .and_then(|ty| process_declared_type(ty, context));
+                let value = match bound {
+                    Some(Ty::Integer) => Value::Integer(i128::from(*len)),
+                    Some(Ty::Natural) => Value::Natural(u64::from(*len)),
+                    _ => return,
+                };
+                bind(
+                    path,
+                    TypeArgument::Value(Some(ConstantArgument::from_value(value))),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `fn sum<N: integer>(arr: [integer; N])` called with an `[integer; 3]`: `N`
 /// is 3. Unbound, `0..N - 1` read the parameter's definition and the call
 /// did not lower (#225, #392).
@@ -1474,7 +1855,7 @@ pub(super) fn length_generics(
                 let ast::Expr::Path(path) = index.as_ref() else {
                     return None;
                 };
-                if path.segments.len() != 1 || path.segments[0].text != generic.name.text {
+                if context.resolved.resolved(path.span) != Some(definition) {
                     return None;
                 }
                 operand_source_layout(*argument, process, context)?
@@ -1482,12 +1863,22 @@ pub(super) fn length_generics(
                     .len()
             })
             .or_else(|| {
-                let length = crate::ir::lower::calls::return_length(
-                    function,
-                    &generic.name.text,
-                    result.as_ref(),
-                )?;
-                u64::try_from(length).ok()
+                let ast::Type::Indexed {
+                    index: Some(index), ..
+                } = function.ret.as_ref()?
+                else {
+                    return None;
+                };
+                let ast::Expr::Path(path) = index.as_ref() else {
+                    return None;
+                };
+                if context.resolved.resolved(path.span) != Some(definition) {
+                    return None;
+                }
+                match result.as_ref()? {
+                    crate::types::Ty::Array { len, .. } if *len > 0 => Some(u64::from(*len)),
+                    _ => None,
+                }
             });
         if let Some(length) = length {
             let value = push_value(
@@ -1506,6 +1897,7 @@ pub(super) fn length_generics(
 /// `argument` as a runtime string when `parameter` is written as a type
 /// parameter the receiver binds to `String` and the argument is fixed text.
 pub(super) fn text_for_string_parameter(
+    function: &ast::FnDecl,
     parameter: &ast::FnParam,
     argument: ProcessValueId,
     receiver: Option<ProcessValueId>,
@@ -1521,12 +1913,14 @@ pub(super) fn text_for_string_parameter(
     let Some(ast::Type::Path(path)) = parameter.ty.as_ref() else {
         return argument;
     };
-    let [name] = path.segments.as_slice() else {
-        return argument;
-    };
     // A type parameter only (`K`); a written type (`text: String`) is its
     // own, and its argument converts where any argument does.
-    if process_declared_type(&ast::Type::Path(path.clone()), context).is_some() {
+    if context
+        .resolved
+        .resolved(path.span)
+        .and_then(|id| context.resolved.parameter_kind(id))
+        != Some(crate::resolve::ParameterKind::Type)
+    {
         return argument;
     }
     let fixed = process_value_is_string_literal(argument, context)
@@ -1534,7 +1928,7 @@ pub(super) fn text_for_string_parameter(
             Some(crate::types::Ty::Array { elem, len, family: None, .. })
                 if len > 0 && matches!(elem.as_ref(), crate::types::Ty::Char));
     let bound = receiver
-        .and_then(|receiver| receiver_type_argument(receiver, &name.text, process, context));
+        .and_then(|receiver| receiver_type_argument(receiver, path, function, process, context));
     let string = context.resolved.lang("String");
     let is_string = match &bound {
         Some(crate::types::Ty::Named(definition, _)) => Some(*definition) == string,

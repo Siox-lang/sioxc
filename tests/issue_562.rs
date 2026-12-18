@@ -42,6 +42,33 @@ fn value_generic_newtype_locals_run() {
     runs("assigned", ASSIGNED, "v=9");
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn nested_generic_record_result_keeps_renamed_types_and_value_bounds() {
+    runs(
+        "nested",
+        r#"module nested_generic_value_bounds;
+
+struct Row<T, W: integer> { pub items: [T; W..1] }
+struct Packet<Elem, N: integer> { pub row: Row<Elem, N> }
+impl<A, Size: integer> Packet<A, Size> {
+    pub fn sample() -> Row<A, Size> { return self.row; }
+}
+
+#[test] entity TB {}
+impl TB {
+    process {
+        let packet: Packet<integer, 3> = { .row = { .items = [5, 7, 11] } };
+        let row: Row<integer, 3> = packet.sample();
+        assert!(row.items[3] == 5 and row.items[1] == 11);
+        print!("labelled\n");
+    }
+}
+"#,
+        "labelled",
+    );
+}
+
 const UNSET: &str = r#"module generic_newtype_local;
 
 use std::bits::unsigned;

@@ -2,6 +2,7 @@
 //! and `Display` impls, checked against the exact text a test executable
 //! prints.
 
+#[cfg(feature = "llvm")]
 use std::process::Command;
 
 #[cfg(feature = "llvm")]
