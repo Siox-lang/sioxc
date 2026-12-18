@@ -705,6 +705,7 @@ fn legacy_impl_binders_and_member_state_are_persistent_but_body_locals_are_not()
 
 #[test]
 fn checked_trait_contracts_retain_distinct_method_identities_and_defaults() {
+    use siox::syntax::ast::Item;
     let (resolved, modules) = resolved(
         &[
             ("a.siox", "module a; pub trait Contract { fn required(); fn fallback() {} }"),
@@ -714,29 +715,42 @@ fn checked_trait_contracts_retain_distinct_method_identities_and_defaults() {
         &CrateIdentity::new("library", ""),
     );
     let mut sink = DiagnosticSink::new();
-    let typed = siox::types::check(&modules, &resolved, &mut sink);
-    let a = &typed.trait_contracts()[&item(&resolved, "a", "Contract", DefKind::Trait)];
-    let b = &typed.trait_contracts()[&item(&resolved, "b", "Contract", DefKind::Trait)];
-    assert_eq!(
-        a.required_methods,
-        [item(&resolved, "a", "required", DefKind::Local)]
-    );
-    assert_eq!(
-        a.default_methods,
-        [item(&resolved, "a", "fallback", DefKind::Local)]
-    );
-    assert_eq!(
-        b.required_methods,
-        [item(&resolved, "b", "other", DefKind::Local)]
-    );
-    assert!(b.default_methods.is_empty());
-    for method in a
-        .required_methods
-        .iter()
-        .chain(&a.default_methods)
-        .chain(&b.required_methods)
-    {
-        assert!(resolved.persistent_id(*method).is_some());
+    siox::types::check(&modules, &resolved, &mut sink);
+    // The checker borrows the original contract instead of publishing a
+    // second registry. Follow the source declarations to their exact IDs.
+    for (module, expected) in [
+        ("a", &[("required", false), ("fallback", true)][..]),
+        ("b", &[("other", false)][..]),
+    ] {
+        let owner = item(&resolved, module, "Contract", DefKind::Trait);
+        let contract = modules
+            .iter()
+            .flat_map(|m| &m.items)
+            .find_map(|decl| match decl {
+                Item::Trait(contract) if resolved.declared(contract.name.span) == Some(owner) => {
+                    Some(contract)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(contract.items.len(), expected.len());
+        for (method, &(name, defaulted)) in contract.items.iter().zip(expected) {
+            let id = resolved.declared(method.name.span).unwrap();
+            assert_eq!(id, item(&resolved, module, name, DefKind::Local));
+            assert_eq!(method.body.is_some(), defaulted);
+            let key = resolved.persistent_id(id).unwrap();
+            let DefinitionPath::Named {
+                parent: Some(parent),
+                ..
+            } = &key.path
+            else {
+                panic!("expected an associated method identity: {key:?}");
+            };
+            assert_eq!(
+                parent.as_ref(),
+                &resolved.persistent_id(owner).unwrap().path
+            );
+        }
     }
     let errors: Vec<_> = sink
         .diagnostics()
@@ -764,7 +778,6 @@ fn checked_array_families_keep_defining_identity_through_imports_and_derivation(
         ("app::Derived", "app", "Derived"),
     ] {
         let id = item(&resolved, module, name, DefKind::Struct);
-        assert_eq!(typed.array_families()[key], id);
         let PersistentTy::Array { family, len, .. } = typed
             .persistent_type(&family_type(&typed, key), &resolved)
             .unwrap()
@@ -821,7 +834,7 @@ fn persistent_types_preserve_nested_shapes_bounds_and_primitives() {
         )],
         &CrateIdentity::new("library", ""),
     );
-    let nominal = Ty::Named(item(&resolved, "m", "Element", DefKind::Enum), vec![]);
+    let nominal = Ty::named(item(&resolved, "m", "Element", DefKind::Enum));
     let packed = Ty::Array {
         elem: Box::new(nominal),
         len: 32,
@@ -892,7 +905,7 @@ fn persistent_types_reject_unchecked_types_and_never_guess_family_leaf_names() {
         Err(TypeIdentityError::UncheckedType)
     );
     assert_eq!(
-        typed.persistent_type(&Ty::Named(DefId(u32::MAX), vec![]), &resolved),
+        typed.persistent_type(&Ty::named(DefId(u32::MAX)), &resolved),
         Err(TypeIdentityError::MissingDefinition(DefId(u32::MAX)))
     );
     let guessed = Ty::Array {
@@ -940,15 +953,12 @@ fn portable_types_restore_consumer_allocations_and_canonical_family_keys() {
     let shape = |resolved: &Resolved| {
         Ty::Tuple(vec![
             Ty::Array {
-                elem: Box::new(Ty::Named(
-                    item(resolved, "m", "Element", DefKind::Enum),
-                    vec![],
-                )),
+                elem: Box::new(Ty::named(item(resolved, "m", "Element", DefKind::Enum))),
                 len: 32,
                 family: Some("m::Word".into()),
                 low: -8,
             },
-            Ty::Named(item(resolved, "m", "Value", DefKind::Struct), vec![]),
+            Ty::named(item(resolved, "m", "Value", DefKind::Struct)),
             Ty::Array {
                 elem: Box::new(Ty::Tuple(vec![Ty::Integer, Ty::Real, Ty::Char])),
                 len: 3,
@@ -986,7 +996,7 @@ fn portable_types_restore_consumer_allocations_and_canonical_family_keys() {
                 vec![],
             ))
             .unwrap(),
-        Ty::Named(item(&consumer, "m", "Element", DefKind::Enum), vec![])
+        Ty::named(item(&consumer, "m", "Element", DefKind::Enum))
     );
 }
 
@@ -1155,46 +1165,74 @@ fn type_import_context_rejects_duplicate_persistent_definitions() {
 
 #[test]
 fn generic_type_arguments_and_value_arguments_survive_import() {
-    // `Pair<real, 3>` keeps both arguments: a type and a folded value, which
-    // is what tells `Vector<real, 3>` from `Vector<real, 7>` (sioxc #779).
+    use siox::syntax::ast::{self, Item, Stmt};
+    use siox::types::{PersistentConstant, PersistentTypeArgument};
+
+    // Obtain each application from the checker, including the original
+    // declaration IDs for its type and value parameters.
     let identity = CrateIdentity::new("library", "v1");
-    let source = "module m; pub struct Pair<T, N: integer> { pub first: T } pub struct Unit {}";
-    let (producer, producer_types) = checked(&[("/producer/lib.siox", source)], &identity);
-    let (consumer, consumer_types) = checked(
-        &[
-            ("/consumer/noise.siox", "module noise; struct Before {}"),
-            ("/relocated/lib.siox", source),
-        ],
-        &identity,
-    );
-    let shape = |resolved: &Resolved| {
-        Ty::Named(
-            item(resolved, "m", "Pair", DefKind::Struct),
-            vec![
-                Ty::Named(item(resolved, "m", "Unit", DefKind::Struct), vec![]),
-                Ty::Value(3),
-            ],
-        )
+    let source = "module m;
+        pub struct Pair<T, N: integer> { pub first: T }
+        pub struct Unit {}
+        fn three(x: Pair<Unit, 3>) -> Pair<Unit, 3> { return x; }
+        fn seven(x: Pair<Unit, 7>) -> Pair<Unit, 7> { return x; }";
+    let check = |sources: &[(&str, &str)]| {
+        let (resolved, modules) = resolved(sources, &identity);
+        let mut sink = DiagnosticSink::new();
+        let typed = siox::types::check(&modules, &resolved, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let application = |name| {
+            let code = modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .find_map(|item| match item {
+                    Item::Fn(function) if function.name.text == name => function.body.as_ref(),
+                    _ => None,
+                })
+                .unwrap();
+            let [Stmt::Return {
+                value: Some(value), ..
+            }] = code.stmts.as_slice()
+            else {
+                panic!("expected a single return");
+            };
+            typed.expr_type(ast::expr_span(value)).unwrap().clone()
+        };
+        let three = application("three");
+        let seven = application("seven");
+        (resolved, typed, three, seven)
     };
-    let portable = producer_types
-        .persistent_type(&shape(&producer), &producer)
-        .unwrap();
+    let (producer, producer_types, three, seven) = check(&[("/producer/lib.siox", source)]);
+    let (consumer, consumer_types, consumer_three, _) = check(&[
+        ("/consumer/noise.siox", "module noise; struct Before {}"),
+        ("/relocated/lib.siox", source),
+    ]);
+    assert_ne!(three, consumer_three, "IDs are local to each resolution");
+    let portable = producer_types.persistent_type(&three, &producer).unwrap();
     let context = TypeImportContext::new(&consumer_types, &consumer).unwrap();
-    let restored = context.restore(&portable).unwrap();
-    assert_eq!(restored, shape(&consumer));
+    assert_eq!(context.restore(&portable).unwrap(), consumer_three);
     assert_ne!(
         portable,
-        producer_types
-            .persistent_type(
-                &Ty::Named(
-                    item(&producer, "m", "Pair", DefKind::Struct),
-                    vec![
-                        Ty::Named(item(&producer, "m", "Unit", DefKind::Struct), vec![]),
-                        Ty::Value(7),
-                    ],
-                ),
-                &producer,
-            )
+        producer_types.persistent_type(&seven, &producer).unwrap()
+    );
+    let PersistentTy::Named(owner, arguments) = portable else {
+        panic!("expected a portable nominal application");
+    };
+    assert_eq!(
+        owner,
+        *producer
+            .persistent_id(item(&producer, "m", "Pair", DefKind::Struct))
+            .unwrap()
+    );
+    let [(_, PersistentTypeArgument::Type(PersistentTy::Named(unit, _))), (_, PersistentTypeArgument::Value(PersistentConstant::Integer(3)))] =
+        arguments.as_slice()
+    else {
+        panic!("expected declaration-bound type and integer arguments: {arguments:?}");
+    };
+    assert_eq!(
+        unit,
+        producer
+            .persistent_id(item(&producer, "m", "Unit", DefKind::Struct))
             .unwrap()
     );
     assert_eq!(
