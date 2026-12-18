@@ -108,6 +108,9 @@ pub(super) struct SourceValues {
     /// The value plane and the companion that codes were put together from,
     /// and how many elements they are of.
     stored_codes: HashMap<ProcessValueId, (Expr, Expr, u32)>,
+    /// Value planes that are a read of all the elements of a signal: a part
+    /// of one is that part of the signal.
+    read_planes: HashSet<ProcessValueId>,
     /// Reads of what a signal holds where a continuous write of other elements
     /// leaves it: not a dependency of the signal on itself.
     pub(super) holds: HashSet<ProcessValueId>,

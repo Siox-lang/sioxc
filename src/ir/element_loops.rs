@@ -863,6 +863,11 @@ impl<'a, 'd> Trace<'a, 'd> {
             } => match operation {
                 Op::And if known(right, at) == Some(false) => Some(false),
                 Op::And if known(left, at) == Some(false) => Some(false),
+                Op::Or => match (known(left, at), known(right, at)) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                },
                 Op::Shl => {
                     let by = self.arena.small(right)?;
                     at.checked_sub(by).map_or(Some(false), |at| known(left, at))

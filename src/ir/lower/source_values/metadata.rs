@@ -2,7 +2,9 @@
 
 use super::super::element_order::bits_of;
 use super::*;
-use crate::ir::storage::{group_mask, group_parts, CODE_BITS, CODE_GROUPS, GROUPED, GROUP_BITS};
+use crate::ir::storage::{
+    group_mask, group_parts, CODE_BITS, CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
+};
 
 impl SourceValues {
     /// Project storage bits without turning a physical 0/1 into an enum value.
@@ -158,22 +160,220 @@ impl SourceValues {
             return meta.clone();
         }
         let plane = self.stored_plane(value, elements, span);
-        let codes = self.side_by_side(vec![(plane.clone(), 0), (meta.clone(), elements)], span);
-        if let Expr::Canonical { value, .. } = &codes {
-            self.stored_codes
-                .insert(*value, (plane, meta.clone(), elements));
-        }
-        codes
+        self.paired(plane, meta.clone(), elements, span)
     }
 
-    /// `value` as the value plane of `elements` that is stored: not the number
-    /// a read of it is.
-    pub(in crate::ir::lower) fn stored_plane(
+    /// The codes of a read of all `elements` of a signal, `meta` being the
+    /// read of its companion: the read is the value plane as it is stored.
+    pub(in crate::ir::lower) fn read_codes(
+        &mut self,
+        read: &Expr,
+        meta: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if !GROUPED {
+            return meta.clone();
+        }
+        let plane = self.stored_plane(read, elements, span);
+        if let Expr::Canonical { value, .. } = &plane {
+            self.read_planes.insert(*value);
+        }
+        self.paired(plane, meta.clone(), elements, span)
+    }
+
+    /// Codes of `elements` that are `then` where `condition` holds and
+    /// `other` where it does not: chosen apart in their value plane and
+    /// companion when both were put together from them.
+    pub(in crate::ir::lower) fn codes_select(
+        &mut self,
+        condition: &Expr,
+        then: &Expr,
+        other: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let apart = (self.whole_codes(then, CODE_GROUPS, elements)).zip(self.whole_codes(
+            other,
+            CODE_GROUPS,
+            elements,
+        ));
+        let Some(((then_plane, then_meta), (other_plane, other_meta))) = apart else {
+            return self.select(condition, then, other, span);
+        };
+        let plane = self.select(condition, &then_plane, &other_plane, span);
+        let meta = self.select(condition, &then_meta, &other_meta, span);
+        self.paired(plane, meta, elements, span)
+    }
+
+    /// The codes of `elements` that have the value plane `value` and nothing
+    /// in their companion.
+    pub(in crate::ir::lower) fn plane_codes(
         &mut self,
         value: &Expr,
         elements: u32,
         span: crate::diag::Span,
     ) -> Expr {
+        let plane = self.stored_plane(value, elements, span);
+        match GROUPED {
+            true => self.paired(plane, Expr::Const(0), elements, span),
+            false => plane,
+        }
+    }
+
+    /// Codes of `elements` put together from a value plane as it is stored
+    /// and a companion. What moves or cuts their elements does so to each
+    /// of the two, so that a part of the codes of a signal is a part of the
+    /// signal and of its companion.
+    fn paired(&mut self, plane: Expr, meta: Expr, elements: u32, span: crate::diag::Span) -> Expr {
+        let codes = self.side_by_side(vec![(plane.clone(), 0), (meta.clone(), elements)], span);
+        if let Expr::Canonical { value, .. } = &codes {
+            self.stored_codes.insert(*value, (plane, meta, elements));
+        }
+        codes
+    }
+
+    /// The value plane and the companion of codes of `elements` that were
+    /// put together from them, or that are a constant.
+    fn apart(&self, codes: &Expr, elements: u32) -> Option<(Expr, Expr)> {
+        if let Expr::Canonical { value, .. } = codes {
+            let stored = self.stored_codes.get(value);
+            if let Some((plane, meta, _)) = stored.filter(|stored| stored.2 == elements) {
+                return Some((plane.clone(), meta.clone()));
+            }
+        }
+        let words = self.words(codes).filter(|_| elements != 0)?;
+        let part = |high, low| words_const(bits_of(&words, high, low));
+        Some((
+            part(elements - 1, 0),
+            part(elements * CODE_GROUPS - 1, elements),
+        ))
+    }
+
+    /// Whether `codes` of `elements` were put together from a value plane and
+    /// a companion, or are a constant.
+    pub(in crate::ir::lower) fn is_paired(&self, codes: &Expr, elements: u32) -> bool {
+        GROUPED && self.apart(codes, elements).is_some()
+    }
+
+    /// Codes of `elements` that share no element, together.
+    pub(in crate::ir::lower) fn codes_or(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let zero =
+            |words: Option<Vec<u64>>| words.is_some_and(|words| words.iter().all(|w| *w == 0));
+        if zero(self.words(left)) {
+            return right.clone();
+        }
+        if zero(self.words(right)) {
+            return left.clone();
+        }
+        let apart = (self.whole_codes(left, CODE_GROUPS, elements)).zip(self.whole_codes(
+            right,
+            CODE_GROUPS,
+            elements,
+        ));
+        let Some(((left_plane, left_meta), (right_plane, right_meta))) = apart else {
+            return self.binary(BinOp::Or, left, right, span);
+        };
+        let plane = self.codes_or(&left_plane, &right_plane, elements, span);
+        let meta = self.codes_or(&left_meta, &right_meta, elements, span);
+        self.paired(plane, meta, elements, span)
+    }
+
+    /// Whether `value` is a read of one signal as it is now or was.
+    fn is_read(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Current(_) | Expr::Old(_) => true,
+            Expr::Canonical { value, .. } => matches!(
+                &self.ir.values[value.0 as usize].kind,
+                ProcessValueKind::Signal { signals, state: ProcessSignalState::Current | ProcessSignalState::Old }
+                    if signals.len() == 1
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether `value` is no more than some bits of a read of a signal, or a
+    /// constant: what costs nothing to read again.
+    pub(in crate::ir::lower) fn is_read_part(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Const(_) | Expr::WideConst(_) => true,
+            Expr::Canonical { value: id, .. } => match self.ir.values[id.0 as usize].kind {
+                ProcessValueKind::Number(_) => true,
+                ProcessValueKind::BitSlice { base, .. } => {
+                    self.raw_bits.contains(id) && self.is_read(&self.reference(base))
+                }
+                ProcessValueKind::RawResize { .. } => self.read_planes.contains(id),
+                _ => self.is_read(value),
+            },
+            value => self.is_read(value),
+        }
+    }
+
+    /// Whether `value` is bits as they are stored, not elements read from a
+    /// source vector.
+    pub(in crate::ir::lower) fn is_raw(&self, value: ProcessValueId) -> bool {
+        self.raw_bits.contains(&value)
+    }
+
+    /// The bits `high..=low` of codes, or of a part of them, as they are
+    /// stored. Where they lie in the value plane or the companion that codes
+    /// were put together from, or in a part of something, they are taken of
+    /// that: so what reads some elements of a signal reads them of it.
+    pub(in crate::ir::lower) fn code_slice(
+        &mut self,
+        codes: &Expr,
+        high: u32,
+        low: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if let Some(words) = self.words(codes) {
+            return words_const(bits_of(&words, high, low));
+        }
+        if let Expr::Canonical { value, .. } = codes {
+            if let Some((plane, meta, elements)) = self.stored_codes.get(value).cloned() {
+                if high < elements {
+                    return self.code_slice(&plane, high, low, span);
+                }
+                if low >= elements {
+                    return self.code_slice(&meta, high - elements, low - elements, span);
+                }
+            }
+            let node = &self.ir.values[value.0 as usize];
+            let inside = node.bit_width.is_some_and(|width| high < width);
+            match node.kind {
+                ProcessValueKind::BitSlice {
+                    base,
+                    high: top,
+                    low: from,
+                } if self.raw_bits.contains(value) && from + high <= top => {
+                    let base = self.reference(base);
+                    return self.code_slice(&base, from + high, from + low, span);
+                }
+                ProcessValueKind::RawResize { operand }
+                    if inside && self.read_planes.contains(value) =>
+                {
+                    let read = self.reference(operand);
+                    return self.code_slice(&read, high, low, span);
+                }
+                _ => {}
+            }
+        }
+        let bits = self.slice(codes, high, low, span);
+        if let Expr::Canonical { value, .. } = &bits {
+            self.raw_bits.insert(*value);
+        }
+        bits
+    }
+
+    /// `value` as the value plane of `elements` that is stored: not the number
+    /// a read of it is.
+    fn stored_plane(&mut self, value: &Expr, elements: u32, span: crate::diag::Span) -> Expr {
         let plane = self.at_width(value, elements, span);
         if let Expr::Canonical { value, .. } = plane {
             self.raw_bits.insert(value);
@@ -193,22 +393,17 @@ impl SourceValues {
         if !GROUPED {
             return (value.clone(), codes.clone());
         }
-        // Codes that were stored so are stored on as they are.
-        if let Expr::Canonical { value, .. } = codes {
-            if let Some((plane, meta, _)) =
-                (self.stored_codes.get(value)).filter(|stored| stored.2 == elements)
-            {
-                return (plane.clone(), meta.clone());
-            }
+        // Codes that were put together so are stored on as they are.
+        if let Some(apart) = self.apart(codes, elements) {
+            return apart;
         }
         let bits = elements * CODE_GROUPS;
-        if let Some(words) = self.words(codes).filter(|_| elements != 0) {
-            let part = |high, low| words_const(bits_of(&words, high, low));
-            return (part(elements - 1, 0), part(bits - 1, elements));
-        }
         let codes = self.at_width(codes, bits, span);
-        let meta = self.binary(BinOp::Shr, &codes, &Expr::Const(u64::from(elements)), span);
-        (self.at_width(&codes, elements, span), meta)
+        if elements == 0 {
+            return (codes.clone(), codes);
+        }
+        let plane = self.code_slice(&codes, elements - 1, 0, span);
+        (plane, self.code_slice(&codes, bits - 1, elements, span))
     }
 
     /// Of `elements` in `groups`, what the elements `high..=low` have.
@@ -220,14 +415,25 @@ impl SourceValues {
         (high, low): (u32, u32),
         span: crate::diag::Span,
     ) -> Expr {
-        let parts = group_parts(groups, elements, low, high - low + 1);
-        let parts: Vec<_> = parts
+        let width = high - low + 1;
+        if let Some((plane, companion)) = self.whole_codes(meta, groups, elements) {
+            let plane = self.code_slice(&plane, high, low, span);
+            let companion = self.companion_slice(&companion, GROUPS, elements, (high, low), span);
+            return self.paired(plane, companion, width, span);
+        }
+        let parts: Vec<_> = group_parts(groups, elements, low, width)
             .map(|part| {
-                let bits = self.raw_slice(meta, part.whole + part.width - 1, part.whole, span);
+                let bits = self.code_slice(meta, part.whole + part.width - 1, part.whole, span);
                 (bits, part.alone)
             })
             .collect();
         self.side_by_side(parts, span)
+    }
+
+    /// The value plane and the companion of `meta`, if it is the codes of
+    /// `elements` in `groups` and was put together from them.
+    fn whole_codes(&self, meta: &Expr, groups: u32, elements: u32) -> Option<(Expr, Expr)> {
+        (GROUPED && groups == CODE_GROUPS).then(|| self.apart(meta, elements))?
     }
 
     /// What `elements` in `groups` have, of which `width` have `meta` from
@@ -241,6 +447,25 @@ impl SourceValues {
         low: u32,
         span: crate::diag::Span,
     ) -> Expr {
+        if let Some((plane, companion)) = self.whole_codes(meta, groups, width) {
+            let plane = self.companion_place(&plane, 1, width, elements, low, span);
+            let companion = self.companion_place(&companion, GROUPS, width, elements, low, span);
+            return self.paired(plane, companion, elements, span);
+        }
+        if let Some(words) = self.words(meta) {
+            let mut placed =
+                vec![0u64; (elements * groups * GROUP_BITS).div_ceil(64).max(1) as usize];
+            for part in group_parts(groups, elements, low, width) {
+                for bit in 0..part.width {
+                    let from = part.alone + bit;
+                    let set =
+                        words.get(from as usize / 64).copied().unwrap_or(0) >> (from % 64) & 1;
+                    let to = part.whole + bit;
+                    placed[to as usize / 64] |= set << (to % 64);
+                }
+            }
+            return words_const(placed);
+        }
         // Masked, not sliced: a slice of a signal reads as a part of it.
         let parts: Vec<_> = group_parts(groups, elements, low, width)
             .map(|part| {
@@ -266,14 +491,35 @@ impl SourceValues {
         low: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        let all = group_mask(CODE_GROUPS, elements, 0, elements);
-        let written = group_mask(CODE_GROUPS, elements, low, width);
+        self.replace_groups(base, meta, CODE_GROUPS, (width, elements, low), span)
+    }
+
+    /// [`Self::companion_replace`] of what `elements` have in `groups`.
+    fn replace_groups(
+        &mut self,
+        base: &Expr,
+        meta: &Expr,
+        groups: u32,
+        (width, elements, low): (u32, u32, u32),
+        span: crate::diag::Span,
+    ) -> Expr {
+        let base_apart = self.whole_codes(base, groups, elements);
+        if let (Some((base_plane, base_meta)), Some((plane, meta))) =
+            (base_apart, self.whole_codes(meta, groups, width))
+        {
+            let place = (width, elements, low);
+            let plane = self.replace_groups(&base_plane, &plane, 1, place, span);
+            let meta = self.replace_groups(&base_meta, &meta, GROUPS, place, span);
+            return self.paired(plane, meta, elements, span);
+        }
+        let all = group_mask(groups, elements, 0, elements);
+        let written = group_mask(groups, elements, low, width);
         let keep = all
             .iter()
             .zip(&written)
             .map(|(all, written)| all & !written);
         let kept = self.binary(BinOp::And, base, &words_const(keep.collect()), span);
-        let placed = self.companion_place(meta, CODE_GROUPS, width, elements, low, span);
+        let placed = self.companion_place(meta, groups, width, elements, low, span);
         self.binary(BinOp::Or, &kept, &placed, span)
     }
 
@@ -307,9 +553,14 @@ impl SourceValues {
         if groups == 1 {
             return vec![meta.clone()];
         }
+        if let Some((plane, companion)) = self.whole_codes(meta, groups, elements) {
+            let mut groups = vec![plane];
+            groups.extend(self.companion_groups(&companion, GROUPS, elements, span));
+            return groups;
+        }
         let width = elements * GROUP_BITS;
         (0..groups)
-            .map(|group| self.raw_slice(meta, (group + 1) * width - 1, group * width, span))
+            .map(|group| self.code_slice(meta, (group + 1) * width - 1, group * width, span))
             .collect()
     }
 
@@ -321,6 +572,13 @@ impl SourceValues {
         span: crate::diag::Span,
     ) -> Expr {
         let width = elements * GROUP_BITS;
+        if GROUPED && groups.len() == CODE_GROUPS as usize {
+            let mut groups = groups.into_iter();
+            let plane = groups.next().expect("a value plane");
+            let plane = self.at_width(&plane, width, span);
+            let companion = self.companion_of_groups(groups.collect(), elements, span);
+            return self.paired(plane, companion, elements, span);
+        }
         let cut = groups.len() > 1;
         let groups = (0..).zip(groups).map(|(group, bits)| match cut {
             true => (self.at_width(&bits, width, span), group * width),
