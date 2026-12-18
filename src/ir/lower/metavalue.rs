@@ -1268,16 +1268,17 @@ impl<'a> Lowering<'a> {
         let encoding = self.element_encoding(temps.element.as_deref())?;
         let expression = self.elementwise(e, width, encoding)?;
         let mut clean = true;
+        // Each plane is read by several products, as one value of the arena
+        // that all of them share: a signal bound to it would add a process
+        // and a delta, and save nothing.
         let inputs = expression
             .inputs()
             .map(|input| {
                 let own = self.meta_expr_width(&input.0, width);
                 let meta = self.lower_meta_ir(&input.0, own, temps);
                 clean &= meta.is_none();
-                // Both planes are read more than once: bind each, or a nested
-                // expression is built again at every read of it.
                 let Some(meta) = meta else {
-                    return (materialize(input.0.clone(), own, temps), Expr::Const(0));
+                    return (input.0.clone(), Expr::Const(0));
                 };
                 self.code_planes(meta, own, width, temps)
             })
@@ -1290,29 +1291,10 @@ impl<'a> Lowering<'a> {
     }
 
     /// The value plane and the companion of `width` elements of `codes` of
-    /// `own`, each bound unless it is read where it is stored. Codes that
-    /// were not put together from the two are bound whole first: both are
-    /// cut from them.
-    fn code_planes(
-        &self,
-        codes: Expr,
-        own: u32,
-        width: u32,
-        temps: &mut MetaTemps,
-    ) -> (Expr, Expr) {
-        let codes = match self.source_values.borrow().is_paired(&codes, own) {
-            true => codes,
-            false => materialize(codes, self.code_bits(own), temps),
-        };
+    /// `own`.
+    fn code_planes(&self, codes: Expr, own: u32, width: u32, temps: &MetaTemps) -> (Expr, Expr) {
         let codes = self.resized(&codes, own, width, temps);
-        let (plane, meta) =
-            (self.source_values.borrow_mut()).stored_of(&codes, width, temps.anchor);
-        let mut bound =
-            |part: Expr, bits: u32| match self.source_values.borrow().is_read_part(&part) {
-                true => part,
-                false => materialize(part, bits, temps),
-            };
-        (bound(plane, width), bound(meta, self.companion_bits(width)))
+        (self.source_values.borrow_mut()).stored_of(&codes, width, temps.anchor)
     }
 
     /// Whether the arena graph under `expression` holds more than `limit`

@@ -1,5 +1,5 @@
-//! Nested metavalue operands must be hoisted into their own signals rather than
-//! deep-copied once per element.
+//! Nested metavalue operands must be shared rather than deep-copied once per
+//! element.
 //!
 //! `logical_meta` and `any_unknown` each read an operand once per element, so an
 //! inlined operand was copied `width` times at every nesting level and the IR
@@ -48,11 +48,12 @@ fn nodes(design: &Design) -> usize {
 /// Asserted as a shape rather than a golden size, so it survives ordinary
 /// changes to the lowering: doubling the element count must not much more than
 /// double the IR. It was 4x (quadratic) before the operands were hoisted and is
-/// 2x (linear) after, so the 3x bound is what fails if the hoisting stops. A
-/// companion whose bits are grouped is tested for unknowns a group at a time,
-/// not once per element, so its operands need no hoisting.
+/// 2x (linear) after, so the 3x bound is what fails if an operand is copied
+/// again. A companion whose bits are grouped is tested for unknowns a group at
+/// a time, not once per element, and a table over the groups reads each plane
+/// of an operand as one shared value: neither needs a signal of its own.
 #[test]
-fn nested_metavalue_operands_are_hoisted_not_duplicated() {
+fn nested_metavalue_operands_are_shared_not_duplicated() {
     let narrow = lower_nested(8);
     let wide = lower_nested(16);
 
@@ -214,4 +215,48 @@ fn an_operand_unknown_test_is_built_once_per_driver() {
         "each further use of the operand added {per_term} arena nodes ({few} -> {many}): \
          its element-wise unknown test is being rebuilt per operation"
     );
+}
+
+/// A signed shift by a constant fills with the sign through std's `Shr`, a
+/// chain of `sign or (sign << k)` over the codes. Where the operand can carry
+/// a metavalue, each step's planes were bound to a temporary signal of their
+/// own: 34 for these two shifts of eight elements, 50 of 32. A table over the
+/// groups reads them where the arena holds them, and the IR is smaller too.
+#[test]
+fn a_signed_shift_by_a_constant_makes_no_temporary_signal() {
+    for width in [8, 32] {
+        let pad = "0".repeat(width - 8);
+        let source = format!(
+            "module m;\n\
+             use std::bits::signed;\n\
+             entity E {{ a: signed<{width}> in, y: signed<{width}> out, z: signed<{width}> out }}\n\
+             impl E {{ y = a >> 1; z = (a >> 3) and a; }}\n\
+             entity Top {{ y: signed<{width}> out, z: signed<{width}> out }}\n\
+             impl Top {{\n\
+             let src: signed<{width}> = \"{pad}X1000001\";\n\
+             let e: E = {{ .a = src, .y = y, .z = z }};\n\
+             }}\n"
+        );
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory("/virtual/signed_shift.siox", &source),
+                Emit::Ir,
+            ),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        let design = compilation.design.expect("digital IR");
+        assert!(
+            design.meta_of.len() > 1,
+            "nothing can carry a metavalue, so nothing tests the shift's companion"
+        );
+        assert!(
+            design.metavalue_temps.is_empty(),
+            "a signed<{width}> shift by a constant made {} temporary signals",
+            design.metavalue_temps.len()
+        );
+    }
 }

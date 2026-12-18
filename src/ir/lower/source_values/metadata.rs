@@ -234,12 +234,6 @@ impl SourceValues {
         self.paired(self.reference(plane), meta, elements, span)
     }
 
-    /// Whether `codes` of `elements` were put together from a value plane and
-    /// a companion, or are a constant.
-    pub(in crate::ir::lower) fn is_paired(&self, codes: &Expr, elements: u32) -> bool {
-        self.apart(codes, elements).is_some()
-    }
-
     /// Codes of `elements` that share no element, together.
     pub(in crate::ir::lower) fn codes_or(
         &mut self,
