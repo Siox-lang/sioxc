@@ -70,12 +70,28 @@ fn nested_metavalue_operands_are_hoisted_not_duplicated() {
     );
 }
 
-/// Several drivers fold through std's `Resolve` table, which stays a lookup; a
-/// bitwise expression's tables become gates and leave none.
+/// Several drivers of an array of `Logic` fold element by element through
+/// std's `Resolve` table, which stays a lookup; a bitwise expression's
+/// tables, and a vector's `Resolve` over its groups, become gates and leave
+/// none.
 #[test]
 fn std_logic_tables_finish_as_interned_lookups() {
     assert!(lower_nested(8).lookup_tables.is_empty());
-    let design = lower_resolved(8);
+    assert!(lower_resolved(8).lookup_tables.is_empty());
+    let source = "module m;\n\
+                  entity E { a: [Logic; 4] in, b: [Logic; 4] in, y: [Logic; 4] out }\n\
+                  impl E { y = a; y = b; }\n";
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+            SourceInput::memory("/virtual/resolved_array.siox", source),
+            Emit::Ir,
+        ));
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let design = compilation.design.expect("digital IR");
     assert!(
         !design.lookup_tables.is_empty(),
         "std-derived logic tables were not interned in the finished design"
@@ -105,12 +121,12 @@ fn std_logic_tables_finish_as_interned_lookups() {
 
 /// The same bound must hold when several drivers fold through `Resolve`.
 ///
-/// Resolution folding runs its own per-element unroll, and its helpers hold
+/// Resolution folding ran its own per-element unroll, and its helpers hold
 /// only `&self`, so they could not hoist and each contribution's value and
 /// discriminant plane was deep-copied once per element. Two parallel drivers on
 /// a resolved vector therefore grew as `width^2` and exhausted a 6 GiB compiler
 /// scope at eight elements, while one driver on the same expression stayed
-/// linear.
+/// linear. It resolves every element at once now.
 fn lower_resolved(width: usize) -> Design {
     let pad = "0".repeat(width - 8);
     let source = format!(
@@ -137,15 +153,12 @@ fn lower_resolved(width: usize) -> Design {
     compilation.design.expect("digital IR")
 }
 
+/// The contributions resolve through one table over their groups, each read
+/// as a shared value, so the IR stays linear in the element count.
 #[test]
-fn resolved_multi_driver_contributions_are_hoisted_not_duplicated() {
+fn resolved_multi_driver_contributions_are_shared_not_duplicated() {
     let narrow = lower_resolved(8);
     let wide = lower_resolved(16);
-
-    assert!(
-        !narrow.metavalue_temps.is_empty(),
-        "the folded contributions were left inline, so nothing was hoisted"
-    );
 
     let (n, w) = (nodes(&narrow), nodes(&wide));
     assert!(

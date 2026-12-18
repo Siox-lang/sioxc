@@ -1,7 +1,9 @@
 //! Constructor binding and post-lowering driver/vector resolution.
 
 use super::element_writers::add_bits;
+use super::source_values::ElementInput;
 use super::*;
+use crate::ir::logic_planes::{every_code, Elementwise};
 use crate::ir::storage::CODE_GROUPS;
 
 impl<'a> Lowering<'a> {
@@ -867,18 +869,6 @@ impl<'a> Lowering<'a> {
             contributions.push(meta);
         }
 
-        // The per-element loop below reads every contribution's codes once
-        // per element, so an inline contribution is deep-copied `width` times
-        // -- which is what made a resolved multi-driver signal grow as
-        // `width^2` even after the operand metas were hoisted. Bind each once
-        // and let the unroll read a leaf.
-        let contributions: Vec<Expr> = {
-            let mut temps = self.meta_temps.borrow_mut();
-            (contributions.into_iter())
-                .map(|codes| materialize(codes, self.code_bits(width), &mut temps))
-                .collect()
-        };
-
         self.resolve_planes(&contributions, width, element, span)
     }
 
@@ -894,6 +884,13 @@ impl<'a> Lowering<'a> {
     ) -> Option<(Expr, Expr)> {
         let encoding = self.logic_encoding(element)?;
         let table = encoding.binary_ops.get("resolve");
+        if let Some(resolved) =
+            table.and_then(|table| self.resolve_groups(contributions, width, encoding, table, span))
+        {
+            return Some(resolved);
+        }
+        // One element at a time: through the impl where there is no table,
+        // one lookup per element where the table fits no plan.
         let mut value = Expr::Const(0);
         let mut meta = Expr::Const(0);
         // Resolve one element all the way across the contexts before packing
@@ -924,6 +921,40 @@ impl<'a> Lowering<'a> {
             meta = arena.binary(BinOp::Or, &meta, &placed, span);
         }
         Some((value, meta))
+    }
+
+    /// What `contributions`, each the codes of `width` elements one context
+    /// drives, resolve to through `table`, as one truth table over the groups
+    /// of their codes: every element at once, one context after another.
+    /// `None` when the encoding fits no plan.
+    fn resolve_groups(
+        &self,
+        contributions: &[Expr],
+        width: u32,
+        encoding: &LogicEncoding,
+        table: &HashMap<(u64, u64), u64>,
+        span: crate::diag::Span,
+    ) -> Option<(Expr, Expr)> {
+        let input = |codes: &Expr| ElementInput(codes.clone());
+        let whole = |codes: &Expr| Elementwise::input(input(codes), every_code(encoding));
+        let mut contributions = contributions.iter();
+        let mut codes = contributions.next()?.clone();
+        // What the contexts so far resolve to: a further one reads it as the
+        // codes it can hold.
+        let mut resolved = whole(&codes);
+        let arena = &mut *self.source_values.borrow_mut();
+        for next in contributions {
+            let both = [&resolved, &whole(next)];
+            let expression = Elementwise::binary(table, both, [&codes, next].map(input), encoding);
+            let inputs: Vec<(Expr, Expr)> = (expression.inputs())
+                .map(|input| arena.stored_of(&input.0, width, span))
+                .collect();
+            codes = arena.elementwise_planes(&expression, &inputs, width, encoding, span)?;
+            resolved = expression;
+        }
+        let (plane, meta) = arena.stored_of(&codes, width, span);
+        let value = arena.number_plane(&plane, &meta, width, encoding, span);
+        Some((value, codes))
     }
 
     /// Inline `impl Resolve for <ty>` over two already-lowered expressions.

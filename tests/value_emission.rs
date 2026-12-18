@@ -428,3 +428,70 @@ fn an_operator_on_an_array_of_a_logic_enum_is_one_table() {
         );
     }
 }
+
+/// LLVM instructions of the hardware processes of `y: unsigned<width>` with
+/// `drivers` concurrent drivers, each `if e { x } else { "ZZ..Z" }`, beyond
+/// those of one.
+fn resolved_cost(width: u32, drivers: usize) -> usize {
+    let cost = |drivers: usize| {
+        let ports = (0..drivers)
+            .map(|k| format!("e{k}: Bit in, x{k}: unsigned<{width}> in, "))
+            .collect::<String>();
+        let z = "Z".repeat(width as usize);
+        let writes = (0..drivers)
+            .map(|k| format!("y = if e{k} == '1' {{ x{k} }} else {{ \"{z}\" }}; "))
+            .collect::<String>();
+        let locals = (0..drivers)
+            .map(|k| format!("let e{k}: Bit; let x{k}: unsigned<{width}>; "))
+            .collect::<String>();
+        let bindings = (0..drivers)
+            .map(|k| format!(".e{k} = e{k}, .x{k} = x{k}, "))
+            .collect::<String>();
+        let stimulus = (0..drivers)
+            .map(|k| format!("x{k} = y; e{k} = '1'; "))
+            .collect::<String>();
+        let source = format!(
+            "module resolved;\n\
+             use std::bits::unsigned;\n\
+             entity E {{ {ports}y: unsigned<{width}> out }}\n\
+             impl E {{ {writes}}}\n\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n\
+             \x20   {locals}let y: unsigned<{width}>;\n\
+             \x20   let dut: E = {{ {bindings}.y = y }};\n\
+             \x20   check: process {{ {stimulus}await 1ns; }}\n\
+             }}\n"
+        );
+        let design = compile(
+            &format!("resolved_{width}_{drivers}"),
+            &source,
+            Emit::TestExecutable,
+        );
+        let ir = siox::llvm::emit_module_ir(&design).unwrap();
+        let body = |process: usize| {
+            let start = ir.find(&format!("define internal i8 @sx.process.{process}("))?;
+            let body = &ir[start..];
+            Some(instructions(&body[..body.find("\n}").unwrap()]))
+        };
+        // The stimulus is one process; every other one drives hardware.
+        (0..).map_while(body).sum::<usize>() - body(0).unwrap()
+    };
+    cost(drivers) - cost(1)
+}
+
+/// Several drivers of a vector resolve through its enum's `Resolve` table
+/// over the groups of their codes, every element at once: a fixed cost per
+/// further driver, whatever the width. Element by element, through a lookup
+/// indexed by both codes, a second driver took 270 machine instructions at 4
+/// elements and 4,019 at 64, each contribution a temporary signal.
+#[test]
+fn resolved_drivers_are_one_table_over_the_groups() {
+    for (width, drivers, budget) in [(4, 2, 180), (64, 2, 180), (4, 3, 340), (64, 3, 340)] {
+        let cost = resolved_cost(width, drivers);
+        assert!(
+            cost <= budget,
+            "{drivers} drivers of {width} elements take {cost} instructions, over {budget}"
+        );
+    }
+}
