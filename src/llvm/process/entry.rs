@@ -311,6 +311,8 @@ pub(super) fn process_entry<'ctx>(
         }
 
         let mut cache = ProcessValueCache::new(activity_values, &supported_values.meta_free);
+        // Hardware lowering writes each plane of a vector out in the IR.
+        cache.plain_planes = !matches!(process.region, siox::ir::ProcessRegion::Procedural);
         cache.debug = debug;
         cache.debug_root = Some(process.root.0);
         if !dominators.is_empty() {
