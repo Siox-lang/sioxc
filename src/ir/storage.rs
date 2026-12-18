@@ -223,6 +223,34 @@ fn push_leaves(
     Some(())
 }
 
+/// Where a value of `layout`, stored as an element of an array, keeps codes
+/// beyond its value planes, `(offset, width)` from its lowest bit: the
+/// companion of each leaf that has one, and those of the elements of an array
+/// in one signal that is a leaf (`d: [unsigned<4>; 2]` in a struct).
+pub fn companion_spans(
+    layout: &SourceLayout,
+    holds_codes: &dyn Fn(&str) -> bool,
+) -> Vec<(u32, u32)> {
+    let mut spans = Vec::new();
+    for leaf in stored_leaves(layout, holds_codes).unwrap_or_default() {
+        if leaf.codes {
+            spans.push((leaf.offset + leaf.value, leaf.bits() - leaf.value));
+            continue;
+        }
+        let (Some(element), Some(count)) = (leaf.layout.composite_element(), leaf.layout.length())
+        else {
+            continue;
+        };
+        let field = leaf.layout.field();
+        let inner = companion_spans(element, holds_codes);
+        for position in 0..u32::try_from(count).unwrap_or(0) {
+            let start = leaf.offset + position * field;
+            spans.extend(inner.iter().map(|&(offset, width)| (start + offset, width)));
+        }
+    }
+    spans
+}
+
 /// The field an element of `bits` bits takes: the smallest power of two up to
 /// [`WIDEST_PACKED_FIELD`], whole 64-bit words above, so that none straddles a
 /// register.

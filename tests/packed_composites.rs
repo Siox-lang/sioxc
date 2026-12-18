@@ -661,3 +661,62 @@ impl T {
         ]
     );
 }
+
+/// A table of structs with an array field (`d: [unsigned<4>; 2]`) keeps the
+/// codes of that array's elements in their fields, so a signal that starts
+/// with one reads it as it would after a write: `"1X0Z"` read `1000`. From a
+/// constant table and from a literal, in hardware and in a testbench, and
+/// through a port a testbench drives.
+#[test]
+fn tables_of_structs_with_array_fields_keep_their_codes() {
+    let printed = run(
+        "array_fields",
+        r#"module t;
+use std::bits::unsigned;
+struct R { pub tag: Bit, pub d: [unsigned<4>; 2] }
+const TABLE: [R; 2] = [
+    R { .tag = '1', .d = [3, 12] },
+    R { .tag = '0', .d = [5, "1X0Z"] },
+];
+entity E {
+    i: integer<0..1> in, p: [R; 2] in,
+    tag: Bit out, d0: unsigned<4> out, d1: unsigned<4> out, c: unsigned<4> out, q: unsigned<4> out
+}
+impl E {
+    let tab: [R; 2] = TABLE;
+    let lit: [R; 2] = [R { .tag = '1', .d = ["Z01X", 1] }, R { .tag = '0', .d = [2, 4] }];
+    tag = tab[i].tag;
+    d0 = tab[i].d[0];
+    d1 = tab[i].d[1];
+    c = lit[0].d[0];
+    q = p[i].d[1];
+}
+#[test]
+entity T {}
+impl T {
+    let i: integer<0..1> = 0;
+    let p: [R; 2] = TABLE;
+    let tag: Bit; let d0: unsigned<4>; let d1: unsigned<4>; let c: unsigned<4>; let q: unsigned<4>;
+    let e: E = { .i = i, .p = p, .tag = tag, .d0 = d0, .d1 = d1, .c = c, .q = q };
+    process {
+        let local: [R; 2] = TABLE;
+        let k: integer<0..1> = 0;
+        await 1ns;
+        print!("| {} {} {} {}{}{}{}", tag, d0, d1, c[3], c[2], c[1], c[0]);
+        i = 1;
+        k = 1;
+        await 1ns;
+        print!("| {} {} {}{}{}{} {}{}{}{}", tag, d0, d1[3], d1[2], d1[1], d1[0], q[3], q[2], q[1], q[0]);
+        print!("| {} {} {}{}{}{}", local[k].tag, local[0].d[0], local[k].d[1][3], local[k].d[1][2], local[k].d[1][1], local[k].d[1][0]);
+        p[1].d[1] = "Z0X1";
+        await 1ns;
+        print!("| {}{}{}{}", q[3], q[2], q[1], q[0]);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        ["1 3 12 Z01X", "0 5 1X0Z 1X0Z", "0 3 1X0Z", "Z0X1"]
+    );
+}

@@ -674,9 +674,11 @@ lost the binary codes, encoding or value plane they no longer read, and
 
 Three fixes on top of step 6. (1) A constant table of structs whose vector
 fields hold metavalues is seeded with every leaf's codes, companion included,
-through `src/ir/storage.rs` (`src/ir/lower/composites.rs`, where hardware
-seeds a table; the testbench engine kept them already). (2) A constant table of structs with an
-array field is probed and fixed if wrong. (3) A testbench index into an array
-by an `integer<0..2>` variable that fails "index 2 is outside declared range
-0..2". Built on wip/one-layout (137c18e1), which removed `GROUPED` and
+through `src/ir/storage.rs` (`src/ir/lower/composites.rs`, where hardware seeds
+a table; the testbench engine kept them already). (2) A table of structs with an
+array field kept that array's codes, but nothing found them there, so hardware
+read it clean: `storage::companion_spans` says where an element keeps codes, an
+array's in a field among them. (3) A testbench index into an array by an
+`integer<0..2>` variable that fails "index 2 is outside declared range 0..2".
+Built on wip/one-layout (137c18e1), which removed `GROUPED` and
 `PACKED_STRUCTS`.

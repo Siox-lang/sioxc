@@ -11,7 +11,7 @@
 
 use super::source_values::{ExplicitMeta, LeafCodes};
 use super::*;
-use crate::ir::storage::{codes_held, stored_leaves, StoredLeaf};
+use crate::ir::storage::{codes_held, companion_spans, stored_leaves, StoredLeaf};
 
 impl Lowering<'_> {
     /// The leaves of an element of an array of vectors or structs.
@@ -191,10 +191,11 @@ impl Lowering<'_> {
     }
 
     /// Whether the packed `signal` is an array of vectors or structs whose
-    /// vectors can hold metavalues.
+    /// vectors can hold metavalues, an array's in one of its fields too.
     pub(super) fn composite_holds_codes(&self, signal: SignalId) -> bool {
+        let holds = codes_held(&self.logic_encodings);
         (self.signal_composite(signal))
-            .is_some_and(|element| self.element_leaves(element).iter().any(|leaf| leaf.codes))
+            .is_some_and(|element| !companion_spans(element, &holds).is_empty())
     }
 
     /// The layout of `expression`, if it is an array of vectors or structs.
@@ -1220,18 +1221,18 @@ impl Lowering<'_> {
 
     /// Whether `words`, elements of `element` side by side in fields of
     /// `field` bits (one element where that is 0), hold a code beyond a value
-    /// plane.
+    /// plane: in a leaf, or in an element of an array in one.
     fn stored_codes(&self, element: &SourceLayout, words: &[u64], field: u32) -> bool {
         let bit = |at: u32| (words.get(at as usize / 64)).is_some_and(|w| w >> (at % 64) & 1 == 1);
-        let leaves = self.element_leaves(element);
+        let spans = companion_spans(element, &codes_held(&self.logic_encodings));
         let count = match field {
             0 => 1,
             field => (words.len() as u32 * 64).div_ceil(field),
         };
         (0..count).any(|position| {
-            (leaves.iter().filter(|leaf| leaf.codes)).any(|leaf| {
-                let start = position * field + leaf.offset;
-                (start + leaf.value..start + leaf.bits()).any(bit)
+            (spans.iter()).any(|&(offset, width)| {
+                let start = position * field + offset;
+                (start..start + width).any(bit)
             })
         })
     }
