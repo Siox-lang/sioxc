@@ -34,21 +34,39 @@ impl<'a> Lowering<'a> {
         if !is_vector_ref {
             return None;
         }
+        // Codes have no complement: each element's `not` is its enum's.
+        let codes = |layout: SourceLayout| layout.is_packed_array() && layout.field() > 1;
+        if self
+            .source_operand_layout(rhs, &HashMap::new())
+            .is_some_and(codes)
+        {
+            return None;
+        }
         let w = self.ast_width(rhs);
-        (w > 1 && w <= 64).then(|| {
-            let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+        (w > 1).then(|| {
+            // Over 64 bits, the same mask in whole words: the per-element
+            // `not` that wider vectors fell back to cost 7k instructions at
+            // 256 bits, where `xor` works on whole bit planes.
+            let mask = if w > 64 {
+                let mut words = vec![u64::MAX; w.div_ceil(64) as usize];
+                if !w.is_multiple_of(64) {
+                    *words.last_mut().unwrap() = (1u64 << (w % 64)) - 1;
+                }
+                Expr::WideConst(words)
+            } else if w == 64 {
+                Expr::Const(u64::MAX)
+            } else {
+                Expr::Const((1u64 << w) - 1)
+            };
             // `x xor all-ones`, not `all-ones - x`. The two agree bit for bit
             // on two-valued data, but a subtraction makes the metavalue
             // companion poison the whole vector, so `not "0000X100"` came back
             // all `'X'` where `std_logic_1164` inverts per element and leaves
             // `1111X011`.
             let value = lower(rhs);
-            self.source_values.borrow_mut().binary(
-                BinOp::Xor,
-                &value,
-                &Expr::Const(mask),
-                ast::expr_span(rhs),
-            )
+            self.source_values
+                .borrow_mut()
+                .binary(BinOp::Xor, &value, &mask, ast::expr_span(rhs))
         })
     }
 
@@ -70,16 +88,11 @@ impl<'a> Lowering<'a> {
                 let result = match (&conversion.target, conversion.target_key.strip_suffix("[]")) {
                     (crate::types::Ty::Array { len, .. }, Some(element)) if *len > 0 => {
                         let element = self.named_source_layout(element, span)?;
-                        Some(SourceLayout {
-                            span,
-                            kind: LayoutKind::Array {
-                                range: Some(crate::ir::LayoutRange {
-                                    left: 0,
-                                    right: i64::from(*len) - 1,
-                                }),
-                                element: Box::new(element),
-                            },
-                        })
+                        let range = crate::ir::LayoutRange {
+                            left: 0,
+                            right: i64::from(*len) - 1,
+                        };
+                        Some(SourceLayout::array(span, Some(range), element))
                     }
                     // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
@@ -97,6 +110,7 @@ impl<'a> Lowering<'a> {
                             span,
                             kind: LayoutKind::Packed {
                                 width: *len,
+                                field: 1,
                                 range: Some(crate::ir::LayoutRange {
                                     left: low + i64::from(*len) - 1,
                                     right: *low,
@@ -134,6 +148,9 @@ impl<'a> Lowering<'a> {
         }
         if let Some(full) = self.full_range_slice(e) {
             return self.lower_val_env(&full, env);
+        }
+        if let Some(value) = self.packed_array_value(e, env) {
+            return Val::Scalar(value);
         }
         if let Some(value) = self.promoted_operand(e, env) {
             return Val::Scalar(value);
@@ -433,11 +450,6 @@ impl<'a> Lowering<'a> {
                     return Val::Scalar(built);
                 }
                 let op_str = crate::syntax::pretty::bin_op(op);
-                if let Some(native) =
-                    self.native_vector_logical(op_str, lhs, rhs, &|e| self.lower_scalar_env(e, env))
-                {
-                    return Val::Scalar(native);
-                }
                 if let Some(compared) = self.array_comparison(op, lhs, rhs, env) {
                     return Val::Scalar(compared);
                 }
@@ -446,7 +458,7 @@ impl<'a> Lowering<'a> {
                 // type. Without these, `v[2] == 'X'` inside a function never
                 // saw the `X` its caller passed.
                 if !matches!(op_str, "==" | "!=") {
-                    if let Some(v) = self.inline_op(op_str, lhs, rhs, env) {
+                    if let Some(v) = self.inline_op(op, lhs, rhs, env) {
                         return match v {
                             Val::Scalar(inlined) => {
                                 Val::Scalar(self.mark_vector_compare(op, lhs, rhs, inlined, env))
@@ -462,15 +474,11 @@ impl<'a> Lowering<'a> {
                     self.lower_scalar_env(lhs, env),
                     self.lower_scalar_env(rhs, env),
                 );
-                if let ast::Expr::CharLit { ch, .. } = lhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, rhs) {
-                        l = v;
-                    }
+                if let Some(v) = self.typed_literal(lhs, rhs) {
+                    l = v;
                 }
-                if let ast::Expr::CharLit { ch, .. } = rhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, lhs) {
-                        r = v;
-                    }
+                if let Some(v) = self.typed_literal(rhs, lhs) {
+                    r = v;
                 }
                 let built = self.make_binary(
                     op.clone(),
@@ -891,13 +899,10 @@ impl<'a> Lowering<'a> {
             let range = layout.index_range();
             let value = match attr {
                 "length" => match &layout.kind {
-                    LayoutKind::Array { range, .. } => range
-                        .and_then(LayoutRange::len)
-                        .and_then(|length| i64::try_from(length).ok()),
-                    _ => layout
-                        .bit_width()
-                        .and_then(|width| i64::try_from(width).ok()),
-                },
+                    LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
+                    _ => layout.bit_width(),
+                }
+                .and_then(|length| i64::try_from(length).ok()),
                 "left" => range.map(|range| range.left),
                 "right" => range.map(|range| range.right),
                 "low" => range.map(|range| range.left.min(range.right)),
@@ -927,10 +932,8 @@ impl<'a> Lowering<'a> {
             }
             if let Some(layout) = expr_path(base).and_then(|path| self.persisted_layout(&path)) {
                 let length = match &layout.kind {
-                    LayoutKind::Array { range, .. } => range.and_then(LayoutRange::len),
-                    LayoutKind::Packed { width, .. } | LayoutKind::Scalar { width, .. } => {
-                        Some(u64::from(*width))
-                    }
+                    LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
+                    LayoutKind::Scalar { width, .. } => Some(u64::from(*width)),
                     LayoutKind::Opaque { width, .. } => width.map(u64::from),
                     LayoutKind::Struct { .. } => None,
                 };
@@ -939,7 +942,8 @@ impl<'a> Lowering<'a> {
                 }
             }
             if let Some(sig) = self.base_signal(base) {
-                return Expr::Const(self.out.signals[sig.0 as usize].width as u64);
+                let width = self.out.signals[sig.0 as usize].width;
+                return Expr::Const(u64::from(width / self.signal_field(sig)));
             }
             // A computed vector (`(a clip b)::length`, `(a + b)::length`) is as
             // long as the checker typed it.
@@ -998,6 +1002,14 @@ impl<'a> Lowering<'a> {
             }
             return Expr::Unknown;
         }
+        if let Some((signal, part)) = self.packed_part(base) {
+            let span = ast::expr_span(base);
+            return match attr {
+                "event" => self.part_event(signal, part, span),
+                "old" => self.packed_elements(&Expr::Old(signal), part, span),
+                _ => Expr::Unknown,
+            };
+        }
         let Some(sig) = self.base_signal(base) else {
             // An aggregate has no signal of its own — elaboration flattens it
             // into one leaf per field or element. `'old` still lands on a leaf
@@ -1045,6 +1057,43 @@ impl<'a> Lowering<'a> {
         }
         leaves.sort_by_key(|id| id.0);
         Some(leaves)
+    }
+
+    /// The elements of a packed signal that an expression names (`clks[2]`,
+    /// `bus[7..4]`, or a parameter bound to either).
+    pub(super) fn packed_part(&self, base: &ast::Expr) -> Option<(SignalId, ElementSpan)> {
+        if self.promotion_of(base).is_some() {
+            return None;
+        }
+        if expr_path(base).as_deref() == Some("self") {
+            return self.self_part.get();
+        }
+        let root = access_steps(base).and_then(|(root, _)| self.call_argument(&root));
+        match root {
+            Some(_) => self.source_call_part(base),
+            None => self.slice_target(base),
+        }
+    }
+
+    /// Whether elements of a packed signal changed: the signal did, and one of
+    /// them is not what it was.
+    fn part_event(&self, signal: SignalId, part: ElementSpan, span: crate::diag::Span) -> Expr {
+        let (hi, lo) = part.bits();
+        let changed = |hi, lo| {
+            let now = self.source_slice(&Expr::Current(signal), hi, lo, span);
+            let before = self.source_slice(&Expr::Old(signal), hi, lo, span);
+            self.source_binary(BinOp::Ne, &now, &before, span)
+        };
+        // A single element is read with its metavalue.
+        let changed = if self.holds_metavalues(signal) {
+            (lo..=hi)
+                .map(|bit| changed(bit, bit))
+                .reduce(|any, next| self.source_binary(BinOp::Or, &any, &next, span))
+                .unwrap_or(Expr::Const(0))
+        } else {
+            changed(hi, lo)
+        };
+        self.source_binary(BinOp::And, &Expr::Event(signal), &changed, span)
     }
 
     /// The signal at the base of an access expression.

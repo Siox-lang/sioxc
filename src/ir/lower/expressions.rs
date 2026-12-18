@@ -19,6 +19,9 @@ impl<'a> Lowering<'a> {
         if let Some(value) = self.computed_bit(e) {
             return value;
         }
+        if let Some(value) = self.packed_array_value(e, &HashMap::new()) {
+            return value;
+        }
         if let Some(value) = self.promoted_operand(e, &HashMap::new()) {
             return value;
         }
@@ -100,22 +103,14 @@ impl<'a> Lowering<'a> {
                         .unwrap_or(0),
                 ),
             },
-            // Keep every word: `decode_bit_string` returns the low one, so a
-            // literal past 64 bits used to lose its top half in driver
-            // position while the same literal as an initializer (which
-            // already decoded to words) kept it — `w = x"DEADBEEF0123..."`
-            // drove `0x0123...` and `let w: unsigned<96> = x"DEADBEEF0123..."`
-            // did not.
-            ast::Expr::BitStrLit { base, digits, .. } => {
-                let value = words_const(self.decode_bit_string_words(*base, digits).0);
-                self.literal_with_metavalues(e, value)
-            }
-            // A plain string in value position is a logic-value vector
-            // (`out = "1X10"`) — decode it per-char like a binary bit string.
-            // (Char/enum arrays are filled element-wise before reaching here.)
-            ast::Expr::StrLit { text, .. } => {
-                let value = words_const(self.decode_bit_string_words('b', text).0);
-                self.literal_with_metavalues(e, value)
+            // Every word: a literal past 64 bits keeps its top half. A plain
+            // string in value position is a vector's elements (`out = "1X10"`);
+            // char/enum arrays are filled element-wise before reaching here.
+            ast::Expr::BitStrLit { .. } | ast::Expr::StrLit { .. } => {
+                let value = self
+                    .bit_string_words(e)
+                    .map_or_else(Vec::new, |words| words.0);
+                self.literal_with_metavalues(e, words_const(value))
             }
             ast::Expr::CharLit { ch, .. } => Expr::Logic(*ch),
             ast::Expr::Path(path) => {
@@ -238,28 +233,9 @@ impl<'a> Lowering<'a> {
             ast::Expr::Index { base, index, .. }
                 if self.storage_slice_bounds(base, index).is_some() =>
             {
-                let (a, b) = self.storage_slice_bounds(base, index).unwrap();
+                let part = self.storage_slice_bounds(base, index).unwrap();
                 let lowered = self.lower_expr(base);
-                let span = ast::expr_span(e);
-                if a >= b {
-                    self.source_slice(&lowered, a, b, span)
-                } else {
-                    // Ascending: reassemble bits a..=b with significance
-                    // reversed: source bit (a+k) lands at result bit (w-1-k).
-                    let w = b - a + 1;
-                    let mut acc = Expr::Const(0);
-                    for k in 0..w {
-                        let bit = self.source_slice(&lowered, a + k, a + k, span);
-                        let shifted = self.source_binary(
-                            BinOp::Shl,
-                            &bit,
-                            &Expr::Const((w - 1 - k) as u64),
-                            span,
-                        );
-                        acc = self.source_binary(BinOp::Add, &acc, &shifted, span);
-                    }
-                    acc
-                }
+                self.packed_elements(&lowered, part, ast::expr_span(e))
             }
             // A struct-field (`s.data`) or constant array-element (`a[2]`) access
             // resolves to its flattened signal; a *dynamic* array index
@@ -414,11 +390,6 @@ impl<'a> Lowering<'a> {
                     return built;
                 }
                 let op_str = crate::syntax::pretty::bin_op(op);
-                if let Some(native) =
-                    self.native_vector_logical(op_str, lhs, rhs, &|e| self.lower_expr(e))
-                {
-                    return native;
-                }
                 if let Some(compared) = self.array_comparison(op, lhs, rhs, &HashMap::new()) {
                     return compared;
                 }
@@ -427,7 +398,7 @@ impl<'a> Lowering<'a> {
                 // and the built-in below.
                 if !matches!(op_str, "==" | "!=") {
                     if let Some(Val::Scalar(inlined)) =
-                        self.inline_op(op_str, lhs, rhs, &HashMap::new())
+                        self.inline_op(op, lhs, rhs, &HashMap::new())
                     {
                         return self.mark_vector_compare(op, lhs, rhs, inlined, &HashMap::new());
                     }
@@ -438,15 +409,11 @@ impl<'a> Lowering<'a> {
                 let (mut l, mut r) = (self.lower_expr(lhs), self.lower_expr(rhs));
                 // A character literal's identity comes from its counterpart's
                 // type (`c == 'x'` with c: Char reads 'x' as Unicode).
-                if let ast::Expr::CharLit { ch, .. } = lhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, rhs) {
-                        l = v;
-                    }
+                if let Some(v) = self.typed_literal(lhs, rhs) {
+                    l = v;
                 }
-                if let ast::Expr::CharLit { ch, .. } = rhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, lhs) {
-                        r = v;
-                    }
+                if let Some(v) = self.typed_literal(rhs, lhs) {
+                    r = v;
                 }
                 let built = self.make_binary(
                     op.clone(),
@@ -484,19 +451,7 @@ impl<'a> Lowering<'a> {
                         let id = arena.append(&value, ast::expr_span(part), None);
                         arena.reference(id)
                     };
-                    let shifted = self.source_binary(
-                        BinOp::Shl,
-                        &acc,
-                        &Expr::Const(w as u64),
-                        ast::expr_span(e),
-                    );
-                    acc = self.source_binary(BinOp::Or, &shifted, &value, ast::expr_span(e));
-                    if let Expr::Canonical { value, .. } = &acc {
-                        self.source_values
-                            .borrow_mut()
-                            .disjoint_joins
-                            .insert(*value);
-                    }
+                    acc = self.join_elements(&acc, &value, w, ast::expr_span(e));
                 }
                 acc
             }
@@ -524,7 +479,14 @@ impl<'a> Lowering<'a> {
         value: &ast::Expr,
         span: crate::diag::Span,
     ) {
-        let want: u32 = parts.iter().map(|p| self.concat_part_width(p)).sum();
+        // Parts of an array of codes are codes too.
+        let codes = (self.source_operand_layout(value, &HashMap::new()))
+            .is_some_and(|layout| layout.is_packed_array() && layout.field() > 1);
+        let width = |part: &ast::Expr| match codes {
+            true => self.ast_width(part),
+            false => self.concat_part_width(part),
+        };
+        let want: u32 = parts.iter().map(width).sum();
         let Some(have) = self.ref_width(value) else {
             return;
         };
@@ -564,10 +526,12 @@ impl<'a> Lowering<'a> {
         }
         match e {
             ast::Expr::Path(_) | ast::Expr::Field { .. } => {
-                let p = expr_path(e)?;
-                self.locals
-                    .get(&p)
-                    .map(|&id| self.out.signals[id.0 as usize].width)
+                let id = *self.locals.get(&expr_path(e)?)?;
+                // An array that converts here (`u = v`) gives a value of the
+                // target's type, not its own codes.
+                let converts = self.conversions.contains_key(&ast::expr_span(e));
+                (!converts || !self.code_elements.contains_key(&id.0))
+                    .then(|| self.out.signals[id.0 as usize].width)
             }
             ast::Expr::Index { base, index, .. } if self.slice_bounds(base, index).is_some() => {
                 let (a, b) = self.slice_bounds(base, index)?;
@@ -575,26 +539,26 @@ impl<'a> Lowering<'a> {
                 // width is the element's (a 4-bit disc), not one value bit — so
                 // `s: Logic = v[i]` matches, and a metavalue reconstructs.
                 // A range is a vector at any width: `v[0..0]` is one bit (#199).
+                let signal = expr_path(base).and_then(|path| self.locals.get(&path).copied());
+                let field = signal.map_or(1, |signal| self.signal_field(signal));
                 if a == b
+                    && field == 1
                     && !matches!(
                         index.as_ref(),
                         ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
                     )
-                    && expr_path(base)
-                        .and_then(|p| self.locals.get(&p))
-                        .is_some_and(|&id| self.out.signals[id.0 as usize].width > 1)
+                    && signal.is_some_and(|id| self.out.signals[id.0 as usize].width > 1)
                 {
                     // The element enum's own width: a plain enum packed by a
                     // synthesized encoding (`State`, 2 bits) is narrower
                     // than `Logic`'s 4 (#561).
-                    let element = expr_path(base)
-                        .and_then(|p| self.locals.get(&p))
+                    let element = signal
                         .and_then(|id| self.out.array_element_enums.get(&id.0))
                         .and_then(|element| self.enum_reprs.get(element))
                         .copied();
                     return Some(element.unwrap_or(4));
                 }
-                Some((a.max(b) - a.min(b) + 1) as u32)
+                Some((a.max(b) - a.min(b) + 1) as u32 * field)
             }
             ast::Expr::Index { .. } => {
                 // A constant element index (`v[2]`) reads its element signal.
@@ -676,7 +640,11 @@ impl<'a> Lowering<'a> {
                 rhs,
                 span,
             } => match self.expr_types.get(span) {
-                Some(crate::types::Ty::Array { len, .. }) if *len > 0 => *len,
+                Some(crate::types::Ty::Array {
+                    len,
+                    family: Some(_),
+                    ..
+                }) if *len > 0 => *len,
                 _ => self.ast_width(lhs).max(self.ast_width(rhs)),
             },
             // A conversion is as wide as its target (64 for kernel integer).
@@ -728,15 +696,7 @@ impl<'a> Lowering<'a> {
                         .operand_type_name(base)
                         .and_then(|ty| self.find_method(&ty, &field.text, None))
                         .and_then(|f| f.ret.as_ref())
-                        .map(|ret| {
-                            type_width(
-                                ret,
-                                &self.cur_env,
-                                &self.free_fns,
-                                &self.structs,
-                                &self.const_ranges,
-                            )
-                        });
+                        .map(|ret| self.declared_width(ret));
                     match declared {
                         Some(0) => self.ast_width(base),
                         Some(width) => width,
@@ -751,15 +711,7 @@ impl<'a> Lowering<'a> {
                     .free_fns
                     .get(callee)
                     .and_then(|f| f.ret.as_ref())
-                    .map(|ret| {
-                        type_width(
-                            ret,
-                            &self.cur_env,
-                            &self.free_fns,
-                            &self.structs,
-                            &self.const_ranges,
-                        )
-                    })
+                    .map(|ret| self.declared_width(ret))
                     .filter(|w| *w > 0)
                     .unwrap_or(64),
             },
@@ -768,7 +720,8 @@ impl<'a> Lowering<'a> {
             }
             ast::Expr::Index { base, index, .. } if self.slice_bounds(base, index).is_some() => {
                 let (a, b) = self.slice_bounds(base, index).unwrap();
-                (a.max(b) - a.min(b) + 1) as u32
+                let layout = self.source_operand_layout(base, &HashMap::new());
+                (a.max(b) - a.min(b) + 1) as u32 * layout.map_or(1, |layout| layout.field())
             }
             ast::Expr::Int { text, .. } => {
                 (u64::BITS - parse_int(text).unwrap_or(0).leading_zeros()).max(1)
@@ -788,86 +741,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Lower a derived logical operator on a *packed* vector natively, as
-    /// `and`/`or` already are, instead of inlining std's body.
-    ///
-    /// std spells these arithmetically -- `xor` is `(a or b) - (a and b)`, and
-    /// the complements subtract from an all-ones mask. That agrees on
-    /// two-valued data, but the metavalue companion then sees a subtraction and
-    /// poisons the whole vector, where `std_logic_1164` applies its table per
-    /// element: `not "0000X100"` came back all `'X'` rather than `1111X011`.
-    ///
-    /// std cannot express the fix itself. A packed vector has no per-element
-    /// signals, so the per-element blanket impls over `[T]` do not lower for
-    /// one, and a complement needs `not` of a compound value -- which is the
-    /// boolean form, not a bitwise one. That is the same reason `and` and `or`
-    /// are core operators rather than library ones.
-    ///
-    /// A `Logic` scalar keeps its impl: `xor` on a nine-value discriminant is a
-    /// table lookup, and `^` of two discriminants would be nonsense.
-    pub(super) fn native_vector_logical(
-        &self,
-        op: &str,
-        lhs: &ast::Expr,
-        rhs: &ast::Expr,
-        lower: &dyn Fn(&ast::Expr) -> Expr,
-    ) -> Option<Expr> {
-        if !matches!(op, "xor" | "nand" | "nor" | "xnor") {
-            return None;
-        }
-        // Test families before lowering either operand. An integer literal
-        // takes the other operand's family and width, on either side
-        // (`255 xor a` as `a xor 255`).
-        // The family as the element table keys it, whole or by its leaf.
-        let known = |family: &str| -> Option<String> {
-            if self.out.array_element_of_family.contains_key(family) {
-                return Some(family.to_string());
-            }
-            let leaf = family.rsplit("::").next()?;
-            self.out
-                .array_element_of_family
-                .contains_key(leaf)
-                .then(|| leaf.to_string())
-        };
-        let vector = |expression: &ast::Expr| {
-            self.operand_type_name(expression)
-                .filter(|family| self.out.array_element_of_family.contains_key(family))
-                .map(|family| (family, self.ast_width(expression)))
-                // In an operator body (`self xnor rhs` of an `unsigned<8>`
-                // impl) the operands are bound words; their checked type
-                // gives the family and width the complement needs (#625).
-                .or_else(|| match self.expr_types.get(&ast::expr_span(expression)) {
-                    Some(crate::types::Ty::Array {
-                        family: Some(family),
-                        len,
-                        ..
-                    }) if *len > 0 => known(family).map(|family| (family, *len)),
-                    _ => None,
-                })
-        };
-        let literal = |expression: &ast::Expr| matches!(expression, ast::Expr::Int { .. });
-        let (left, right) = match (vector(lhs), vector(rhs)) {
-            (Some(left), Some(right)) => (left, right),
-            (Some(left), None) if literal(rhs) => (left.clone(), left),
-            (None, Some(right)) if literal(lhs) => (right.clone(), right),
-            _ => return None,
-        };
-        let operand =
-            |expression, (family, width): (String, _)| source_operators::OperatorOperand {
-                value: Val::Scalar(lower(expression)),
-                family: Some(family),
-                width,
-                range: None,
-                layout: None,
-            };
-        self.native_bound_vector_logical(
-            op,
-            &operand(lhs, left),
-            &operand(rhs, right),
-            ast::expr_span(lhs).to(ast::expr_span(rhs)),
-        )
-    }
-
     /// `a == b` and `a != b` on arrays (`[Logic; 3..0]` is one signal per
     /// element in hardware): element by element, identity on each element as
     /// VHDL's predefined `=` on `std_logic_vector`. A string literal beside an
@@ -881,6 +754,21 @@ impl<'a> Lowering<'a> {
     ) -> Option<Expr> {
         if !matches!(op, ast::BinOp::Eq | ast::BinOp::Ne) {
             return None;
+        }
+        // Elements that share a register compare as it does.
+        let codes = |expression: &ast::Expr| {
+            (self.source_operand_layout(expression, env))
+                .filter(|layout| layout.is_packed_array() && layout.field() > 1)
+        };
+        let (left, right) = (codes(lhs), codes(rhs));
+        if let Some(layout) = left.as_ref().or(right.as_ref()) {
+            let operand = |expression, own: &Option<SourceLayout>| {
+                self.lower_element(expression, env, own.as_ref().unwrap_or(layout))
+            };
+            let op = lower_binop(op.clone())?;
+            let span = ast::expr_span(lhs).to(ast::expr_span(rhs));
+            let (left, right) = (operand(lhs, &left), operand(rhs, &right));
+            return Some(self.source_binary(op, &left, &right, span));
         }
         let array = |expression: &ast::Expr| {
             let layout = self.source_operand_layout(expression, env)?;
@@ -955,15 +843,25 @@ impl<'a> Lowering<'a> {
     /// calls: the body becomes nested selects.
     pub(super) fn inline_op(
         &self,
-        op: &str,
+        op: &ast::BinOp,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let rhs_family = self.operand_type_name(rhs);
+        // An operator's body reads its operands as kernel words, so a kernel
+        // operator in it is the kernel's. A custom one has no such meaning and
+        // is found by their checked types (#625).
+        let family = |operand: &ast::Expr| match op {
+            ast::BinOp::Custom { .. } => self
+                .operand_type_name(operand)
+                .or_else(|| self.checked_family(operand)),
+            _ => self.operand_type_name(operand),
+        };
+        let op = crate::syntax::pretty::bin_op(op);
+        let rhs_family = family(rhs);
         // A literal on the left takes the right operand's family: `102 / c`
         // with `c: signed<8>` divided as unsigned kernel words.
-        let family = match (lhs, self.operand_type_name(lhs), &rhs_family) {
+        let family = match (lhs, family(lhs), &rhs_family) {
             (ast::Expr::Int { .. }, Some(left), Some(right))
                 if left == "integer" && self.out.array_element_of_family.contains_key(right) =>
             {
@@ -1168,10 +1066,10 @@ impl<'a> Lowering<'a> {
     /// expression with const-evaluable bounds, or a named range constant.
     pub(super) fn slice_bounds(&self, base: &ast::Expr, index: &ast::Expr) -> Option<(i64, i64)> {
         let path = expr_path(base)?;
-        let block_binding = self.block_local_binding(base);
-        let declared = block_binding
-            .as_ref()
-            .and_then(|binding| self.declared_range(&binding.ty, &self.cur_env))
+        let local = || matches!(self.block_local_value(base), Some(Val::Scalar(_)));
+        let declared = self
+            .block_local_type(base)
+            .and_then(|ty| self.declared_range(&ty, &self.cur_env))
             .or_else(|| self.persisted_range(&path))?;
         match index {
             ast::Expr::Range { lo, hi, .. } => Some((
@@ -1198,11 +1096,7 @@ impl<'a> Lowering<'a> {
                     .and_then(|key| self.const_ranges.get(&key).copied())
                 {
                     Some(bounds)
-                } else if self.locals.contains_key(&path)
-                    || block_binding
-                        .as_ref()
-                        .is_some_and(|binding| matches!(binding.value, Val::Scalar(_)))
-                {
+                } else if self.locals.contains_key(&path) || local() {
                     let n = self.eval_const(index, &self.cur_env)?;
                     Some((n, n))
                 } else {
@@ -1213,9 +1107,7 @@ impl<'a> Lowering<'a> {
             // on a packed vector — which is one signal. An array's elements are
             // signals of their own and `a[2]` resolves through those, so the
             // base having its own entry in `locals` is what tells them apart.
-            _ if self.locals.contains_key(&path)
-                || block_binding.is_some_and(|binding| matches!(binding.value, Val::Scalar(_))) =>
-            {
+            _ if self.locals.contains_key(&path) || local() => {
                 let n = self.eval_const(index, &self.cur_env)?;
                 Some((n, n))
             }
@@ -1223,8 +1115,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Map a vector's declared index labels onto its zero-based storage bits.
-    /// The right label is bit 0 and the left the MSB, whichever way the range
+    /// Map a vector's declared index labels onto its zero-based positions.
+    /// The right label is the lowest and the left the highest, whichever way the range
     /// runs: `unsigned<15..8>` stores label 8 in bit 0, `unsigned<0..7>`
     /// label 7 (VHDL; #853).
     pub(super) fn packed_positions(&self, path: &str) -> Option<Vec<(i64, u32)>> {
@@ -1238,9 +1130,9 @@ impl<'a> Lowering<'a> {
         let low = left.min(right);
         let high = left.max(right);
         let signal = *self.locals.get(path)?;
-        let width = self.out.signals[signal.0 as usize].width;
+        let count = self.out.signals[signal.0 as usize].width / self.signal_field(signal);
         let span = i128::from(high) - i128::from(low) + 1;
-        if span != i128::from(width) {
+        if span != i128::from(count) {
             return None;
         }
         let range = crate::ir::LayoutRange { left, right };
@@ -1258,9 +1150,9 @@ impl<'a> Lowering<'a> {
         let (left, right) = self.declared_range(ty, &self.cur_env)?;
         let low = left.min(right);
         let high = left.max(right);
-        let width = self.block_local_width(ty);
+        let count = self.block_local_width(ty) / self.source_layout(ty, &self.cur_env).field();
         let span = i128::from(high) - i128::from(low) + 1;
-        if span != i128::from(width) {
+        if span != i128::from(count) {
             return None;
         }
         let range = crate::ir::LayoutRange { left, right };
@@ -1283,12 +1175,16 @@ impl<'a> Lowering<'a> {
         let ast::Expr::Index { base, index, .. } = e else {
             return None;
         };
-        if expr_path(base).is_some()
-            || matches!(
-                index.as_ref(),
-                ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-            )
-            || self.eval_const(index, &self.cur_env).is_some()
+        if expr_path(base).is_some() {
+            return None;
+        }
+        if let Some(element) = self.computed_element(base, index) {
+            return Some(element);
+        }
+        if matches!(
+            index.as_ref(),
+            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+        ) || self.eval_const(index, &self.cur_env).is_some()
         {
             return None;
         }
@@ -1321,11 +1217,24 @@ impl<'a> Lowering<'a> {
         Some(self.source_slice(&shifted, 0, 0, span))
     }
 
+    /// An element or a slice of a computed array of codes (`f()[i]`).
+    fn computed_element(&self, base: &ast::Expr, index: &ast::Expr) -> Option<Expr> {
+        let env = HashMap::new();
+        let layout = (self.source_operand_layout(base, &env))
+            .filter(|layout| layout.is_packed_array() && layout.field() > 1)?;
+        let value = self.lower_element(base, &env, &layout);
+        match self.source_packed_access(value, &layout, index, &env)? {
+            Val::Scalar(value) => Some(value),
+            _ => None,
+        }
+    }
+
     pub(super) fn storage_slice_bounds(
         &self,
         base: &ast::Expr,
         index: &ast::Expr,
-    ) -> Option<(u32, u32)> {
+    ) -> Option<ElementSpan> {
+        let mut field = 1;
         let named = expr_path(base).and_then(|path| {
             // An unpacked array's elements are signals of their own, not
             // bits of one: `arr[0..1]` is no bit slice (#314).
@@ -1335,17 +1244,17 @@ impl<'a> Lowering<'a> {
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
                 )
             };
-            if self.persisted_layout(&path).is_some_and(unpacked)
-                || self
-                    .block_local_binding(base)
-                    .is_some_and(|binding| matches!(binding.value, Val::Fields(_)))
-            {
+            let local = self.block_local_type(base);
+            let layout = local.map(|ty| self.source_layout(&ty, &self.cur_env));
+            let layout = layout.as_ref().or_else(|| self.persisted_layout(&path));
+            if layout.is_some_and(unpacked) {
                 return None;
             }
-            let range = self
-                .block_local_binding(base)
-                .and_then(|binding| self.declared_range(&binding.ty, &self.cur_env))
+            let range = layout
+                .and_then(SourceLayout::index_range)
+                .map(|range| (range.left, range.right))
                 .or_else(|| self.persisted_range(&path))?;
+            field = layout.map_or(1, SourceLayout::field);
             Some((self.slice_bounds(base, index)?, range))
         });
         let ((a, b), (left, right)) = if let Some(named) = named {
@@ -1401,7 +1310,11 @@ impl<'a> Lowering<'a> {
             return None;
         }
         let range = crate::ir::LayoutRange { left, right };
-        Some((range.bit_position(a)?, range.bit_position(b)?))
+        Some(ElementSpan {
+            left: range.bit_position(a)?,
+            right: range.bit_position(b)?,
+            field,
+        })
     }
 
     /// `m[r][c]` on a newtype over an array (`struct Matrix<T, R, C>([[T; C]; R])`)

@@ -406,11 +406,13 @@ impl<'a> Lowering<'a> {
             return None;
         }
         let positions = self.block_packed_positions(ty)?;
+        let field = self.source_layout(ty, &self.cur_env).field();
         if let Some(logical) = self.eval_const(index, &self.cur_env) {
             let physical = positions
                 .iter()
                 .find_map(|&(label, position)| (label == logical).then_some(position))?;
-            return Some(self.source_slice(&value, physical, physical, ast::expr_span(index)));
+            let part = ElementSpan::one(physical, field);
+            return Some(self.packed_elements(&value, part, ast::expr_span(index)));
         }
         let labels: Vec<i64> = positions.iter().map(|(label, _)| *label).collect();
         let (left, right) = self.declared_range(ty, &self.cur_env)?;
@@ -424,7 +426,8 @@ impl<'a> Lowering<'a> {
                 &self.source_index_label(logical, ast::expr_span(index)),
                 span,
             );
-            let selected = self.source_slice(&value, physical, physical, span);
+            let part = ElementSpan::one(physical, field);
+            let selected = self.packed_elements(&value, part, span);
             result = self.source_select(&condition, &selected, &result, span);
         }
         Some(result)
@@ -460,13 +463,7 @@ impl<'a> Lowering<'a> {
                 )
             }
             AccessStep::Index(index) => {
-                if let Some((element_ty, indices)) = array_of(
-                    ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                ) {
+                if let Some((element_ty, indices)) = self.separate_elements(ty) {
                     let (&last, earlier) = indices.split_last()?;
                     let lowered_index = self.checked_runtime_index(index, &indices)?;
                     let element = |position: i64| {
@@ -507,27 +504,45 @@ impl<'a> Lowering<'a> {
         self.enum_representation(ty)
             .map(|(width, _)| width)
             .or_else(|| self.ranged_numeric(ty).map(|(width, _, _)| width))
-            .unwrap_or_else(|| {
-                type_width(
-                    ty,
-                    &self.cur_env,
-                    &self.free_fns,
-                    &self.structs,
-                    &self.const_ranges,
-                )
-            })
+            .unwrap_or_else(|| self.declared_width(ty))
     }
 
-    /// The structural default of a block local's type -- always initialized,
-    /// even when undriven.
-    pub(super) fn block_local_default(&self, ty: &ast::Type) -> Val {
-        if let Some((element, indices)) = array_of(
+    /// The bits a value of a declared type takes. A plain array of enums takes
+    /// its elements' fields, which are more than it has elements.
+    pub(super) fn declared_width(&self, ty: &ast::Type) -> u32 {
+        if matches!(ty, ast::Type::Indexed { .. } | ast::Type::Path(_)) {
+            let layout = self.source_layout(ty, &self.cur_env);
+            if layout.is_packed_array() {
+                return layout.packed_width().unwrap_or(0);
+            }
+        }
+        type_width(
+            ty,
+            &self.cur_env,
+            &self.free_fns,
+            &self.structs,
+            &self.const_ranges,
+        )
+    }
+
+    /// The element type and labels of an array held as one value per element,
+    /// so not of one whose elements share a register.
+    fn separate_elements<'t>(&self, ty: &'t ast::Type) -> Option<(&'t ast::Type, Vec<i64>)> {
+        let array = array_of(
             ty,
             &self.cur_env,
             &self.const_ranges,
             &self.array_families,
             &self.free_fns,
-        ) {
+        )?;
+        let layout = self.source_layout(ty, &self.cur_env);
+        (!matches!(layout.kind, LayoutKind::Packed { .. })).then_some(array)
+    }
+
+    /// The structural default of a block local's type -- always initialized,
+    /// even when undriven.
+    pub(super) fn block_local_default(&self, ty: &ast::Type) -> Val {
+        if let Some((element, indices)) = self.separate_elements(ty) {
             let mut fields = Vec::new();
             for index in indices {
                 Self::prefix_block_value(
@@ -537,6 +552,10 @@ impl<'a> Lowering<'a> {
                 );
             }
             return Val::Fields(fields);
+        }
+        let layout = self.source_layout(ty, &self.cur_env);
+        if matches!(&layout.kind, LayoutKind::Packed { family, .. } if family.is_empty()) {
+            return self.layout_default(&layout);
         }
         let Some(head) = self.free_fns.type_head_key(ty) else {
             return Val::Scalar(Expr::Const(0));
@@ -575,7 +594,8 @@ impl<'a> Lowering<'a> {
         if matches!(
             layout.kind,
             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-        ) {
+        ) || Self::reads_shape(value, &layout)
+        {
             return self.lower_shaped_source(value, &HashMap::new(), &layout);
         }
         self.coerce_block_local(
@@ -831,16 +851,16 @@ impl<'a> Lowering<'a> {
                             ast::expr_span(target),
                         );
                     };
-                    if let (Some(old), Some(leaf_ty), Some((left, right))) = (
+                    if let (Some(old), Some(leaf_ty), Some(part)) = (
                         old_scalar.clone(),
                         leaf_ty.as_ref(),
                         self.storage_slice_bounds(base, index),
                     ) {
-                        let next = self.merge_slice(
+                        let layout = self.source_layout(leaf_ty, &self.cur_env);
+                        let next = self.merge_elements(
                             old.clone(),
-                            left.max(right),
-                            left.min(right),
-                            self.lower_expr(value),
+                            part,
+                            self.lower_part_value(value, &layout, index, &HashMap::new()),
                             self.block_local_width(leaf_ty),
                             ast::expr_span(target),
                         );
@@ -872,7 +892,9 @@ impl<'a> Lowering<'a> {
                                 else {
                                     return false;
                                 };
-                                let replacement = self.lower_expr(value);
+                                let layout = self.source_layout(leaf_ty, &self.cur_env);
+                                let replacement =
+                                    self.lower_part_value(value, &layout, index, &HashMap::new());
                                 let width = self.block_local_width(leaf_ty);
                                 let mut next = old.clone();
                                 for (logical, physical) in positions.into_iter().rev() {
@@ -884,10 +906,9 @@ impl<'a> Lowering<'a> {
                                         ast::expr_span(index),
                                     );
                                     let fire = self.source_and(cond.clone(), hit, span);
-                                    let replacement = self.merge_slice(
+                                    let replacement = self.merge_elements(
                                         old.clone(),
-                                        physical,
-                                        physical,
+                                        ElementSpan::one(physical, layout.field()),
                                         replacement.clone(),
                                         width,
                                         span,
@@ -905,16 +926,9 @@ impl<'a> Lowering<'a> {
                         }
                     }
                     if suffix.is_empty() {
-                        if let (Val::Fields(mut fields), Some((element_ty, indices))) = (
-                            previous.value.clone(),
-                            array_of(
-                                &previous.ty,
-                                &self.cur_env,
-                                &self.const_ranges,
-                                &self.array_families,
-                                &self.free_fns,
-                            ),
-                        ) {
+                        if let (Val::Fields(mut fields), Some((element_ty, indices))) =
+                            (previous.value.clone(), self.separate_elements(&previous.ty))
+                        {
                             let new_element = self.lower_block_value(value, element_ty);
                             let Some(lowered_index) = self.checked_runtime_index(index, &indices)
                             else {
@@ -1142,13 +1156,7 @@ impl<'a> Lowering<'a> {
                 )
             }
             AccessStep::Index(index) => {
-                let (element_ty, indices) = array_of(
-                    ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                )?;
+                let (element_ty, indices) = self.separate_elements(ty)?;
                 let lowered_index = self.checked_runtime_index(index, &indices)?;
                 let mut target_ty = None;
                 for position in indices {

@@ -540,6 +540,7 @@ mod tests {
             span: operand_span,
             kind: LayoutKind::Packed {
                 width: 128,
+                field: 1,
                 family: "UserWord".into(),
                 element_enum: None,
                 range: Some(LayoutRange {
@@ -610,9 +611,9 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: root,
-            meta: None,
             ctx: 0,
             span: Some(index_span),
+            part: Vec::new(),
         });
         values.retain_reachable(&mut draft);
         assert_eq!(values.ir.value_layouts[base.0 as usize], Some(layout));

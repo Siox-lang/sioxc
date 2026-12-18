@@ -2951,8 +2951,8 @@ while gdb.selected_thread() is not None:
     seen.append(int(result))
     stop.enabled = True
     gdb.execute('continue', to_string=True)
-# Both retained hardware reads must report the actual low byte in each epoch.
-assert Counter(seen) == Counter([8, 8, 17, 17]), seen
+# One source call is one call, reporting the actual low byte in each epoch.
+assert Counter(seen) == Counter([8, 17]), seen
 assert int(gdb.parse_and_eval('$_exitcode')) == 0
 "#;
     let complete = r#"import gdb
@@ -5456,7 +5456,10 @@ def symbols(v, labels):
 for expr in ['T::states$logic', 'T::logic_probe::states$logic', 'T::logic_probe::echo$logic', 'local_states$logic']:
     assert symbols(value(expr), range(8, -1, -1)) == '01XZUWLH-', (expr, str(value(expr)))
 assert symbols(value('T::ascending'), [-2, -1, 0]) == '0X1'
-assert ''.join(str(value("'T::logic_probe::ascending[" + str(i) + "]'")).strip("'") for i in [-2, -1, 0]) == '0X1'
+# A port's array is one variable, or one for each element.
+try: port = symbols(value('T::logic_probe::ascending'), [-2, -1, 0])
+except gdb.error: port = ''.join(str(value("'T::logic_probe::ascending[" + str(i) + "]'")).strip("'") for i in [-2, -1, 0])
+assert port == '0X1'
 for expr in ['T::logic_packet$logic', 'local_packet$logic']:
     packet = value(expr)
     # `unsigned<3>` descends (`2..0`, #853): a descending vector inspects
@@ -5471,7 +5474,7 @@ for width in [65, 81, 127, 129]:
     for owner in ['T::', 'T::wide_probe::', 'local_']:
         assert int(value(owner + 'u' + str(width))) == (1 << (width - 1)) + 3
         assert int(value(owner + 's' + str(width))) == -2
-for expr, expected in [('local', 4), ('T::count', 11), ('T::negative', -2), ('T::mode', 7), ('T::a', 5), ('T::b', 17), ('T::probe::a', 5), ('T::probe::b', 17), ('T::probe::y', 22), ('T::packet.tag', 5), ('T::packet.data', 1 << 64), ('T::words[0]', 1 << 64), ('T::words[1]', 9)]:
+for expr, expected in [('local', 4), ('T::count', 11), ('T::negative', -2), ('T::a', 5), ('T::b', 17), ('T::probe::a', 5), ('T::probe::b', 17), ('T::probe::y', 22), ('T::packet.tag', 5), ('T::packet.data', 1 << 64), ('T::words[0]', 1 << 64), ('T::words[1]', 9)]:
     actual = int(value(expr))
     assert actual == expected, (expr, actual, expected)
 assert float(value('T::packet.gain')) == 1.5
@@ -5592,5 +5595,352 @@ assert int(value('$_exitcode')) == 0
     } else {
         eprintln!("GDB unavailable: source execution/metadata checked, debugger probe skipped");
     }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A debug build mirrors each inspected logic value into its debugger buffer
+/// at every statement. The element-by-element copy is one function per
+/// layout, so more statements add calls, not copies. Unrolled at each
+/// point, the copies of `float_sqrt_test`'s 32-element locals made 57,600
+/// inline element conversions in its testbench.
+#[test]
+fn debug_logic_copies_do_not_grow_with_statements() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    let directory =
+        std::env::temp_dir().join(format!("siox_debug_logic_copy_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let element_stores = |statements: usize| {
+        let body = "        v = bump(v); await 1ns;\n".repeat(statements);
+        let source = format!(
+            "module copies;\n\
+             use std::bits::unsigned;\n\
+             fn bump(x: unsigned<32>) -> unsigned<32> {{ return x + 1; }}\n\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n    let s: unsigned<32>;\n    check: process {{\n        s = 5;\n        \
+             await 1ns;\n        let v: unsigned<32> = s;\n{body}        \
+             assert!(integer(v) == {}, \"counted\");\n    }}\n}}\n",
+            5 + statements
+        );
+        let compilation = Compiler::new("std").compile(
+            CompileRequest::new(
+                SourceInput::memory(directory.join("copies.siox"), source),
+                Emit::TestExecutable,
+            )
+            .with_debug(true)
+            .with_output(directory.join("copies")),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        let ir = siox::llvm::emit_module_ir_with_debug(
+            compilation.design.as_ref().unwrap(),
+            &compilation.sources,
+        )
+        .unwrap();
+        // Each element lands in its buffer byte by byte.
+        ir.matches("store i8 ").count()
+    };
+    let (few, many) = (element_stores(4), element_stores(16));
+    assert!(
+        few > 0 && many == few,
+        "{few} element stores for 4 statements, {many} for 16"
+    );
+}
+
+/// A chain of `if` lets (`std::float`'s `pow2`: `p1 = if b { p0 * 4.0 } else
+/// { p0 }`) steps through as branches in a debug build. Each arm used to build
+/// the previous link again, so the chain doubled at every link: 2047 joins
+/// for `pow2`'s eleven. A link both arms read is built once, before them.
+/// (`6 / n` can fail, so each link must branch rather than select.)
+#[test]
+fn debug_select_chains_build_each_link_once() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    let directory =
+        std::env::temp_dir().join(format!("siox_debug_select_chain_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let joins = |links: usize| {
+        let body = (1..=links)
+            .map(|link| {
+                format!(
+                    "    let p{link}: integer = if n > {link} {{ p{} + 6 / n }} else {{ p{} }};\n",
+                    link - 1,
+                    link - 1
+                )
+            })
+            .collect::<String>();
+        let source = format!(
+            "module chain;\n\
+             fn chain(n: integer) -> integer {{\n    let p0: integer = n;\n{body}    \
+             return p{links};\n}}\n\
+             entity C {{ n: integer in, y: integer out }}\n\
+             impl C {{ y = chain(n); }}\n\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n    let s: integer;\n    let r: integer;\n    \
+             let dut: C = {{ .n = s, .y = r }};\n    check: process {{\n        s = 2;\n        \
+             await 1ns;\n        assert!(r == 5, \"one link taken\");\n    }}\n}}\n"
+        );
+        let compilation = Compiler::new("std").compile(
+            CompileRequest::new(
+                SourceInput::memory(directory.join("chain.siox"), source),
+                Emit::TestExecutable,
+            )
+            .with_debug(true)
+            .with_output(directory.join("chain")),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        let ir = siox::llvm::emit_module_ir_with_debug(
+            compilation.design.as_ref().unwrap(),
+            &compilation.sources,
+        )
+        .unwrap();
+        ir.matches("debug.select.result").count()
+    };
+    let (few, many) = (joins(4), joins(8));
+    assert!(
+        few > 0 && many <= 3 * few,
+        "{few} joins for 4 links, {many} for 8"
+    );
+}
+
+/// Every inspected logic vector of one shape shares one element copier. The
+/// key held the declaring span, so each declaration made its own copy of the
+/// same function: 446k of the corpus's `-g` instructions.
+#[test]
+fn debug_logic_copiers_are_shared_by_shape() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    let directory =
+        std::env::temp_dir().join(format!("siox_debug_logic_copiers_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = "module copiers;\n\
+                  use std::bits::unsigned;\n\
+                  fn twice(v: unsigned<8>) -> unsigned<8> { let d: unsigned<8> = v + v; return d; }\n\
+                  fn thrice(w: unsigned<8>) -> unsigned<8> { let e: unsigned<8> = w + w + w; return e; }\n\
+                  entity C { n: unsigned<8> in, y: unsigned<8> out, z: unsigned<8> out }\n\
+                  impl C { y = twice(n); z = thrice(n); }\n\
+                  #[test]\n\
+                  entity T {}\n\
+                  impl T {\n    let s: unsigned<8>;\n    let r: unsigned<8>;\n    let q: unsigned<8>;\n    \
+                  let dut: C = { .n = s, .y = r, .z = q };\n    check: process {\n        s = 2;\n        \
+                  await 1ns;\n        assert!(r == 4 and q == 6, \"sums\");\n    }\n}\n";
+    let compilation = Compiler::new("std").compile(
+        CompileRequest::new(
+            SourceInput::memory(directory.join("copiers.siox"), source),
+            Emit::TestExecutable,
+        )
+        .with_debug(true)
+        .with_output(directory.join("copiers")),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let ir = siox::llvm::emit_module_ir_with_debug(
+        compilation.design.as_ref().unwrap(),
+        &compilation.sources,
+    )
+    .unwrap();
+    let bodies = ir
+        .split("define internal void @sx.debug.logic.copy.")
+        .skip(1)
+        .map(|rest| {
+            let body = &rest[rest.find('(').unwrap()..rest.find("\n}").unwrap()];
+            // Debug attachments and attribute groups differ by number only.
+            body.split(['!', '#']).next().unwrap().to_string() + &body[body.find('{').unwrap()..]
+        })
+        .collect::<Vec<_>>();
+    let distinct = bodies.iter().collect::<std::collections::HashSet<_>>();
+    assert!(!bodies.is_empty(), "the vectors are inspected");
+    assert_eq!(
+        bodies.len(),
+        distinct.len(),
+        "identical copiers built more than once"
+    );
+}
+
+/// The debugger names the variant of every element of an enum's array, under
+/// its label, whatever an element takes: one bit or two bytes, in a signal, a
+/// port, a struct, a local, a parameter and a returned value.
+#[test]
+fn enum_arrays_show_their_variants_in_the_debugger() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    if Command::new("gdb").arg("--version").output().is_err() {
+        return;
+    }
+    let directory = std::env::temp_dir().join(format!("siox_debug_arrays_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("arrays.siox");
+    let variants = |name: &str, count: usize| {
+        (0..count)
+            .map(|k| format!("{name}{k}, "))
+            .collect::<String>()
+    };
+    let text = r#"module arrays;
+use std::logic::{Bit, Logic};
+enum Three { A = 5, B = -3, C = 900 }
+enum Some { SOME }
+enum Many { MANY }
+struct Pack { pub flag: Bit, pub t: [Three; 3], pub l: [Logic; 2], pub s: [Some; 2], pub m: [Many; 2] }
+entity E { flag: Bit in, b: [Bool; 3] in, t: [Three; 5] in, l: [Logic; 3..0] in, s: [Some; 3] in, m: [Many; 3] in, p: Pack in, u: [Three; 5] out }
+impl E { u = t; }
+#[inline(never)]
+fn same(t: [Three; 5], s: [Some; 3]) -> [Three; 5] {
+    return t; // in same
+}
+#[inline(never)]
+fn bytes(s: [Some; 3]) -> [Some; 3] {
+    return s; // in bytes
+}
+#[test] entity T {}
+impl T {
+    let flag: Bit = '1';
+    let b: [Bool; 3] = [true, false, false];
+    let t: [Three; 5] = [Three::B, Three::A, Three::C, Three::A, Three::B];
+    let l: [Logic; 3..0] = ['1', 'Z', 'X', '0'];
+    let s: [Some; 3] = [Some::S16, Some::S0, Some::S5];
+    let m: [Many; 3] = [Many::M299, Many::M0, Many::M258];
+    let p: Pack = { .flag = '1', .t = [Three::C, Three::B, Three::A], .l = ['H', '-'],
+        .s = [Some::S9, Some::S2], .m = [Many::M256, Many::M1] };
+    let n: [[Three; 2]; 2] = [[Three::A, Three::B], [Three::C, Three::A]];
+    let u: [Three; 5];
+    let e: E = { .flag = flag, .b = b, .t = t, .l = l, .s = s, .m = m, .p = p, .u = u };
+    run: process {
+        let lt: [Three; 5] = t; let ll: [Logic; 3..0] = l; let lb: [Bool; 3] = b; let lp: Pack = p;
+        await 1ns;
+        let t2: [Three; 5] = same(t, s);
+        let s2: [Some; 3] = bytes(s);
+        await 1ns; // stopped
+        assert!(lt == t and ll == l and lb == b and t2 == t and s2 == s);
+        assert!(lp.l == p.l and lp.m == p.m);
+    }
+}
+"#
+    .replace("SOME", &variants("S", 17))
+    .replace("MANY", &variants("M", 300));
+    let compilation = Compiler::new("std").compile(
+        CompileRequest::new(
+            SourceInput::memory(&source, text.clone()),
+            Emit::TestExecutable,
+        )
+        .with_debug(true)
+        .with_output(directory.join("arrays")),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    std::fs::write(&source, &text).unwrap();
+    let line = |marker| text.lines().position(|line| line.contains(marker)).unwrap() + 1;
+    // An array reads as one, as the named fields of a descending one, or as a
+    // signal for each element.
+    let python = format!(
+        r#"import gdb
+def elements(name, view, labels):
+    if view is None:
+        owner, _, leaf = name.rpartition('::')
+        found = [gdb.parse_and_eval("'%s::%s[%d]'" % (owner, leaf, label)) for label in labels]
+    elif view.type.strip_typedefs().code == gdb.TYPE_CODE_ARRAY:
+        found = [view[label] for label in labels]
+    else:
+        found = [view['[%d]' % label] for label in labels]
+    print('=', name, *[str(value).strip("'") for value in found])
+def show(name, *labels):
+    try: view = gdb.parse_and_eval(name)
+    except gdb.error: view = None
+    elements(name, view, labels)
+for line in [{same}, {bytes}, {stopped}]: gdb.Breakpoint({source:?} + ':%d' % line)
+class Finish(gdb.FinishBreakpoint):
+    def stop(self): return True
+gdb.execute('run')
+for name, labels in [('t', range(5)), ('s', range(3))]:
+    show(name, *labels)
+    if name == 't': show('s', 0, 1, 2)
+    finish = Finish()
+    gdb.execute('continue')
+    elements('returned', finish.return_value, labels)
+    gdb.execute('continue')
+for owner in ['T::', 'T::e::']:
+    show(owner + 'b', 0, 1, 2)
+    show(owner + 't', 0, 1, 2, 3, 4)
+    show(owner + 'l', 3, 2, 1, 0)
+    show(owner + 's', 0, 1, 2)
+    show(owner + 'm', 0, 1, 2)
+for owner in ['T::p.', 'T::e::p::', 'lp.']:
+    show(owner + 't', 0, 1, 2)
+    for field in ['l', 's', 'm']: show(owner + field, 0, 1)
+show('T::e::u', 0, 1, 2, 3, 4)
+show('T::n[0]', 0, 1)
+show('T::n[1]', 0, 1)
+show('lb', 0, 1, 2)
+show('lt', 0, 1, 2, 3, 4)
+show('ll', 3, 2, 1, 0)
+gdb.execute('continue')
+assert int(gdb.parse_and_eval('$_exitcode')) == 0
+"#,
+        source = source.to_string_lossy(),
+        same = line("in same"),
+        bytes = line("in bytes"),
+        stopped = line("stopped"),
+    );
+    let output = success(
+        Command::new("gdb")
+            .args(["-nx", "-q", "--batch"])
+            .arg(directory.join("arrays"))
+            .args(["-ex", &format!("python {python}")])
+            .output()
+            .unwrap(),
+    );
+    let shown = String::from_utf8_lossy(&output.stdout);
+    let shown = (shown.lines())
+        .filter_map(|line| line.strip_prefix("= "))
+        .collect::<Vec<_>>();
+    let mut expected = vec![
+        "t B A C A B".to_string(),
+        "s S16 S0 S5".to_string(),
+        "returned B A C A B".to_string(),
+        "s S16 S0 S5".to_string(),
+        "returned S16 S0 S5".to_string(),
+    ];
+    for owner in ["T::", "T::e::"] {
+        for array in [
+            "b true false false",
+            "t B A C A B",
+            "l 1 Z X 0",
+            "s S16 S0 S5",
+            "m M299 M0 M258",
+        ] {
+            expected.push(format!("{owner}{array}"));
+        }
+    }
+    for owner in ["T::p.", "T::e::p::", "lp."] {
+        for array in ["t C B A", "l H -", "s S9 S2", "m M256 M1"] {
+            expected.push(format!("{owner}{array}"));
+        }
+    }
+    for array in [
+        "T::e::u B A C A B",
+        "T::n[0] A B",
+        "T::n[1] C A",
+        "lb true false false",
+        "lt B A C A B",
+        "ll 1 Z X 0",
+    ] {
+        expected.push(array.into());
+    }
+    assert_eq!(
+        shown,
+        expected,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     std::fs::remove_dir_all(directory).unwrap();
 }

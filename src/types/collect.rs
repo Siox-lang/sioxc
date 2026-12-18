@@ -176,6 +176,7 @@ impl<'a> Checker<'a> {
             operator_precedence: HashMap::new(),
             enum_variants: HashMap::new(),
             own_variants: HashMap::new(),
+            own_numbers: HashMap::new(),
             enum_bases: HashMap::new(),
             conversion_sigs: HashSet::new(),
             structs: HashMap::new(),
@@ -236,6 +237,7 @@ impl<'a> Checker<'a> {
             partial_ranges: HashMap::new(),
             slice_constants: HashMap::new(),
             packed_slices: HashSet::new(),
+            literal_elements: Default::default(),
             specializations: HashMap::new(),
             specialized_methods: HashMap::new(),
             specialized_calls: std::cell::RefCell::new(HashMap::new()),
@@ -291,6 +293,9 @@ impl<'a> Checker<'a> {
             shared_calls: std::collections::HashSet::new(),
             slice_constants: self.slice_constants,
             packed_slices: self.packed_slices,
+            literal_elements: (self.literal_elements.into_inner().into_iter())
+                .filter_map(|(span, element)| Some((span, element?)))
+                .collect(),
             specialized_calls: self.specialized_calls.into_inner(),
         }
     }
@@ -1176,6 +1181,8 @@ impl<'a> Checker<'a> {
                 };
                 let vars: Vec<String> = e.variants.iter().map(|v| v.name.text.clone()).collect();
                 self.own_variants.insert(enum_key.clone(), vars.clone());
+                let numbers = e.variants.iter().map(|v| v.value.clone()).collect();
+                self.own_numbers.insert(enum_key.clone(), numbers);
                 self.enum_variants.insert(enum_key.clone(), vars);
                 if let Some(t) = &e.repr {
                     if let Some(base) = self.type_key(t) {

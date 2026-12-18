@@ -67,10 +67,9 @@ impl<'a> Lowering<'a> {
                     let physical = positions
                         .iter()
                         .find_map(|&(label, position)| (label == logical).then_some(position))?;
-                    return Some(self.source_slice(
+                    return Some(self.packed_elements(
                         &Expr::Current(signal),
-                        physical,
-                        physical,
+                        ElementSpan::one(physical, self.signal_field(signal)),
                         ast::expr_span(index),
                     ));
                 }
@@ -86,12 +85,33 @@ impl<'a> Lowering<'a> {
                 } else {
                     self.source_binary(BinOp::Sub, &lowered_index, &right_label, span)
                 };
-                let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
+                let field = self.signal_field(signal);
+                let position = self.field_position(position, field, span);
                 let shifted =
                     self.source_binary(BinOp::Shr, &Expr::Current(signal), &position, span);
-                Some(self.source_slice(&shifted, 0, 0, span))
+                Some(self.source_slice(&shifted, field - 1, 0, span))
             }
         }
+    }
+
+    /// The lowest bit of the element at `position` in a packed value. Both are
+    /// kernel integers, whatever the width of what they are used with.
+    pub(super) fn field_position(
+        &self,
+        position: Expr,
+        field: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if let Expr::Const(position) = position {
+            return Expr::Const(position * u64::from(field));
+        }
+        let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
+        if field == 1 {
+            return position;
+        }
+        let field = Expr::Const(u64::from(field));
+        let lowest = self.source_binary(BinOp::Mul, &position, &field, span);
+        self.bind_source_scalar(lowest, span, crate::types::Ty::Integer)
     }
 
     /// A dynamic aggregate write (`mem[addr] = v`, `m[row][col] = v`, or
@@ -125,82 +145,71 @@ impl<'a> Lowering<'a> {
                     target: signal,
                     cond: self.source_write_guard(cond, hit, target_span),
                     expr: self.coerce_to_target(signal, expr.clone()),
-                    meta: None,
+                    part: Vec::new(),
                 }),
-                DynamicWriteTarget::PackedBit {
+                DynamicWriteTarget::PackedElement {
                     signal,
                     position,
                     hit,
                 } => {
                     let width = self.out.signals[signal.0 as usize].width;
+                    let field = self.signal_field(signal);
                     let base = self.slice_write_base(signal, sequential, pending);
-                    let encoding = self
-                        .out
-                        .array_element_enums
-                        .get(&signal.0)
-                        .and_then(|element| self.logic_encoding(element))
-                        .cloned();
-                    let value_bit = encoding
-                        .as_ref()
-                        .map(|encoding| {
-                            self.source_values.borrow_mut().value_bit(
-                                &expr,
-                                encoding,
-                                ast::expr_span(value),
-                            )
-                        })
-                        .unwrap_or_else(|| expr.clone());
-                    let meta = if self.out.array_element_enums.contains_key(&signal.0) {
-                        let companion = SignalId(self.driven_companion(signal));
-                        let meta_width = self.out.signals[companion.0 as usize].width;
-                        self.arm_meta_temps(
-                            self.cur_ctx,
-                            self.out.signals[signal.0 as usize].declaration_span,
-                            cond.clone(),
-                        );
-                        let meta_base =
-                            self.slice_meta_write_base(signal, companion, sequential, pending);
-                        self.flush_meta_temps();
-                        let span = ast::expr_span(value);
-                        let meta_value = encoding.as_ref().map(|encoding| {
-                            let binary = self.source_values.borrow_mut().disc_in(
-                                &expr,
-                                &encoding.binary,
-                                span,
-                            );
-                            self.source_select(&binary, &Expr::Const(0), &expr, span)
-                        })?;
-                        let meta_position =
-                            self.source_binary(BinOp::Mul, &position, &Expr::Const(4), span);
-                        Some(self.merge_dynamic_slice(
-                            meta_base,
-                            meta_position,
-                            4,
-                            meta_value,
-                            meta_width,
-                            target_span,
-                        ))
+                    let fixed = match position {
+                        Expr::Const(position) => u32::try_from(position).ok(),
+                        _ => None,
+                    };
+                    let fixed = fixed.map(|position| ElementSpan::one(position, field));
+                    let expr = if self.code_elements.contains_key(&signal.0) {
+                        self.lower_signal_element(value, signal)
                     } else {
-                        None
+                        self.value_bit_element(value, &expr, signal)
+                    };
+                    let expr = match fixed {
+                        Some(part) => self.merge_elements(base, part, expr, width, target_span),
+                        None => self.merge_dynamic_slice(
+                            base,
+                            self.field_position(position, field, target_span),
+                            field,
+                            expr,
+                            width,
+                            target_span,
+                        ),
                     };
                     updates.push(NextUpdate {
                         span: self.cur_span,
                         target: signal,
                         cond: self.source_write_guard(cond, hit.clone(), target_span),
-                        expr: self.merge_dynamic_slice(
-                            base,
-                            position,
-                            1,
-                            value_bit,
-                            width,
-                            target_span,
-                        ),
-                        meta,
+                        expr,
+                        part: fixed.map(ElementSpan::bits).into_iter().collect(),
                     });
                 }
             }
         }
         Some(updates)
+    }
+
+    /// `value`, lowered as `expr`, as an element of a packed `signal` that
+    /// keeps a value bit for each: the element holds the code written, whatever
+    /// it is.
+    fn value_bit_element(&self, value: &ast::Expr, expr: &Expr, signal: SignalId) -> Expr {
+        let element = self.out.array_element_enums.get(&signal.0);
+        let expr = element
+            .and_then(|element| self.element_code(value, element))
+            .map_or_else(|| expr.clone(), Expr::Const);
+        let Some(encoding) = element.and_then(|element| self.logic_encoding(element)) else {
+            return expr;
+        };
+        let span = ast::expr_span(value);
+        let mut arena = self.source_values.borrow_mut();
+        let value_bit = arena.value_bit(&expr, encoding, span);
+        if !self.holds_metavalues(signal) {
+            return value_bit;
+        }
+        let binary = arena.disc_in(&expr, &encoding.binary, span);
+        drop(arena);
+        let meta = self.source_select(&binary, &Expr::Const(0), &expr, span);
+        self.with_metavalues(&value_bit, meta, span)
     }
 
     /// A whole struct written to an array element chosen at runtime
@@ -270,92 +279,11 @@ impl<'a> Lowering<'a> {
                     target: signal,
                     cond: Some(self.source_and(cond.clone(), hit.clone(), ast::expr_span(target))),
                     expr: self.coerce_to_target(signal, expr.clone()),
-                    meta: None,
+                    part: Vec::new(),
                 });
             }
         }
         (!updates.is_empty()).then_some(updates)
-    }
-
-    /// The discriminant plane that preceding writes in this context have
-    /// produced. It mirrors [`Self::slice_write_base`] but reads the metadata
-    /// retained on each value write instead of relying on independently ordered
-    /// companion writes.
-    pub(super) fn slice_meta_write_base(
-        &self,
-        signal: SignalId,
-        companion: SignalId,
-        sequential: bool,
-        pending: &[NextUpdate],
-    ) -> Expr {
-        let span = self
-            .cur_span
-            .unwrap_or(self.out.signals[signal.0 as usize].declaration_span);
-        let write_meta = |expr: &Expr, explicit: &Option<Expr>| {
-            explicit
-                .clone()
-                .or_else(|| {
-                    let mut temps = self.meta_temps.borrow_mut();
-                    self.lower_meta_ir(expr, self.out.signals[signal.0 as usize].width, &mut temps)
-                })
-                .unwrap_or(Expr::Const(0))
-        };
-        if sequential {
-            let seed = self
-                .hardware
-                .event_blocks
-                .iter()
-                .flat_map(|block| {
-                    block
-                        .updates
-                        .iter()
-                        .filter(|update| update.target == signal)
-                        .map(move |update| {
-                            let guard = match &update.cond {
-                                Some(cond) => self.source_binary(
-                                    BinOp::And,
-                                    &block.condition,
-                                    cond,
-                                    update.span.unwrap_or(span),
-                                ),
-                                None => block.condition.clone(),
-                            };
-                            (guard, write_meta(&update.expr, &update.meta))
-                        })
-                })
-                .fold(Expr::Current(companion), |acc, (guard, expr)| {
-                    self.source_select(&guard, &expr, &acc, span)
-                });
-            return pending
-                .iter()
-                .filter(|update| update.target == signal)
-                .fold(seed, |acc, update| match &update.cond {
-                    Some(cond) => self.source_select(
-                        cond,
-                        &write_meta(&update.expr, &update.meta),
-                        &acc,
-                        update.span.unwrap_or(span),
-                    ),
-                    None => write_meta(&update.expr, &update.meta),
-                });
-        }
-        let seed = self
-            .resolved_neutral_planes(signal)
-            .map(|(_, meta)| meta)
-            .unwrap_or(Expr::Const(0));
-        self.hardware
-            .drivers
-            .iter()
-            .filter(|driver| driver.target == signal && driver.ctx == self.cur_ctx)
-            .fold(seed, |acc, driver| match &driver.cond {
-                Some(cond) => self.source_select(
-                    cond,
-                    &write_meta(&driver.expr, &driver.meta),
-                    &acc,
-                    driver.span.unwrap_or(span),
-                ),
-                None => write_meta(&driver.expr, &driver.meta),
-            })
     }
 
     /// What `signal` already holds where this write appears — the base a
@@ -399,19 +327,23 @@ impl<'a> Lowering<'a> {
                         .filter(|update| update.target == signal)
                         .map(move |update| {
                             let guard = match &update.cond {
-                                Some(cond) => self.source_binary(
-                                    BinOp::And,
-                                    &block.condition,
-                                    cond,
-                                    update.span.unwrap_or(span),
-                                ),
+                                Some(cond) => {
+                                    let span = update.span.unwrap_or(span);
+                                    let arena = &mut *self.source_values.borrow_mut();
+                                    let kind = ProcessValueKind::Binary {
+                                        operation: ProcessBinaryOp::And,
+                                        left: arena.append(&block.condition, span, None),
+                                        right: arena.append(cond, span, None),
+                                    };
+                                    arena.link(kind, span)
+                                }
                                 None => block.condition.clone(),
                             };
                             (guard, update.expr.clone())
                         })
                 })
-                .fold(Expr::Current(signal), |acc, (guard, expr)| {
-                    self.source_select(&guard, &expr, &acc, span)
+                .fold(self.write_seed(signal, true), |acc, (guard, expr)| {
+                    self.write_link(&guard, &expr, &acc, span)
                 });
             // Then this block's own updates: each expression is a complete
             // next value, so a later one supersedes exactly when it fires.
@@ -420,7 +352,7 @@ impl<'a> Lowering<'a> {
                 .filter(|update| update.target == signal)
                 .fold(seed, |acc, update| match &update.cond {
                     Some(cond) => {
-                        self.source_select(cond, &update.expr, &acc, update.span.unwrap_or(span))
+                        self.write_link(cond, &update.expr, &acc, update.span.unwrap_or(span))
                     }
                     None => update.expr.clone(),
                 });
@@ -428,86 +360,155 @@ impl<'a> Lowering<'a> {
         // A partial driver of a resolved packed signal contributes `Z` on the
         // elements it does not name. That is what lets independent concurrent
         // slice assignments compose instead of forcing zero against one
-        // another. Unresolved/two-valued signals seed from their declared
-        // initializer when one exists, or zero otherwise.
-        let seed = self
-            .resolved_neutral_planes(signal)
-            .map(|(value, _)| value)
-            .unwrap_or_else(|| {
-                let init = &self.out.signals[signal.0 as usize].init;
-                if init.is_empty() {
-                    Expr::Const(0)
-                } else {
-                    words_const(init.clone())
-                }
-            });
+        // another. One of an unresolved signal leaves them as they are.
+        let seed = self.write_seed(signal, false);
         self.hardware
             .drivers
             .iter()
             .filter(|driver| driver.target == signal && driver.ctx == self.cur_ctx)
             .fold(seed, |acc, driver| match &driver.cond {
                 Some(cond) => {
-                    self.source_select(cond, &driver.expr, &acc, driver.span.unwrap_or(span))
+                    self.write_link(cond, &driver.expr, &acc, driver.span.unwrap_or(span))
                 }
                 None => driver.expr.clone(),
             })
     }
 
-    /// Value and discriminant planes for a packed resolved signal's neutral
-    /// driver contribution. The identity comes from the source-owned
-    /// `LogicEncoding`/`Resolve` contracts; no logic symbol or enum position is
-    /// hardcoded in the compiler.
-    pub(super) fn resolved_neutral_planes(&self, signal: SignalId) -> Option<(Expr, Expr)> {
+    /// `value` where `cond` holds and what the writes `before` it left
+    /// elsewhere, the same node for every later write that asks.
+    fn write_link(
+        &self,
+        cond: &Expr,
+        value: &Expr,
+        before: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let arena = &mut *self.source_values.borrow_mut();
+        let kind = ProcessValueKind::Select {
+            condition: arena.append(cond, span, None),
+            then_value: arena.append(value, span, None),
+            else_value: arena.append(before, span, None),
+        };
+        arena.link(kind, span)
+    }
+
+    /// What `signal` holds before its first write in a clocked block
+    /// (`sequential`) or a continuous one, as one node.
+    fn write_seed(&self, signal: SignalId, sequential: bool) -> Expr {
+        let key = (signal, sequential);
+        if let Some(seed) = self.source_values.borrow().seeds.get(&key) {
+            return seed.clone();
+        }
+        let seed = if sequential {
+            Expr::Current(signal)
+        } else {
+            self.unwritten(signal)
+        };
+        let span = self.out.signals[signal.0 as usize].declaration_span;
+        let arena = &mut *self.source_values.borrow_mut();
+        let seed = arena.append(&seed, span, None);
+        let seed = arena.reference(seed);
+        arena.seeds.insert(key, seed.clone());
+        seed
+    }
+
+    /// Whether an element of the packed `signal` has values that its value bit
+    /// does not tell apart, kept in a companion.
+    pub(super) fn holds_metavalues(&self, signal: SignalId) -> bool {
+        (self.out.array_element_enums.get(&signal.0))
+            .and_then(|element| self.logic_encoding(element))
+            .is_some_and(|encoding| {
+                (encoding.value_bits.keys()).any(|code| !encoding.binary.contains(code))
+            })
+    }
+
+    /// What a continuous driver leaves on the elements it does not write:
+    /// nothing (`Z`) where drivers resolve, or else what the signal holds, as
+    /// an element with a signal of its own keeps.
+    pub(super) fn unwritten(&self, signal: SignalId) -> Expr {
+        self.resolved_neutral(signal)
+            .unwrap_or_else(|| self.held(signal))
+    }
+
+    /// What a signal holds, read where a continuous write leaves it.
+    pub(super) fn held(&self, signal: SignalId) -> Expr {
+        let span = self.out.signals[signal.0 as usize].declaration_span;
+        let mut arena = self.source_values.borrow_mut();
+        let value = arena.signal(signal, ProcessSignalState::Current, span);
+        if let Expr::Canonical { value, .. } = &value {
+            arena.holds.insert(*value);
+        }
+        value
+    }
+
+    /// A packed resolved signal's neutral driver contribution. The identity
+    /// comes from the source-owned `LogicEncoding`/`Resolve` contracts; no
+    /// logic symbol or enum position is hardcoded in the compiler.
+    fn resolved_neutral(&self, signal: SignalId) -> Option<Expr> {
         let element = self.out.array_element_enums.get(&signal.0)?;
         let encoding = self.logic_encoding(element)?;
         encoding.binary_ops.get("resolve")?;
         let neutral = encoding.high_impedance_value()?;
         let width = self.out.signals.get(signal.0 as usize)?.width;
         let span = self.out.signals[signal.0 as usize].declaration_span;
-        let value = self.source_values.borrow_mut().repeat_plane(
-            &Expr::Const(encoding.value_bit(neutral)?),
-            width,
-            1,
-            span,
-        );
-        let meta_disc = if encoding.binary.contains(&neutral) {
-            0
-        } else {
-            neutral
+        let repeat = |code: u64, stride: u32| {
+            let mut arena = self.source_values.borrow_mut();
+            arena.repeat_plane(&Expr::Const(code), width, stride, span)
         };
-        let meta =
-            self.source_values
-                .borrow_mut()
-                .repeat_plane(&Expr::Const(meta_disc), width, 4, span);
-        Some((value, meta))
+        let value = repeat(encoding.value_bit(neutral)?, 1);
+        if encoding.binary.contains(&neutral) {
+            return Some(value);
+        }
+        Some(self.with_metavalues(&value, repeat(neutral, 4), span))
     }
 
-    /// Discriminant plane carried by the value written into a packed slice.
-    /// Bit strings retain every explicit symbol, scalar logic literals use the
-    /// target element's encoding, and computed values defer to ordinary
-    /// metavalue propagation.
-    pub(super) fn partial_write_meta(&self, source: &ast::Expr, value: &Expr, width: u32) -> Expr {
-        if let Some(meta) = self.bit_string_meta(source) {
-            return meta;
+    /// The code of a character literal as the enum `element`.
+    pub(super) fn element_code(&self, source: &ast::Expr, element: &str) -> Option<u64> {
+        match source {
+            ast::Expr::CharLit { ch, .. } => self.char_disc(*ch, element),
+            _ => None,
         }
-        if width == 1 {
-            if let ast::Expr::CharLit { ch, .. } = source {
-                if let Some(disc) = self.char_disc(*ch, DEFAULT_LOGIC_TYPE) {
-                    let meta = if self
-                        .logic_encoding(DEFAULT_LOGIC_TYPE)
-                        .is_some_and(|encoding| !encoding.binary.contains(&disc))
-                    {
-                        disc
-                    } else {
-                        0
-                    };
-                    return Expr::Const(meta);
-                }
+    }
+
+    /// `source` as one element of the packed `signal`, whose elements are whole
+    /// codes.
+    fn lower_signal_element(&self, source: &ast::Expr, signal: SignalId) -> Expr {
+        let element = self.signal_element(signal);
+        match element.and_then(|element| self.named_source_layout(element, ast::expr_span(source)))
+        {
+            Some(element) => self.lower_element(source, &HashMap::new(), &element),
+            None => Expr::Unknown,
+        }
+    }
+
+    /// The value written into the elements `index` names of the packed
+    /// `signal`: a character is its element's, with the companion a metavalue
+    /// needs.
+    pub(super) fn lower_packed_part(
+        &self,
+        source: &ast::Expr,
+        signal: SignalId,
+        index: &ast::Expr,
+    ) -> Expr {
+        if self.code_elements.contains_key(&signal.0) {
+            let path = &self.out.signals[signal.0 as usize].path;
+            return match self.out.source_layouts.get(path) {
+                Some(layout) => self.lower_part_value(source, layout, index, &HashMap::new()),
+                None => Expr::Unknown,
+            };
+        }
+        let code = (self.out.array_element_enums.get(&signal.0)).and_then(|element| {
+            let code = self.element_code(source, element)?;
+            let encoding = self.logic_encoding(element)?;
+            Some((code, encoding.value_bit(code)?, encoding))
+        });
+        match code {
+            None => self.lower_expr(source),
+            Some((code, bit, encoding)) if encoding.binary.contains(&code) => Expr::Const(bit),
+            Some((code, bit, _)) => {
+                self.with_metavalues(&Expr::Const(bit), Expr::Const(code), ast::expr_span(source))
             }
         }
-        let mut temps = self.meta_temps.borrow_mut();
-        self.lower_meta_ir(value, width, &mut temps)
-            .unwrap_or(Expr::Const(0))
     }
 
     /// The signals a dynamic write may target, with the guard selecting each.
@@ -563,7 +564,7 @@ impl<'a> Lowering<'a> {
                     let position = positions
                         .into_iter()
                         .find_map(|(label, position)| (label == logical).then_some(position))?;
-                    out.push(DynamicWriteTarget::PackedBit {
+                    out.push(DynamicWriteTarget::PackedElement {
                         signal,
                         position: Expr::Const(u64::from(position)),
                         hit: hit.unwrap_or(Expr::Const(1)),
@@ -587,7 +588,7 @@ impl<'a> Lowering<'a> {
                     self.source_binary(BinOp::Sub, &lowered_index, &right_label, span)
                 };
                 let position = self.bind_source_scalar(position, span, crate::types::Ty::Integer);
-                out.push(DynamicWriteTarget::PackedBit {
+                out.push(DynamicWriteTarget::PackedElement {
                     signal,
                     position,
                     hit: hit.unwrap_or(Expr::Const(1)),
@@ -598,14 +599,35 @@ impl<'a> Lowering<'a> {
     }
 
     /// A slice-assignment target `y[hi..lo]`: the base signal and the
-    /// (normalized) bit range.
-    pub(super) fn slice_target(&self, target: &ast::Expr) -> Option<(SignalId, u32, u32)> {
+    /// elements it names.
+    pub(super) fn slice_target(&self, target: &ast::Expr) -> Option<(SignalId, ElementSpan)> {
         let ast::Expr::Index { base, index, .. } = target else {
             return None;
         };
-        let (a, b) = self.storage_slice_bounds(base, index)?;
-        let sig = *self.locals.get(&expr_path(base)?)?;
-        Some((sig, a.max(b), a.min(b)))
+        let part = self.storage_slice_bounds(base, index)?;
+        let signal = *self.locals.get(&expr_path(base)?)?;
+        Some((signal, part))
+    }
+
+    /// What a write of a slice (`y[3..0] = a;`) leaves in its signal, and the
+    /// bits it covers.
+    pub(super) fn slice_write(
+        &self,
+        target: &ast::Expr,
+        value: &ast::Expr,
+        sequential: bool,
+        pending: &[NextUpdate],
+        span: crate::diag::Span,
+    ) -> Option<(SignalId, Expr, (u32, u32))> {
+        let (signal, part) = self.slice_target(target)?;
+        let ast::Expr::Index { index, .. } = target else {
+            return None;
+        };
+        let value = self.lower_packed_part(value, signal, index);
+        let width = self.out.signals[signal.0 as usize].width;
+        let base = self.slice_write_base(signal, sequential, pending);
+        let merged = self.merge_elements(base, part, value, width, span);
+        Some((signal, merged, part.bits()))
     }
 
     /// A partial (bit-slice) write as a read-modify-write over `base`:
@@ -669,7 +691,7 @@ impl<'a> Lowering<'a> {
     /// Insert one runtime-selected region without enumerating packed bits.
     /// Masks are exact-width, including companion frames wider than one ABI
     /// word. The checked position retains the source access's bounds failure.
-    fn merge_dynamic_slice(
+    pub(super) fn merge_dynamic_slice(
         &self,
         base: Expr,
         position: Expr,
@@ -691,7 +713,22 @@ impl<'a> Lowering<'a> {
         let kept = self.source_binary(BinOp::And, &base, &keep, span);
         let masked = self.source_binary(BinOp::And, &value, &ones(region_width), span);
         let inserted = self.source_binary(BinOp::Shl, &masked, &position, span);
-        self.source_binary(BinOp::Or, &kept, &inserted, span)
+        let merged = self.source_binary(BinOp::Or, &kept, &inserted, span);
+        // As in `merge_slice`: the companion is the base's, with the region's
+        // replaced.
+        if let Expr::Canonical { value: id, .. } = &merged {
+            self.source_values.borrow_mut().dynamic_merges.insert(
+                *id,
+                source_values::DynamicMerge {
+                    base,
+                    value,
+                    position,
+                    region_width,
+                    width,
+                },
+            );
+        }
+        merged
     }
 
     /// Expand a whole-struct assignment (`bus = Bus { .. }`, `mem[0] = E { .. }`)
@@ -874,6 +911,13 @@ impl<'a> Lowering<'a> {
             start: span.end,
             ..*span
         };
+        // Nor does the value convert, as it does to be read as that vector.
+        let mut value = value.clone();
+        match &mut value {
+            ast::Expr::Path(path) => path.span = *span,
+            ast::Expr::Field { span: at, .. } | ast::Expr::Index { span: at, .. } => *at = *span,
+            _ => {}
+        }
         Some(
             parts
                 .iter()

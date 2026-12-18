@@ -105,16 +105,26 @@ impl<'a> Lowering<'a> {
             }
             LayoutKind::Packed {
                 width,
+                field,
                 family,
                 element_enum,
                 ..
             } => {
                 self.add_signal(entity, name, *width, declaration_span);
-                self.local_numeric.insert(name.to_string(), family.clone());
+                if !family.is_empty() {
+                    self.local_numeric.insert(name.to_string(), family.clone());
+                }
                 if let Some(&id) = self.locals.get(name) {
-                    self.sig_type.insert(id.0, family.clone());
+                    if !family.is_empty() {
+                        self.sig_type.insert(id.0, family.clone());
+                    }
                     if let Some(element) = element_enum {
-                        self.out.array_element_enums.insert(id.0, element.clone());
+                        if *field == 1 {
+                            self.out.array_element_enums.insert(id.0, element.clone());
+                        } else {
+                            self.code_elements.insert(id.0, (element.clone(), *field));
+                        }
+                        self.out.signals[id.0 as usize].init = self.packed_default(layout);
                     }
                     // A newtype's own `impl Default` (`Score(42)` for
                     // `struct Score(unsigned<8>)`), as a testbench local of
@@ -172,6 +182,52 @@ impl<'a> Lowering<'a> {
                 self.add_signal(entity, name, width.unwrap_or(0), declaration_span);
             }
         }
+    }
+
+    /// The words of a packed array whose elements all have their default.
+    pub(super) fn packed_default(&self, layout: &SourceLayout) -> Vec<u64> {
+        let LayoutKind::Packed {
+            width,
+            field,
+            element_enum: Some(element),
+            ..
+        } = &layout.kind
+        else {
+            return vec![0];
+        };
+        // An element of a plain array is its enum's code, one of a vector the
+        // bit its encoding gives.
+        let code = if layout.is_packed_array() {
+            (self.new_defaults.get(element))
+                .or_else(|| self.enum_first_disc.get(element))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            let defaults = &self.new_defaults;
+            u64::from(crate::ir::design::element_default_bit(
+                defaults,
+                &self.logic_encodings,
+                element,
+            ))
+        };
+        if code == 0 {
+            return vec![0];
+        }
+        crate::ir::storage::joined(&vec![code; (width / field) as usize], *field)
+    }
+
+    /// The bits each element of the packed `signal` takes.
+    pub(super) fn signal_field(&self, signal: SignalId) -> u32 {
+        (self.code_elements.get(&signal.0)).map_or(1, |(_, field)| *field)
+    }
+
+    /// The enum of the elements of the packed `signal`.
+    pub(super) fn signal_element(&self, signal: SignalId) -> Option<&String> {
+        let codes = self
+            .code_elements
+            .get(&signal.0)
+            .map(|(element, _)| element);
+        codes.or_else(|| self.out.array_element_enums.get(&signal.0))
     }
 
     /// Build the language-neutral recursive layout persisted on `Design`.
@@ -379,13 +435,8 @@ impl<'a> Lowering<'a> {
                 .copied()
                 .zip(indices.last().copied())
                 .map(|(left, right)| LayoutRange { left, right });
-            return SourceLayout {
-                span,
-                kind: LayoutKind::Array {
-                    range,
-                    element: Box::new(self.source_layout_at(element, env, expanding)),
-                },
-            };
+            let element = self.source_layout_at(element, env, expanding);
+            return SourceLayout::array(span, range, element);
         }
 
         if let Some(family) = self.packed_family(&ty, env) {
@@ -394,6 +445,7 @@ impl<'a> Lowering<'a> {
                 span,
                 kind: LayoutKind::Packed {
                     width,
+                    field: 1,
                     range: self.layout_range(&ty, env, &mut HashSet::new()),
                     element_enum: self.array_element_enum(&family),
                     family,

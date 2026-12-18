@@ -62,20 +62,37 @@ pub(super) fn range_loop_bounds(
     }
 }
 
-pub(super) fn array_loop_shape(
-    design: &Design,
-    iterable: ProcessValueId,
-) -> Option<(&SourceLayout, &SourceLayout, u32)> {
+/// The array a loop walks, element by element.
+pub(super) struct ArrayLoop<'a> {
+    pub(super) layout: &'a SourceLayout,
+    pub(super) element_width: u32,
+    pub(super) length: u32,
+    /// The first element is the highest, as elements in one register are.
+    pub(super) first_is_highest: bool,
+}
+
+pub(super) fn array_loop_shape(design: &Design, iterable: ProcessValueId) -> Option<ArrayLoop<'_>> {
     let layout = process_value_layout(design, iterable)?;
-    let LayoutKind::Array {
-        range: Some(range),
-        element,
-    } = &layout.kind
-    else {
-        return None;
+    let (range, element_width, first_is_highest) = match &layout.kind {
+        LayoutKind::Array {
+            range: Some(range),
+            element,
+        } => (range, layout_width(element)?, false),
+        LayoutKind::Packed {
+            range: Some(range),
+            field,
+            family,
+            ..
+        } if family.is_empty() => (range, *field, true),
+        _ => return None,
     };
     let length = u32::try_from(range.len()?).ok()?;
-    (length != 0).then_some((layout, element, length))
+    (length != 0).then_some(ArrayLoop {
+        layout,
+        element_width,
+        length,
+        first_is_highest,
+    })
 }
 
 /// In a process frame an unranged array is a runtime-owned handle: 64 bits

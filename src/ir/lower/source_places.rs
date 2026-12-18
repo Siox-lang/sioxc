@@ -55,6 +55,19 @@ impl Place {
     }
 }
 
+/// The runs of storage bits, `hi..=lo`, that consecutive bits of a value map
+/// onto, each with the lowest bit of the value that does.
+fn bit_runs(bits: &[u32]) -> Vec<(u32, (u32, u32))> {
+    let mut runs: Vec<(u32, (u32, u32))> = Vec::new();
+    for (at, &bit) in (0u32..).zip(bits) {
+        match runs.last_mut() {
+            Some((_, (hi, _))) if *hi + 1 == bit => *hi = bit,
+            _ => runs.push((at, (bit, bit))),
+        }
+    }
+    runs
+}
+
 impl Lowering<'_> {
     pub(super) fn source_call_signal(&self, expression: &ast::Expr) -> Option<Option<SignalId>> {
         let (root, _) = access_steps(expression)?;
@@ -75,6 +88,35 @@ impl Lowering<'_> {
             }
         });
         Some(signal)
+    }
+
+    /// The elements of a packed signal that a call argument, or a part of one,
+    /// names, from the first to the last.
+    pub(super) fn source_call_part(
+        &self,
+        expression: &ast::Expr,
+    ) -> Option<(SignalId, ElementSpan)> {
+        let place = self.source_place(expression)?;
+        let [(_, accesses)] = place.leaves.as_slice() else {
+            return None;
+        };
+        let [access] = accesses.as_slice() else {
+            return None;
+        };
+        let (Storage::Signal(signal), Some(bits), None) =
+            (&access.storage, &access.bits, &access.guard)
+        else {
+            return None;
+        };
+        // From the lowest element of the value up: descending in a slice that
+        // is written against the declared direction.
+        let field = self.signal_field(*signal);
+        let part = ElementSpan {
+            left: bits.last()? / field,
+            right: bits.first()? / field,
+            field,
+        };
+        (part.width() as usize == bits.len()).then_some((*signal, part))
     }
 
     pub(super) fn source_call_covered_targets(
@@ -149,18 +191,17 @@ impl Lowering<'_> {
                         .unwrap_or(Expr::Unknown);
                     if let Some(bits) = &access.bits {
                         if let (Some(&low), Some(&high)) = (bits.first(), bits.last()) {
-                            if bits.iter().enumerate().all(|(position, &bit)| {
-                                u64::from(bit) == u64::from(low) + position as u64
-                            }) {
+                            let runs = bit_runs(bits);
+                            if runs.len() == 1 {
                                 value = self.source_slice(&value, high, low, span);
                             } else {
                                 let mut packed = Expr::Const(0);
-                                for (position, &bit) in bits.iter().enumerate() {
-                                    let part = self.source_slice(&value, bit, bit, span);
+                                for (position, (hi, lo)) in runs {
+                                    let part = self.source_slice(&value, hi, lo, span);
                                     let part = self.source_binary(
                                         BinOp::Shl,
                                         &part,
-                                        &Expr::Const(position as u64),
+                                        &Expr::Const(u64::from(position)),
                                         span,
                                     );
                                     packed = self.source_binary(BinOp::Or, &packed, &part, span);
@@ -309,11 +350,22 @@ impl Lowering<'_> {
                             };
                         }
                     }
-                    LayoutKind::Packed { width, range, .. } => {
+                    LayoutKind::Packed {
+                        width,
+                        field,
+                        range,
+                        ..
+                    } => {
+                        let field = *field;
                         let range = range.unwrap_or(LayoutRange {
-                            left: i64::from(*width) - 1,
+                            left: i64::from(*width / field) - 1,
                             right: 0,
                         });
+                        // Which bits of the value are the element's.
+                        let element = |position| {
+                            let (hi, lo) = ElementSpan::one(position, field).bits();
+                            lo..=hi
+                        };
                         let layout = self.source_packed_result_layout(
                             &place.layout,
                             index,
@@ -324,19 +376,17 @@ impl Lowering<'_> {
                             index,
                             ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
                         ) {
-                            let (left, right) = self.source_packed_slice_bounds(
+                            let part = self.source_packed_slice_bounds(
                                 &place.layout,
                                 index,
                                 &HashMap::new(),
                             )?;
-                            let bits = if left >= right {
-                                (right..=left).collect()
-                            } else {
-                                (left..=right).rev().collect()
-                            };
+                            // The lowest element of the value first.
+                            let bits = part.positions().rev().flat_map(element).collect();
                             projections.push((bits, None));
                         } else if let Some(label) = self.eval_const(index, &self.cur_env) {
-                            projections.push((vec![range.bit_position(label)?], None));
+                            let bits = element(range.bit_position(label)?).collect();
+                            projections.push((bits, None));
                         } else {
                             let labels = loop_range(range.left, range.right);
                             let checked = self.checked_runtime_index_with_bounds(
@@ -347,7 +397,7 @@ impl Lowering<'_> {
                             )?;
                             for label in labels {
                                 projections.push((
-                                    vec![range.bit_position(label)?],
+                                    element(range.bit_position(label)?).collect(),
                                     Some(self.source_binary(
                                         BinOp::Eq,
                                         &checked,
@@ -443,21 +493,21 @@ impl Lowering<'_> {
                 match &access.storage {
                     Storage::Signal(signal) => {
                         let mut replacement = self.coerce_to_target(*signal, value.clone());
-                        let mut meta = self.bit_string_meta(source);
+                        let mut part = Vec::new();
                         if let Some(bits) = &access.bits {
                             let width = self.out.signals[signal.0 as usize].width;
                             let mut previous = pending.to_vec();
                             previous.extend(updates.iter().cloned());
                             let mut base = self.slice_write_base(*signal, sequential, &previous);
-                            for (source, &bit) in bits.iter().enumerate() {
+                            for (source, (hi, lo)) in bit_runs(bits) {
                                 base = self.merge_slice(
                                     base,
-                                    bit,
-                                    bit,
+                                    hi,
+                                    lo,
                                     self.source_slice(
                                         &replacement,
-                                        source as u32,
-                                        source as u32,
+                                        source + hi - lo,
+                                        source,
                                         ast::expr_span(target),
                                     ),
                                     width,
@@ -465,51 +515,17 @@ impl Lowering<'_> {
                                 );
                                 base = self.bind_source_expression(base, ast::expr_span(target));
                             }
-                            if self.out.array_element_enums.contains_key(&signal.0) {
-                                let companion = SignalId(self.driven_companion(*signal));
-                                let meta_width = self.out.signals[companion.0 as usize].width;
-                                self.arm_meta_temps(
-                                    self.cur_ctx,
-                                    ast::expr_span(source),
-                                    fire.clone(),
-                                );
-                                let replacement_meta = self.partial_write_meta(
-                                    source,
-                                    &replacement,
-                                    bits.len() as u32,
-                                );
-                                let mut base = self.slice_meta_write_base(
-                                    *signal, companion, sequential, &previous,
-                                );
-                                for (source, &bit) in bits.iter().enumerate() {
-                                    let projection = self.source_values.borrow_mut().raw_slice(
-                                        &replacement_meta,
-                                        source as u32 * 4 + 3,
-                                        source as u32 * 4,
-                                        ast::expr_span(target),
-                                    );
-                                    base = self.merge_slice(
-                                        base,
-                                        bit * 4 + 3,
-                                        bit * 4,
-                                        projection,
-                                        meta_width,
-                                        ast::expr_span(target),
-                                    );
-                                    base =
-                                        self.bind_source_expression(base, ast::expr_span(target));
-                                }
-                                self.flush_meta_temps();
-                                meta = Some(base);
-                            }
                             replacement = base;
+                            for (_, run) in bit_runs(bits) {
+                                element_writers::add_bits(&mut part, run);
+                            }
                         }
                         updates.push(NextUpdate {
                             span: self.cur_span,
                             target: *signal,
                             cond: fire,
                             expr: replacement,
-                            meta,
+                            part,
                         });
                     }
                     Storage::Local { scope, name, field } => {
@@ -535,15 +551,15 @@ impl Lowering<'_> {
                                 .source_evaluated_width(&old)
                                 .unwrap_or(self.block_local_width(&binding.ty));
                             let mut base = old.clone();
-                            for (source, &bit) in bits.iter().enumerate() {
+                            for (source, (hi, lo)) in bit_runs(bits) {
                                 base = self.merge_slice(
                                     base,
-                                    bit,
-                                    bit,
+                                    hi,
+                                    lo,
                                     self.source_slice(
                                         &replacement,
-                                        source as u32,
-                                        source as u32,
+                                        source + hi - lo,
+                                        source,
                                         ast::expr_span(target),
                                     ),
                                     width,
@@ -585,5 +601,19 @@ impl Lowering<'_> {
             }
         }
         Some(updates)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bit_runs;
+
+    /// Elements of two bits each, read against the declared direction: the bits
+    /// of one stay in order, and neighbours in order make one run.
+    #[test]
+    fn consecutive_bits_make_one_run() {
+        assert_eq!(bit_runs(&[4, 5, 6, 7]), [(0, (7, 4))]);
+        assert_eq!(bit_runs(&[2, 3, 0, 1]), [(0, (3, 2)), (2, (1, 0))]);
+        assert_eq!(bit_runs(&[]), []);
     }
 }

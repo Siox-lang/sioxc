@@ -11,6 +11,8 @@ mod calls;
 mod collect;
 mod control;
 mod diagnostics;
+mod element_order;
+mod element_writers;
 mod expressions;
 mod hardware;
 mod initializers;
@@ -59,6 +61,7 @@ pub fn lower_in(
 ) -> Design {
     let mut l = Lowering::new(sink, resolved);
     l.expr_types = hier.expr_types.clone();
+    l.literal_elements = hier.literal_elements.clone();
     l.promotions = hier.promotions.clone();
     l.conversions = hier.conversions.clone();
     l.covered_matches = hier.covered_matches.clone();
@@ -70,6 +73,7 @@ pub fn lower_in(
     // constant never entered the tables and every read of it reported the
     // name as unknown.
     l.enum_variants = enum_discriminants(modules, &l.free_fns);
+    l.free_fns.set_enum_numbers(l.enum_variants.clone());
     l.enum_first_disc = enum_first_discriminants(modules, &l.free_fns);
     // The type tables that read only the source come before `collect` too:
     // a module constant's aggregate is laid out by them, and folded with
@@ -86,8 +90,8 @@ pub fn lower_in(
     }
     l.enum_reprs = enum_reprs(modules, &l.free_fns);
     l.array_families = array_families(modules, &l.free_fns);
+    l.free_fns.set_vectors(l.array_families.clone());
     l.collect(modules);
-    l.logic_encodings = l.compute_logic_encodings();
     l.report_unpackable_enum_families();
     l.out.logic_encodings = l.logic_encodings.clone();
     l.new_defaults = l.enum_first_disc.clone();
@@ -191,6 +195,7 @@ pub fn lower_in(
     l.report_unsupported_exprs();
     l.lint_possible_latches();
     l.prepare_test_input_metavalues(modules, hier);
+    l.combine_element_writers();
     l.report_clocked_conflicts();
     l.resolve_driver_contexts();
     l.propagate_metavalues();
@@ -199,6 +204,7 @@ pub fn lower_in(
     // operate on the same dependency-ordered canonical arena.
     hardware::canonicalize_draft(hier, &l.out, &mut l.hardware, l.source_values.get_mut());
     l.reconstruct_reads();
+    l.separate_fed_elements();
     l.lint_combinational_loops();
     l.lint_undriven_outputs();
     l.lint_unused_signals();
@@ -260,6 +266,8 @@ struct Lowering<'a> {
     resolved: &'a Resolved,
     /// Checked expression types from Stage 4, keyed by span.
     expr_types: HashMap<crate::diag::Span, crate::types::Ty>,
+    /// The element enum each string literal of a vector spells out.
+    literal_elements: HashMap<crate::diag::Span, crate::resolve::DefId>,
     /// Operands of mixed numeric operations that widen (spec 3.17), by span.
     promotions: HashMap<crate::diag::Span, crate::types::Ty>,
     /// Values an `impl Into` converts where stored.
@@ -364,6 +372,11 @@ struct Lowering<'a> {
     /// Left non-hoisting between those windows, so any other caller keeps the
     /// fully inlined lowering.
     meta_temps: std::cell::RefCell<MetaTemps>,
+    /// Packed signal -> the enum of its elements and the bits each takes, for a
+    /// plain array of elements wider than a bit. They are whole codes, so
+    /// nothing about them is in a companion. `array_element_enums` has the
+    /// signals that hold a value bit per element.
+    code_elements: HashMap<u32, (String, u32)>,
     /// A computed comparison operand's companion (`(a or b) != a`): the
     /// operand's canonical value -> (companion signal, elements). The
     /// metavalue rule reads only signal companions when it is resolved.
@@ -408,6 +421,8 @@ struct Lowering<'a> {
     /// `self::event`/`self::old` sysattr in the body resolves to the receiver's
     /// signal (the `ClockLike` edge methods are defined this way in std).
     self_signal: std::cell::Cell<Option<SignalId>>,
+    /// The same for a receiver that is an element of a packed signal.
+    self_part: std::cell::Cell<Option<(SignalId, ElementSpan)>>,
     /// Type-family of each generic-fn parameter during inlining (param name ->
     /// the concrete argument's family), so operator dispatch in the body uses
     /// the caller's type (e.g. signed's signed `Ord`, not the kernel compare).
@@ -482,11 +497,8 @@ struct Lowering<'a> {
     /// a signal of that branch (`tap.seen`, `syntax::generate`) exists but is
     /// never built, so it is not a forgotten assignment.
     unbuilt: std::collections::HashSet<u32>,
-    /// Top-level constant element writes to an unresolved vector, by signal:
-    /// the driver context they share and the bit ranges they cover. Each
-    /// drives only its elements (VHDL's longest static prefix), so disjoint
-    /// ones are one driver, not several conflicting ones (#775).
-    element_writes: HashMap<u32, (u32, Vec<(u32, u32)>)>,
+    /// The vector each signal of [`Self::separate_fed_elements`] is part of.
+    element_of: HashMap<u32, u32>,
     /// Internal component locals eligible for W-P003. Test/top locals are
     /// externally observed by the runner and deliberately excluded.
     unused_lets: Vec<SignalId>,
@@ -595,11 +607,11 @@ enum DynamicWriteTarget {
         /// Condition selecting this leaf.
         hit: Expr,
     },
-    /// One checked bit position inside a packed storage leaf.
-    PackedBit {
-        /// Packed signal the bit lives in.
+    /// One checked element of a packed storage leaf.
+    PackedElement {
+        /// Packed signal the element lives in.
         signal: SignalId,
-        /// Constant or runtime physical bit position within that signal.
+        /// Constant or runtime position of the element within that signal.
         position: Expr,
         /// Condition selecting this packed leaf through enclosing arrays.
         hit: Expr,

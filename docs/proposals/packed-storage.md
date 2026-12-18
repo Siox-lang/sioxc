@@ -1,0 +1,167 @@
+# Packed storage
+
+Status: **in progress** (owner, 2026-12-17). Steps 1 to 3 are implemented. They
+go by what std and the source declare of an enum; no logic value is named in the
+compiler.
+
+A value takes the smallest field of 1, 2, 4, 8, ... bits that holds what it
+can be, the elements of an array sit side by side in whole 8-, 16-, 32- and
+64-bit registers, and a stored code is turned into an enum value only where
+something reads it out.
+
+| Type | Field | 8 elements | 64 elements |
+| --- | --- | --- | --- |
+| `Bool`, `Bit` | 1 bit | one 8-bit | one 64-bit |
+| enum of 3 or 4 values | 2 bits | one 16-bit | two 64-bit |
+| `Logic`, enum of 5 to 16 values | 4 bits | one 32-bit | four 64-bit |
+| enum of 17 to 256 values | 8 bits | one 64-bit | eight 64-bit |
+
+Fields are powers of two, so none straddles two registers. A vector that only
+ever holds `'0'` and `'1'` needs one bit an element, and keeps it.
+
+## Codes
+
+A signal, a variable and an array hold which variant of its enum a value is, as
+an index: the code. Copies, `==` and `match` need no more. The number the source
+declares for a variant (`enum A { P = 1, Q = -5 }`) is looked up only where the
+source asks for it, as `integer(x)`, in one constant table per enum. So the
+count of variants sizes a field, never their numbers, and those can be negative
+or have gaps.
+
+This is for enums whose variants are values. One whose variants carry data is a
+struct of a tag and the data, and only its tag is such an enum.
+
+A variant's code is the compiler's choice and not part of the language. It is
+0, 1, 2, ... in the order of the numbers, but for logic enums.
+
+For a logic enum (`impl LogicEncoding`, up to 16 values, some unknown) the
+codes come from std's contract and operator tables, never from a symbol:
+
+- the two binary values are 0 and 1, so a clean vector is its bits spread out;
+- the field's top bit is set on the unknown values and no others, so one mask
+  finds them;
+- the low bit is the value of a known code, and of an unknown one which of the
+  two kinds std's operators tell apart it is;
+- the bits between tell apart what is left.
+
+As std declares `Logic` today, that happens to give `'0'` 0, `'1'` 1, `'L'` 2,
+`'H'` 3, `'X'` 8, `'U'` 9, `'Z'` 10, `'W'` 12, `'-'` 14. Another declaration, or
+another type, gets its own.
+
+`src/ir/storage.rs` is the one place that decides both. `Design::enum_numbers`
+holds the way back, for explicit conversions and for `sx_set`/`sx_read`, through
+which C code exchanges source numbers. `sx_set_word`/`sx_read_word` carry the
+stored words.
+
+## Vectors
+
+An array keeps each element's code whole, in a field. A vector (`unsigned<64>`)
+is a number as well, so it keeps the same codes with their bits grouped (owner,
+2026-12-17): the lowest bit of every element, then the next bit of every
+element, up to the top one. Each code is stored once, and the lowest group is
+the number.
+
+- `+`, `*`, `<` and a conversion to a number use the lowest group as it is. The
+  vector is known if the top group is zero.
+- `and`, `or`, `xor`, `not` and whatever is written with them are one truth
+  table over the groups (`src/ir/logic_planes.rs`), one word each.
+- Copies, slices, shifts and concatenation do the same to every group.
+- Reading or writing one element touches every group.
+
+Measured in C on 64 elements, in instructions, for the value bit and companion
+of today, for whole fields, and for groups:
+
+| | Today | Fields | Groups |
+| --- | --- | --- | --- |
+| `and` | 835 | 143 | 25 |
+| `not` | 267 | 44 | 8 |
+| `+` | 24 | 50 | 14 |
+| `<` | 18 | 36 | 8 |
+| `*` | 24 | 703 | 14 |
+| to a number | 1 | 219 | 1 |
+| read an element | 26 | 20 | 17 |
+| write an element | 82 | 71 | 31 |
+
+Under 16 elements, reading or writing a single one costs more than today.
+
+## Readouts
+
+Printing, waveforms, the debugger and explicit conversions map a code to its
+symbol or number. Comparing with a named value does not: the name becomes its
+code when the design is compiled.
+
+How an array is stored does not show: a waveform has a variable for each of its
+elements and the debugger an array of them, with the names of their variants. A
+vector (`unsigned<8>`) is one variable of digits.
+
+## Elements of one signal
+
+Elements that share a signal still behave as signals of their own. What each
+write says about the bits it covers (`Driver::part`, `NextUpdate::part`) makes
+that possible:
+
+- **Writers.** Two processes, instances or statements that write different
+  elements do not conflict. `element_writers.rs` joins them into one driver and
+  one event block. Only an element that two of them write is an error, and the
+  message names it: `E.y[3]`. An index known only at run time covers them all.
+- **Order.** `c[i]` may depend on `c[i - 1]`. Elements that feed one another
+  get a signal of their own for the calculation (`element_order.rs`), so a
+  carry chain settles in one pass and is not reported as a loop.
+- **Holding.** An element no path writes keeps its value, unless drivers of its
+  type resolve: a vector of `Logic` lets go of it (`'Z'`), as it always has.
+- **Events.** `y[3]::event` is an event of the signal in which that element
+  changed, and `y[3]::old` is that element of the old value.
+
+One difference is left. A continuous `o = y[3]::old;` with no `::event` in it
+is worked out again when any element changes, and by then the old value is the
+present one. It has no settled meaning for a scalar either: after `c` changes,
+`o = c::old` keeps the value before and `p = c::old xor d` uses the one after.
+
+## Arrays
+
+An array of enums, `[Bit; 8]` or `[State; 3]`, is stored as a vector is, with a
+field per element: its left element is the highest. `LayoutKind::Packed` with no family
+stands for it, and `SourceLayout::array` decides it, for both engines. The field
+of an element is its variant's code, so an element of `[Logic; 8]` holds its
+unknowns itself and has no companion; a vector's are still apart (step 4). Constants keep an entry per element, since
+sizes and other constants read them one at a time; `bind_value_layout` joins
+them where they meet storage.
+
+Slices keep the order they are written in, also against the declared direction:
+`y[7..4] = a[0..3]` puts `a[0]` in `y[7]`. Part of an array is an array from
+zero, whatever labels it was cut from.
+
+Connecting or assigning an array of another range goes by position, the left
+element to the left one (`docs/proposals/conversions.md`). A port and a constant
+used to match labels where the elements were signals of their own; arrays of
+vectors and structs still do, until step 6.
+
+A loop that does the same to every element, `y[k] = not a[k]`, becomes one
+operation on whole words (`src/ir/element_loops.rs`), in builds without debug
+information.
+
+## Steps
+
+1. **One storage module** for field sizes and codes. *Done.*
+2. **Codes for logic enums** in the present layout, a value bit and a 4-bit
+   companion per element. *Done.*
+3. **Arrays of `Bool`, `Bit` and enums in fields**, with dynamic indexes that
+   touch one register. Each element was a signal of its own, one byte each.
+   - Elements of one packed signal do what separate signals do. *Done.*
+   - Arrays of one-bit elements take that storage. *Done.*
+   - Arrays of enums with fields of 2, 4, 8 bits and more
+     (`WIDEST_PACKED_FIELD`). *Done.*
+4. **One code per element of a vector**, its bits grouped, in place of the value
+   plane and its companion. Both engines and the runtime share this memory and change
+   together. It has to settle one thing the companion gets wrong now: hardware
+   operators on a packed vector use the tables of std's default logic type
+   (`DEFAULT_LOGIC_TYPE`), whatever the element is. No vector of another type
+   reaches them today.
+5. **Wide vectors as LLVM vectors** of 64-bit words, which use the SIMD
+   registers every target has.
+6. **Arrays of vectors and structs** by the same rule: an `unsigned<8>` element
+   with metavalues is a 32-bit field.
+
+Each step keeps the corpus green in both configurations, the IEEE 1164 tables
+in `tests/wide_logic_planes.rs`, and the instruction limits in
+`tests/value_emission.rs`.

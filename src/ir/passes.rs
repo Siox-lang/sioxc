@@ -362,19 +362,6 @@ pub(super) fn logic_binary_table_result(
     }
 }
 
-/// Pack std's unary table without constructing an expression representation.
-pub(super) fn packed_logic_unary_table(table: &HashMap<u64, u64>) -> Vec<u64> {
-    let cells = table.keys().copied().max().unwrap_or(0) + 1;
-    let mut words = vec![0u64; usize::try_from(cells.saturating_mul(4).div_ceil(64)).unwrap_or(0)];
-    for (&disc, &result) in table {
-        let bit = disc.saturating_mul(4);
-        if let Some(word) = words.get_mut(usize::try_from(bit / 64).unwrap_or(usize::MAX)) {
-            *word |= (result & 0xF) << (bit % 64);
-        }
-    }
-    words
-}
-
 /// Replace packed-constant dynamic shifts with shared constant lookup tables.
 ///
 /// Std operator bodies deliberately lower through ordinary expressions. That
@@ -408,9 +395,6 @@ pub(super) fn compact_lookup_writes(
                 compact(cond);
             }
             compact(&mut driver.expr);
-            if let Some(meta) = &mut driver.meta {
-                compact(meta);
-            }
         }
         for block in event_blocks {
             compact(&mut block.condition);
@@ -419,9 +403,6 @@ pub(super) fn compact_lookup_writes(
                     compact(cond);
                 }
                 compact(&mut update.expr);
-                if let Some(meta) = &mut update.meta {
-                    compact(meta);
-                }
             }
         }
     }
@@ -646,6 +627,12 @@ pub(super) struct MetaTemps {
     /// A shared arithmetic body must not be recursively re-expanded here.
     pub(super) source_meta:
         HashMap<(ProcessValueId, u32, u32, Option<ProcessValueId>), Option<Expr>>,
+    /// The memoized companions that read no temporary of an activity. They are
+    /// the same under any, so every write of a signal shares them: a write's
+    /// companion contains those of the writes before it.
+    pub(super) free_meta: HashMap<(ProcessValueId, u32), Option<Expr>>,
+    /// Whether the companion being built reads a temporary of an activity.
+    pub(super) bound: bool,
     /// Per enclosing selection, innermost last: the values both its arms
     /// read, with the activity it was entered under. Such a value's companion
     /// is built once under that activity rather than once per arm.
@@ -676,6 +663,8 @@ impl MetaTemps {
             cond: None,
             guard: None,
             source_meta: HashMap::new(),
+            free_meta: HashMap::new(),
+            bound: false,
             shared: Vec::new(),
             unknown_tests: HashMap::new(),
         }
@@ -695,6 +684,8 @@ impl MetaTemps {
             cond: None,
             guard: None,
             source_meta: HashMap::new(),
+            free_meta: HashMap::new(),
+            bound: false,
             shared: Vec::new(),
             unknown_tests: HashMap::new(),
         }
@@ -717,6 +708,7 @@ pub(super) fn materialize(expr: Expr, width: u32, temps: &mut MetaTemps) -> Expr
     }
     let id = temps.next_id;
     temps.next_id += 1;
+    temps.bound = true;
     temps.made.push(MetaTemp {
         id,
         width,

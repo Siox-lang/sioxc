@@ -1,5 +1,6 @@
 //! Constructor binding and post-lowering driver/vector resolution.
 
+use super::element_writers::add_bits;
 use super::*;
 
 impl<'a> Lowering<'a> {
@@ -113,60 +114,78 @@ impl<'a> Lowering<'a> {
     // needs one register per process, combined like the combinational case.
     pub(super) fn report_clocked_conflicts(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
-        let mut clocked: BTreeMap<u32, BTreeMap<u32, crate::diag::Span>> = BTreeMap::new();
+        // Per signal: each context's first write, and the bits it writes.
+        type Writes = (crate::diag::Span, Vec<(u32, u32)>);
+        let mut clocked: BTreeMap<u32, BTreeMap<u32, Writes>> = BTreeMap::new();
+        let all = |part: &[(u32, u32)]| match part {
+            [] => vec![(u32::MAX, 0)],
+            part => part.to_vec(),
+        };
         for block in &self.hardware.event_blocks {
             for update in &block.updates {
                 let site = update
                     .span
                     .unwrap_or(self.out.signals[update.target.0 as usize].declaration_span);
-                clocked
+                let writes = clocked
                     .entry(update.target.0)
                     .or_default()
                     .entry(block.ctx)
-                    .or_insert(site);
+                    .or_insert((site, Vec::new()));
+                (all(&update.part).into_iter()).for_each(|bits| add_bits(&mut writes.1, bits));
             }
         }
         let companions: BTreeSet<u32> = self.out.meta_of.values().copied().collect();
-        for (target, contexts) in clocked {
+        for (target, mut contexts) in clocked {
             if companions.contains(&target) {
                 continue;
             }
-            let mut sites: Vec<crate::diag::Span> = contexts.values().copied().collect();
-            let mut count = contexts.len();
+            let events: BTreeSet<u32> = contexts.keys().copied().collect();
+            let declared = self.out.signals[target as usize].declaration_span;
+            // The continuous writers count as one more.
+            let mut continuous = None;
             for driver in &self.hardware.drivers {
-                if driver.target.0 == target && !contexts.contains_key(&driver.ctx) {
-                    count += 1;
-                    sites.extend(driver.span);
-                    break;
+                if driver.target.0 == target && !events.contains(&driver.ctx) {
+                    let ctx = *continuous.get_or_insert(driver.ctx);
+                    let site = driver.span.unwrap_or(declared);
+                    let writes = contexts.entry(ctx).or_insert((site, Vec::new()));
+                    (all(&driver.part).into_iter()).for_each(|bits| add_bits(&mut writes.1, bits));
                 }
             }
-            if count < 2 {
+            if contexts.len() < 2 {
                 continue;
             }
-            let signal = &self.out.signals[target as usize];
-            let ty = self.sig_type.get(&target).cloned().unwrap_or_default();
-            let resolved = self.op_impls.contains("Resolve", &ty)
-                || self.out.array_element_enums.contains_key(&target);
-            let mut diagnostic = crate::diag::Diagnostic::error(format!(
-                "`{}` is written by {count} processes, and at least one writes it clocked",
-                signal.path
-            ))
-            .with_code(crate::diag::codes::CONFLICTING_DRIVERS);
-            for (index, site) in sites.iter().enumerate() {
-                diagnostic = if index == 0 {
-                    diagnostic.at(*site).label(*site, "written here")
+            let resolved = self.resolves(target);
+            let parts = (contexts.iter())
+                .map(|(&ctx, (_, part))| (ctx, part.clone()))
+                .collect();
+            for (path, writers) in self.contested_elements(SignalId(target), &parts) {
+                if writers.is_disjoint(&events) {
+                    continue;
+                }
+                let mut diagnostic = crate::diag::Diagnostic::error(format!(
+                    "`{path}` is written by {} processes, and at least one writes it clocked",
+                    writers.len()
+                ))
+                .with_code(crate::diag::codes::CONFLICTING_DRIVERS);
+                let (clocked, other): (Vec<u32>, Vec<u32>) =
+                    writers.iter().partition(|ctx| events.contains(ctx));
+                for (index, ctx) in clocked.iter().chain(&other).enumerate() {
+                    let site = contexts[ctx].0;
+                    diagnostic = if index == 0 {
+                        diagnostic.at(site).label(site, "written here")
+                    } else {
+                        diagnostic.label(site, "and here")
+                    };
+                }
+                diagnostic = diagnostic.label(declared, "register declared here");
+                self.sink.emit(diagnostic.help(if resolved {
+                    "each process is a separate driver; registers do not resolve across \
+                     processes yet, so write this one from a single process"
                 } else {
-                    diagnostic.label(*site, "and here")
-                };
+                    "each process is a separate driver, and only one source may drive a \
+                     register: write it from a single process"
+                }));
             }
-            diagnostic = diagnostic.label(signal.declaration_span, "register declared here");
-            self.sink.emit(diagnostic.help(if resolved {
-                "each process is a separate driver; registers do not resolve across \
-                 processes yet, so write this one from a single process"
-            } else {
-                "each process is a separate driver, and only one source may drive a \
-                 register: write it from a single process"
-            }));
         }
     }
 
@@ -187,7 +206,81 @@ impl<'a> Lowering<'a> {
     /// its own or its elements'.
     pub(super) fn resolves(&self, signal: u32) -> bool {
         let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
-        self.op_impls.contains("Resolve", &ty) || self.element_resolve(signal).is_some()
+        self.op_impls.contains("Resolve", &ty)
+            || self.element_resolve(signal).is_some()
+            || self.code_resolve(signal).is_some()
+    }
+
+    /// The element type whose `Resolve` folds each element of an array of
+    /// codes, as it does a signal of its own.
+    fn code_resolve(&self, signal: u32) -> Option<String> {
+        (self.code_elements.get(&signal))
+            .map(|(element, _)| element)
+            .filter(|element| self.op_impls.contains("Resolve", element))
+            .cloned()
+    }
+
+    /// Lead with the mistake (several sources driving one signal), not its
+    /// symptom (a missing `Resolve` impl) — the usual cause is a miswired bus,
+    /// e.g. two producers on one net.
+    fn report_conflicting_sources(
+        &mut self,
+        signal: SignalId,
+        path: &str,
+        contexts: &std::collections::BTreeSet<u32>,
+    ) {
+        // Point at each contributing connection when we know where it came
+        // from. Each source is named by its process or assignment label when
+        // it has one: `conflicting source 2 (`sum`)`.
+        let sites: Vec<(crate::diag::Span, String)> = contexts
+            .iter()
+            .filter_map(|c| {
+                let span = self.ctx_span.get(c).copied()?;
+                let name = self
+                    .out
+                    .process_labels
+                    .get(c)
+                    .and_then(|label| label.rsplit("::").next())
+                    .map(|label| format!(" (`{label}`)"))
+                    .unwrap_or_default();
+                Some((span, name))
+            })
+            .collect();
+        let mut d = crate::diag::Diagnostic::error(format!(
+            "`{path}` is driven by {} conflicting sources",
+            contexts.len()
+        ))
+        .with_code(crate::diag::codes::CONFLICTING_DRIVERS);
+        let declared = &self.out.signals[signal.0 as usize];
+        if let Some(((first, first_name), rest)) = sites.split_first() {
+            d = d.at(*first);
+            if !first_name.is_empty() {
+                d = d.label(*first, format!("conflicting source 1{first_name}"));
+            }
+            for (i, (s, name)) in rest.iter().enumerate() {
+                d = d.label(*s, format!("conflicting source {}{name}", i + 2));
+            }
+            d = d.label(declared.declaration_span, "signal declared here");
+        } else {
+            d = d.at(declared.declaration_span);
+        }
+        // A kernel type has no recorded name: `` for `integer` (#154).
+        let element = self.signal_element(signal);
+        let ty = element.or_else(|| self.sig_type.get(&signal.0));
+        let ty = ty.map_or("", String::as_str);
+        let ty = match ty {
+            "" if declared.integer => "integer",
+            "" if declared.real => "real",
+            "" if declared.char => "Char",
+            "" => "its type",
+            named => named,
+        };
+        let help = format!(
+            "only one source may drive `{path}`; a bus needs converse endpoints (one side \
+             driving each leaf). To have several drivers fold instead, `{ty}` needs an \
+             `impl Resolve` (as `Logic` has)"
+        );
+        self.sink.emit(d.help(help));
     }
 
     pub(super) fn resolve_driver_contexts(&mut self) {
@@ -202,6 +295,15 @@ impl<'a> Lowering<'a> {
                 .or_default()
                 .push(i);
         }
+        // Drivers that disagree give an unknown, whatever each of them holds.
+        // What they read needs its companion now: without it, a disabled
+        // tristate output's "ZZZZ" folds as "0000".
+        for (&target, contexts) in &by_target {
+            if contexts.len() > 1 && self.element_resolve(target).is_some() {
+                self.driven_companion(SignalId(target));
+            }
+        }
+        self.discover_companions();
         let mut replaced = Vec::new();
         for (t, ctxs) in &by_target {
             // Metavalue companions are an implementation plane of their parent
@@ -226,58 +328,21 @@ impl<'a> Lowering<'a> {
             labels.sort();
             labels.dedup();
             if !has_resolve {
-                // Lead with the mistake (several sources driving one signal),
-                // not its symptom (a missing `Resolve` impl) — the usual cause
-                // is a miswired bus, e.g. two producers on one net. Point at
-                // each contributing connection when we know where it came from.
-                // Each source is named by its process or assignment label
-                // when it has one: `conflicting source 2 (`sum`)`.
-                let sites: Vec<(crate::diag::Span, String)> = ctxs
-                    .keys()
-                    .filter_map(|c| {
-                        let span = self.ctx_span.get(c).copied()?;
-                        let name = self
-                            .out
-                            .process_labels
-                            .get(c)
-                            .and_then(|label| label.rsplit("::").next())
-                            .map(|label| format!(" (`{label}`)"))
-                            .unwrap_or_default();
-                        Some((span, name))
+                let parts = (ctxs.iter())
+                    .map(|(&ctx, drivers)| {
+                        let mut bits = Vec::new();
+                        for &index in drivers {
+                            match self.hardware.drivers[index].part.as_slice() {
+                                [] => add_bits(&mut bits, (u32::MAX, 0)),
+                                part => part.iter().for_each(|&part| add_bits(&mut bits, part)),
+                            }
+                        }
+                        (ctx, bits)
                     })
                     .collect();
-                let mut d = crate::diag::Diagnostic::error(format!(
-                    "`{path}` is driven by {} conflicting sources",
-                    ctxs.len()
-                ))
-                .with_code(crate::diag::codes::CONFLICTING_DRIVERS);
-                if let Some(((first, first_name), rest)) = sites.split_first() {
-                    d = d.at(*first);
-                    if !first_name.is_empty() {
-                        d = d.label(*first, format!("conflicting source 1{first_name}"));
-                    }
-                    for (i, (s, name)) in rest.iter().enumerate() {
-                        d = d.label(*s, format!("conflicting source {}{name}", i + 2));
-                    }
-                    d = d.label(declaration_span, "signal declared here");
-                } else {
-                    d = d.at(declaration_span);
+                for (path, writers) in self.contested_elements(SignalId(*t), &parts) {
+                    self.report_conflicting_sources(SignalId(*t), &path, &writers);
                 }
-                // A kernel type has no recorded name: `` for `integer` (#154).
-                let signal = &self.out.signals[*t as usize];
-                let ty = match ty.as_str() {
-                    "" if signal.integer => "integer",
-                    "" if signal.real => "real",
-                    "" if signal.char => "Char",
-                    "" => "its type",
-                    named => named,
-                };
-                self.sink.emit(d.help(format!(
-                    "only one source may drive `{path}`; a bus needs converse \
-                     endpoints (one side driving each leaf). To have several \
-                     drivers fold instead, `{ty}` needs an `impl Resolve` (as \
-                     `Logic` has)"
-                )));
                 continue;
             }
             // Each resolved target is an independent implicit source context.
@@ -295,28 +360,6 @@ impl<'a> Lowering<'a> {
             // A forwarded array Resolve operates per element and preserves the
             // separate value/discriminant planes.
             if let Some(element) = element_resolve {
-                // A context that forwards another vector (`Current(port)`, a
-                // child's output wired here) reads that vector's companion,
-                // which propagation would create only later: read as clean, a
-                // disabled tristate output's "ZZZZ" folded as "0000" and
-                // turned an enabled one's '1's into 'X'. Create it now; the
-                // propagation pass fills it from the source's own writes.
-                let target_width = self.out.signals[*t as usize].width;
-                let forwarded: Vec<SignalId> = ctxs
-                    .values()
-                    .flatten()
-                    .filter_map(|&index| match self.hardware.drivers[index].expr {
-                        Expr::Current(source)
-                            if self.out.signals[source.0 as usize].width == target_width =>
-                        {
-                            Some(source)
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                for source in forwarded {
-                    self.driven_companion(source);
-                }
                 let width = self.out.signals[*t as usize].width;
                 // Folding unrolls per element, so an operand it repeats is
                 // hoisted rather than deep-copied `width` times. Nothing
@@ -325,7 +368,8 @@ impl<'a> Lowering<'a> {
                 let folded = self.resolve_vector_contexts(ctxs, width, &element);
                 self.flush_meta_temps();
                 if let Some((value, meta)) = folded {
-                    replaced.push((*t, value, Some(meta), labels, resolved_ctx));
+                    let value = self.with_metavalues(&value, meta, declaration_span);
+                    replaced.push((*t, value, labels, resolved_ctx));
                 } else {
                     self.sink.emit(
                         crate::diag::Diagnostic::error(format!(
@@ -341,12 +385,16 @@ impl<'a> Lowering<'a> {
                 continue;
             }
 
+            if let Some(element) = self.code_resolve(*t) {
+                match self.resolve_code_contexts(SignalId(*t), ctxs, &element) {
+                    Some(value) => replaced.push((*t, value, labels, resolved_ctx)),
+                    None => self.report_no_resolve(&element, &path, declaration_span),
+                }
+                continue;
+            }
+
             // Each context: fold its drivers (later overrides) over a 'Z' base.
-            let neutral = self
-                .logic_encoding(&ty)
-                .and_then(LogicEncoding::high_impedance_value)
-                .or_else(|| self.new_defaults.get(&ty).copied())
-                .unwrap_or(0);
+            let neutral = self.neutral_code(&ty);
             let mut contributions = Vec::new();
             for idxs in ctxs.values() {
                 let mut acc = Expr::Const(neutral);
@@ -367,44 +415,18 @@ impl<'a> Lowering<'a> {
             let mut it = contributions.into_iter();
             let mut folded = it.next().unwrap();
             for c in it {
-                let resolved = self
-                    .logic_encoding(&ty)
-                    .and_then(|encoding| encoding.binary_ops.get("resolve"))
-                    .map(|table| {
-                        self.source_values.borrow_mut().binary_table(
-                            &folded,
-                            &c,
-                            table,
-                            declaration_span,
-                        )
-                    })
-                    .or_else(|| {
-                        self.inline_resolve(
-                            &ty,
-                            folded.clone(),
-                            c,
-                            declaration_span,
-                            self.out.source_layouts.get(&path),
-                        )
-                    });
-                match resolved {
+                let layout = self.out.source_layouts.get(&path);
+                match self.resolve_pair(&ty, folded.clone(), c, declaration_span, layout) {
                     Some(r) => folded = r,
                     None => {
-                        self.sink.emit(
-                            crate::diag::Diagnostic::error(format!(
-                                "could not inline `impl Resolve for {ty}` folding `{path}`"
-                            ))
-                            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-                            .at(declaration_span)
-                            .help("the Resolve implementation must have a finite hardware form"),
-                        );
+                        self.report_no_resolve(&ty, &path, declaration_span);
                         break;
                     }
                 }
             }
-            replaced.push((*t, folded, None, labels, resolved_ctx));
+            replaced.push((*t, folded, labels, resolved_ctx));
         }
-        for (t, expr, meta, labels, ctx) in replaced {
+        for (t, expr, labels, ctx) in replaced {
             self.hardware.drivers.retain(|d| d.target.0 != t);
             if !labels.is_empty() {
                 self.out.resolved_process_labels.insert(t, labels);
@@ -414,10 +436,213 @@ impl<'a> Lowering<'a> {
                 target: SignalId(t),
                 cond: None,
                 expr,
-                meta,
                 ctx,
+                part: Vec::new(),
             });
         }
+    }
+
+    fn report_no_resolve(&mut self, ty: &str, path: &str, span: crate::diag::Span) {
+        self.sink.emit(
+            crate::diag::Diagnostic::error(format!(
+                "could not inline `impl Resolve for {ty}` folding `{path}`"
+            ))
+            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+            .at(span)
+            .help("the Resolve implementation must have a finite hardware form"),
+        );
+    }
+
+    /// The code a driver of `ty` has where it drives nothing.
+    fn neutral_code(&self, ty: &str) -> u64 {
+        self.logic_encoding(ty)
+            .and_then(LogicEncoding::high_impedance_value)
+            .or_else(|| self.new_defaults.get(ty).copied())
+            .unwrap_or(0)
+    }
+
+    /// Two drivers of `ty` resolved: through a compact source-derived table for
+    /// a logic enum, or through the inlined impl for any other type.
+    fn resolve_pair(
+        &self,
+        ty: &str,
+        left: Expr,
+        right: Expr,
+        span: crate::diag::Span,
+        layout: Option<&SourceLayout>,
+    ) -> Option<Expr> {
+        let table =
+            (self.logic_encoding(ty)).and_then(|encoding| encoding.binary_ops.get("resolve"));
+        match table {
+            Some(table) => {
+                let mut arena = self.source_values.borrow_mut();
+                Some(arena.binary_table(&left, &right, table, span))
+            }
+            None => self.inline_resolve(ty, left, right, span, layout),
+        }
+    }
+
+    /// The value of an array of codes that several contexts drive. Each element
+    /// resolves among the contexts that write it, as a signal of its own does:
+    /// one that a single context writes takes what it writes.
+    fn resolve_code_contexts(
+        &self,
+        signal: SignalId,
+        contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
+        element: &str,
+    ) -> Option<Expr> {
+        let span = self.out.signals[signal.0 as usize].declaration_span;
+        let field = self.signal_field(signal);
+        let count = self.out.signals[signal.0 as usize].width / field;
+        let drivers = |indices: &[usize]| -> Vec<&Driver> {
+            (indices.iter())
+                .map(|&index| &self.hardware.drivers[index])
+                .collect()
+        };
+        let writers = |position: u32| -> Vec<u32> {
+            let (hi, lo) = ElementSpan::one(position, field).bits();
+            let writes = |driver: &&Driver| {
+                driver.part.is_empty() || driver.part.iter().any(|&(h, l)| l <= lo && hi <= h)
+            };
+            (contexts.iter())
+                .filter(|(_, indices)| drivers(indices).iter().any(writes))
+                .map(|(&context, _)| context)
+                .collect()
+        };
+        // From the first element to the last, as they are joined: the elements
+        // the same contexts write, together.
+        let mut parts: Vec<(ElementSpan, Vec<u32>)> = Vec::new();
+        for position in (0..count).rev() {
+            let writers = writers(position);
+            match parts.last_mut() {
+                Some((part, same)) if *same == writers && writers.len() < 2 => {
+                    part.right = position;
+                }
+                _ => parts.push((ElementSpan::one(position, field), writers)),
+            }
+        }
+        let neutral = Expr::Const(self.neutral_code(element));
+        let layout = self.named_source_layout(element, span);
+        let mut joined: Option<Expr> = None;
+        for (part, writers) in parts {
+            let (hi, lo) = part.bits();
+            let value = match writers.as_slice() {
+                [] | [_] => {
+                    let drivers = writers
+                        .first()
+                        .map_or(Vec::new(), |at| drivers(&contexts[at]));
+                    let whole = (drivers.iter()).fold(self.held(signal), |before, driver| {
+                        self.driven(driver, driver.expr.clone(), &before, span)
+                    });
+                    let mut arena = self.source_values.borrow_mut();
+                    arena.raw_slice(&whole, hi, lo, span)
+                }
+                writers => {
+                    let mut seen = HashMap::new();
+                    let mut resolved = None;
+                    for context in writers {
+                        let contribution = (drivers(&contexts[context]).iter())
+                            .filter(|driver| {
+                                let part = &driver.part;
+                                part.is_empty() || part.iter().any(|&(h, l)| l <= lo && hi <= h)
+                            })
+                            .fold(neutral.clone(), |before, driver| {
+                                let written = self.contribution(
+                                    &driver.expr,
+                                    (hi, lo),
+                                    &neutral,
+                                    span,
+                                    &mut seen,
+                                );
+                                self.driven(driver, written, &before, span)
+                            });
+                        resolved = Some(match resolved {
+                            None => contribution,
+                            Some(left) => self.resolve_pair(
+                                element,
+                                left,
+                                contribution,
+                                span,
+                                layout.as_ref(),
+                            )?,
+                        });
+                    }
+                    resolved?
+                }
+            };
+            joined = Some(match joined {
+                None => value,
+                Some(higher) => self.join_elements(&higher, &value, part.width(), span),
+            });
+        }
+        joined
+    }
+
+    /// `value` where `driver` applies, else `before`.
+    fn driven(&self, driver: &Driver, value: Expr, before: &Expr, span: crate::diag::Span) -> Expr {
+        match &driver.cond {
+            None => value,
+            Some(condition) => {
+                self.source_select(condition, &value, before, driver.span.unwrap_or(span))
+            }
+        }
+    }
+
+    /// The bits `hi..=lo` that a driver's value gives an element: `neutral`
+    /// where the writes it is made of leave what the signal held.
+    fn contribution(
+        &self,
+        value: &Expr,
+        (hi, lo): (u32, u32),
+        neutral: &Expr,
+        span: crate::diag::Span,
+        seen: &mut HashMap<ProcessValueId, Expr>,
+    ) -> Expr {
+        let Expr::Canonical { value: id, .. } = value else {
+            return (self.source_values.borrow_mut()).raw_slice(value, hi, lo, span);
+        };
+        if let Some(known) = seen.get(id) {
+            return known.clone();
+        }
+        let arena = self.source_values.borrow();
+        let held = arena.holds.contains(id);
+        let fixed = arena.slice_merges.get(id).cloned();
+        let dynamic = arena.dynamic_merges.get(id).cloned();
+        let choice = match &arena.ir.values[id.0 as usize].kind {
+            ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => Some([*condition, *then_value, *else_value].map(|id| arena.reference(id))),
+            _ => None,
+        };
+        drop(arena);
+        let mut below = |value: &Expr| self.contribution(value, (hi, lo), neutral, span, seen);
+        let part = if held {
+            neutral.clone()
+        } else if let Some(merge) = fixed.filter(|merge| merge.hi < lo || hi < merge.lo) {
+            below(&merge.base)
+        } else if let Some(merge) = dynamic {
+            let before = below(&merge.base);
+            let at = Expr::Const(u64::from(lo));
+            let hit = self.source_binary(BinOp::Eq, &merge.position, &at, span);
+            let written = (self.source_values.borrow_mut()).raw_slice(
+                &merge.value,
+                merge.region_width - 1,
+                0,
+                span,
+            );
+            self.source_select(&hit, &written, &before, span)
+        } else if let Some([condition, then_value, else_value]) = choice {
+            let (then_value, else_value) = (below(&then_value), below(&else_value));
+            self.source_select(&condition, &then_value, &else_value, span)
+        } else {
+            self.source_values
+                .borrow_mut()
+                .raw_slice(value, hi, lo, span)
+        };
+        seen.insert(*id, part.clone());
+        part
     }
 
     /// Fold the drivers contributing to one signal through its type's `Resolve`
@@ -446,20 +671,16 @@ impl<'a> Lowering<'a> {
             for &index in indices {
                 let driver = &self.hardware.drivers[index];
                 let next_value = driver.expr.clone();
-                let next_meta = driver
-                    .meta
-                    .clone()
-                    .or_else(|| {
-                        let mut temps = self.meta_temps.borrow_mut();
-                        let outer = temps.cond.clone();
-                        let outer_guard = temps.guard;
-                        self.set_meta_guard(&mut temps, driver.cond.clone());
-                        let metadata = self.lower_meta_ir(&driver.expr, width, &mut temps);
-                        temps.cond = outer;
-                        temps.guard = outer_guard;
-                        metadata
-                    })
-                    .unwrap_or(Expr::Const(0));
+                let next_meta = {
+                    let mut temps = self.meta_temps.borrow_mut();
+                    let outer = temps.cond.clone();
+                    let outer_guard = temps.guard;
+                    self.set_meta_guard(&mut temps, driver.cond.clone());
+                    let metadata = self.lower_meta_ir(&driver.expr, width, &mut temps);
+                    temps.cond = outer;
+                    temps.guard = outer_guard;
+                    metadata.unwrap_or(Expr::Const(0))
+                };
                 match &driver.cond {
                     None => {
                         value = next_value;

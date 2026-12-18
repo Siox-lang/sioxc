@@ -36,7 +36,55 @@ impl Lowering<'_> {
                 );
             }
         }
+        if layout.is_packed_array() {
+            let constant = self
+                .free_fns
+                .constant_expr_key(expression)
+                .and_then(|key| self.const_arrays.get(&key));
+            if let Some(values) = constant {
+                let span = ast::expr_span(expression);
+                let joined = self.join_all(values.clone(), layout.field(), span);
+                return self.bind_value_layout(Val::Scalar(joined), layout.clone(), span);
+            }
+        }
+        // Elements that are whole codes have no operator on all of them at once.
+        if layout.field() > 1
+            && matches!(
+                expression,
+                ast::Expr::Binary { .. } | ast::Expr::Unary { .. }
+            )
+        {
+            return self.lower_source_array_operator(expression, env, layout);
+        }
         match (expression, &layout.kind) {
+            (
+                ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. },
+                LayoutKind::Packed {
+                    width,
+                    field: field @ 2..,
+                    element_enum: Some(element),
+                    ..
+                },
+            ) => {
+                let codes = self.literal_codes(expression, element, width / field);
+                let words = words_const(crate::ir::storage::joined(&codes, *field));
+                self.bind_value_layout(
+                    Val::Scalar(words),
+                    layout.clone(),
+                    ast::expr_span(expression),
+                )
+            }
+            (
+                ast::Expr::Concat { parts, span },
+                LayoutKind::Packed {
+                    field: field @ 2..,
+                    element_enum: Some(element),
+                    ..
+                },
+            ) => {
+                let value = self.packed_concat(parts, env, element, *field, *span);
+                self.bind_value_layout(Val::Scalar(value), layout.clone(), *span)
+            }
             (ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. }, LayoutKind::Packed { .. }) => {
                 let value = self.bind_value_layout(
                     self.lower_val_env(expression, env),
@@ -51,6 +99,29 @@ impl Lowering<'_> {
                         .set_explicit_meta(*value, meta);
                 }
                 value
+            }
+            (
+                ast::Expr::Array { elems, span },
+                LayoutKind::Packed {
+                    family,
+                    width,
+                    field,
+                    element_enum: Some(element),
+                    ..
+                },
+            ) if family.is_empty() => {
+                let element = self
+                    .named_source_layout(element, *span)
+                    .filter(|_| elems.len() == (width / field) as usize);
+                let value = match element {
+                    Some(element) => self.packed_literal(elems, env, &element, *span),
+                    None => {
+                        (self.unsupported_exprs.borrow_mut())
+                            .push((crate::syntax::pretty::expr_string(expression), *span));
+                        Expr::Unknown
+                    }
+                };
+                self.bind_value_layout(Val::Scalar(value), layout.clone(), *span)
             }
             (
                 ast::Expr::Array { elems, .. },
@@ -162,7 +233,9 @@ impl Lowering<'_> {
                 ast::Expr::IfExpr {
                     cond, then, els, ..
                 },
-                LayoutKind::Array { .. } | LayoutKind::Struct { .. },
+                LayoutKind::Array { .. }
+                | LayoutKind::Struct { .. }
+                | LayoutKind::Packed { field: 2.., .. },
             ) => {
                 let condition = self
                     .bind_source_expression(self.lower_scalar_env(cond, env), ast::expr_span(cond));
@@ -178,7 +251,9 @@ impl Lowering<'_> {
                 ast::Expr::Match {
                     scrutinee, arms, ..
                 },
-                LayoutKind::Array { .. } | LayoutKind::Struct { .. },
+                LayoutKind::Array { .. }
+                | LayoutKind::Struct { .. }
+                | LayoutKind::Packed { field: 2.., .. },
             ) => {
                 let scrutinee_value = self.bind_source_expression(
                     if self.is_tuple_scrutinee(scrutinee) {
@@ -223,10 +298,11 @@ impl Lowering<'_> {
                         bang: false,
                         ..
                     } if matches!(callee.as_ref(), ast::Expr::Field { .. })
-                        && matches!(
-                            layout.kind,
-                            LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) =>
+                        && (layout.field() > 1
+                            || matches!(
+                                layout.kind,
+                                LayoutKind::Array { .. } | LayoutKind::Struct { .. }
+                            )) =>
                     {
                         self.lower_method_call_with_layout(callee, args, env, Some(layout.clone()))
                             .unwrap_or_else(|| self.lower_val_env(expression, env))
@@ -503,6 +579,202 @@ impl Lowering<'_> {
             }),
             span: *span,
         })
+    }
+
+    /// The elements of a packed array literal joined, the first one highest.
+    fn packed_literal(
+        &self,
+        elements: &[ast::Expr],
+        env: &HashMap<String, Val>,
+        layout: &SourceLayout,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let field = layout.packed_width().unwrap_or(1);
+        let lower = |element| self.lower_element(element, env, layout);
+        self.join_all(elements.iter().map(lower).collect(), field, span)
+    }
+
+    /// A value read as one of `layout`, a character literal included.
+    pub(super) fn lower_element(
+        &self,
+        value: &ast::Expr,
+        env: &HashMap<String, Val>,
+        layout: &SourceLayout,
+    ) -> Expr {
+        match self.lower_shaped_source(value, env, layout) {
+            Val::Scalar(value) => {
+                self.resolve_char_literal(Self::source_layout_family(layout).as_deref(), value)
+            }
+            Val::Fields(_) => Expr::Unknown,
+        }
+    }
+
+    /// The codes a string (`"10XZ"`) or a bit string (`x"A5"`) names as `count`
+    /// values of `element`, the first one first.
+    fn literal_codes(&self, literal: &ast::Expr, element: &str, count: u32) -> Vec<u64> {
+        let mut codes: Vec<u64> = match literal {
+            ast::Expr::StrLit { text, .. } => text
+                .chars()
+                .map(|ch| self.char_disc(ch, element).unwrap_or(0))
+                .collect(),
+            _ => {
+                let words = self.bit_string_words(literal).map(|words| words.0);
+                let words = words.unwrap_or_default();
+                let encoding = self.logic_encoding(element);
+                let bit = |at: u32| {
+                    let word = words.get(at as usize / 64).copied().unwrap_or(0);
+                    let one = word >> (at % 64) & 1 == 1;
+                    (encoding.and_then(|encoding| encoding.binary_value(one)))
+                        .unwrap_or(u64::from(one))
+                };
+                (0..count).rev().map(bit).collect()
+            }
+        };
+        codes.truncate(count as usize);
+        codes
+    }
+
+    /// `{a, b}` as an array of `element`s: each part is one, or an array.
+    fn packed_concat(
+        &self,
+        parts: &[ast::Expr],
+        env: &HashMap<String, Val>,
+        element: &str,
+        field: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let Some(element) = self.named_source_layout(element, span) else {
+            return Expr::Unknown;
+        };
+        let part = |part| {
+            let array = self
+                .source_operand_layout(part, env)
+                .filter(|layout| layout.is_packed_array() && layout.field() == field);
+            let layout = array.as_ref().unwrap_or(&element);
+            (
+                self.lower_element(part, env, layout),
+                layout.packed_width().unwrap_or(field),
+            )
+        };
+        parts
+            .iter()
+            .map(part)
+            .reduce(|(higher, above), (lower, width)| {
+                (
+                    self.join_elements(&higher, &lower, width, span),
+                    above + width,
+                )
+            })
+            .map_or(Expr::Unknown, |(value, _)| value)
+    }
+
+    /// Whether what `value` is depends on the elements of the array `layout`
+    /// it is stored in: a literal, an expression that may hold one, or a method
+    /// whose result has no length of its own (`u.into()`).
+    pub(super) fn reads_shape(value: &ast::Expr, layout: &SourceLayout) -> bool {
+        let contextual = matches!(
+            value,
+            ast::Expr::StrLit { .. }
+                | ast::Expr::BitStrLit { .. }
+                | ast::Expr::Concat { .. }
+                | ast::Expr::IfExpr { .. }
+                | ast::Expr::Match { .. }
+                | ast::Expr::Binary { .. }
+                | ast::Expr::Unary { .. }
+        );
+        match value {
+            ast::Expr::Array { .. } => matches!(layout.kind, LayoutKind::Packed { .. }),
+            ast::Expr::Call { callee, .. } if matches!(**callee, ast::Expr::Field { .. }) => {
+                layout.field() > 1
+            }
+            _ => contextual && layout.field() > 1,
+        }
+    }
+
+    /// The value of the whole of `signal`: a literal is read by the signal's
+    /// own elements.
+    pub(super) fn lower_for_signal(&self, value: &ast::Expr, signal: SignalId) -> Expr {
+        let path = &self.out.signals[signal.0 as usize].path;
+        let layout = self.out.source_layouts.get(path);
+        if let Some(layout) = layout.filter(|layout| Self::reads_shape(value, layout)) {
+            let shaped = self.lower_shaped_source(value, &HashMap::new(), layout);
+            if let Val::Scalar(value) = shaped {
+                return value;
+            }
+        }
+        self.lower_expr(value)
+    }
+
+    /// What a write of `value` to the elements `index` names of an array of
+    /// `layout` puts there.
+    pub(super) fn lower_part_value(
+        &self,
+        value: &ast::Expr,
+        layout: &SourceLayout,
+        index: &ast::Expr,
+        env: &HashMap<String, Val>,
+    ) -> Expr {
+        let part = Some(layout)
+            .filter(|layout| layout.is_packed_array())
+            .and_then(|layout| self.source_packed_result_layout(layout, index, env));
+        match part {
+            Some(part) => self.lower_element(value, env, &part),
+            None => self.lower_scalar_env(value, env),
+        }
+    }
+
+    /// An array literal or a constant table whose checked type has elements
+    /// that share a register, as that one value.
+    pub(super) fn packed_array_value(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, Val>,
+    ) -> Option<Expr> {
+        let constant = || {
+            let key = self.free_fns.constant_expr_key(expression)?;
+            self.const_arrays.get(&key)
+        };
+        let literal = matches!(
+            expression,
+            ast::Expr::Array { .. }
+                | ast::Expr::StrLit { .. }
+                | ast::Expr::BitStrLit { .. }
+                | ast::Expr::Concat { .. }
+                | ast::Expr::Binary { .. }
+                | ast::Expr::Unary { .. }
+        );
+        if !literal && constant().is_none() {
+            return None;
+        }
+        let span = ast::expr_span(expression);
+        let Some(crate::types::Ty::Array {
+            elem,
+            len,
+            family: None,
+            ..
+        }) = self.expr_types.get(&span)
+        else {
+            return None;
+        };
+        let crate::types::Ty::Named(element, ..) = elem.as_ref() else {
+            return None;
+        };
+        let element = self.free_fns.nominal_type_key(*element)?;
+        let element = self.named_source_layout(&element, span)?;
+        let range = crate::ir::LayoutRange {
+            left: 0,
+            right: i64::from(*len) - 1,
+        };
+        let layout = SourceLayout::array(span, Some(range), element);
+        // Anything else of one-bit elements is worked out on their bits.
+        let array = matches!(expression, ast::Expr::Array { .. }) || constant().is_some();
+        if !layout.is_packed_array() || !array && layout.field() == 1 {
+            return None;
+        }
+        match self.lower_shaped_source(expression, env, &layout) {
+            Val::Scalar(value) => Some(value),
+            Val::Fields(_) => None,
+        }
     }
 
     /// A composite literal on a child's composite port (`.m = [[1, 2], [3,

@@ -3,10 +3,43 @@
 
 use super::*;
 
+/// What a waveform shows under one name: a signal, or an element of one, by its
+/// lowest bit and its width.
+pub(super) type WaveItem = (usize, Option<(u32, u32)>);
+
 #[derive(Default)]
 pub(super) struct WaveScope {
     pub(super) children: BTreeMap<String, WaveScope>,
-    pub(super) signals: Vec<(usize, String)>,
+    pub(super) signals: Vec<(WaveItem, String)>,
+}
+
+/// An element a waveform shows: its label, its lowest bit and its width.
+type WaveElement = (i64, (u32, u32));
+
+/// The enum and the elements of an array that keeps them in one signal. A
+/// waveform shows each as a signal of its own.
+fn wave_elements<'d>(
+    design: &'d Design,
+    signal: &siox::ir::Signal,
+) -> Option<(&'d str, Vec<WaveElement>)> {
+    let LayoutKind::Packed {
+        width,
+        field,
+        family,
+        range: Some(range),
+        element_enum: Some(name),
+    } = &design.source_layouts.get(&signal.path)?.kind
+    else {
+        return None;
+    };
+    if !family.is_empty() || !design.enum_syms.contains_key(name) {
+        return None;
+    }
+    let elements = (0..width / field).rev().map(|position| {
+        let (_, low) = siox::ir::ElementSpan::one(position, *field).bits();
+        (range.label_at(position), (low, *field))
+    });
+    Some((name, elements.collect()))
 }
 
 /// Translate a std-defined logic encoding to the four VCD states. Weak values
@@ -38,11 +71,13 @@ pub(super) fn wave_logic_symbols_for_type(
     Some(values)
 }
 
-pub(super) fn wave_logic_symbols(
-    design: &Design,
-    signal: &siox::ir::Signal,
-) -> Option<Vec<(u64, String)>> {
-    wave_logic_symbols_for_type(design, signal.enum_type.as_deref()?)
+/// The enum whose variants a waveform item takes.
+fn wave_enum(design: &Design, (id, field): WaveItem) -> Option<&str> {
+    let signal = &design.signals[id];
+    match field {
+        Some(_) => wave_elements(design, signal).map(|(name, _)| name),
+        None => signal.enum_type.as_deref(),
+    }
 }
 
 pub(super) fn emit_wave_scope_header(
@@ -52,16 +87,13 @@ pub(super) fn emit_wave_scope_header(
     design: &Design,
 ) {
     out.push_str(&format!("$scope module {name} $end\n"));
-    for &(id, ref signal_name) in &scope.signals {
+    for &((id, field), ref signal_name) in &scope.signals {
         let signal = &design.signals[id];
-        let logic = wave_logic_symbols(design, signal).is_some();
+        let name = wave_enum(design, (id, field));
+        let logic = name.is_some_and(|name| wave_logic_symbols_for_type(design, name).is_some());
         let kind = if signal.real {
             "real"
-        } else if signal
-            .enum_type
-            .as_ref()
-            .is_some_and(|name| !logic && design.enum_syms.contains_key(name))
-        {
+        } else if name.is_some_and(|name| !logic && design.enum_syms.contains_key(name)) {
             "string"
         } else {
             "wire"
@@ -71,7 +103,10 @@ pub(super) fn emit_wave_scope_header(
         } else {
             signal.width.max(1)
         };
-        out.push_str(&format!("$var {kind} {width} v{id} {signal_name} $end\n"));
+        let field = field.map_or(String::new(), |(low, _)| format!("_{low}"));
+        out.push_str(&format!(
+            "$var {kind} {width} v{id}{field} {signal_name} $end\n"
+        ));
     }
     for (child_name, child) in &scope.children {
         emit_wave_scope_header(out, child_name, child, design);
@@ -84,7 +119,7 @@ pub(super) fn collect_wave_scopes(
     parent: Option<u32>,
     names: &mut Vec<String>,
     parents: &mut Vec<u32>,
-    signal_scopes: &mut HashMap<usize, (u32, String)>,
+    signal_scopes: &mut HashMap<WaveItem, (u32, String)>,
 ) {
     for (name, child) in &scope.children {
         let id = u32::try_from(names.len()).expect("waveform scope count exceeds its ABI index");
@@ -102,8 +137,10 @@ pub(super) fn collect_wave_scopes(
 /// Kinds are `0 = bits`, `1 = real`, `2 = symbolic enum`, `3 = scalar Logic`,
 /// and `4 = packed Logic with a discriminant companion plane`. Symbol ranges
 /// map either enum discriminants to names or Logic discriminants to one VCD
-/// character. Companion and temporary metavalue planes are deliberately not
-/// visible as independent waveform signals.
+/// character. A field other than `u32::MAX` is the lowest bit of the element
+/// of a signal an entry stands for, and the entry's width is the element's.
+/// Companion and temporary metavalue planes are deliberately not visible as
+/// independent waveform signals.
 pub(super) fn emit_wave_metadata<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -120,11 +157,20 @@ pub(super) fn emit_wave_metadata<'ctx>(
         .iter()
         .enumerate()
         .filter(|(id, _)| !hidden.contains(&(*id as u32)))
+        .flat_map(|(id, signal)| match wave_elements(design, signal) {
+            None => vec![((id, None), signal, signal.path.clone())],
+            Some((_, elements)) => (elements.into_iter())
+                .map(|(label, bits)| {
+                    let path = format!("{}[{label}]", signal.path);
+                    ((id, Some(bits)), signal, path)
+                })
+                .collect(),
+        })
         .collect::<Vec<_>>();
 
     let mut root = WaveScope::default();
-    for &(id, signal) in &visible {
-        let mut parts = signal.path.split('.').collect::<Vec<_>>();
+    for (item, _, path) in &visible {
+        let mut parts = path.split('.').collect::<Vec<_>>();
         let signal_name = parts.pop().unwrap_or("signal").to_string();
         if parts.is_empty() {
             parts.push("top");
@@ -133,7 +179,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
         for part in parts {
             scope = scope.children.entry(part.to_string()).or_default();
         }
-        scope.signals.push((id, signal_name));
+        scope.signals.push((*item, signal_name));
     }
     let mut header =
         String::from("$version siox native test executable $end\n$timescale 1fs $end\n");
@@ -155,6 +201,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
 
     let mut ids = Vec::with_capacity(visible.len());
     let mut widths = Vec::with_capacity(visible.len());
+    let mut fields = Vec::with_capacity(visible.len());
     let mut kinds = Vec::with_capacity(visible.len());
     let mut companions = Vec::with_capacity(visible.len());
     let mut signal_scopes = Vec::with_capacity(visible.len());
@@ -162,18 +209,21 @@ pub(super) fn emit_wave_metadata<'ctx>(
     let mut symbol_offsets = Vec::with_capacity(visible.len() + 1);
     let mut symbol_values = Vec::new();
     let mut symbol_texts = Vec::new();
-    for &(id, signal) in &visible {
+    for &(item, signal, _) in &visible {
+        let (id, field) = item;
         ids.push(id as u32);
-        widths.push(signal.width.max(1));
-        let (scope, name) = signal_scope_map
-            .get(&id)
+        widths.push(field.map_or(signal.width.max(1), |(_, width)| width));
+        fields.push(field.map_or(u32::MAX, |(low, _)| low));
+        let (scope, label) = signal_scope_map
+            .get(&item)
             .expect("visible waveform signal belongs to a scope");
         signal_scopes.push(*scope);
-        signal_names.push(name.clone());
+        signal_names.push(label.clone());
         // Scalar logic retains its full discriminant in the value frame.
         // An incidental IR companion cannot change its waveform shape or
         // cause extra change events; only packed values consume that plane.
-        let scalar_symbols = wave_logic_symbols(design, signal);
+        let name = wave_enum(design, item);
+        let scalar_symbols = name.and_then(|name| wave_logic_symbols_for_type(design, name));
         let companion = design
             .meta_of
             .get(&(id as u32))
@@ -193,11 +243,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
                 .and_then(|name| wave_logic_symbols_for_type(design, name))
                 .unwrap_or_default();
             (4, symbols)
-        } else if let Some(symbols) = signal
-            .enum_type
-            .as_ref()
-            .and_then(|name| design.enum_syms.get(name))
-        {
+        } else if let Some(symbols) = name.and_then(|name| design.enum_syms.get(name)) {
             let mut symbols = symbols
                 .iter()
                 .map(|(&discriminant, symbol)| (discriminant, symbol.clone()))
@@ -223,6 +269,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
     );
     u32_table(context, module, "sx_wave_signal_ids", &ids);
     u32_table(context, module, "sx_wave_signal_widths", &widths);
+    u32_table(context, module, "sx_wave_signal_fields", &fields);
     u8_table(context, module, "sx_wave_signal_kinds", &kinds);
     u32_table(context, module, "sx_wave_signal_companions", &companions);
     u32_global(

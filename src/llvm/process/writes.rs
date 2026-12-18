@@ -15,10 +15,9 @@ pub(super) fn write_static_place<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
     let value = fit(builder, value, place.width)?;
-    let value = if place.reverse {
-        reverse_bits(builder, value)?
-    } else {
-        value
+    let value = match place.reverse {
+        Some(field) => reverse_elements(builder, value, field)?,
+        None => value,
     };
     match place.root {
         StaticPlaceRoot::Local(process, local) => {
@@ -47,10 +46,9 @@ pub(super) fn write_static_place<'ctx>(
                             .expect("validated local metadata region")
                             .const_zero()
                     });
-                let metadata = if place.reverse {
-                    reverse_meta_elements(builder, metadata)?
-                } else {
-                    metadata
+                let metadata = match place.reverse {
+                    Some(field) => reverse_elements(builder, metadata, field.checked_mul(4)?)?,
+                    None => metadata,
                 };
                 let updated = insert_region(
                     builder,
@@ -122,10 +120,9 @@ pub(super) fn write_static_place<'ctx>(
                             .expect("validated storage metadata region")
                             .const_zero()
                     });
-                let region = if place.reverse {
-                    reverse_meta_elements(builder, region)?
-                } else {
-                    region
+                let region = match place.reverse {
+                    Some(field) => reverse_elements(builder, region, field.checked_mul(4)?)?,
+                    None => region,
                 };
                 let updated = insert_region(
                     builder,
@@ -162,24 +159,12 @@ pub(super) fn write_static_place<'ctx>(
             Some(())
         }
         StaticPlaceRoot::Signal(signal) => {
-            let value = if place.offset == 0 && place.width == place.root_width {
+            let whole = place.offset == 0 && place.width == place.root_width;
+            let value = if whole {
                 value
             } else {
-                insert_region(
-                    builder,
-                    signal_value(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        &[signal],
-                        ProcessSignalState::Current,
-                        place.root_width,
-                    )?,
-                    value,
-                    place.offset,
-                    place.width,
-                )?
+                let offset = root_offset(context, place.root_width, place.offset)?;
+                stage_signal_part(context, module, builder, signal, value, offset, place.width)?
             };
             if design.signals.get(signal.0 as usize)?.range.is_some() {
                 let checked_width = place.root_width.max(64);
@@ -199,9 +184,43 @@ pub(super) fn write_static_place<'ctx>(
                     range_sites,
                 )?;
             }
-            stage_signal(module, builder, signal, value)
+            if whole {
+                stage_signal(module, builder, signal, value)?;
+            }
+            Some(())
         }
     }
+}
+
+/// An offset into a value of `width` bits.
+fn root_offset(context: &Context, width: u32, offset: u32) -> Option<IntValue<'_>> {
+    let ty = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+        .ok()?;
+    Some(ty.const_int(u64::from(offset), false))
+}
+
+/// Stage a write of `width` bits of a signal and return all it will hold. The
+/// other bits keep what this delta already staged for them: built on the
+/// committed value, a loop over the elements kept only its last write.
+fn stage_signal_part<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let part = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+        .ok()?;
+    let function = module.get_function(&format!("sx.process.stage.masked.{}", signal.0))?;
+    let root = function.get_nth_param(0)?.into_int_value().get_type();
+    let zero = root.const_zero();
+    let value = insert_dynamic_region(builder, zero, value, offset, width)?;
+    let mask = insert_dynamic_region(builder, zero, part.const_all_ones(), offset, width)?;
+    stage_signal_masked(module, builder, signal, value, mask)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -220,9 +239,9 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
 ) -> Option<()> {
     let mut value = fit(builder, value, place.width)?;
     let mut mask = fit(builder, mask, place.width)?;
-    if place.reverse {
-        value = reverse_bits(builder, value)?;
-        mask = reverse_bits(builder, mask)?;
+    if let Some(field) = place.reverse {
+        value = reverse_elements(builder, value, field)?;
+        mask = reverse_elements(builder, mask, field)?;
     }
     let root_type = context
         .custom_width_int_type(std::num::NonZeroU32::new(place.root_width)?)
@@ -259,9 +278,10 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
         StaticPlaceRoot::Storage(storage) => {
             let metadata = if let Some((mut meta_value, mut meta_mask)) = metadata {
                 let meta_width = storage_meta_width(design, storage)?;
-                if place.reverse {
-                    meta_value = reverse_meta_elements(builder, meta_value)?;
-                    meta_mask = reverse_meta_elements(builder, meta_mask)?;
+                if let Some(field) = place.reverse {
+                    let field = field.checked_mul(4)?;
+                    meta_value = reverse_elements(builder, meta_value, field)?;
+                    meta_mask = reverse_elements(builder, meta_mask, field)?;
                 }
                 let meta_offset = fit(builder, offset, meta_width)?;
                 let meta_offset = builder
@@ -342,7 +362,7 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                     root_width: place.root_width,
                     offset: 0,
                     width: place.root_width,
-                    reverse: false,
+                    reverse: None,
                 },
                 merged,
                 metadata,
@@ -548,16 +568,8 @@ pub(super) fn write_dynamic_place<'ctx>(
             Some(())
         }
         StaticPlaceRoot::Signal(signal) => {
-            let current = signal_value(
-                context,
-                module,
-                builder,
-                design,
-                &[signal],
-                ProcessSignalState::Current,
-                place.root_width,
-            )?;
-            let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
+            let value =
+                stage_signal_part(context, module, builder, signal, value, offset, place.width)?;
             if design.signals.get(signal.0 as usize)?.range.is_some() {
                 let checked_width = place.root_width.max(64);
                 let checked = if design.signals.get(signal.0 as usize)?.integer {
@@ -576,7 +588,7 @@ pub(super) fn write_dynamic_place<'ctx>(
                     range_sites,
                 )?;
             }
-            stage_signal(module, builder, signal, value)
+            Some(())
         }
     }
 }
@@ -945,7 +957,7 @@ pub(super) fn emit_schedule_call<'ctx>(
                 i32.const_int(u64::from(place.width), false).into(),
                 context
                     .i8_type()
-                    .const_int(u64::from(place.reverse), false)
+                    .const_int(u64::from(place.reverse.is_some()), false)
                     .into(),
                 offsets.into(),
                 widths.into(),

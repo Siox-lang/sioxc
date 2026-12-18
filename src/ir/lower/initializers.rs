@@ -149,6 +149,17 @@ impl<'a> Lowering<'a> {
             .cloned()
             .or_else(slice)
         {
+            if let Some(&id) = self.locals.get(prefix) {
+                let words: Option<Vec<u64>> = values
+                    .iter()
+                    .map(|value| self.constant_expr(value).map(|value| value as u64))
+                    .collect();
+                match words {
+                    Some(words) => self.seed_element_words(id, &words),
+                    None => self.report_non_constant_init(prefix, span),
+                }
+                return;
+            }
             let indices = self.local_array.get(prefix).cloned().unwrap_or_default();
             for (folded, index) in values.into_iter().zip(indices) {
                 // ponytail: scalar elements only; a constant of nested
@@ -218,15 +229,25 @@ impl<'a> Lowering<'a> {
                     Some((rest.to_string(), word))
                 })
                 .collect();
-            leaves.extend(self.consts.iter().filter_map(|(name, value)| {
+            // A leaf's code, where it has one: `consts` holds the number the
+            // source gives an enum's value.
+            let numbers = self.consts.iter();
+            let numbers = numbers.filter(|(name, _)| !self.const_values.contains_key(*name));
+            leaves.extend(numbers.filter_map(|(name, value)| {
                 let rest = name
                     .strip_prefix(&key)
                     .filter(|rest| rest.starts_with('['))?;
                 Some((rest.to_string(), *value as u64))
             }));
             let mut seeded = false;
+            let mut rows: HashMap<SignalId, Vec<(u32, u64)>> = HashMap::new();
             for (rest, word) in leaves {
-                let Some(&id) = self.locals.get(&format!("{prefix}{rest}")) else {
+                let path = format!("{prefix}{rest}");
+                let Some(&id) = self.locals.get(&path) else {
+                    // An element of a row that is one packed signal.
+                    if let Some((row, position)) = self.packed_element(&path) {
+                        rows.entry(row).or_default().push((position, word));
+                    }
                     continue;
                 };
                 let width = self.out.signals[id.0 as usize].width;
@@ -236,6 +257,10 @@ impl<'a> Lowering<'a> {
                     word
                 };
                 self.out.signals[id.0 as usize].init = vec![masked];
+                seeded = true;
+            }
+            for (id, codes) in rows {
+                self.seed_packed_codes(id, &codes);
                 seeded = true;
             }
             if seeded {
@@ -375,9 +400,24 @@ impl<'a> Lowering<'a> {
         elems: Vec<&ast::Expr>,
         span: crate::diag::Span,
     ) {
+        if let Some(&id) = self.locals.get(prefix) {
+            // From the highest position down, so from the first label.
+            let count = self.out.signals[id.0 as usize].width / self.signal_field(id);
+            let positions = (0..count).rev().zip(elems);
+            let elements: Vec<(u32, &ast::Expr)> = positions.collect();
+            if !self.seed_packed(id, &elements) {
+                self.report_non_constant_init(prefix, span);
+            }
+            return;
+        }
         let indices = self.local_array.get(prefix).cloned().unwrap_or_default();
         for (elem, i) in elems.into_iter().zip(indices) {
             let path = format!("{prefix}[{i}]");
+            if let (true, ast::Expr::Array { elems, .. }) = (self.locals.contains_key(&path), elem)
+            {
+                self.seed_elements(&path, elems.iter().collect(), span);
+                continue;
+            }
             let Some(&id) = self.locals.get(&path) else {
                 if self.local_array.contains_key(&path) {
                     if let ast::Expr::Array { elems, .. } = elem {
@@ -465,6 +505,64 @@ impl<'a> Lowering<'a> {
         let Some(low) = positions.iter().map(|(label, _)| *label).min() else {
             return false;
         };
+        let mut placed = Vec::new();
+        for (k, value) in elements.iter().enumerate() {
+            let label = low + k as i64;
+            let Some(&(_, position)) = positions.iter().find(|(at, _)| *at == label) else {
+                return false;
+            };
+            placed.push((position, value));
+        }
+        self.seed_packed(id, &placed)
+    }
+
+    /// Seed elements of a packed signal, each at its position. `false` when
+    /// one is not constant.
+    fn seed_packed(&mut self, id: SignalId, elements: &[(u32, &ast::Expr)]) -> bool {
+        let element = self.signal_element(id).cloned();
+        let mut codes = Vec::new();
+        for &(position, value) in elements {
+            let Some(code) = self.const_init_value(value, element.as_deref(), false) else {
+                return false;
+            };
+            codes.push((position, code));
+        }
+        self.seed_packed_codes(id, &codes);
+        true
+    }
+
+    /// The packed signal and the position in it of an element's path, `m[0][3]`.
+    fn packed_element(&self, path: &str) -> Option<(SignalId, u32)> {
+        let (row, label) = path.strip_suffix(']')?.rsplit_once('[')?;
+        let label: i64 = label.parse().ok()?;
+        let positions = self.packed_positions(row)?;
+        let (_, position) = positions.into_iter().find(|(at, _)| *at == label)?;
+        Some((*self.locals.get(row)?, position))
+    }
+
+    /// Seed the elements of a packed signal from the first one on.
+    pub(super) fn seed_element_words(&mut self, id: SignalId, codes: &[u64]) {
+        let count = self.out.signals[id.0 as usize].width / self.signal_field(id);
+        let positions = (0..count).rev().zip(codes.iter().copied());
+        let codes: Vec<(u32, u64)> = positions.collect();
+        self.seed_packed_codes(id, &codes);
+    }
+
+    /// Each element's code, or its value bit and its discriminant in the
+    /// companion where that bit does not tell it.
+    fn seed_packed_codes(&mut self, id: SignalId, elements: &[(u32, u64)]) {
+        if self.code_elements.contains_key(&id.0) {
+            let field = self.signal_field(id);
+            let signal = &mut self.out.signals[id.0 as usize];
+            signal.init.resize(signal.width.div_ceil(64) as usize, 0);
+            for &(position, code) in elements {
+                let at = ElementSpan::one(position, field).bits().1;
+                let mask = u64::MAX >> (64 - field);
+                let word = &mut signal.init[at as usize / 64];
+                *word = *word & !(mask << (at % 64)) | (code & mask) << (at % 64);
+            }
+            return;
+        }
         let element = self.out.array_element_enums.get(&id.0).cloned();
         let encoding = element
             .as_deref()
@@ -473,14 +571,7 @@ impl<'a> Lowering<'a> {
         let width = self.out.signals[id.0 as usize].width as usize;
         let mut words = vec![0u64; width.div_ceil(64).max(1)];
         let mut discs = vec![0u64; (width * 4).div_ceil(64).max(1)];
-        for (k, value) in elements.iter().enumerate() {
-            let label = low + k as i64;
-            let Some(&(_, position)) = positions.iter().find(|(at, _)| *at == label) else {
-                return false;
-            };
-            let Some(disc) = self.const_init_value(value, element.as_deref(), false) else {
-                return false;
-            };
+        for &(position, disc) in elements {
             let (bit, meta) = match &encoding {
                 Some(encoding) => (
                     encoding.value_bit(disc).unwrap_or(0),
@@ -500,13 +591,22 @@ impl<'a> Lowering<'a> {
         if discs.iter().any(|&word| word != 0) {
             self.ensure_meta_companion(id, discs);
         }
-        true
     }
 
     /// Every constant storage leaf owns both its value bits and literal
     /// metadata. Array elements and struct fields must not silently use a
     /// value-only initializer while an equivalent scalar retains X/Z.
     pub(super) fn seed_constant_leaf(&mut self, id: SignalId, expression: &ast::Expr) -> bool {
+        if self.code_elements.contains_key(&id.0) {
+            let value = self.lower_for_signal(expression, id);
+            let width = self.out.signals[id.0 as usize].width;
+            let words = self.constant_bits(&value, width);
+            let constant = words.is_some();
+            if let Some(words) = words {
+                self.out.signals[id.0 as usize].init = words;
+            }
+            return constant;
+        }
         let signal = &self.out.signals[id.0 as usize];
         let Some(mut words) =
             self.const_init_words(expression, signal.enum_type.as_deref(), signal.char)
@@ -523,11 +623,8 @@ impl<'a> Lowering<'a> {
             }
         }
         self.out.signals[id.0 as usize].init = words;
-        if let Some((base, digits)) = Self::bit_string_parts(expression) {
-            let (_, discs) = self.decode_bit_string_words(base, digits);
-            if self.has_metavalue(&discs) {
-                self.ensure_meta_companion(id, discs);
-            }
+        if let Some((_, Some(codes))) = self.bit_string_words(expression) {
+            self.ensure_meta_companion(id, codes);
         }
         true
     }
@@ -564,8 +661,14 @@ impl<'a> Lowering<'a> {
         let Some(words) = words else {
             return false;
         };
+        let mut parts: HashMap<SignalId, Vec<(u32, u64)>> = HashMap::new();
         for (field, word) in words {
-            let Some(&id) = self.locals.get(&format!("{prefix}.{field}")) else {
+            let path = format!("{prefix}.{field}");
+            let Some(&id) = self.locals.get(&path) else {
+                // An element of a field that is one packed signal.
+                if let Some((signal, position)) = self.packed_element(&path) {
+                    parts.entry(signal).or_default().push((position, word));
+                }
                 continue;
             };
             let width = self.out.signals[id.0 as usize].width;
@@ -575,6 +678,9 @@ impl<'a> Lowering<'a> {
                 word
             };
             self.out.signals[id.0 as usize].init = vec![masked];
+        }
+        for (id, codes) in parts {
+            self.seed_packed_codes(id, &codes);
         }
         true
     }
@@ -836,8 +942,8 @@ impl<'a> Lowering<'a> {
         target: Option<&str>,
         is_char: bool,
     ) -> Option<Vec<u64>> {
-        if let Some((base, digits)) = Self::bit_string_parts(expression) {
-            return Some(self.decode_bit_string_words(base, digits).0);
+        if let Some((value, _)) = self.bit_string_words(expression) {
+            return Some(value);
         }
         // Arithmetic on literals alone is exact, as in a testbench local:
         // `0 - 17262465143367426459` wrapped in the 64-bit kernel. A negative
@@ -930,16 +1036,12 @@ impl<'a> Lowering<'a> {
             // --- enum variants: a name resolved to its discriminant ---
             // Includes `Bool`'s `true`/`false` (desugared to `Bool::true` etc.).
             ast::Expr::Path(p) if p.segments.len() >= 2 => self.enum_variant_path(p),
-            // A radix bit-string initializer (`let v: unsigned<8> = x"AB"`) —
-            // its value bits (metavalue positions carried separately, stage 1b).
-            ast::Expr::BitStrLit { base, digits, .. } => {
-                Some(self.decode_bit_string(*base, digits).0)
+            // A bit string's value bits (`let v: unsigned<8> = x"AB"`, `"1X10"`);
+            // its metavalues are carried separately. Only a packed vector's
+            // reaches here: a `[Char]` flattens.
+            ast::Expr::BitStrLit { .. } | ast::Expr::StrLit { .. } => {
+                self.bit_string_words(e)?.0.first().copied()
             }
-            // A plain string on a logic-vector target reads as a logic array —
-            // each character is a `std_ulogic` (no prefix needed). Only
-            // reached for a single-signal (packed vector) target; a `[Char]`
-            // flattens and never lands here.
-            ast::Expr::StrLit { text, .. } => Some(self.decode_bit_string('b', text).0),
             // --- integer / const-fn arithmetic ---
             // A newtype constructor is value-transparent, so `let b: Byte =
             // Byte(200);` seeds 200. `eval_const_fns` has no rule for a call,

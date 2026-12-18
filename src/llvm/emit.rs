@@ -212,6 +212,7 @@ mod bitpack_tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -273,6 +274,30 @@ pub(crate) fn build_module_with_debug<'ctx>(
     sources: Option<&siox::diag::SourceMap>,
     debug: bool,
 ) -> Result<Module<'ctx>, String> {
+    build_module_for(ctx, design, sources, debug, false)
+}
+
+/// The module of a `--test` executable. The process runtime drives it
+/// through `sx_reset_test`, `sx_process_*` and `sx_read_word` only, so the
+/// object ABI's `sx_settle` (with a second copy of every combinational
+/// driver in its `sx_comb_*` helpers), `sx_set`, `sx_read`, `sx_set_word`
+/// and `sx_reset` are left out: about half of every test program.
+pub(crate) fn build_test_module<'ctx>(
+    ctx: &'ctx Context,
+    design: &Design,
+    sources: Option<&siox::diag::SourceMap>,
+    debug: bool,
+) -> Result<Module<'ctx>, String> {
+    build_module_for(ctx, design, sources, debug, true)
+}
+
+fn build_module_for<'ctx>(
+    ctx: &'ctx Context,
+    design: &Design,
+    sources: Option<&siox::diag::SourceMap>,
+    debug: bool,
+    test_executable: bool,
+) -> Result<Module<'ctx>, String> {
     // Reject IR a backend can't compile (bad ids, Unknown, unknown widths)
     // with a clear message rather than emitting malformed LLVM (B0).
     let issues = design.validate();
@@ -318,7 +343,8 @@ pub(crate) fn build_module_with_debug<'ctx>(
             u32::MAX
         ));
     }
-    let cg = Codegen::new(ctx, design);
+    let mut cg = Codegen::new(ctx, design);
+    cg.test_executable = test_executable;
     for expression in design
         .drivers
         .iter()
@@ -372,6 +398,16 @@ pub(crate) fn build_module_with_debug<'ctx>(
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);
     }
+    if test_executable {
+        for name in ["sx_set", "sx_read", "sx_set_word", "sx_reset"] {
+            if let Some(function) = cg.module.get_function(name) {
+                // SAFETY: nothing in the module calls the object ABI's
+                // accessors; the runtime of a test executable does not either.
+                unsafe { function.delete() };
+            }
+        }
+    }
+    remove_unused_internal_functions(&cg.module);
     // LLVM's own verifier — a well-formedness net beyond textual checks.
     if let Err(e) = cg.module.verify() {
         return Err(format!(
@@ -384,7 +420,35 @@ pub(crate) fn build_module_with_debug<'ctx>(
     Ok(cg.module)
 }
 
+/// Delete internal functions nothing calls, until none is left: helpers
+/// built ahead for every signal (masked staging, old/event word readers)
+/// that no process used. Unoptimized `-g` builds compiled them all.
+fn remove_unused_internal_functions(module: &Module<'_>) {
+    loop {
+        let unused = module
+            .get_functions()
+            .filter(|function| {
+                function.get_linkage() == Linkage::Internal
+                    && function.count_basic_blocks() > 0
+                    && inkwell::values::BasicValue::get_first_use(
+                        &function.as_global_value().as_pointer_value(),
+                    )
+                    .is_none()
+            })
+            .collect::<Vec<_>>();
+        if unused.is_empty() {
+            return;
+        }
+        for function in unused {
+            // SAFETY: an internal function with no use is unreachable.
+            unsafe { function.delete() };
+        }
+    }
+}
+
 struct Codegen<'ctx, 'd> {
+    /// Leave out the object ABI a test executable's runtime never calls.
+    test_executable: bool,
     ctx: &'ctx Context,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
@@ -525,6 +589,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         #[cfg(feature = "bitpack")]
         let (slots, words) = pack_layout(design);
         Codegen {
+            test_executable: false,
             ctx,
             module,
             builder: ctx.create_builder(),
@@ -642,8 +707,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     fn build(&self) {
         self.accessors();
         self.process_staging();
-        let comb_helpers = self.comb_helpers();
-        self.settle(&comb_helpers);
+        if !self.test_executable {
+            let comb_helpers = self.comb_helpers();
+            self.settle(&comb_helpers);
+        }
     }
 
     /// Pointer to the flag recording whether a ranged-numeric check failed.
@@ -1923,6 +1990,15 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder.build_switch(sig, done, &cases).unwrap();
         for (id, (_, bb)) in cases.iter().enumerate() {
             self.builder.position_at_end(*bb);
+            let val = match self.enum_numbers_of(SignalId(id as u32)) {
+                Some((name, numbers)) => {
+                    let codes = numbers.iter().map(|(&code, &number)| (number, code));
+                    // A number without a variant stores a code without one.
+                    let none = self.design.enum_code(name, u64::MAX).unwrap_or(0);
+                    self.translate(val, codes, i64.const_int(none, false))
+                }
+                None => val,
+            };
             self.record_range_value(SignalId(id as u32), val, None, 0);
             // Mask to the signal's width, exactly like the interpreter's
             // `set` — outside writers (runtime or FFI) may hand
@@ -1963,8 +2039,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             Vec::new();
         for (id, (_, bb)) in cases.iter().enumerate() {
             self.builder.position_at_end(*bb);
-            let v = self.fit(self.load("cur", SignalId(id as u32)), i64);
-            incoming.push((v, *bb));
+            let mut v = self.fit(self.load("cur", SignalId(id as u32)), i64);
+            if let Some((_, numbers)) = self.enum_numbers_of(SignalId(id as u32)) {
+                let numbers = numbers.iter().map(|(&code, &number)| (code, number));
+                v = self.translate(v, numbers, v);
+            }
+            incoming.push((v, self.builder.get_insert_block().unwrap()));
             self.builder.build_unconditional_branch(ret).unwrap();
         }
         self.builder.position_at_end(ret);
@@ -1982,8 +2062,54 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.word_accessors();
     }
 
+    /// The enum of `signal` and its source numbers by code, if it is stored as
+    /// other codes than those.
+    fn enum_numbers_of(&self, signal: SignalId) -> Option<(&str, &HashMap<u64, u64>)> {
+        let name = self.design.signals[signal.0 as usize]
+            .enum_type
+            .as_deref()?;
+        Some((name, self.design.enum_numbers.get(name)?))
+    }
+
+    /// `value` replaced by its pair in `pairs`, or by `other` if it has none.
+    /// `sx_set` and `sx_read` exchange an enum as the number its source gives
+    /// the variant, whatever code it is stored as.
+    fn translate(
+        &self,
+        value: IntValue<'ctx>,
+        pairs: impl Iterator<Item = (u64, u64)>,
+        other: IntValue<'ctx>,
+    ) -> IntValue<'ctx> {
+        let i64 = self.ctx.i64_type();
+        let from = self.builder.get_insert_block().unwrap();
+        let function = from.get_parent().unwrap();
+        let join = self.ctx.append_basic_block(function, "translated");
+        let mut pairs: Vec<_> = pairs.collect();
+        pairs.sort_unstable();
+        let cases: Vec<_> = pairs
+            .iter()
+            .map(|&(key, _)| {
+                let block = self.ctx.append_basic_block(function, "variant");
+                (i64.const_int(key, false), block)
+            })
+            .collect();
+        self.builder.build_switch(value, join, &cases).unwrap();
+        for (_, block) in &cases {
+            self.builder.position_at_end(*block);
+            self.builder.build_unconditional_branch(join).unwrap();
+        }
+        self.builder.position_at_end(join);
+        let phi = self.builder.build_phi(i64, "v").unwrap();
+        phi.add_incoming(&[(&other, from)]);
+        for (&(_, result), (_, block)) in pairs.iter().zip(&cases) {
+            phi.add_incoming(&[(&i64.const_int(result, false), *block)]);
+        }
+        phi.as_basic_value().into_int_value()
+    }
+
     /// `sx_set_word` / `sx_read_word`: move one machine word of a signal across
-    /// the ABI, so a value too wide for `u64` crosses a word at a time.
+    /// the ABI, so a value too wide for `u64` crosses a word at a time. They
+    /// carry the state as it is stored: an enum is its code.
     ///
     /// Word `k` of a signal is bits `[k*64, (k+1)*64)`. Reading
     /// shifts that field down and truncates; writing clears the field and ORs
@@ -3751,8 +3877,8 @@ mod tests {
                     target,
                     cond: None,
                     expr: expr.clone(),
-                    meta: None,
                     span: None,
+                    part: Vec::new(),
                 })
                 .collect(),
         });
@@ -3799,16 +3925,16 @@ mod tests {
             target: SignalId(0),
             cond: Some(expr.clone()),
             expr: Expr::Const(7),
-            meta: None,
             span: None,
+            part: Vec::new(),
         });
         design.drivers.push(Driver {
             ctx: 0,
             target: SignalId(1),
             cond: None,
             expr,
-            meta: None,
             span: None,
+            part: Vec::new(),
         });
         let llvm = emit_module_ir(&design).unwrap();
         let helper = llvm
@@ -3841,7 +3967,7 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -3853,6 +3979,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -3904,7 +4031,7 @@ mod tests {
                     table: LookupTableId(0),
                     index: Box::new(Expr::Current(SignalId(0))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             lookup_tables: vec![LookupTable {
                 element_width: 4,
@@ -3939,7 +4066,7 @@ mod tests {
                     target: SignalId(0),
                     cond: None,
                     expr: Expr::Const(7),
-                    meta: None,
+                    part: Vec::new(),
                 },
                 Driver {
                     span: None,
@@ -3951,7 +4078,7 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(0))),
                         rhs: Box::new(Expr::Current(SignalId(0))),
                     },
-                    meta: None,
+                    part: Vec::new(),
                 },
             ],
             ..Design::default()
@@ -3990,7 +4117,7 @@ mod tests {
                     hi: 7,
                     lo: 0,
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4031,7 +4158,7 @@ mod tests {
                     lhs: Box::new(nibble()),
                     rhs: Box::new(nibble()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4073,7 +4200,7 @@ mod tests {
                     lhs: Box::new(equals_zero()),
                     rhs: Box::new(equals_zero()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4112,7 +4239,7 @@ mod tests {
                     lhs: Box::new(increment()),
                     rhs: Box::new(increment()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4154,7 +4281,7 @@ mod tests {
                     lhs: Box::new(choose()),
                     rhs: Box::new(choose()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4193,7 +4320,7 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(0))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4227,7 +4354,7 @@ mod tests {
                 target,
                 cond: None,
                 expr: Expr::Current(SignalId(0)),
-                meta: None,
+                part: Vec::new(),
             });
         }
         // Any event update makes settle emit its post-commit combinational
@@ -4239,8 +4366,8 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::Current(SignalId(0)),
-                meta: None,
                 span: None,
+                part: Vec::new(),
             }],
             ctx: 1,
         }];
@@ -4283,7 +4410,7 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::Const(1),
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4295,6 +4422,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4327,6 +4455,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4361,6 +4490,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4388,7 +4518,7 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::WideConst(vec![1, 2, 3]),
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4400,6 +4530,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4442,7 +4573,7 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(0))),
                         rhs: Box::new(Expr::Current(SignalId(1))),
                     },
-                    meta: None,
+                    part: Vec::new(),
                 },
                 Driver {
                     span: None,
@@ -4454,7 +4585,7 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(3))),
                         rhs: Box::new(Expr::Current(SignalId(4))),
                     },
-                    meta: None,
+                    part: Vec::new(),
                 },
             ],
             event_blocks: vec![],
@@ -4467,6 +4598,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4505,7 +4637,7 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4517,6 +4649,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4558,7 +4691,7 @@ mod tests {
                     }),
                     rhs: Box::new(Expr::Const(0)),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4570,6 +4703,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
@@ -4608,24 +4742,24 @@ mod tests {
                     target: SignalId(3),
                     cond: None,
                     expr: Expr::Current(SignalId(2)),
-                    meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // y=c
                 Driver {
                     span: None,
                     target: SignalId(2),
                     cond: None,
                     expr: Expr::Current(SignalId(1)),
-                    meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // c=b
                 Driver {
                     span: None,
                     target: SignalId(1),
                     cond: None,
                     expr: Expr::Current(SignalId(0)),
-                    meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // b=a
             ],
             event_blocks: vec![],
@@ -4638,6 +4772,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),

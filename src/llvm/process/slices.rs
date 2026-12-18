@@ -65,15 +65,37 @@ pub(super) fn packed_label_position(range: LayoutRange, label: i64) -> Option<u3
     range.bit_position(label)
 }
 
-pub(super) fn reverse_bits<'ctx>(
+/// The elements a packed value keeps from label `left` to `right`.
+pub(super) fn packed_span(layout: &SourceLayout, left: i64, right: i64) -> Option<ElementSpan> {
+    let LayoutKind::Packed {
+        field,
+        range: Some(range),
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    Some(ElementSpan {
+        left: range.bit_position(left)?,
+        right: range.bit_position(right)?,
+        field: *field,
+    })
+}
+
+/// `value` with its elements of `field` bits in the opposite order.
+pub(super) fn reverse_elements<'ctx>(
     builder: &Builder<'ctx>,
     value: IntValue<'ctx>,
+    field: u32,
 ) -> Option<IntValue<'ctx>> {
     let width = value.get_type().get_bit_width();
+    if !width.is_multiple_of(field) {
+        return None;
+    }
     let mut reversed = value.get_type().const_zero();
-    for source in 0..width {
-        let bit = extract_region(builder, value, source, 1)?;
-        reversed = insert_region(builder, reversed, bit, width.checked_sub(source + 1)?, 1)?;
+    for source in (0..width).step_by(field as usize) {
+        let element = extract_region(builder, value, source, field)?;
+        reversed = insert_region(builder, reversed, element, width - field - source, field)?;
     }
     Some(reversed)
 }
@@ -92,15 +114,8 @@ pub(super) fn packed_slice_value<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     let layout = process_value_layout(design, base)?;
-    let LayoutKind::Packed {
-        width: base_width,
-        range: Some(range),
-        ..
-    } = layout.kind
-    else {
-        return None;
-    };
-    let width = u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?;
+    let span = packed_span(layout, left, right)?;
+    let base_width = layout_width(layout)?;
     let source = process_value_at(
         context,
         module,
@@ -113,22 +128,22 @@ pub(super) fn packed_slice_value<'ctx>(
         index_sites,
         cache,
     )?;
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
-        .ok()?;
-    let mut result = ty.const_zero();
-    let step = if left <= right { 1i64 } else { -1i64 };
-    let mut label = left;
-    for position in 0..width {
-        let source_position = packed_label_position(range, label)?;
-        let destination = width.checked_sub(position + 1)?;
-        let bit = extract_region(builder, source, source_position, 1)?;
-        result = insert_region(builder, result, bit, destination, 1)?;
-        if position + 1 != width {
-            label = label.checked_add(step)?;
-        }
+    let (_, low) = span.bits();
+    let part = extract_region(builder, source, low, span.width())?;
+    if span.reversed() {
+        reverse_elements(builder, part, span.field)
+    } else {
+        Some(part)
     }
-    Some(result)
+}
+
+/// The code of the variant of `element` that a character names.
+pub(super) fn character_code(design: &Design, element: &str, character: char) -> Option<u64> {
+    let quoted = format!("'{character}'");
+    let mut symbols = design.enum_syms.get(element)?.iter();
+    symbols.find_map(|(code, symbol)| {
+        (symbol == &quoted || symbol == &character.to_string()).then_some(*code)
+    })
 }
 
 pub(super) fn packed_string_meta<'ctx>(
@@ -140,7 +155,6 @@ pub(super) fn packed_string_meta<'ctx>(
     element: &str,
     encoding: &siox::ir::LogicEncoding,
 ) -> Option<IntValue<'ctx>> {
-    let symbols = design.enum_syms.get(element)?;
     let characters = text.chars().collect::<Vec<_>>();
     if u32::try_from(characters.len()).ok()? != width {
         return None;
@@ -154,10 +168,7 @@ pub(super) fn packed_string_meta<'ctx>(
         .ok()?;
     let mut result = ty.const_zero();
     for (position, character) in characters.into_iter().enumerate() {
-        let quoted = format!("'{character}'");
-        let discriminant = symbols.iter().find_map(|(discriminant, symbol)| {
-            (symbol == &quoted || symbol == &character.to_string()).then_some(*discriminant)
-        })?;
+        let discriminant = character_code(design, element, character)?;
         if encoding.binary.contains(&discriminant) {
             continue;
         }
@@ -172,31 +183,6 @@ pub(super) fn packed_string_meta<'ctx>(
         )?;
     }
     Some(result)
-}
-
-pub(super) fn packed_meta_unknown<'ctx>(
-    context: &'ctx Context,
-    builder: &Builder<'ctx>,
-    metadata: IntValue<'ctx>,
-    elements: u32,
-    encoding: &siox::ir::LogicEncoding,
-) -> Option<IntValue<'ctx>> {
-    let mut any = context.bool_type().const_zero();
-    for position in 0..elements {
-        let discriminant = extract_region(builder, metadata, position.checked_mul(4)?, 4)?;
-        for unknown in &encoding.unknown {
-            let equal = builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    discriminant,
-                    discriminant.get_type().const_int(*unknown, false),
-                    "pv.meta.unknown.member",
-                )
-                .ok()?;
-            any = builder.build_or(any, equal, "pv.meta.unknown.any").ok()?;
-        }
-    }
-    Some(any)
 }
 
 pub(super) fn packed_unknown_meta<'ctx>(

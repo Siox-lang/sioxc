@@ -678,13 +678,13 @@ fn derived_hardware_keeps_shared_values_when_widening_arithmetic() {
         drivers: vec![Driver {
             target: SignalId(1),
             cond: None,
-            meta: None,
             ctx: 0,
             span: Some(span),
             expr: Expr::Canonical {
                 value: previous,
                 reads: std::sync::Arc::from([SignalId(0)]),
             },
+            part: Vec::new(),
         }],
         process_ir: ir,
         ..Design::default()
@@ -751,6 +751,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                                 span: span(),
                                 kind: LayoutKind::Packed {
                                     width,
+                                    field: 1,
                                     family: "FixtureWord".into(),
                                     range: Some(LayoutRange {
                                         left: i64::from(width) - 1,
@@ -848,6 +849,7 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
         span: span(),
         kind: LayoutKind::Packed {
             width: 128,
+            field: 1,
             family: "FixtureWord".into(),
             range: Some(LayoutRange {
                 left: 127,
@@ -1430,7 +1432,13 @@ fn emits_runtime_discovery_metadata() {
                 locals: vec![],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
-                    instructions: vec![],
+                    instructions: vec![ProcessInstruction::Assign {
+                        semantics: ProcessAssignment::StagedSignal,
+                        driver_context: None,
+                        target: ProcessValueId(0),
+                        value: ProcessValueId(1),
+                        span: span(),
+                    }],
                     terminator: ProcessTerminator::Return {
                         value: None,
                         span: None,
@@ -1468,7 +1476,23 @@ fn emits_runtime_discovery_metadata() {
             processes: vec![ProcessId(0), ProcessId(1)],
         }],
         storages: vec![],
-        values: vec![],
+        values: vec![
+            ProcessValue {
+                span: span(),
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::Signal {
+                    signals: vec![siox::ir::SignalId(0)],
+                    state: ProcessSignalState::Current,
+                },
+            },
+            ProcessValue {
+                span: span(),
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::Number(ProcessNumber::Integer(vec![1])),
+            },
+        ],
         value_layouts: vec![],
     };
     let design = Design {
@@ -1492,6 +1516,8 @@ fn emits_runtime_discovery_metadata() {
     assert!(llvm.contains("define i8 @sx_process_changed(i32"));
     assert!(llvm.contains("define i8 @sx_process_storage_changed(i32"));
     assert!(llvm.contains("define internal void @sx.process.stage.0(i1"));
+    // Built for every signal, kept only where a process calls it.
+    assert!(!llvm.contains("@sx.process.stage.masked.0"));
     assert!(llvm.contains("@sx_test_count = constant i32 1"));
     assert!(llvm.contains("@sx_process_count = constant i32 2"));
     assert!(llvm.contains("@sx.test.name.0 = private constant [16 x i8] c\"examples::Smoke\\00\""));

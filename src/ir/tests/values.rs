@@ -67,8 +67,10 @@ fn a_call_result_carries_its_return_type() {
     );
     let text = d.to_ir_string();
     assert!(
-        text.contains("and 255"),
-        "masked to the return width:\n{text}"
+        // Sliced, not `and 255`: a logic `and` loses the result's
+        // metavalues (`'Z' and '1'` is `'X'`).
+        text.contains("(0 - H.e.s)[7..0] < 0"),
+        "cut to the return width:\n{text}"
     );
 }
 
@@ -250,12 +252,13 @@ fn metavalue_bit_string_creates_companion() {
         .position(|s| s.path.ends_with(".w"))
         .expect("w") as u32;
     let cid = *d.meta_of.get(&v).expect("v has a metavalue companion");
-    // "1X10": per-element discs, nibble i = element i. pos3=1, pos2=X(3),
-    // pos1=1, pos0=0 -> 0x1310. Companion is 4 bits/element wide.
+    // "1X10": per-element codes, nibble i = element i. Companion is 4
+    // bits/element wide.
+    let code = |symbol| code_of(&d, "Logic", symbol);
     assert_eq!(
         d.signals[cid as usize].init,
-        vec![0x1310],
-        "full per-element discs"
+        vec![code("'1'") << 12 | code("'X'") << 8 | code("'1'") << 4 | code("'0'")],
+        "full per-element codes"
     );
     assert_eq!(d.signals[cid as usize].width, 16, "4 bits x 4 elements");
     assert!(d.signals[cid as usize].path.ends_with(".v$meta"));
@@ -324,8 +327,8 @@ fn wide_metavalue_initializers_have_no_element_limit() {
     assert_eq!(d.signals[cid as usize].width, 68);
     assert_eq!(
         d.signals[cid as usize].init,
-        vec![0, 3],
-        "the top element's discriminant crosses the first ABI word"
+        vec![0, code_of(&d, "Logic", "'X'")],
+        "the top element's code crosses the first ABI word"
     );
 
     let driven = lower_src(
@@ -334,9 +337,10 @@ fn wide_metavalue_initializers_have_no_element_limit() {
              impl E { v = \"X0000000000000000\"; }\n",
     );
     let cid = *driven.meta_of.values().next().expect("driven companion");
+    let expected = [0, code_of(&driven, "Logic", "'X'")];
     assert!(driven.drivers.iter().any(|driver| {
         driver.target == SignalId(cid)
-            && matches!(&driver.expr, Expr::WideConst(words) if words == &[0, 3])
+            && matches!(&driver.expr, Expr::WideConst(words) if words == &expected)
     }));
 }
 
@@ -479,7 +483,7 @@ fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
         &design,
     );
     assert!(
-        rendered.contains("[31..28]"),
+        rendered.contains(&format!("and {}) != 0", 0x1111_1111)),
         "the poison predicate must inspect element 7 of the 8-element operand: {rendered}"
     );
 }

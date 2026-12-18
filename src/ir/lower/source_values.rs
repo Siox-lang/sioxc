@@ -4,11 +4,15 @@
 //! shallow expression is only one node plus child handles, not a second tree.
 
 use super::*;
+use crate::ir::logic_planes::Elementwise;
 use std::sync::Arc;
 
 mod build;
 mod metadata;
+mod planes;
 mod reconstruct;
+
+pub(super) use planes::ElementInput;
 
 /// A write of elements `lo..=hi` of a `width`-element `base` with `value`.
 #[derive(Clone, Debug)]
@@ -17,6 +21,20 @@ pub(super) struct SliceMerge {
     pub(super) value: Expr,
     pub(super) hi: u32,
     pub(super) lo: u32,
+    pub(super) width: u32,
+}
+
+/// A write of `region_width` elements from a position only known at run time.
+#[derive(Clone)]
+pub(super) struct DynamicMerge {
+    /// The vector before the write.
+    pub(super) base: Expr,
+    /// The elements written.
+    pub(super) value: Expr,
+    /// The lowest element's storage position.
+    pub(super) position: Expr,
+    pub(super) region_width: u32,
+    /// The vector's width.
     pub(super) width: u32,
 }
 
@@ -60,6 +78,8 @@ pub(super) struct SourceValues {
     /// companion is the base's with those elements' replaced, not what the
     /// masking `and`/`or` would make of it.
     pub(super) slice_merges: HashMap<ProcessValueId, SliceMerge>,
+    /// The same where the elements are known only at run time (`v[i] = x`).
+    pub(super) dynamic_merges: HashMap<ProcessValueId, DynamicMerge>,
     /// `or`s joining a concatenation's non-overlapping parts, whose companion
     /// is the parts' together, not the logic `or` table's (`'Z' or '0'` is
     /// `'X'`). Consumed by metavalue propagation, before any remap.
@@ -67,6 +87,16 @@ pub(super) struct SourceValues {
     /// Physical bit projections used to compute companion planes, not source
     /// element reads. Keep this intent until read reconstruction has finished.
     raw_bits: HashSet<ProcessValueId>,
+    /// Reads of what a signal holds where a continuous write of other elements
+    /// leaves it: not a dependency of the signal on itself.
+    pub(super) holds: HashSet<ProcessValueId>,
+    /// What a value gives per element, by its element count.
+    pub(super) elementwise: HashMap<(ProcessValueId, u32), Elementwise<ElementInput>>,
+    /// What the elements of a signal are before its first write, by whether
+    /// a clocked block writes it. See [`Self::link`].
+    pub(super) seeds: HashMap<(SignalId, bool), Expr>,
+    /// The nodes of write chains, by their operands.
+    links: HashMap<(Vec<ProcessValueId>, crate::diag::Span), ProcessValueId>,
     meta_epoch: usize,
     meta_presence: Vec<bool>,
 }
@@ -82,6 +112,32 @@ impl SourceValues {
         self.merge_meta.insert(value, merge);
         self.meta_presence.clear();
     }
+    /// `value` cut or zero-extended to `width` bits, whatever its own are.
+    pub(super) fn at_width(&mut self, value: &Expr, width: u32, span: crate::diag::Span) -> Expr {
+        let operand = self.append(value, span, None);
+        let value = self.push_node(
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(width),
+                kind: ProcessValueKind::RawResize { operand },
+            },
+            None,
+        );
+        self.reference(value)
+    }
+
+    /// Replace leaves by constants, and the signals read through them.
+    pub(super) fn set_constants(&mut self, constants: Vec<(ProcessValueId, Vec<u64>)>) {
+        for (id, words) in constants {
+            self.ir.values[id.0 as usize].kind =
+                ProcessValueKind::Number(ProcessNumber::Integer(words));
+        }
+        self.reads.clear();
+        self.record_reads(0);
+        self.clear_analysis();
+    }
+
     pub(super) fn reference(&self, id: ProcessValueId) -> Expr {
         Expr::Canonical {
             value: id,
@@ -328,8 +384,37 @@ impl SourceValues {
         self.real.clear();
         self.non_integer.clear();
         self.meta_width.clear();
+        self.elementwise.clear();
         self.coerced_real.clear();
         self.meta_presence.clear();
+        self.seeds.clear();
+        self.links.clear();
+    }
+
+    /// A node of the chain of writes a partial write builds on. The chain of
+    /// each write is that of the write before it and one node more: built
+    /// again, `n` writes took `n * n` nodes.
+    pub(super) fn link(&mut self, kind: ProcessValueKind, span: crate::diag::Span) -> Expr {
+        let key = (
+            super::super::process::process_value_dependencies(&kind),
+            span,
+        );
+        let known =
+            (self.links.get(&key).copied()).filter(|id| self.ir.values[id.0 as usize].kind == kind);
+        let id = known.unwrap_or_else(|| {
+            let id = self.push_node(
+                ProcessValue {
+                    span,
+                    ty: None,
+                    bit_width: None,
+                    kind,
+                },
+                None,
+            );
+            self.links.insert(key, id);
+            id
+        });
+        self.reference(id)
     }
 
     /// Inspect only the fixed lookup shape, never project or expand its index.
@@ -440,6 +525,20 @@ impl SourceValues {
 
     /// Storage-free locals still have a declared representation. Keep that
     /// boundary in the arena, including signed ranges and nominal families.
+    /// The enum a value bound to a layout holds.
+    pub(super) fn enum_of(&self, expression: &Expr) -> Option<String> {
+        let Expr::Canonical { value, .. } = expression else {
+            return None;
+        };
+        match &(self.ir.value_layouts.get(value.0 as usize)?.as_ref()?).kind {
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Enum(name),
+                ..
+            } => Some(name.clone()),
+            _ => None,
+        }
+    }
+
     fn bind_layout(
         &mut self,
         expression: &Expr,
@@ -545,6 +644,62 @@ impl SourceValues {
     }
 }
 
+/// A plain array of an enum in a layout.
+struct EnumArray {
+    /// Where it is, as its leaf is named.
+    path: String,
+    range: LayoutRange,
+    /// The bits each element takes.
+    field: u32,
+    /// Whether its elements share a register.
+    joined: bool,
+}
+
+fn enum_arrays(layout: &SourceLayout, path: String, out: &mut Vec<EnumArray>) {
+    match &layout.kind {
+        LayoutKind::Packed {
+            field,
+            family,
+            range: Some(range),
+            ..
+        } if family.is_empty() => out.push(EnumArray {
+            path,
+            range: *range,
+            field: *field,
+            joined: true,
+        }),
+        LayoutKind::Array {
+            range: Some(range),
+            element,
+        } => match element.kind {
+            LayoutKind::Scalar {
+                width,
+                domain: ScalarDomain::Enum(_),
+                ..
+            } => out.push(EnumArray {
+                path,
+                range: *range,
+                field: width,
+                joined: false,
+            }),
+            LayoutKind::Scalar { .. } => {}
+            _ => {
+                for label in loop_range(range.left, range.right) {
+                    enum_arrays(element, format!("{path}[{label}]"), out);
+                }
+            }
+        },
+        LayoutKind::Struct { fields, .. } => {
+            for field in fields {
+                let separator = if path.is_empty() { "" } else { "." };
+                let path = format!("{path}{separator}{}", field.name);
+                enum_arrays(&field.layout, path, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn visit_references(expression: &mut Expr, visit: &mut impl FnMut(ProcessValueId) -> Expr) {
     match expression {
         Expr::Canonical { value, .. } => *expression = visit(*value),
@@ -590,7 +745,6 @@ impl HardwareDraft {
                     .cond
                     .iter_mut()
                     .chain(std::iter::once(&mut write.expr))
-                    .chain(write.meta.iter_mut())
             })
             .chain(self.event_blocks.iter_mut().flat_map(|block| {
                 std::iter::once(&mut block.condition).chain(block.updates.iter_mut().flat_map(
@@ -599,7 +753,6 @@ impl HardwareDraft {
                             .cond
                             .iter_mut()
                             .chain(std::iter::once(&mut write.expr))
-                            .chain(write.meta.iter_mut())
                     },
                 ))
             }))
@@ -749,7 +902,7 @@ impl Lowering<'_> {
             let id = arena.bind_layout(&expression, layout, span);
             arena.reference(id)
         };
-        match value {
+        match self.fit_packed_leaves(value, &layout, span) {
             Val::Scalar(expression) => Val::Scalar(bind(expression, layout)),
             Val::Fields(fields) => {
                 let mut layouts = HashMap::new();
@@ -768,6 +921,158 @@ impl Lowering<'_> {
                 )
             }
         }
+    }
+
+    /// A value whose packed arrays come as their elements (`[0]`, `v[1]`), as
+    /// constants keep them, with each joined; and one whose elements the layout
+    /// keeps apart, split.
+    fn fit_packed_leaves(&self, value: Val, layout: &SourceLayout, span: crate::diag::Span) -> Val {
+        let mut arrays = Vec::new();
+        enum_arrays(layout, String::new(), &mut arrays);
+        if arrays.is_empty() {
+            return value;
+        }
+        let mut fields = match value {
+            Val::Scalar(whole) => vec![(String::new(), whole)],
+            Val::Fields(fields) => fields,
+        };
+        for array in arrays {
+            let EnumArray {
+                path,
+                range,
+                field,
+                joined,
+            } = array;
+            let names: Vec<String> = loop_range(range.left, range.right)
+                .into_iter()
+                .map(|label| format!("{path}[{label}]"))
+                .collect();
+            let whole = fields.iter().position(|(name, _)| *name == path);
+            if let (false, Some(at)) = (joined, whole) {
+                let (_, whole) = fields.remove(at);
+                let positions = (0..names.len() as u32).rev();
+                let words = self.constant_bits(&whole, names.len() as u32 * field);
+                fields.extend(names.into_iter().zip(positions).map(|(name, position)| {
+                    let part = ElementSpan::one(position, field);
+                    let element = match &words {
+                        Some(words) => {
+                            let at = part.bits().1;
+                            let word = words.get(at as usize / 64).copied().unwrap_or(0);
+                            Expr::Const((word >> (at % 64)) & (u64::MAX >> (64 - field)))
+                        }
+                        None => self.packed_elements(&whole, part, span),
+                    };
+                    (name, element)
+                }));
+            } else if let (true, None) = (joined, whole) {
+                let elements: Vec<Expr> = names
+                    .iter()
+                    .filter_map(|name| fields.iter().find(|(field, _)| field == name))
+                    .map(|(_, element)| element.clone())
+                    .collect();
+                if elements.len() != names.len() {
+                    continue;
+                }
+                let names: HashSet<String> = names.into_iter().collect();
+                fields.retain(|(name, _)| !names.contains(name));
+                fields.push((path, self.join_all(elements, field, span)));
+            }
+        }
+        match fields.as_slice() {
+            [(name, whole)] if name.is_empty() => Val::Scalar(whole.clone()),
+            _ => Val::Fields(fields),
+        }
+    }
+
+    /// The low `width` bits of a value made of constants by the operations that
+    /// join, pick and replace elements, as a function that fills an array
+    /// returns it. `None` for any other value.
+    pub(super) fn constant_bits(&self, value: &Expr, width: u32) -> Option<Vec<u64>> {
+        let count = width.div_ceil(64).max(1) as usize;
+        let fit = |mut words: Vec<u64>| {
+            words.resize(count, 0);
+            if !width.is_multiple_of(64) {
+                words[count - 1] &= (1 << (width % 64)) - 1;
+            }
+            words
+        };
+        // `words` moved up by `by` bits, or down where it is negative.
+        let moved = |words: &[u64], by: i64| {
+            let bit = |at: i64| {
+                let word = usize::try_from(at.div_euclid(64)).ok()?;
+                Some(words.get(word)? >> at.rem_euclid(64) & 1)
+            };
+            let mut out = vec![0; count];
+            for at in 0..i64::from(width) {
+                out[at as usize / 64] |= bit(at - by).unwrap_or(0) << (at % 64);
+            }
+            out
+        };
+        match value {
+            Expr::Const(word) => Some(fit(vec![*word])),
+            Expr::WideConst(words) => Some(fit(words.clone())),
+            Expr::Canonical { value: id, .. } => {
+                let node = self.source_node(*id);
+                self.constant_bits(&node, width).or_else(|| {
+                    let values = &self.source_values.borrow().ir.values;
+                    let number = crate::ir::arena_constant_integer(*id, values)?;
+                    (width <= 64).then(|| fit(vec![number as u64]))
+                })
+            }
+            Expr::Slice { base, hi, lo } => {
+                let base = self.constant_bits(base, hi.checked_add(1)?)?;
+                Some(moved(&base, -i64::from(*lo)))
+            }
+            Expr::Select { cond, then, els } => {
+                let taken = self.constant_condition(cond)?;
+                self.constant_bits(if taken { then } else { els }, width)
+            }
+            Expr::Binary {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } => {
+                let by = u32::try_from(self.constant_expr(rhs)?).ok()?;
+                Some(moved(&self.constant_bits(lhs, width)?, i64::from(by)))
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let join: fn(u64, u64) -> u64 = match op {
+                    BinOp::And => |left, right| left & right,
+                    BinOp::Or => |left, right| left | right,
+                    BinOp::Xor => |left, right| left ^ right,
+                    _ => return None,
+                };
+                let left = self.constant_bits(lhs, width)?;
+                let right = self.constant_bits(rhs, width)?;
+                Some(
+                    left.into_iter()
+                        .zip(right)
+                        .map(|(l, r)| join(l, r))
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Elements of `field` bits joined, the first one highest.
+    pub(super) fn join_all(
+        &self,
+        elements: Vec<Expr>,
+        field: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let constant: Option<Vec<u64>> = elements
+            .iter()
+            .map(|element| self.constant_expr(element).map(|code| code as u64))
+            .collect();
+        if let Some(codes) = constant.filter(|codes| !codes.is_empty()) {
+            return words_const(crate::ir::storage::joined(&codes, field));
+        }
+        elements
+            .into_iter()
+            .reduce(|higher, next| self.join_elements(&higher, &next, field, span))
+            .unwrap_or(Expr::Unknown)
     }
 
     /// An explicit scalar evaluation boundary, unlike an inferred type hint
@@ -1100,9 +1405,9 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: arena.reference(root),
-            meta: None,
             ctx: 0,
             span: Some(span),
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(arena.ir.values.len(), 5);
@@ -1163,9 +1468,9 @@ mod tests {
             target: SignalId(1),
             cond: None,
             expr: arena.reference(mapped[scalar.0 as usize]),
-            meta: None,
             ctx: 0,
             span: Some(span),
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(arena.ir.values.len(), 3);
@@ -1324,9 +1629,9 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: arena.reference(mapped[root.0 as usize]),
-            meta: None,
             ctx: 0,
             span: Some(span),
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(
@@ -1396,8 +1701,8 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: arena.reference(value),
-            meta: None,
             ctx: 0,
+            part: Vec::new(),
         });
         arena.retain_reachable(&mut draft);
         assert_eq!(arena.ir.values.len(), 2);

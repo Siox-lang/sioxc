@@ -326,7 +326,16 @@ pub(super) fn process_binary<'ctx>(
         && packed_comparison_width.flatten().is_none()
         && (process_value_is_signed(design, left) || process_value_is_signed(design, right));
     let signed_operands = signed || signed_equality;
-    let operand_width = if signed_operands {
+    // A wrapping `+ - *` keeps only its low `result_width` bits, which no
+    // higher operand bit reaches: the sign bit only matters to comparisons,
+    // division and right shifts. Asking for it here made every link of a
+    // chain one bit wider than the next, and each new width built the whole
+    // chain again.
+    let wraps = matches!(
+        operation,
+        ProcessBinaryOp::SignedAdd | ProcessBinaryOp::SignedSub | ProcessBinaryOp::SignedMul
+    );
+    let operand_width = if signed_operands && !wraps {
         operand_width.checked_add(1)?
     } else {
         operand_width
@@ -365,6 +374,28 @@ pub(super) fn process_binary<'ctx>(
             cache,
         )?;
         let ty = left.get_type();
+        // A constant amount inside the width needs no range check: the
+        // checked form cost five instructions more per shift, 1,700 of them
+        // in one unrolled square root.
+        if let Some(amount) = siox::ir::arena_constant_integer(right_id, &design.process_ir.values)
+            .and_then(|amount| u64::try_from(amount).ok())
+            .filter(|amount| *amount < u64::from(operand_width))
+        {
+            let amount = ty.const_int(amount, false);
+            let shifted = if matches!(operation, ProcessBinaryOp::Shl) {
+                builder.build_left_shift(left, amount, "pv.shl").ok()?
+            } else {
+                builder
+                    .build_right_shift(
+                        left,
+                        amount,
+                        matches!(operation, ProcessBinaryOp::ArithmeticShr),
+                        "pv.shr",
+                    )
+                    .ok()?
+            };
+            return fit(builder, shifted, result_width);
+        }
         let limit = ty.const_int(u64::from(operand_width), false);
         let out_of_range = builder
             .build_int_compare(IntPredicate::UGE, right, limit, "pv.shift.oob")
@@ -886,8 +917,10 @@ pub(super) fn dynamic_index_region<'ctx>(
             element,
         } => (*range, layout_width(element)?, true),
         LayoutKind::Packed {
-            range: Some(range), ..
-        } => (*range, 1, false),
+            range: Some(range),
+            field,
+            ..
+        } => (*range, *field, false),
         _ => return None,
     };
     if element_width != result_width {

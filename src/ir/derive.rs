@@ -61,9 +61,9 @@ fn process_forms(
                     target: assignment.target,
                     cond: assignment.guard,
                     expr: assignment.value,
-                    meta: None,
                     ctx: assignment.driver_context,
                     span: Some(assignment.span),
+                    part: Vec::new(),
                 });
             }
         }
@@ -128,8 +128,8 @@ fn process_forms(
                         target: assignment.target,
                         cond: assignment.guard,
                         expr: assignment.value,
-                        meta: None,
                         span: Some(assignment.span),
+                        part: Vec::new(),
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -702,9 +702,9 @@ mod tests {
                 target: SignalId(2),
                 cond: None,
                 expr: Expr::Const(1),
-                meta: None,
                 ctx: 77,
                 span: Some(span),
+                part: Vec::new(),
             }],
             process_ir,
             ..Design::default()

@@ -42,6 +42,7 @@ impl<'a> Lowering<'a> {
             sink,
             resolved,
             expr_types: HashMap::new(),
+            literal_elements: HashMap::new(),
             promotions: HashMap::new(),
             conversions: HashMap::new(),
             covered_matches: std::collections::HashSet::new(),
@@ -70,6 +71,7 @@ impl<'a> Lowering<'a> {
             inline_depth: std::cell::Cell::new(0),
             inlining_methods: std::cell::RefCell::new(Vec::new()),
             meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
+            code_elements: HashMap::new(),
             compare_companions: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
             depth_exceeded: std::cell::RefCell::new(Vec::new()),
@@ -88,6 +90,7 @@ impl<'a> Lowering<'a> {
             cur_instance_path: String::new(),
             unelaborated_instance_uses: std::cell::RefCell::new(Vec::new()),
             self_signal: std::cell::Cell::new(None),
+            self_part: std::cell::Cell::new(None),
             param_types: std::cell::RefCell::new(HashMap::new()),
             param_integers: std::cell::RefCell::new(HashSet::new()),
             param_widths: std::cell::RefCell::new(HashMap::new()),
@@ -107,7 +110,7 @@ impl<'a> Lowering<'a> {
             plain_out_ports: Vec::new(),
             undriven_lets: Vec::new(),
             unbuilt: std::collections::HashSet::new(),
-            element_writes: HashMap::new(),
+            element_of: HashMap::new(),
             unused_lets: Vec::new(),
             out: Design::default(),
             hardware: HardwareDraft::default(),
@@ -330,6 +333,7 @@ impl<'a> Lowering<'a> {
             self.free_fns
                 .insert_associated_default(format!("{ty}::{}", f.name.text), f);
         }
+        self.store_codes();
         // Constants are order-independent. Keep the narrow signed value table
         // for widths/generate conditions, and a separate exact literal table
         // for signal values so a 128-bit constant never passes through i64.
@@ -634,7 +638,7 @@ impl<'a> Lowering<'a> {
                                     // until that state is canonical Process IR.
                                     if let Some(&(signal, direction)) = sub_ports.get(&port) {
                                         if direction != Some(ast::Direction::Out) {
-                                            let expression = self.lower_expr(&value);
+                                            let expression = self.lower_for_signal(&value, signal);
                                             if !matches!(expression, Expr::Unknown) {
                                                 let ctx = self.next_ctx_at(ast::expr_span(&value));
                                                 self.hardware.drivers.push(Driver {
@@ -642,8 +646,8 @@ impl<'a> Lowering<'a> {
                                                     target: signal,
                                                     cond: None,
                                                     expr: expression,
-                                                    meta: None,
                                                     ctx,
+                                                    part: Vec::new(),
                                                 });
                                             }
                                         }
@@ -686,8 +690,8 @@ impl<'a> Lowering<'a> {
                                                 target: *signal,
                                                 cond: None,
                                                 expr: expression.clone(),
-                                                meta: None,
                                                 ctx,
+                                                part: Vec::new(),
                                             });
                                         }
                                         continue;
@@ -723,8 +727,8 @@ impl<'a> Lowering<'a> {
                                                 target: signal,
                                                 cond: None,
                                                 expr: expression,
-                                                meta: None,
                                                 ctx,
+                                                part: Vec::new(),
                                             });
                                         }
                                     } else if let ast::Expr::Array { elems, .. } = &value {
@@ -757,8 +761,8 @@ impl<'a> Lowering<'a> {
                                                 target: signal,
                                                 cond: None,
                                                 expr: expression,
-                                                meta: None,
                                                 ctx,
+                                                part: Vec::new(),
                                             });
                                         }
                                     }
@@ -925,6 +929,9 @@ impl<'a> Lowering<'a> {
                 if let Some(element) = self.out.array_element_enums.get(&outs[0].0).cloned() {
                     self.out.array_element_enums.insert(net.0, element);
                 }
+                if let Some(elements) = self.code_elements.get(&outs[0].0).cloned() {
+                    self.code_elements.insert(net.0, elements);
+                }
                 for &out in &outs {
                     let ctx = self.next_ctx();
                     self.hardware.drivers.push(Driver {
@@ -932,8 +939,8 @@ impl<'a> Lowering<'a> {
                         target: net,
                         cond: None,
                         expr: Expr::Current(out),
-                        meta: None,
                         ctx,
+                        part: Vec::new(),
                     });
                 }
                 self.out.testbench_nets.insert(path, net);
@@ -952,8 +959,8 @@ impl<'a> Lowering<'a> {
                         target: i,
                         cond: None,
                         expr: Expr::Current(o),
-                        meta: None,
                         ctx,
+                        part: Vec::new(),
                     });
                 }
             }
@@ -1014,7 +1021,8 @@ impl<'a> Lowering<'a> {
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) -> bool {
-        let layout = self.source_layout(&constant.ty, scope);
+        let stored = self.source_layout(&constant.ty, scope);
+        let layout = stored.spread();
         if !matches!(
             layout.kind,
             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
@@ -1030,7 +1038,8 @@ impl<'a> Lowering<'a> {
             self.bad_operators.borrow().len(),
             self.bad_conversions.borrow().len(),
         );
-        let value = self.lower_shaped_source(&constant.value, &HashMap::new(), &layout);
+        let value = self.lower_shaped_source(&constant.value, &HashMap::new(), &stored);
+        let value = self.bind_value_layout(value, layout, ast::expr_span(&constant.value));
         let leaves = match value {
             Val::Fields(leaves)
                 if !leaves.is_empty() && leaves.iter().all(|(_, v)| is_constant_value(v)) =>
@@ -1062,7 +1071,14 @@ impl<'a> Lowering<'a> {
             }
             // A leaf bound through its layout is canonical, not a bare
             // `Const`, and was left out: `[[M; 0]; 1] + 1` named nothing (#701).
-            if let Some(narrow) = self.constant_expr(&value) {
+            let enumeration = self.source_values.borrow().enum_of(&value);
+            let narrow = self.constant_expr(&value).and_then(|code| {
+                let Some(enumeration) = enumeration else {
+                    return Some(code);
+                };
+                self.constant_number(Some(&enumeration), code as u64)
+            });
+            if let Some(narrow) = narrow {
                 self.consts.insert(key.clone(), narrow);
             }
             self.const_values.insert(key, value);
@@ -1114,6 +1130,13 @@ impl<'a> Lowering<'a> {
         true
     }
 
+    /// A constant of `enumeration` as the number its source gives it, which is
+    /// what `consts` holds for `integer(X)`; `const_values` holds its code.
+    fn constant_number(&self, enumeration: Option<&str>, code: u64) -> Option<i64> {
+        let number = enumeration.map_or(code, |name| self.out.enum_number(name, code));
+        i64::try_from(number).ok()
+    }
+
     /// The constant forms written out in source: literals, tables, struct
     /// literals, aliases and table slices.
     fn fold_const_literal(
@@ -1135,7 +1158,7 @@ impl<'a> Lowering<'a> {
         if let ast::Expr::CharLit { ch, .. } = &constant.value {
             let ty = self.free_fns.type_head_key(&constant.ty);
             if let Expr::Const(disc) = self.resolve_char_literal(ty.as_deref(), Expr::Logic(*ch)) {
-                if let Ok(narrow) = i64::try_from(disc) {
+                if let Some(narrow) = self.constant_number(ty.as_deref(), disc) {
                     self.consts.insert(name.to_string(), narrow);
                 }
                 self.const_values
@@ -1202,7 +1225,7 @@ impl<'a> Lowering<'a> {
                 };
                 for (offset, value) in values.iter().enumerate() {
                     if let (Expr::Const(word), Ok(offset)) = (value, i64::try_from(offset)) {
-                        if let Ok(narrow) = i64::try_from(*word) {
+                        if let Some(narrow) = self.constant_number(enumeration.as_deref(), *word) {
                             let label = if ascending {
                                 left + offset
                             } else {
@@ -1320,7 +1343,10 @@ impl<'a> Lowering<'a> {
             // work, which is what made it look supported.
             if path.segments.len() >= 2 {
                 if let Some(disc) = self.enum_variant_path(path) {
-                    self.consts.insert(name.to_string(), disc as i64);
+                    let ty = self.free_fns.type_head_key(&constant.ty);
+                    if let Some(narrow) = self.constant_number(ty.as_deref(), disc) {
+                        self.consts.insert(name.to_string(), narrow);
+                    }
                     self.const_values
                         .insert(name.to_string(), Expr::Const(disc));
                     return true;
@@ -1349,7 +1375,8 @@ impl<'a> Lowering<'a> {
                 }
                 Err(value) => {
                     if let Expr::Const(word) = &value {
-                        if let Ok(narrow) = i64::try_from(*word) {
+                        let ty = self.free_fns.type_head_key(&constant.ty);
+                        if let Some(narrow) = self.constant_number(ty.as_deref(), *word) {
                             self.consts.insert(name.to_string(), narrow);
                         }
                     }
@@ -1419,6 +1446,16 @@ impl<'a> Lowering<'a> {
             return eval_const_fns(expression, &env, &self.free_fns, 0);
         }
         eval_const_fns(expression, env, &self.free_fns, 0)
+    }
+
+    /// As [`Self::eval_const`], where plain integers give what the types do.
+    pub(super) fn eval_const_exact(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, i64>,
+    ) -> Option<i64> {
+        let call = self.source_call_constants(env);
+        eval_const_exact(expression, call.as_ref().unwrap_or(env), &self.free_fns)
     }
 }
 

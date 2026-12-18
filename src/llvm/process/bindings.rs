@@ -94,10 +94,16 @@ pub(super) fn process_scalar_logic_encoding(
     packed_logic_layout(design, process_value_layout(design, *base)?).map(|(_, encoding)| encoding)
 }
 
-/// One concatenation part's width: a scalar logic enum joins as one element,
-/// not as its discriminant's bits (`{n, l}` of an `unsigned<3>` is 4 bits).
-pub(super) fn concat_part_width(design: &Design, part: ProcessValueId) -> Option<u32> {
-    if process_scalar_logic_encoding(design, part).is_some() {
+/// Whether a concatenation joins whole codes, as an array of a wide enum holds
+/// them, rather than the bits of a vector.
+pub(super) fn concat_joins_codes(design: &Design, id: ProcessValueId) -> bool {
+    process_value_layout(design, id).is_some_and(|layout| layout.field() > 1)
+}
+
+/// One concatenation part's width: a scalar logic enum joins a vector as one
+/// element, not as its code's bits (`{n, l}` of an `unsigned<3>` is 4 bits).
+pub(super) fn concat_part_width(design: &Design, part: ProcessValueId, codes: bool) -> Option<u32> {
+    if !codes && process_scalar_logic_encoding(design, part).is_some() {
         return Some(1);
     }
     design.process_ir.values.get(part.0 as usize)?.bit_width
@@ -142,8 +148,10 @@ pub(super) fn packed_logic_layout<'a>(
     design: &'a Design,
     layout: &'a SourceLayout,
 ) -> Option<(u32, &'a siox::ir::LogicEncoding)> {
+    // Wider elements are whole codes, with no companion.
     let LayoutKind::Packed {
         width,
+        field: 1,
         element_enum: Some(element),
         ..
     } = &layout.kind
@@ -165,6 +173,7 @@ pub(super) fn packed_resize_operand_layout(
     span: siox::diag::Span,
 ) -> Option<SourceLayout> {
     let LayoutKind::Packed {
+        field: 1,
         family,
         element_enum: Some(element_enum),
         ..
@@ -176,6 +185,7 @@ pub(super) fn packed_resize_operand_layout(
         span,
         kind: LayoutKind::Packed {
             width,
+            field: 1,
             family: family.clone(),
             range: Some(LayoutRange {
                 left: 0,
@@ -255,7 +265,10 @@ fn bitwise_operand_layout(design: &Design, operand: ProcessValueId) -> Option<&S
 /// the value frame. Allocate a plane only when a recursive packed leaf needs it.
 pub(super) fn layout_has_packed_metadata(design: &Design, layout: &SourceLayout) -> bool {
     match &layout.kind {
-        LayoutKind::Packed { .. } => packed_logic_layout(design, layout).is_some(),
+        // A plain array keeps only elements of one bit, which have no unknowns.
+        LayoutKind::Packed { family, .. } => {
+            !family.is_empty() && packed_logic_layout(design, layout).is_some()
+        }
         // A runtime array is a handle; its elements come from a binary file
         // and are always two-valued, so they carry no companion plane.
         LayoutKind::Array { range: None, .. } if runtime_handle_layout(Some(layout)).is_some() => {

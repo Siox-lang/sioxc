@@ -415,6 +415,7 @@ impl Lowering<'_> {
                 span: ast::expr_span(expression),
                 kind: LayoutKind::Packed {
                     width: *len,
+                    field: 1,
                     range: Some(crate::ir::LayoutRange {
                         left: low + i64::from(*len) - 1,
                         right: *low,
@@ -471,8 +472,25 @@ impl Lowering<'_> {
                     if let ([argument], [segment]) = (args.as_slice(), path.segments.as_slice()) {
                         if self.array_families.contains(&segment.text) {
                             let mut layout = self.source_operand_layout(argument, env)?;
-                            if let LayoutKind::Packed { family, .. } = &mut layout.kind {
+                            if let LayoutKind::Packed {
+                                width,
+                                field,
+                                family,
+                                range,
+                                element_enum,
+                            } = &mut layout.kind
+                            {
                                 family.clone_from(&segment.text);
+                                // Codes become the bits of the family's own.
+                                if *field > 1 {
+                                    *width /= *field;
+                                    *field = 1;
+                                    *range = Some(LayoutRange {
+                                        left: i64::from(*width) - 1,
+                                        right: 0,
+                                    });
+                                    *element_enum = self.array_element_enum(family);
+                                }
                             }
                             return Some(layout);
                         }
@@ -497,6 +515,7 @@ impl Lowering<'_> {
                                     span: ast::expr_span(expression),
                                     kind: LayoutKind::Packed {
                                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
+                                        field: 1,
                                         range: Some(crate::ir::LayoutRange { left, right }),
                                         element_enum: self.array_element_enum(&family),
                                         family,
@@ -685,7 +704,7 @@ impl Lowering<'_> {
                 if matches!(
                     layout.kind,
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                ) =>
+                ) || (layout.field() > 1 && Self::reads_shape(expression, layout)) =>
             {
                 self.lower_shaped_source(expression, env, layout)
             }
@@ -706,12 +725,7 @@ impl Lowering<'_> {
         }
         let layout = self.source_operand_layout(base, env)?;
         if attribute == "length" {
-            let length = match &layout.kind {
-                LayoutKind::Array { range, .. } => range.and_then(LayoutRange::len),
-                LayoutKind::Packed { width, .. } => Some(u64::from(*width)),
-                _ => None,
-            }?;
-            return Some(Expr::Const(length));
+            return Some(Expr::Const(layout.length()?));
         }
         let range = layout.index_range()?;
         let value = match attribute {
@@ -757,7 +771,7 @@ impl Lowering<'_> {
         layout: &SourceLayout,
         index: &ast::Expr,
         env: &HashMap<String, Val>,
-    ) -> Option<(u32, u32)> {
+    ) -> Option<ElementSpan> {
         let range = layout.index_range()?;
         let (left, right) = match index {
             ast::Expr::Range { lo, hi, .. } => {
@@ -773,7 +787,11 @@ impl Lowering<'_> {
             ),
             _ => return None,
         };
-        Some((range.bit_position(left)?, range.bit_position(right)?))
+        Some(ElementSpan {
+            left: range.bit_position(left)?,
+            right: range.bit_position(right)?,
+            field: layout.field(),
+        })
     }
 
     pub(super) fn source_packed_result_layout(
@@ -786,9 +804,9 @@ impl Lowering<'_> {
             index,
             ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
         ) {
-            let (left, right) = self.source_packed_slice_bounds(layout, index, env)?;
-            let width = left.abs_diff(right).checked_add(1)?;
+            let count = self.source_packed_slice_bounds(layout, index, env)?.count();
             let LayoutKind::Packed {
+                field,
                 family,
                 element_enum,
                 ..
@@ -797,19 +815,41 @@ impl Lowering<'_> {
                 return None;
             };
             LayoutKind::Packed {
-                width,
+                width: count.checked_mul(*field)?,
+                field: *field,
                 family: family.clone(),
-                range: Some(LayoutRange {
-                    left: i64::from(width - 1),
-                    right: 0,
+                // `[Bit; 4]` is `0..3`, a vector of four `3..0`.
+                range: Some(if family.is_empty() {
+                    LayoutRange {
+                        left: 0,
+                        right: i64::from(count - 1),
+                    }
+                } else {
+                    LayoutRange {
+                        left: i64::from(count - 1),
+                        right: 0,
+                    }
                 }),
                 element_enum: element_enum.clone(),
             }
         } else {
+            // An element of a plain array is its enum's value; one of a vector
+            // is the bit its encoding gives.
+            let (width, element) = match &layout.kind {
+                LayoutKind::Packed {
+                    field,
+                    family,
+                    element_enum,
+                    ..
+                } if family.is_empty() => (*field, element_enum.clone()),
+                _ => (1, None),
+            };
             LayoutKind::Scalar {
-                width: 1,
-                domain: ScalarDomain::Bits,
-                nominal: None,
+                width,
+                domain: element
+                    .clone()
+                    .map_or(ScalarDomain::Bits, ScalarDomain::Enum),
+                nominal: element,
                 value_range: None,
             }
         };
@@ -819,18 +859,79 @@ impl Lowering<'_> {
         })
     }
 
-    /// The storage bit a constant, in-range index selects.
+    /// Elements of a packed value, as they are written: against the declared
+    /// direction, the first one still becomes the highest, so their order
+    /// reverses.
+    pub(super) fn packed_elements(
+        &self,
+        value: &Expr,
+        part: ElementSpan,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if !part.reversed() {
+            let (hi, lo) = part.bits();
+            return self.source_slice(value, hi, lo, span);
+        }
+        part.positions()
+            .map(|position| {
+                let (hi, lo) = ElementSpan::one(position, part.field).bits();
+                let mut arena = self.source_values.borrow_mut();
+                arena.raw_slice(value, hi, lo, span)
+            })
+            .reduce(|higher, next| self.join_elements(&higher, &next, part.field, span))
+            .unwrap_or(Expr::Unknown)
+    }
+
+    /// `base` with `value` written to the elements of `part`, as they are
+    /// written. `width` is the whole value's.
+    pub(super) fn merge_elements(
+        &self,
+        base: Expr,
+        part: ElementSpan,
+        value: Expr,
+        width: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let value = if part.reversed() {
+            self.packed_elements(&value, part.alone(), span)
+        } else {
+            value
+        };
+        let (hi, lo) = part.bits();
+        self.merge_slice(base, hi, lo, value, width, span)
+    }
+
+    /// `higher` above the `width` bits of `lower`.
+    pub(super) fn join_elements(
+        &self,
+        higher: &Expr,
+        lower: &Expr,
+        width: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let shifted = self.source_binary(BinOp::Shl, higher, &Expr::Const(u64::from(width)), span);
+        let joined = self.source_binary(BinOp::Or, &shifted, lower, span);
+        if let Expr::Canonical { value, .. } = &joined {
+            let mut arena = self.source_values.borrow_mut();
+            arena.disjoint_joins.insert(*value);
+        }
+        joined
+    }
+
+    /// The element a constant, in-range index selects.
     pub(super) fn constant_packed_index(
         &self,
         layout: &SourceLayout,
         index: &ast::Expr,
         env: &HashMap<String, Val>,
-    ) -> Option<u32> {
+    ) -> Option<ElementSpan> {
         let range = layout.index_range()?;
-        range.bit_position(self.constant_expr(&self.lower_scalar_env(index, env))?)
+        let position =
+            range.bit_position(self.constant_expr(&self.lower_scalar_env(index, env))?)?;
+        Some(ElementSpan::one(position, layout.field()))
     }
 
-    fn source_packed_access(
+    pub(super) fn source_packed_access(
         &self,
         value: Expr,
         layout: &SourceLayout,
@@ -842,29 +943,12 @@ impl Lowering<'_> {
             index,
             ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
         ) {
-            let (left, right) = self.source_packed_slice_bounds(layout, index, env)?;
-            if left >= right {
-                self.source_slice(&value, left, right, span)
-            } else {
-                // Written ascending slices reverse significance, just like
-                // the existing signal and block-local access paths.
-                let mut result = Expr::Const(0);
-                for physical in left..=right {
-                    let bit = self.source_slice(&value, physical, physical, span);
-                    let shifted = self.source_binary(
-                        BinOp::Shl,
-                        &bit,
-                        &Expr::Const(u64::from(right - physical)),
-                        span,
-                    );
-                    result = self.source_binary(BinOp::Or, &result, &shifted, span);
-                }
-                result
-            }
-        } else if let Some(bit) = self.constant_packed_index(layout, index, env) {
+            let part = self.source_packed_slice_bounds(layout, index, env)?;
+            self.packed_elements(&value, part, span)
+        } else if let Some(part) = self.constant_packed_index(layout, index, env) {
             // A constant index (`v[v::low + k]` in an unrolled loop) is one
-            // bit; only a runtime one needs the checked mux.
-            self.source_slice(&value, bit, bit, span)
+            // element; only a runtime one needs the checked mux.
+            self.packed_elements(&value, part, span)
         } else {
             let range = layout.index_range()?;
             let labels = loop_range(range.left, range.right);
@@ -894,14 +978,14 @@ impl Lowering<'_> {
             );
             let mut result = Expr::Const(0);
             for label in labels.into_iter().rev() {
-                let physical = range.bit_position(label)?;
+                let part = ElementSpan::one(range.bit_position(label)?, layout.field());
                 let condition = self.source_binary(
                     BinOp::Eq,
                     &checked,
                     &self.source_index_label(label, span),
                     span,
                 );
-                let selected = self.source_slice(&value, physical, physical, span);
+                let selected = self.packed_elements(&value, part, span);
                 result = self.source_select(&condition, &selected, &result, span);
             }
             result
@@ -1203,10 +1287,9 @@ fn substitute_opaque(layout: SourceLayout, bound: &HashMap<String, SourceLayout>
                 })
                 .collect(),
         },
-        LayoutKind::Array { range, element } => LayoutKind::Array {
-            range,
-            element: Box::new(substitute_opaque(*element, bound)),
-        },
+        LayoutKind::Array { range, element } => {
+            return SourceLayout::array(layout.span, range, substitute_opaque(*element, bound));
+        }
         other => other,
     };
     SourceLayout {

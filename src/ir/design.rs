@@ -57,10 +57,14 @@ pub struct Design {
     /// normalized driver, so target ownership must survive independently of
     /// the replacement driver's synthetic context id.
     pub resolved_process_labels: HashMap<u32, Vec<String>>,
-    /// Enum name -> (discriminant -> variant symbol), over every module
+    /// Enum name -> (stored code -> variant symbol), over every module
     /// (including `std`). Consumers render a `Signal::enum_type` value as its
     /// symbol (`'X'`, `Idle`) instead of a bare number.
     pub enum_syms: HashMap<String, HashMap<u64, String>>,
+    /// Enum name -> (stored code -> the number the source gives the variant),
+    /// for an enum stored as other codes than its numbers. Only an explicit
+    /// conversion (`integer(x)`) reads it.
+    pub enum_numbers: HashMap<String, HashMap<u64, u64>>,
     /// Enum name -> the enum it is a newtype over (`Logic` -> `ULogic`). A
     /// conversion `T(x)` between enums is only representation-identity when a
     /// chain connects them; without this the testbench emitter had the target
@@ -125,7 +129,8 @@ pub struct Design {
         std::sync::OnceLock<(Vec<crate::diag::Span>, HashMap<crate::diag::Span, u32>)>,
 }
 
-/// Elaborated semantics for one multi-valued logic enum.
+/// Elaborated semantics for one multi-valued logic enum, over the codes its
+/// values are stored as.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogicEncoding {
     /// Full discriminant -> packed value-plane bit.
@@ -143,6 +148,51 @@ pub struct LogicEncoding {
     pub binary_ops: HashMap<String, HashMap<(u64, u64), u64>>,
     /// Operator symbol -> `operand discriminant -> result`.
     pub unary_ops: HashMap<String, HashMap<u64, u64>>,
+}
+
+/// The bit each element of a packed array of the enum `name` starts at.
+pub(crate) fn element_default_bit(
+    defaults: &HashMap<String, u64>,
+    encodings: &HashMap<String, LogicEncoding>,
+    name: &str,
+) -> bool {
+    let default = defaults.get(name).copied().unwrap_or(0);
+    match encodings.get(name) {
+        Some(encoding) => encoding.value_bit(default) == Some(1),
+        None => default & 1 == 1,
+    }
+}
+
+impl Design {
+    /// The bits a value of the enum `name` is stored in: the field that holds
+    /// its highest code, alone or as an element of an array.
+    pub(crate) fn enum_width(&self, name: &str) -> Option<u32> {
+        let highest = self.enum_syms.get(name)?.keys().max();
+        let bits = crate::ir::storage::bits_for(highest.copied().unwrap_or(0));
+        Some(crate::ir::storage::field_bits(bits))
+    }
+
+    /// The bit each element of a packed array of the enum `name` starts at.
+    pub fn element_default_bit(&self, name: &str) -> bool {
+        element_default_bit(&self.new_defaults, &self.logic_encodings, name)
+    }
+
+    /// The number the source gives the variant of `name` stored as `code`.
+    pub(crate) fn enum_number(&self, name: &str, code: u64) -> u64 {
+        let numbers = self.enum_numbers.get(name);
+        let number = numbers.and_then(|numbers| numbers.get(&code));
+        number.copied().unwrap_or(code)
+    }
+
+    /// The code stored for the variant that the source numbers `number`, for
+    /// an enum stored as other codes than its numbers. A number no variant has
+    /// gives a code none has.
+    pub(crate) fn enum_code(&self, name: &str, number: u64) -> Option<u64> {
+        let numbers = self.enum_numbers.get(name)?;
+        let code = numbers.iter().find(|(_, of)| **of == number);
+        let unused = || numbers.keys().max().map_or(0, |highest| highest + 1);
+        Some(code.map_or_else(unused, |(code, _)| *code))
+    }
 }
 
 impl LogicEncoding {
@@ -230,12 +280,6 @@ pub struct Driver {
     pub cond: Option<Expr>,
     /// The value driven onto `target`.
     pub expr: Expr,
-    /// Explicit discriminant-plane expression retained while lowering a write
-    /// whose value expression alone cannot describe its metavalues (notably a
-    /// bit-string literal and a dynamic packed-element write). The metavalue
-    /// propagation pass consumes this and emits the ordinary companion driver;
-    /// finalized IR always has `None` here.
-    pub meta: Option<Expr>,
     /// Driver context (spec 3.14): one per source process, bare concurrent
     /// statement, or port connection.
     /// Within a context later drivers override; a signal driven from several
@@ -247,6 +291,11 @@ pub struct Driver {
     /// A dynamic range failure anchors its report here in preference to the
     /// signal's declaration.
     pub span: Option<crate::diag::Span>,
+    /// The bits of a packed signal this driver writes, as `(high, low)`
+    /// ranges; empty when it writes the whole signal. Only lowering reads it,
+    /// to tell writers of separate elements from conflicting ones; finalized
+    /// IR always has none here.
+    pub part: Vec<(u32, u32)>,
 }
 
 /// An event-controlled block: on `condition`, queue `next(target) = expr`
@@ -292,9 +341,8 @@ pub struct NextUpdate {
     pub cond: Option<Expr>,
     /// The next-state value, computed from pre-commit state.
     pub expr: Expr,
-    /// Clocked counterpart of [`Driver::meta`], consumed by metavalue
-    /// propagation before the IR reaches a simulator backend.
-    pub meta: Option<Expr>,
     /// The assignment this update came from — see [`Driver::span`].
     pub span: Option<crate::diag::Span>,
+    /// The bits it writes — see [`Driver::part`].
+    pub part: Vec<(u32, u32)>,
 }

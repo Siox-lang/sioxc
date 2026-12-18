@@ -34,17 +34,21 @@ use crate::syntax::Module;
 
 mod derive;
 pub(crate) mod design;
+mod element_loops;
 pub(crate) mod expr;
 mod functions;
 pub(crate) mod layout;
+pub(crate) mod logic_planes;
 mod lower;
 mod lower_helpers;
 mod passes;
 pub(crate) mod process;
 pub(crate) mod query;
+pub(crate) mod storage;
 
 pub(crate) use derive::derive_scheduler_forms;
 pub use design::*;
+pub(crate) use element_loops::merge_element_loops;
 pub use expr::*;
 pub use functions::{FunctionIndex, Intrinsic};
 pub use layout::*;
@@ -53,8 +57,8 @@ use lower::AccessStep;
 pub use lower::{lower, lower_in};
 use lower_helpers::*;
 pub use lower_helpers::{
-    array_families, derived_widths, enum_discriminants, enum_first_discriminants, eval_const_fns,
-    eval_const_stmts, loop_range, subst_expr_paths, subst_stmt_paths,
+    array_families, derived_widths, enum_discriminants, enum_first_discriminants, eval_const_exact,
+    eval_const_fns, eval_const_stmts, loop_range, subst_expr_paths, subst_stmt_paths,
 };
 pub use passes::call_fn_key;
 use passes::*;

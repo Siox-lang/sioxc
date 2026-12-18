@@ -59,46 +59,6 @@ impl<'a> Lowering<'a> {
 
     /// Lower an entity's impl body: declarations, processes and concurrent
     /// statements.
-    /// The bit range a top-level statement writes, when it is a constant
-    /// element or slice write to an unresolved vector (`s[1] = v;`): such a
-    /// write drives only those elements.
-    fn element_write(&self, statement: &ast::Stmt) -> Option<(u32, u32, u32)> {
-        let ast::Stmt::Assign {
-            target,
-            label: None,
-            after: None,
-            ..
-        } = statement
-        else {
-            return None;
-        };
-        let (signal, hi, lo) = self.slice_target(target)?;
-        (!self.resolves(signal.0)).then_some((signal.0, hi, lo))
-    }
-
-    /// The context an element write shares with earlier ones to the same
-    /// vector, when it overlaps none of them.
-    fn shared_element_context(&mut self, statement: &ast::Stmt) -> Option<u32> {
-        let (signal, hi, lo) = self.element_write(statement)?;
-        let (ctx, ranges) = self.element_writes.get_mut(&signal)?;
-        if ranges.iter().any(|&(h, l)| lo <= h && l <= hi) {
-            return None;
-        }
-        ranges.push((hi, lo));
-        Some(*ctx)
-    }
-
-    /// Remember the context an element write opened, for later disjoint ones.
-    fn record_element_context(&mut self, statement: &ast::Stmt) {
-        if let Some((signal, hi, lo)) = self.element_write(statement) {
-            self.element_writes
-                .entry(signal)
-                .or_insert((self.cur_ctx, Vec::new()))
-                .1
-                .push((hi, lo));
-        }
-    }
-
     pub(super) fn lower_body(
         &mut self,
         entity_id: DefId,
@@ -493,11 +453,15 @@ impl<'a> Lowering<'a> {
                     // takes the indices from the declared range (so a
                     // non-zero-based array seeds the right elements) and seeds
                     // an aggregate element through the struct path.
+                    let plain_packed = |this: &Self| {
+                        this.persisted_layout(&l.name.text)
+                            .is_some_and(SourceLayout::is_packed_array)
+                    };
                     if let Some(ast::Expr::Array { elems, .. }) = &l.value {
                         let name = l.name.text.clone();
                         self.seed_elements(&name, elems.iter().collect(), l.span);
                     } else if let Some(value) = l.value.as_ref().filter(|value| {
-                        self.local_array.contains_key(&l.name.text)
+                        (self.local_array.contains_key(&l.name.text) || plain_packed(self))
                             && !self.local_struct.contains_key(&l.name.text)
                             && !matches!(value, ast::Expr::StrLit { .. })
                             && Self::fs_read_call(value).is_none()
@@ -624,10 +588,16 @@ impl<'a> Lowering<'a> {
                             .unwrap_or_default();
                         match std::fs::read(self.base_dir.join(fpath)) {
                             Ok(bytes) if !targets.is_empty() => {
-                                let element_width =
-                                    self.out.signals[targets[0].0 as usize].width.max(1);
+                                // A file holds each element in bytes of its own.
+                                let width = self.out.signals[targets[0].0 as usize].width.max(1);
+                                let (count, element_width) = if plain_packed(self) {
+                                    let field = self.signal_field(targets[0]);
+                                    ((width / field) as usize, field)
+                                } else {
+                                    (targets.len(), width)
+                                };
                                 let element_bytes = element_width.div_ceil(8) as usize;
-                                let capacity = element_bytes.saturating_mul(targets.len());
+                                let capacity = element_bytes.saturating_mul(count);
                                 if bytes.len() > capacity {
                                     self.sink.emit(
                                         crate::diag::Diagnostic::error(format!(
@@ -635,11 +605,21 @@ impl<'a> Lowering<'a> {
                                             crate::syntax::pretty::type_str(requested),
                                             bytes.len(),
                                             l.name.text,
-                                            targets.len()
+                                            count
                                         ))
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),
                                     );
+                                }
+                                if let (true, [id]) = (plain_packed(self), targets.as_slice()) {
+                                    let code = |bytes: &[u8]| {
+                                        let length = bytes.len();
+                                        file_integer_words(bytes, 0, length, element_width)[0]
+                                    };
+                                    let elements: Vec<u64> =
+                                        bytes.chunks(element_bytes).map(code).collect();
+                                    self.seed_element_words(*id, &elements);
+                                    continue;
                                 }
                                 for (position, id) in targets.into_iter().enumerate() {
                                     self.out.signals[id.0 as usize].init = file_integer_words(
@@ -666,6 +646,12 @@ impl<'a> Lowering<'a> {
                     if let (Some(v), Some(&id)) = (&l.value, self.locals.get(&l.name.text)) {
                         let seeded = match self.family_literal(v).map(<[ast::Expr]>::to_vec) {
                             Some(elements) => self.seed_family_literal(id, &l.name.text, &elements),
+                            // Seeded with the arrays above.
+                            None if plain_packed(self)
+                                && !matches!(v, ast::Expr::StrLit { .. }) =>
+                            {
+                                true
+                            }
                             None => self.seed_constant_leaf(id, v),
                         };
                         if !seeded {
@@ -836,48 +822,44 @@ impl<'a> Lowering<'a> {
                                 target,
                                 cond: None,
                                 expr: Expr::Current(child_id),
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
-                        } else if let ast::Expr::Index { index, .. } = value {
-                            // `.y = y[3..0]`: the output drives that slice, in
-                            // its own context, as `y[3..0] = c.y;` would.
-                            // Without a signal to name, the connection was
-                            // dropped and `y` reported as never driven.
-                            if matches!(
-                                index.as_ref(),
-                                ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                            ) {
-                                let span = ast::expr_span(value);
-                                let name = format!("$port{}", child_id.0);
-                                self.locals.insert(name.clone(), child_id);
-                                let saved = self.cur_ctx;
-                                self.next_ctx();
-                                self.ctx_span.insert(self.cur_ctx, span);
-                                let statement = ast::Stmt::Assign {
-                                    label: None,
-                                    target: value.clone(),
-                                    value: ast::Expr::Path(ast::Path {
-                                        segments: vec![ast::Ident { text: name, span }],
-                                        span,
-                                    }),
-                                    after: None,
+                        } else if matches!(value, ast::Expr::Index { .. }) {
+                            // `.y = y[3..0]` or `.y = y[3]`: the output drives
+                            // that part of a packed vector, in its own context,
+                            // as `y[3..0] = c.y;` would. Without a signal to
+                            // name, the connection was dropped and `y` reported
+                            // as never driven.
+                            let span = ast::expr_span(value);
+                            let name = format!("$port{}", child_id.0);
+                            self.locals.insert(name.clone(), child_id);
+                            let saved = self.cur_ctx;
+                            self.next_ctx();
+                            self.ctx_span.insert(self.cur_ctx, span);
+                            let statement = ast::Stmt::Assign {
+                                label: None,
+                                target: value.clone(),
+                                value: ast::Expr::Path(ast::Path {
+                                    segments: vec![ast::Ident { text: name, span }],
                                     span,
-                                };
-                                self.lower_stmt(&statement, None);
-                                self.cur_ctx = saved;
-                            }
+                                }),
+                                after: None,
+                                span,
+                            };
+                            self.lower_stmt(&statement, None);
+                            self.cur_ctx = saved;
                         }
                     } else {
-                        let expr = self.lower_expr(value);
+                        let expr = self.lower_for_signal(value, child_id);
                         let ctx = self.next_ctx_at(ast::expr_span(value));
                         self.hardware.drivers.push(Driver {
                             span: self.cur_span,
                             target: child_id,
                             cond: None,
                             expr,
-                            meta: None,
                             ctx,
+                            part: Vec::new(),
                         });
                     }
                     continue;
@@ -907,8 +889,8 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr: expr.clone(),
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
                         }
                         continue;
@@ -930,8 +912,8 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr,
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
                         }
                     }
@@ -963,8 +945,8 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr,
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
                         }
                     }
@@ -1022,8 +1004,8 @@ impl<'a> Lowering<'a> {
                             target: parent_id,
                             cond: None,
                             expr: Expr::Current(child_id),
-                            meta: None,
                             ctx,
+                            part: Vec::new(),
                         });
                     } else {
                         self.hardware.drivers.push(Driver {
@@ -1031,8 +1013,8 @@ impl<'a> Lowering<'a> {
                             target: child_id,
                             cond: None,
                             expr: Expr::Current(parent_id),
-                            meta: None,
                             ctx,
+                            part: Vec::new(),
                         });
                     }
                 }
@@ -1064,34 +1046,22 @@ impl<'a> Lowering<'a> {
                         self.lower_combinational_block(&process.body, None);
                     }
                     ast::ImplItem::Stmt(statement) => {
-                        // A constant element write to an unresolved vector
-                        // joins the context of the earlier ones it does not
-                        // overlap: `s[0] = a; s[1] = b;` drives each element
-                        // once. Overlapping writes stay separate drivers.
-                        if let Some(ctx) = self.shared_element_context(statement) {
-                            let saved = self.cur_ctx;
-                            self.cur_ctx = ctx;
-                            self.lower_stmt(statement, None);
-                            self.cur_ctx = saved;
-                        } else {
-                            self.next_ctx();
-                            self.ctx_span
-                                .insert(self.cur_ctx, ast::stmt_span(statement));
-                            self.record_element_context(statement);
-                            // A labelled concurrent assignment is its own driver
-                            // context, so its label names that context as a
-                            // process label does.
-                            if let ast::Stmt::Assign {
-                                label: Some(label), ..
-                            } = statement
-                            {
-                                self.out.process_labels.insert(
-                                    self.cur_ctx,
-                                    format!("{}::{}", self.cur_instance_path, label.text),
-                                );
-                            }
-                            self.lower_stmt(statement, None);
+                        self.next_ctx();
+                        self.ctx_span
+                            .insert(self.cur_ctx, ast::stmt_span(statement));
+                        // A labelled concurrent assignment is its own driver
+                        // context, so its label names that context as a
+                        // process label does.
+                        if let ast::Stmt::Assign {
+                            label: Some(label), ..
+                        } = statement
+                        {
+                            self.out.process_labels.insert(
+                                self.cur_ctx,
+                                format!("{}::{}", self.cur_instance_path, label.text),
+                            );
                         }
+                        self.lower_stmt(statement, None);
                     }
                     _ => {}
                 }

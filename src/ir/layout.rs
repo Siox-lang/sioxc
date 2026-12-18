@@ -40,6 +40,77 @@ impl LayoutRange {
             .contains(&label)
             .then(|| u32::try_from(label.abs_diff(self.right)).ok())?
     }
+
+    /// The label of the element at a bit position.
+    pub fn label_at(self, bit: u32) -> i64 {
+        if self.ascending() {
+            self.right - i64::from(bit)
+        } else {
+            self.right + i64::from(bit)
+        }
+    }
+}
+
+/// Elements of a packed value, from position `left` to `right` as they are
+/// written: position 0 is the lowest. `left < right` is a slice against the
+/// declared direction, whose first element still becomes the highest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElementSpan {
+    /// The position of the first element.
+    pub left: u32,
+    /// The position of the last element.
+    pub right: u32,
+    /// The bits each element takes.
+    pub field: u32,
+}
+
+impl ElementSpan {
+    /// The element at `position` alone.
+    pub fn one(position: u32, field: u32) -> Self {
+        Self {
+            left: position,
+            right: position,
+            field,
+        }
+    }
+
+    /// How many elements there are.
+    pub fn count(self) -> u32 {
+        self.left.abs_diff(self.right) + 1
+    }
+
+    /// The bits they take together.
+    pub fn width(self) -> u32 {
+        self.count() * self.field
+    }
+
+    /// The highest and the lowest bit they take.
+    pub fn bits(self) -> (u32, u32) {
+        let lo = self.left.min(self.right) * self.field;
+        (lo + self.width() - 1, lo)
+    }
+
+    /// Whether they run against the declared direction.
+    pub fn reversed(self) -> bool {
+        self.left < self.right
+    }
+
+    /// The same elements in a value of their own, in which they run as they
+    /// were declared.
+    pub fn alone(self) -> Self {
+        Self {
+            left: self.left.saturating_sub(self.left.min(self.right)),
+            right: self.right.saturating_sub(self.left.min(self.right)),
+            field: self.field,
+        }
+    }
+
+    /// The positions from the first to the last.
+    pub fn positions(self) -> impl DoubleEndedIterator<Item = u32> {
+        let (low, high) = (self.left.min(self.right), self.left.max(self.right));
+        let reversed = self.reversed();
+        (low..=high).map(move |at| if reversed { at } else { high - (at - low) })
+    }
 }
 
 /// The representation semantics of one scalar storage leaf. Nominal identity
@@ -115,7 +186,11 @@ pub enum LayoutKind {
     Packed {
         /// Total bit width of the packed signal.
         width: u32,
-        /// The nominal vector family, such as `unsigned`.
+        /// The bits each element takes. More than one only in a plain array,
+        /// whose elements are then whole codes of their enum.
+        field: u32,
+        /// The nominal vector family, such as `unsigned`; empty for a plain
+        /// array, `[Bit; 8]`.
         family: String,
         /// The declared index range, when it is known.
         range: Option<LayoutRange>,
@@ -151,6 +226,106 @@ pub enum LayoutKind {
 }
 
 impl SourceLayout {
+    /// An array of `element`s. Values of an enum share one register, each in a
+    /// field of it; without a range it is a runtime handle or not sized yet.
+    pub fn array(span: crate::diag::Span, range: Option<LayoutRange>, element: Self) -> Self {
+        let length = range
+            .and_then(LayoutRange::len)
+            .and_then(|length| u32::try_from(length).ok());
+        let kind = match (&element.kind, length) {
+            (
+                LayoutKind::Scalar {
+                    width: field,
+                    domain: ScalarDomain::Enum(name),
+                    ..
+                },
+                Some(length),
+            ) if (1..=crate::ir::storage::WIDEST_PACKED_FIELD).contains(field)
+                && length.checked_mul(*field).is_some() =>
+            {
+                LayoutKind::Packed {
+                    width: length * field,
+                    field: *field,
+                    family: String::new(),
+                    range,
+                    element_enum: Some(name.clone()),
+                }
+            }
+            _ => LayoutKind::Array {
+                range,
+                element: Box::new(element),
+            },
+        };
+        Self { span, kind }
+    }
+
+    /// The bits each element of a packed layout takes.
+    pub fn field(&self) -> u32 {
+        match &self.kind {
+            LayoutKind::Packed { field, .. } => *field,
+            _ => 1,
+        }
+    }
+
+    /// How many elements an array has.
+    pub fn length(&self) -> Option<u64> {
+        match &self.kind {
+            LayoutKind::Packed { width, field, .. } => Some(u64::from(width / field)),
+            LayoutKind::Array { range, .. } => (*range)?.len(),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a plain array (`[Bit; 8]`) in one signal.
+    pub fn is_packed_array(&self) -> bool {
+        matches!(&self.kind, LayoutKind::Packed { family, .. } if family.is_empty())
+    }
+
+    /// The same layout with the elements of every plain packed array apart, as
+    /// a table of constants keeps them.
+    pub(crate) fn spread(&self) -> Self {
+        let kind = match &self.kind {
+            LayoutKind::Packed {
+                field,
+                family,
+                range,
+                element_enum: Some(name),
+                ..
+            } if family.is_empty() => LayoutKind::Array {
+                range: *range,
+                element: Box::new(Self {
+                    span: self.span,
+                    kind: LayoutKind::Scalar {
+                        width: *field,
+                        domain: ScalarDomain::Enum(name.clone()),
+                        nominal: Some(name.clone()),
+                        value_range: None,
+                    },
+                }),
+            },
+            LayoutKind::Array { range, element } => LayoutKind::Array {
+                range: *range,
+                element: Box::new(element.spread()),
+            },
+            LayoutKind::Struct { name, view, fields } => LayoutKind::Struct {
+                name: name.clone(),
+                view: view.clone(),
+                fields: fields
+                    .iter()
+                    .map(|field| LayoutField {
+                        layout: field.layout.spread(),
+                        ..field.clone()
+                    })
+                    .collect(),
+            },
+            kind => kind.clone(),
+        };
+        Self {
+            span: self.span,
+            kind,
+        }
+    }
+
     /// Total logical bits in this value, with recursive checked arithmetic.
     /// Unknown widths and an overflow return `None` rather than inventing a
     /// truncated aggregate size.

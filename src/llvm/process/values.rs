@@ -348,38 +348,35 @@ pub(super) fn process_value_in_layout<'ctx>(
         ProcessValueKind::String(text) => {
             if let LayoutKind::Packed {
                 width: packed_width,
+                field,
                 element_enum: Some(element),
                 ..
             } = &layout.kind
             {
-                let encoding = design.logic_encodings.get(element)?;
-                let symbols = design.enum_syms.get(element)?;
                 let characters = text.chars().collect::<Vec<_>>();
-                if u32::try_from(characters.len()).ok()? != *packed_width {
+                if u32::try_from(characters.len()).ok()?.checked_mul(*field)? != *packed_width {
                     return None;
                 }
                 let ty = context
                     .custom_width_int_type(std::num::NonZeroU32::new(width)?)
                     .ok()?;
+                let field_ty = context
+                    .custom_width_int_type(std::num::NonZeroU32::new(*field)?)
+                    .ok()?;
                 let mut packed = ty.const_zero();
-                for (position, character) in characters.into_iter().enumerate() {
-                    let quoted = format!("'{character}'");
-                    let discriminant = symbols.iter().find_map(|(discriminant, symbol)| {
-                        (symbol == &quoted || symbol == &character.to_string())
-                            .then_some(*discriminant)
-                    })?;
-                    if encoding.value_bit(discriminant)? == 0 {
-                        continue;
+                let mut destination = *packed_width;
+                for character in characters {
+                    destination = destination.checked_sub(*field)?;
+                    let code = character_code(design, element, character)?;
+                    // A vector keeps the value bit; the rest is in its companion.
+                    let stored = match field {
+                        1 => design.logic_encodings.get(element)?.value_bit(code)?,
+                        _ => code,
+                    };
+                    if stored != 0 {
+                        let stored = field_ty.const_int(stored, false);
+                        packed = insert_region(builder, packed, stored, destination, *field)?;
                     }
-                    let position = u32::try_from(position).ok()?;
-                    let destination = packed_width.checked_sub(position.checked_add(1)?)?;
-                    packed = insert_region(
-                        builder,
-                        packed,
-                        context.bool_type().const_int(1, false),
-                        destination,
-                        1,
-                    )?;
                 }
                 packed
             } else {
@@ -1432,12 +1429,32 @@ pub(super) fn process_value<'ctx>(
                     return fit(builder, context.i64_type().const_zero(), width);
                 }
                 ProcessHostValueOp::ReadSymbols => {
-                    let [path, alphabet] = arguments.as_slice() else {
+                    let [path, alphabet, codes @ ..] = arguments.as_slice() else {
                         return None;
                     };
+                    let codes = codes
+                        .iter()
+                        .map(
+                            |code| match &design.process_ir.values[code.0 as usize].kind {
+                                ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
+                                    Some(i64.const_int(*words.first()?, false))
+                                }
+                                _ => None,
+                            },
+                        )
+                        .collect::<Option<Vec<_>>>()?;
+                    let name = format!("sx.host.codes.{}", alphabet.0);
+                    let codes = module.get_global(&name).unwrap_or_else(|| {
+                        let table = i64.const_array(&codes);
+                        let global = module.add_global(table.get_type(), None, &name);
+                        global.set_initializer(&table);
+                        global.set_constant(true);
+                        global.set_linkage(Linkage::Private);
+                        global
+                    });
                     (
                         "sx_runtime_read_symbols",
-                        i64.fn_type(&[pointer.into(), pointer.into()], false),
+                        i64.fn_type(&[pointer.into(), pointer.into(), pointer.into()], false),
                         vec![
                             host_path(
                                 context,
@@ -1451,6 +1468,7 @@ pub(super) fn process_value<'ctx>(
                             )?
                             .into(),
                             string_argument(*alphabet, cache)?,
+                            codes.as_pointer_value().into(),
                         ],
                     )
                 }
@@ -2237,46 +2255,54 @@ pub(super) fn process_value<'ctx>(
                         cache,
                     )?
                 }
+                LayoutKind::Packed { range: Some(_), .. }
+                    if packed_logic_layout(design, base_layout).is_some() =>
+                {
+                    packed_index_discriminant(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *base,
+                        *index,
+                        base_layout,
+                        width,
+                        active,
+                        index_sites,
+                        cache,
+                    )?
+                }
                 LayoutKind::Packed {
-                    element_enum: Some(_),
                     range: Some(_),
+                    field,
                     ..
-                } => packed_index_discriminant(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *base,
-                    *index,
-                    base_layout,
-                    width,
-                    active,
-                    index_sites,
-                    cache,
-                )?,
-                LayoutKind::Packed { range: Some(_), .. } if width == 1 => dynamic_index_region(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *base,
-                    *index,
-                    base_layout,
-                    width,
-                    active,
-                    index_sites,
-                    cache,
-                )?,
+                } => {
+                    let element = dynamic_index_region(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *base,
+                        *index,
+                        base_layout,
+                        *field,
+                        active,
+                        index_sites,
+                        cache,
+                    )?;
+                    fit(builder, element, width)?
+                }
                 _ => return None,
             }
         }
         ProcessValueKind::Concat(parts) => {
+            let codes = concat_joins_codes(design, id);
             let mut joined = ty.const_zero();
             let mut offset = width;
             for part in parts {
-                let part_width = concat_part_width(design, *part)?;
+                let part_width = concat_part_width(design, *part, codes)?;
                 offset = offset.checked_sub(part_width)?;
-                let logic = process_scalar_logic_encoding(design, *part);
+                let logic = process_scalar_logic_encoding(design, *part).filter(|_| !codes);
                 let part = process_value_at(
                     context,
                     module,

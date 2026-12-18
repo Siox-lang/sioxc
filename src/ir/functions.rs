@@ -54,9 +54,51 @@ pub struct FunctionIndex<'a> {
     /// Functions of an `extern "intrinsic"` block (`core::intrinsics`): the
     /// compiler emits them natively instead of calling a foreign symbol.
     intrinsics: std::collections::HashSet<DefId>,
+    /// The modules declaring each enum (`true`) or struct (`false`) name,
+    /// built on first use: a nominal key looked for namesakes by scanning
+    /// every definition, std's included, on each call.
+    /// Owned, so the index stays covariant in its borrow.
+    namesakes: std::sync::OnceLock<[HashMap<String, Vec<Option<String>>>; 2]>,
+    /// The newtypes over arrays (`unsigned`), by nominal key.
+    vectors: std::collections::HashSet<String>,
+    /// Each enum's variants by name, as the numbers the source gives them.
+    enum_numbers: HashMap<String, HashMap<String, u64>>,
 }
 
 impl<'a> FunctionIndex<'a> {
+    /// Record the newtypes over arrays, as `array_families` finds them.
+    pub fn set_vectors(&mut self, vectors: std::collections::HashSet<String>) {
+        self.vectors = vectors;
+    }
+
+    /// Record the numbers of the enums, as `enum_discriminants` finds them.
+    pub fn set_enum_numbers(&mut self, numbers: HashMap<String, HashMap<String, u64>>) {
+        self.enum_numbers = numbers;
+    }
+
+    /// The number the source gives the variant `path` names, unless an
+    /// `impl From` of its enum says what `integer(path)` is.
+    pub fn variant_number(&self, path: &ast::Path) -> Option<i64> {
+        let (enumeration, variant) = self.enum_variant_key(path)?;
+        if self.get_conversion("integer", &enumeration).is_some() {
+            return None;
+        }
+        Some(*self.enum_numbers.get(&enumeration)?.get(&variant)? as i64)
+    }
+
+    /// Whether running `function` on plain integers gives what it declares:
+    /// not for a vector, whose `not x` complements a width and whose `x - 1`
+    /// wraps, nor for a `real`.
+    pub(in crate::ir) fn runs_on_integers(&self, function: &ast::FnDecl) -> bool {
+        let parameters = function.params.iter().filter_map(|p| p.ty.as_ref());
+        !parameters.chain(&function.ret).any(|ty| {
+            matches!(ty, ast::Type::Indexed { .. })
+                || self
+                    .type_head_key(ty)
+                    .is_some_and(|key| key == "real" || self.vectors.contains(&key))
+        })
+    }
+
     /// Build the index over one resolution's definitions.
     pub fn new(resolved: &'a Resolved) -> Self {
         Self {
@@ -69,6 +111,9 @@ impl<'a> FunctionIndex<'a> {
             conversions: HashMap::new(),
             intos: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
+            namesakes: std::sync::OnceLock::new(),
+            vectors: Default::default(),
+            enum_numbers: HashMap::new(),
         }
     }
 
@@ -888,28 +933,45 @@ impl<'a> FunctionIndex<'a> {
     /// merely because user code declares a namesake; that user declaration is
     /// the one that receives a qualified key.
     fn enum_id_key(&self, id: DefId) -> Option<String> {
+        self.nominal_id_key(id, true)
+    }
+
+    /// The key of an enum (`enumerated`) or struct: its name, qualified when
+    /// another module declares the same name, unless only this one is std's.
+    fn nominal_id_key(&self, id: DefId, enumerated: bool) -> Option<String> {
         let definition = self.resolved.def(id)?;
-        let colliders: Vec<_> = self
-            .resolved
-            .defs()
-            .iter()
-            .filter(|other| {
-                other.kind == crate::resolve::DefKind::Enum
-                    && other.name == definition.name
-                    && other.module != definition.module
-            })
-            .collect();
+        let namesakes = self.namesakes.get_or_init(|| {
+            let mut index: [HashMap<String, Vec<Option<String>>>; 2] = Default::default();
+            for other in self.resolved.defs() {
+                let kind = match other.kind {
+                    crate::resolve::DefKind::Enum => 1,
+                    crate::resolve::DefKind::Struct => 0,
+                    _ => continue,
+                };
+                index[kind]
+                    .entry(other.name.clone())
+                    .or_default()
+                    .push(other.module.clone());
+            }
+            index
+        });
+        let mut colliders = namesakes[usize::from(enumerated)]
+            .get(definition.name.as_str())
+            .into_iter()
+            .flatten()
+            .filter(|module| **module != definition.module)
+            .peekable();
+        let collides = colliders.peek().is_some();
         let is_std = definition
             .module
             .as_deref()
             .is_some_and(crate::resolve::is_library_module);
-        let other_std = colliders.iter().any(|other| {
-            other
-                .module
+        let other_std = colliders.any(|module| {
+            module
                 .as_deref()
                 .is_some_and(crate::resolve::is_library_module)
         });
-        if !colliders.is_empty() && (!is_std || other_std) {
+        if collides && (!is_std || other_std) {
             self.resolved.qualified_name(id)
         } else {
             Some(definition.name.clone())
@@ -920,32 +982,7 @@ impl<'a> FunctionIndex<'a> {
     /// newtypes retain their historical short keys; a user namesake receives
     /// a qualified key, while unrelated user collisions qualify both sides.
     fn struct_id_key(&self, id: DefId) -> Option<String> {
-        let definition = self.resolved.def(id)?;
-        let colliders: Vec<_> = self
-            .resolved
-            .defs()
-            .iter()
-            .filter(|other| {
-                other.kind == crate::resolve::DefKind::Struct
-                    && other.name == definition.name
-                    && other.module != definition.module
-            })
-            .collect();
-        let is_std = definition
-            .module
-            .as_deref()
-            .is_some_and(crate::resolve::is_library_module);
-        let other_std = colliders.iter().any(|other| {
-            other
-                .module
-                .as_deref()
-                .is_some_and(crate::resolve::is_library_module)
-        });
-        if !colliders.is_empty() && (!is_std || other_std) {
-            self.resolved.qualified_name(id)
-        } else {
-            Some(definition.name.clone())
-        }
+        self.nominal_id_key(id, false)
     }
 
     /// View counterpart of [`Self::struct_id_key`]. The common case remains

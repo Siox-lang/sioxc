@@ -830,6 +830,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
             // leave the other register bits undefined for GDB's enum reader.
             if width < 8
                 && layout_width(layout) == Some(width)
+                && !is_aggregate(layout)
                 && matches!(
                     layout.kind,
                     LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
@@ -844,10 +845,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
             // odd-sized basic leaves and partial layouts remain separate work.
             // The native backend targets this host, not a cross-target triple.
             if cfg!(all(target_arch = "x86_64", not(target_os = "windows")))
-                && matches!(
-                    layout.kind,
-                    LayoutKind::Struct { .. } | LayoutKind::Array { .. }
-                )
+                && is_aggregate(layout)
                 && layout_width(layout) == Some(width)
             {
                 if let Some(inspection) = inspection_bits(layout).filter(|bits| {
@@ -881,7 +879,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
                                 .ok()?
                                 .into()
                         };
-                        return Some(if inspection == u64::from(width) {
+                        return Some(if !needs_mirror(layout) {
                             SourceReturn::Direct(native)
                         } else {
                             SourceReturn::Register {
@@ -905,6 +903,9 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
 /// Odd-sized basic integers remain an unsupported debugger ABI, not a guessed
 /// alignment. A struct/array inherits its members' maximum/element alignment.
 fn return_alignment(layout: &SourceLayout) -> Option<u64> {
+    if let Some((_, element)) = shared_elements(layout) {
+        return return_alignment(&element);
+    }
     match &layout.kind {
         LayoutKind::Struct { fields, .. } => fields.iter().try_fold(1, |alignment, field| {
             Some(alignment.max(return_alignment(&field.layout)?))
@@ -944,6 +945,12 @@ fn return_fields<'ctx>(
     layout: &SourceLayout,
     fields: &mut Vec<BasicTypeEnum<'ctx>>,
 ) -> Option<()> {
+    if let Some((elements, element)) = shared_elements(layout) {
+        for _ in 0..elements.count() {
+            return_fields(context, &element, fields)?;
+        }
+        return Some(());
+    }
     match &layout.kind {
         LayoutKind::Struct {
             fields: members, ..
@@ -1015,6 +1022,16 @@ fn register_bits<'ctx>(
         offsets: &mut (u32, u32),
         result: &mut IntValue<'ctx>,
     ) -> Option<()> {
+        if let Some((elements, element)) = shared_elements(layout) {
+            let start = offsets.0;
+            for position in elements.positions() {
+                let (_, low) = ElementSpan::one(position, elements.field).bits();
+                offsets.0 = start.checked_add(low)?;
+                fields(builder, value, &element, normalize, offsets, result)?;
+            }
+            offsets.0 = start.checked_add(elements.width())?;
+            return Some(());
+        }
         match &layout.kind {
             LayoutKind::Struct {
                 fields: members, ..
@@ -1290,6 +1307,11 @@ pub(in crate::llvm::process) struct ValueArguments<'ctx> {
 }
 
 impl ValueArguments<'_> {
+    /// Whether `id` is an argument of this body, passed in by its caller.
+    pub(in crate::llvm::process) fn contains(&self, id: ProcessValueId) -> bool {
+        self.ids.contains(&id)
+    }
+
     fn new(source: &ProcessValueInline) -> Self {
         Self {
             ids: source
@@ -2153,11 +2175,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             let Some(bits) = inspection_bits(layout) else {
                 return false;
             };
-            let aggregate = matches!(
-                layout.kind,
-                LayoutKind::Struct { .. } | LayoutKind::Array { .. }
-            );
-            if aggregate {
+            if is_aggregate(layout) {
                 bits <= 128 && return_alignment(layout).is_none()
             } else {
                 bits > 64 || wide_native || return_alignment(layout).is_none()
@@ -2866,6 +2884,16 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
         .iter()
         .find_map(|(id, spans)| (*id == selection).then_some(*spans))
         .unwrap_or_else(|| arms.map(|id| design.process_ir.values[id.0 as usize].span));
+    // An arm the other one always computes (`p1 = if b { p0 * 4.0 } else
+    // { p0 }`) runs whichever is taken: emitted once here, both arms read it.
+    // Built inside each arm instead, a chain of such selects doubled at every
+    // link: 2047 joins for `pow2`'s eleven. Only for a scalar: an aggregate's
+    // `emit` builds a whole arm, whatever value it is asked for.
+    for (arm, id) in arms.into_iter().enumerate() {
+        if layout.is_none() && always_computes(design, arms[1 - arm], id) {
+            emit(builder, arm, id, cache)?;
+        }
+    }
     let function = builder.get_insert_block()?.get_parent()?;
     let then_block = debug
         .context
@@ -2911,6 +2939,28 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
         .ok()?;
     result.add_incoming(&[(&results[0].0, results[0].1), (&results[1].0, results[1].1)]);
     Some(result.as_basic_value().into_int_value())
+}
+
+/// Whether evaluating `from` always evaluates `target`: reached through
+/// operators only, never through a select's arms, which run one at a time.
+fn always_computes(design: &Design, from: ProcessValueId, target: ProcessValueId) -> bool {
+    let values = &design.process_ir.values;
+    let mut pending = vec![from];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if id == target {
+            return true;
+        }
+        if !visited.insert(id) || visited.len() > 256 {
+            continue;
+        }
+        if let Some(kind @ (ProcessValueKind::Binary { .. } | ProcessValueKind::Unary { .. })) =
+            values.get(id.0 as usize).map(|value| &value.kind)
+        {
+            crate::ir::for_each_process_value_dependency(kind, |id| pending.push(id));
+        }
+    }
+    false
 }
 
 fn value_location<'ctx>(
@@ -3145,8 +3195,6 @@ fn capture_binding<'ctx>(
                         value,
                         metadata,
                         layout,
-                        &mut 0,
-                        &mut 0,
                     );
                 }
             }

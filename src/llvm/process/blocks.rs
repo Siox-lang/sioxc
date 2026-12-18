@@ -190,8 +190,9 @@ pub(super) fn block_is_supported(
                             .is_some_and(|width| width <= 64)
                     })
             });
-            let array = array_loop_shape(design, *iterable).is_some_and(|(layout, element, _)| {
-                layout_width(element) == local_width(design, process.id, *local)
+            let array = array_loop_shape(design, *iterable).is_some_and(|array| {
+                let layout = array.layout;
+                Some(array.element_width) == local_width(design, process.id, *local)
                     && layout_width(layout)
                         .is_some_and(|width| width <= super::super::emit::LLVM_MAX_INT_BITS)
                     && process_value_supported_in_layout(design, *iterable, layout, values)

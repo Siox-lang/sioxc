@@ -296,8 +296,7 @@ pub(super) fn process_entry<'ctx>(
         .collect::<std::collections::HashSet<_>>();
     // Which `Goto`s into a loop header enter it rather than iterate.
     let loop_dominators = immediate_dominators(process);
-    let mut block_values: Vec<Option<PlaceFreeValues<'ctx>>> =
-        (0..process.blocks.len()).map(|_| None).collect();
+    let dominated = std::rc::Rc::new(std::cell::RefCell::new(DominatedValues::new(&dominators)));
     for (block, llvm) in process.blocks.iter().zip(&blocks) {
         let inline = debug.and_then(|_| process.block_inline_call(block.id));
         builder.position_at_end(*llvm);
@@ -314,13 +313,8 @@ pub(super) fn process_entry<'ctx>(
         let mut cache = ProcessValueCache::new(activity_values, &supported_values.meta_free);
         cache.debug = debug;
         cache.debug_root = Some(process.root.0);
-        if let Some(values) = dominators
-            .get(block.id.0 as usize)
-            .copied()
-            .flatten()
-            .and_then(|dominator| block_values[dominator].as_ref())
-        {
-            cache.inherit(values);
+        if !dominators.is_empty() {
+            cache.inherited = Some((dominated.clone(), block.id.0 as usize));
         }
         if block.id == process.entry {
             // Values several blocks read, emitted once where they all see them.
@@ -760,7 +754,7 @@ pub(super) fn process_entry<'ctx>(
             continue;
         }
         if dominating.contains(&(block.id.0 as usize)) {
-            block_values[block.id.0 as usize] = Some(cache.place_free_entries(place_free));
+            cache.bequeath(block.id.0 as usize, place_free, &mut dominated.borrow_mut());
         }
 
         match &block.terminator {

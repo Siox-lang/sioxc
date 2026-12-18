@@ -245,8 +245,8 @@ impl<'a> Lowering<'a> {
                                     target,
                                     cond: cond.clone(),
                                     expr: expression,
-                                    meta: None,
                                     ctx: self.cur_ctx,
+                                    part: Vec::new(),
                                 });
                             }
                         }
@@ -266,8 +266,8 @@ impl<'a> Lowering<'a> {
                             target: update.target,
                             cond: update.cond,
                             expr: update.expr,
-                            meta: update.meta,
                             ctx: self.cur_ctx,
+                            part: update.part,
                         });
                     }
                     return;
@@ -278,10 +278,12 @@ impl<'a> Lowering<'a> {
                 // Strict assignment width: a scalar signal target and a direct
                 // signal-reference value must have equal, both-known widths
                 // (spec 3.17 — no implicit resize). Arithmetic and conversions
-                // are exempt (see `ref_width`); array/struct targets aren't in
-                // `locals` so they fall through untouched.
+                // are exempt (see `ref_width`), and so are arrays, whose parts
+                // have widths of their own; other aggregate targets aren't in
+                // `locals`.
                 if let Some(tpath) = expr_path(target) {
-                    if let Some(&tid) = self.locals.get(&tpath) {
+                    let signal = self.locals.get(&tpath).copied();
+                    if let Some(tid) = signal.filter(|id| !self.code_elements.contains_key(&id.0)) {
                         let tw = self.out.signals[tid.0 as usize].width;
                         if let Some(sw) = self.ref_width(value) {
                             // Ranged kernel integers are constraints/subtypes
@@ -321,8 +323,8 @@ impl<'a> Lowering<'a> {
                             target,
                             cond: cond.clone(),
                             expr: expression,
-                            meta: None,
                             ctx: self.cur_ctx,
+                            part: Vec::new(),
                         });
                     }
                     return;
@@ -349,14 +351,14 @@ impl<'a> Lowering<'a> {
                     return;
                 }
                 if let Some(target) = self.target_signal(target) {
-                    let expr = self.coerce_to_target(target, self.lower_expr(value));
+                    let expr = self.coerce_to_target(target, self.lower_for_signal(value, target));
                     self.hardware.drivers.push(Driver {
                         span: self.cur_span,
                         target,
                         cond,
                         expr,
-                        meta: self.bit_string_meta(value),
                         ctx: self.cur_ctx,
+                        part: Vec::new(),
                     });
                 } else if let Some(ups) = self.dynamic_write(target, value, &cond, false, &[]) {
                     for u in ups {
@@ -365,8 +367,8 @@ impl<'a> Lowering<'a> {
                             target: u.target,
                             cond: u.cond,
                             expr: u.expr,
-                            meta: u.meta,
                             ctx: self.cur_ctx,
+                            part: u.part,
                         });
                     }
                 } else if let Some(ups) = self.dynamic_aggregate_write(target, value, &cond) {
@@ -376,44 +378,16 @@ impl<'a> Lowering<'a> {
                             target: u.target,
                             cond: u.cond,
                             expr: u.expr,
-                            meta: u.meta,
                             ctx: self.cur_ctx,
+                            part: u.part,
                         });
                     }
-                } else if let Some((sig, hi, lo)) = self.slice_target(target) {
-                    // Partial write: merge over what this context has already
+                } else if let Some((sig, merged, bits)) =
+                    self.slice_write(target, value, false, &[], *span)
+                {
+                    // Partial write: merged over what this context has already
                     // driven (`y = base; y[3..0] = a;`). A resolved signal's
                     // first write starts from `Z` on the unnamed elements.
-                    let v = self.lower_expr(value);
-                    let width = self.out.signals[sig.0 as usize].width;
-                    let base = self.slice_write_base(sig, false, &[]);
-                    let merged = self.merge_slice(base, hi, lo, v.clone(), width, *span);
-                    let meta = if self.out.array_element_enums.contains_key(&sig.0) {
-                        let companion = SignalId(self.driven_companion(sig));
-                        let meta_width = self.out.signals[companion.0 as usize].width;
-                        // Armed after `driven_companion`, which creates a
-                        // signal: the ids these hoists are promised start at
-                        // the current signal count.
-                        self.arm_meta_temps(
-                            self.cur_ctx,
-                            self.out.signals[sig.0 as usize].declaration_span,
-                            cond.clone(),
-                        );
-                        let meta_base = self.slice_meta_write_base(sig, companion, false, &[]);
-                        let slice_width = hi.saturating_sub(lo) + 1;
-                        let meta_value = self.partial_write_meta(value, &v, slice_width);
-                        self.flush_meta_temps();
-                        Some(self.merge_slice(
-                            meta_base,
-                            hi * 4 + 3,
-                            lo * 4,
-                            meta_value,
-                            meta_width,
-                            *span,
-                        ))
-                    } else {
-                        None
-                    };
                     // `merged` already folds in every driver this context has
                     // for `sig`, so it may *replace* the last one — but only
                     // when that one is unconditional and this write is too.
@@ -426,16 +400,19 @@ impl<'a> Lowering<'a> {
                         .rposition(|d| d.target == sig && d.ctx == self.cur_ctx);
                     match last {
                         Some(i) if cond.is_none() && self.hardware.drivers[i].cond.is_none() => {
-                            self.hardware.drivers[i].expr = merged;
-                            self.hardware.drivers[i].meta = meta;
+                            let last = &mut self.hardware.drivers[i];
+                            last.expr = merged;
+                            if !last.part.is_empty() {
+                                element_writers::add_bits(&mut last.part, bits);
+                            }
                         }
                         _ => self.hardware.drivers.push(Driver {
                             span: self.cur_span,
                             target: sig,
                             cond,
                             expr: merged,
-                            meta,
                             ctx: self.cur_ctx,
+                            part: vec![bits],
                         }),
                     }
                 } else if let Some(elements) = self.concat_from_array(target, value) {
@@ -467,8 +444,8 @@ impl<'a> Lowering<'a> {
                             target: t,
                             cond: cond.clone(),
                             expr,
-                            meta: None,
                             ctx: self.cur_ctx,
+                            part: Vec::new(),
                         });
                         off -= w;
                     }
@@ -1267,7 +1244,7 @@ impl<'a> Lowering<'a> {
                                     target: sig,
                                     cond: cond.clone(),
                                     expr,
-                                    meta: None,
+                                    part: Vec::new(),
                                 }))
                             }
                             None => self.report_bad_assign_target(target),
@@ -1294,7 +1271,7 @@ impl<'a> Lowering<'a> {
                                 target: sig,
                                 cond: cond.clone(),
                                 expr,
-                                meta: None,
+                                part: Vec::new(),
                             });
                         }
                     } else if let Some(leaves) = self.array_assign_leaves(target, value) {
@@ -1305,62 +1282,38 @@ impl<'a> Lowering<'a> {
                                 target: sig,
                                 cond: cond.clone(),
                                 expr,
-                                meta: None,
+                                part: Vec::new(),
                             });
                         }
                     } else if let Some(target) = self.target_signal(target) {
                         // A character into an enum or `Char` register, an
                         // integer into a `real` one, as combinationally (#692).
-                        let expr = self.coerce_to_target(target, self.lower_expr(value));
+                        let expr =
+                            self.coerce_to_target(target, self.lower_for_signal(value, target));
                         out.push(NextUpdate {
                             span: self.cur_span,
                             target,
                             cond: cond.clone(),
                             expr,
-                            meta: self.bit_string_meta(value),
+                            part: Vec::new(),
                         });
                     } else if let Some(ups) = self.dynamic_write(target, value, &cond, true, out) {
                         out.extend(ups);
                     } else if let Some(ups) = self.dynamic_aggregate_write(target, value, &cond) {
                         out.extend(ups);
-                    } else if let Some((sig, hi, lo)) = self.slice_target(target) {
+                    } else if let Some((sig, expr, bits)) =
+                        self.slice_write(target, value, true, out, *span)
+                    {
                         // Register bit-field update: next(y) holds the other
                         // bits (read-modify-write on the value this block has
                         // produced so far, which is `Current` until something
                         // in it writes the signal).
-                        let v = self.lower_expr(value);
-                        let width = self.out.signals[sig.0 as usize].width;
-                        let base = self.slice_write_base(sig, true, out);
-                        let expr = self.merge_slice(base, hi, lo, v.clone(), width, *span);
-                        let meta = if self.out.array_element_enums.contains_key(&sig.0) {
-                            let companion = SignalId(self.driven_companion(sig));
-                            let meta_width = self.out.signals[companion.0 as usize].width;
-                            self.arm_meta_temps(
-                                self.cur_ctx,
-                                self.out.signals[sig.0 as usize].declaration_span,
-                                cond.clone(),
-                            );
-                            let meta_base = self.slice_meta_write_base(sig, companion, true, out);
-                            let slice_width = hi.saturating_sub(lo) + 1;
-                            let meta_value = self.partial_write_meta(value, &v, slice_width);
-                            self.flush_meta_temps();
-                            Some(self.merge_slice(
-                                meta_base,
-                                hi * 4 + 3,
-                                lo * 4,
-                                meta_value,
-                                meta_width,
-                                *span,
-                            ))
-                        } else {
-                            None
-                        };
                         out.push(NextUpdate {
                             span: self.cur_span,
                             target: sig,
                             cond: cond.clone(),
                             expr,
-                            meta,
+                            part: vec![bits],
                         });
                     } else if let ast::Expr::Concat { parts, span: cspan } = target {
                         // `{hi, lo} = w;` in a clocked block: each part takes
@@ -1388,7 +1341,7 @@ impl<'a> Lowering<'a> {
                                 target: t,
                                 cond: cond.clone(),
                                 expr,
-                                meta: None,
+                                part: Vec::new(),
                             });
                             off -= w;
                         }

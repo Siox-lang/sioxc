@@ -233,6 +233,8 @@ pub struct Hierarchy {
     /// expression's span. Lowering reads them from here rather than
     /// re-deriving types over the elaborated tree.
     pub(crate) expr_types: HashMap<Span, Ty>,
+    /// As [`Typed::literal_elements`].
+    pub(crate) literal_elements: HashMap<Span, DefId>,
     /// Operands of mixed numeric operations that widen, by span, to the type
     /// they widen to (Stage 4's `Typed::promotions`).
     pub(crate) promotions: HashMap<Span, Ty>,
@@ -604,6 +606,19 @@ fn elaborate_roots(
                 _ => None,
             })
             .collect(),
+        family_elements: modules
+            .iter()
+            .flat_map(|m| &m.items)
+            .filter_map(|item| match item {
+                Item::Struct(s) => match &s.base {
+                    Some(Type::Indexed {
+                        base, index: None, ..
+                    }) => Some((s.name.text.clone(), concrete_ty(base, &HashMap::new()))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
         struct_fields: modules
             .iter()
             .flat_map(|m| &m.items)
@@ -632,6 +647,7 @@ fn elaborate_roots(
         out: Hierarchy::default(),
     };
     e.out.expr_types = typed.expr_types().clone();
+    e.out.literal_elements = typed.literal_elements().clone();
     e.out.promotions = typed.promotions().clone();
     e.out.conversions = typed.conversions().clone();
     e.out.covered_matches = typed.covered_matches().clone();
@@ -697,6 +713,9 @@ struct Elaborator<'a> {
     /// Newtypes over an array (`unsigned`, `struct Byte([Bit; 8])`): vector
     /// families, whose elements are bits like `Logic`'s (#776).
     vector_families: HashSet<String>,
+    /// The element type of each family that takes its width where it is used:
+    /// `Logic` for `struct unsigned([Logic])`.
+    family_elements: HashMap<String, EType>,
     /// Names of user enums and newtypes: types as definite as a record
     /// (#719).
     enums: HashSet<String>,
@@ -1751,8 +1770,13 @@ impl<'a> Elaborator<'a> {
                         }
                         Some(concrete_ty(ty, &env))
                     };
-                    let Some(found) = project_signal(&c.signal, parent_signals, &nominal, &field)
-                    else {
+                    let Some(found) = project_signal(
+                        &c.signal,
+                        parent_signals,
+                        &nominal,
+                        &field,
+                        &self.family_elements,
+                    ) else {
                         continue;
                     };
                     projected = found;
@@ -1865,48 +1889,99 @@ struct InstanceSpec<'a> {
     declared_slot: bool,
 }
 
-/// The `Int`-valued subset of a param list, as a substitution environment.
+/// A path as the names between its `::`.
+fn path_text(path: &Path) -> String {
+    let names: Vec<&str> = path.segments.iter().map(|s| s.text.as_str()).collect();
+    names.join("::")
+}
+
+/// The last name of a plain type path.
+fn leaf_name(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(path) => path.segments.last().map(|name| name.text.clone()),
+        _ => None,
+    }
+}
+
+/// The name in the constant environment of the number that `integer(path)` is,
+/// `path` naming a variant or a constant that is one.
+fn variant_number_key(path: &str) -> String {
+    format!("integer({path})")
+}
+
 /// Every module-level constant that folds to an integer, in as many passes
-/// as one constant takes to name another.
+/// as one constant takes to name another, and the number of every variant
+/// under its [`variant_number_key`].
 fn module_constants(modules: &[Module]) -> HashMap<String, i128> {
     // Each constant with its module's path, evaluated with its own module's
     // constants by bare name and every module's by qualified name.
     let constants: Vec<(String, &ConstDecl)> = modules
         .iter()
         .flat_map(|module| {
-            let path = module
-                .path
-                .segments
-                .iter()
-                .map(|s| s.text.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
+            let path = path_text(&module.path);
             module.items.iter().filter_map(move |item| match item {
                 Item::Const(constant) => Some((path.clone(), constant)),
                 _ => None,
             })
         })
         .collect();
+    // `impl From<State> for integer` says what `integer(state)` is instead.
+    let converted: HashSet<String> = modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .filter_map(|item| match item {
+            Item::Impl(im) if im.trait_.as_ref()?.segments.last()?.text == "From" => {
+                let source = leaf_name(&im.trait_args.first()?.as_type()?)?;
+                (leaf_name(&im.target)? == "integer").then_some(source)
+            }
+            _ => None,
+        })
+        .collect();
+    let enums: Vec<(String, &EnumDecl)> = modules
+        .iter()
+        .flat_map(|module| {
+            let path = path_text(&module.path);
+            module.items.iter().filter_map(move |item| match item {
+                Item::Enum(declaration) => Some((path.clone(), declaration)),
+                _ => None,
+            })
+        })
+        .filter(|(_, declaration)| !converted.contains(&declaration.name.text))
+        .collect();
     let mut out: HashMap<String, i128> = HashMap::new();
     loop {
         let before = out.len();
+        for (module, declaration) in &enums {
+            let mut next = Some(0i128);
+            for variant in &declaration.variants {
+                let number = match &variant.value {
+                    Some(value) => match eval(value, &module_scope(module, &out)) {
+                        ParamValue::Int(number) => Some(number),
+                        ParamValue::Unknown => None,
+                    },
+                    None => next,
+                };
+                if let Some(number) = number {
+                    let (owner, name) = (&declaration.name.text, &variant.name.text);
+                    out.insert(
+                        variant_number_key(&format!("{module}::{owner}::{name}")),
+                        number,
+                    );
+                }
+                next = number.and_then(|number| number.checked_add(1));
+            }
+        }
         for (module, constant) in &constants {
             let key = format!("{module}::{}", constant.name.text);
             if out.contains_key(&key) {
                 continue;
             }
-            let prefix = format!("{module}::");
-            let mut scope = out.clone();
-            for (name, value) in &out {
-                if let Some(leaf) = name
-                    .strip_prefix(&prefix)
-                    .filter(|leaf| !leaf.contains("::"))
-                {
-                    scope.insert(leaf.to_string(), *value);
-                }
-            }
+            let scope = module_scope(module, &out);
             if let ParamValue::Int(value) = eval(&constant.value, &scope) {
-                out.insert(key, value);
+                out.insert(key.clone(), value);
+            }
+            if let Some(number) = variant_number(&constant.value, &scope) {
+                out.insert(variant_number_key(&key), number);
             }
         }
         if out.len() == before {
@@ -1915,6 +1990,41 @@ fn module_constants(modules: &[Module]) -> HashMap<String, i128> {
     }
 }
 
+/// `constants` with those of `module` by their bare names too.
+fn module_scope(module: &str, constants: &HashMap<String, i128>) -> HashMap<String, i128> {
+    let prefix = format!("{module}::");
+    let mut scope = constants.clone();
+    for (name, value) in constants {
+        if let Some(leaf) = name
+            .strip_prefix(&prefix)
+            .filter(|leaf| !leaf.contains("::"))
+        {
+            scope.insert(leaf.to_string(), *value);
+        }
+    }
+    scope
+}
+
+/// What `integer(e)` gives where `e` names a variant of an enum.
+fn variant_number(e: &Expr, env: &HashMap<String, i128>) -> Option<i128> {
+    let Expr::Path(path) = e else {
+        return None;
+    };
+    let path = path_text(path);
+    let (exact, suffix) = (variant_number_key(&path), format!("::{path})"));
+    if let Some(&number) = env.get(&exact) {
+        return Some(number);
+    }
+    let mut found = env
+        .iter()
+        .filter(|(name, _)| name.starts_with("integer(") && name.ends_with(&suffix));
+    match (found.next(), found.next()) {
+        (Some((_, &number)), None) => Some(number),
+        _ => None,
+    }
+}
+
+/// The `Int`-valued subset of a param list, as a substitution environment.
 fn param_env(params: &[(String, ParamValue)]) -> HashMap<String, i128> {
     params
         .iter()
@@ -2059,12 +2169,7 @@ fn eval(e: &Expr, env: &HashMap<String, i128>) -> ParamValue {
         // alias (`sim::FS` after `use std::sim`) is the one constant whose
         // qualified name ends in it.
         Expr::Path(p) => {
-            let path = p
-                .segments
-                .iter()
-                .map(|s| s.text.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
+            let path = path_text(p);
             if let Some(&value) = env.get(&path) {
                 return Int(value);
             }
@@ -2075,6 +2180,13 @@ fn eval(e: &Expr, env: &HashMap<String, i128>) -> ParamValue {
                 _ => Unknown,
             }
         }
+        // `integer(State::Done)`: the number the source declares.
+        Expr::Call { callee, args, .. } => match (callee.as_ref(), args.as_slice()) {
+            (Expr::Path(target), [value]) if matches!(target.segments.as_slice(), [name] if name.text == "integer") => {
+                variant_number(value, env).map_or_else(|| eval(value, env), Int)
+            }
+            _ => Unknown,
+        },
         Expr::Unary { op, rhs, .. } => match (op, eval(rhs, env)) {
             (UnOp::Neg, Int(v)) => v.checked_neg().map(Int).unwrap_or(Unknown),
             // `not` is boolean negation, as lowering folds it: bitwise, `not
@@ -2119,14 +2231,13 @@ fn eval(e: &Expr, env: &HashMap<String, i128>) -> ParamValue {
 
 /// Resolve a port/signal type to a structured [`EType`] with `env` substituted.
 /// The type of a connected element or slice (`wires[0]`, `bus[0..3]`) of a
-/// declared signal. A field (`pkt.data`) or an index read through a family
-/// vector (`v[3]` of an `unsigned<8>`, whose element names the family) is
-/// not projected.
+/// declared signal.
 fn project_signal(
     signal: &str,
     signals: &HashMap<String, EType>,
     nominal: &dyn Fn(&str) -> bool,
     field: &dyn Fn(&str, &str) -> Option<EType>,
+    families: &HashMap<String, EType>,
 ) -> Option<EType> {
     let first = signal.find(['[', '.'])?;
     let mut current = signals.get(&signal[..first])?.clone();
@@ -2139,7 +2250,7 @@ fn project_signal(
             if inner.contains('[') {
                 return None;
             }
-            current = project_once(&current, inner, nominal)?;
+            current = project_once(&current, inner, nominal, families)?;
             rest = after;
         } else if let Some(after) = rest.strip_prefix('.') {
             let end = after.find(['[', '.']).unwrap_or(after.len());
@@ -2156,7 +2267,12 @@ fn project_signal(
 }
 
 /// One index or slice (`0`, `2..5`) of an array type.
-fn project_once(ty: &EType, inner: &str, nominal: &dyn Fn(&str) -> bool) -> Option<EType> {
+fn project_once(
+    ty: &EType,
+    inner: &str,
+    nominal: &dyn Fn(&str) -> bool,
+    families: &HashMap<String, EType>,
+) -> Option<EType> {
     let EType::Array { elem, .. } = ty else {
         return None;
     };
@@ -2175,6 +2291,9 @@ fn project_once(ty: &EType, inner: &str, nominal: &dyn Fn(&str) -> bool) -> Opti
             inner.trim().parse::<i64>().ok()?;
             match elem.as_ref() {
                 EType::Array { .. } => Some(elem.as_ref().clone()),
+                // A vector's element names its family (`unsigned<8>`): the
+                // type of `v[3]` is what the family is declared over.
+                EType::Named(name) if families.contains_key(name) => families.get(name).cloned(),
                 EType::Named(name)
                     if matches!(
                         name.as_str(),
@@ -2191,8 +2310,7 @@ fn project_once(ty: &EType, inner: &str, nominal: &dyn Fn(&str) -> bool) -> Opti
                     Some(elem.as_ref().clone())
                 }
                 // An element of an array of records, enums or newtypes
-                // (`pts[0]` of `[Other; 2]`) is that type; only a bit vector's
-                // element name is its family, not its element (#719).
+                // (`pts[0]` of `[Other; 2]`) is that type (#719).
                 EType::Named(name) if nominal(name) => Some(elem.as_ref().clone()),
                 _ => None,
             }

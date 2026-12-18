@@ -330,6 +330,29 @@ fn runtime_index_then_struct_field_reaches_the_scalar_leaf() {
     assert!(lower_src(source).validate().is_empty());
 }
 
+/// Elements of four bits each: their bits, their order, and their place in a
+/// value that holds nothing else.
+#[test]
+fn an_element_span_counts_elements_and_gives_bits() {
+    use crate::ir::ElementSpan;
+    let span = |left, right| ElementSpan {
+        left,
+        right,
+        field: 4,
+    };
+    let down = span(5, 3);
+    assert_eq!((down.count(), down.width(), down.bits()), (3, 12, (23, 12)));
+    assert!(!down.reversed());
+    assert_eq!(down.positions().collect::<Vec<_>>(), [5, 4, 3]);
+    assert_eq!(down.alone(), span(2, 0));
+    let up = span(3, 5);
+    assert_eq!((up.count(), up.width(), up.bits()), (3, 12, (23, 12)));
+    assert!(up.reversed());
+    assert_eq!(up.positions().collect::<Vec<_>>(), [3, 4, 5]);
+    assert_eq!(up.alone(), span(0, 2));
+    assert_eq!(ElementSpan::one(2, 4).bits(), (11, 8));
+}
+
 #[test]
 /// Packed vector indices use the declared labels and the corresponding
 /// storage offsets, which differ for a descending range.
@@ -518,9 +541,9 @@ fn range_sites_indexes_only_blamable_assignments() {
         target: SignalId(target),
         cond: None,
         expr: Expr::Const(0),
-        meta: None,
         ctx: 0,
         span: at,
+        part: Vec::new(),
     };
     let design = Design {
         // 0 is ranged, 1 is not.
@@ -544,15 +567,15 @@ fn range_sites_indexes_only_blamable_assignments() {
                     target: SignalId(0),
                     cond: None,
                     expr: Expr::Const(0),
-                    meta: None,
                     span: Some(span(400)),
+                    part: Vec::new(),
                 },
                 NextUpdate {
                     target: SignalId(1),
                     cond: None,
                     expr: Expr::Const(0),
-                    meta: None,
                     span: Some(span(500)),
+                    part: Vec::new(),
                 },
             ],
             ctx: 0,
@@ -931,8 +954,8 @@ fn validate_accepts_good_and_flags_bad_ir() {
                 hi: 1,
                 lo: 3,
             },
-            meta: None,
             ctx: 0,
+            part: Vec::new(),
         }],
         event_blocks: vec![],
         process_ir: Default::default(),
@@ -944,6 +967,7 @@ fn validate_accepts_good_and_flags_bad_ir() {
         enum_syms: HashMap::new(),
         new_defaults: Default::default(),
         logic_encodings: Default::default(),
+        enum_numbers: Default::default(),
         lookup_tables: Default::default(),
         base_dir: Default::default(),
         meta_of: Default::default(),
@@ -993,17 +1017,17 @@ fn packed_logic_tables_are_interned_as_compact_lookups() {
                 target: SignalId(2),
                 cond: None,
                 expr: lookup(SignalId(0), SignalId(1)),
-                meta: None,
                 ctx: 0,
                 span: None,
+                part: Vec::new(),
             },
             Driver {
                 target: SignalId(3),
                 cond: None,
                 expr: lookup(SignalId(1), SignalId(0)),
-                meta: None,
                 ctx: 0,
                 span: None,
+                part: Vec::new(),
             },
         ],
         ..Design::default()
@@ -1141,8 +1165,8 @@ fn composite_and_enum_signals_flatten_with_widths() {
     let width = |path: &str| d.signals.iter().find(|x| x.path == path).map(|x| x.width);
     assert_eq!(width("H.dut.p.flag"), Some(1)); // struct field
     assert_eq!(width("H.dut.p.val"), Some(8));
-    assert_eq!(width("H.dut.a[0]"), Some(1)); // array element
-    assert_eq!(width("H.dut.a[2]"), Some(1));
+    assert_eq!(width("H.dut.a"), Some(3)); // one-bit elements share a signal
+    assert_eq!(width("H.dut.a[0]"), None);
     assert_eq!(width("H.dut.s"), Some(2)); // enum repr width
 }
 
@@ -1281,12 +1305,11 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
     );
 }
 
-/// A derived enum width has to hold every *value*, not one code per
-/// variant. `Hi = 9` in a two-variant enum needs four bits; counting
-/// variants alone gave one, silently truncating the value to 1. The old
-/// `: unsigned<4>` repr annotation used to paper over this.
+/// An enum is as wide as its count of variants needs, whatever numbers they
+/// have. `Hi = 9` is stored as code 1, and 9 is kept as its number: without
+/// that, one bit silently truncated the value to 1.
 #[test]
-fn enum_width_covers_explicit_discriminants() {
+fn enum_width_is_by_its_count_of_variants() {
     let d = lower_src(
         "module m;\n\
              enum Code { Lo = 1, Hi = 9 }\n\
@@ -1296,7 +1319,8 @@ fn enum_width_covers_explicit_discriminants() {
              impl H { let c: Code; let dut: E = { .c = c }; }\n",
     );
     let sig = d.signals.iter().find(|s| s.path == "H.dut.c").unwrap();
-    assert_eq!(sig.width, 4, "width must hold the largest discriminant");
+    assert_eq!(sig.width, 1, "two variants take one bit");
+    assert_eq!(d.enum_numbers["Code"], HashMap::from([(0, 1), (1, 9)]));
 }
 
 #[test]

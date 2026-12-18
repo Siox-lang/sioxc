@@ -251,20 +251,15 @@ pub(super) fn process_value_supported_in_layout(
         ProcessValueKind::String(text) => {
             if let LayoutKind::Packed {
                 width,
+                field,
                 element_enum: Some(element),
                 ..
             } = &layout.kind
             {
-                return u32::try_from(text.chars().count()).ok() == Some(*width)
-                    && design.logic_encodings.contains_key(element)
-                    && design.enum_syms.get(element).is_some_and(|symbols| {
-                        text.chars().all(|character| {
-                            let quoted = format!("'{character}'");
-                            symbols
-                                .values()
-                                .any(|symbol| symbol == &quoted || symbol == &character.to_string())
-                        })
-                    });
+                return u32::try_from(text.chars().count()).ok() == width.checked_div(*field)
+                    && (*field > 1 || design.logic_encodings.contains_key(element))
+                    && (text.chars())
+                        .all(|character| character_code(design, element, character).is_some());
             }
             let LayoutKind::Array {
                 range: Some(range),
@@ -405,14 +400,8 @@ pub(super) fn process_packed_meta_supported(
             };
             u32::try_from(text.chars().count()).ok() == Some(width)
                 && design.logic_encodings.contains_key(element)
-                && design.enum_syms.get(element).is_some_and(|symbols| {
-                    text.chars().all(|character| {
-                        let quoted = format!("'{character}'");
-                        symbols
-                            .values()
-                            .any(|symbol| symbol == &quoted || symbol == &character.to_string())
-                    })
-                })
+                && (text.chars())
+                    .all(|character| character_code(design, element, character).is_some())
         }
         ProcessValueKind::Storage(storage) => {
             storage_meta_width(design, *storage) == width.checked_mul(4)
@@ -547,13 +536,14 @@ pub(super) fn process_packed_meta_supported(
                 let Some(part_value) = design.process_ir.values.get(part.0 as usize) else {
                     return false;
                 };
-                let Some(part_width) = concat_part_width(design, *part) else {
+                let Some(part_width) = concat_part_width(design, *part, false) else {
                     return false;
                 };
                 let part_layout = SourceLayout {
                     span: part_value.span,
                     kind: LayoutKind::Packed {
                         width: part_width,
+                        field: 1,
                         family: family.clone(),
                         range: Some(LayoutRange {
                             left: 0,
@@ -655,17 +645,10 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         == value.bit_width
             }
             ProcessValueKind::PackedSlice { base, left, right } => {
-                let width = left
-                    .abs_diff(*right)
-                    .checked_add(1)
-                    .and_then(|width| u32::try_from(width).ok());
                 has(&supported, *base)
-                    && width == value.bit_width
-                    && process_value_layout(design, *base).is_some_and(|layout| {
-                        matches!(layout.kind, LayoutKind::Packed { range: Some(range), .. }
-                            if packed_label_position(range, *left).is_some()
-                                && packed_label_position(range, *right).is_some())
-                    })
+                    && process_value_layout(design, *base)
+                        .and_then(|layout| packed_span(layout, *left, *right))
+                        .is_some_and(|span| value.bit_width == Some(span.width()))
             }
             ProcessValueKind::CheckedIndex { index, valid, .. } => {
                 has(&supported, *index)
@@ -775,7 +758,7 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     (ProcessHostValueOp::ArrayText, [handle, kind, width, debug]) => {
                         scalar(*handle) && scalar(*kind) && scalar(*width) && scalar(*debug)
                     }
-                    (ProcessHostValueOp::ReadSymbols, [path, alphabet]) => {
+                    (ProcessHostValueOp::ReadSymbols, [path, alphabet, ..]) => {
                         process_string(design, *alphabet).is_some()
                             && (process_string(design, *path).is_some()
                                 || has(&supported, *path)
@@ -971,6 +954,7 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         Some(SourceLayout {
                             kind:
                                 LayoutKind::Packed {
+                                    field,
                                     range: Some(range),
                                     element_enum,
                                     ..
@@ -981,9 +965,11 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                                 (range.left.min(range.right)..=range.left.max(range.right))
                                     .contains(&index)
                             }) && match element_enum {
-                                Some(element) => {
+                                Some(element)
+                                    if *field == 1
+                                        && design.logic_encodings.contains_key(element) =>
+                                {
                                     value.bit_width.is_some_and(|width| width != 0)
-                                        && design.logic_encodings.contains_key(element)
                                         && process_value_layout(design, *base).is_some_and(
                                             |layout| {
                                                 process_packed_meta_supported(
@@ -992,7 +978,8 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                                             },
                                         )
                                 }
-                                None => value.bit_width == Some(1),
+                                // The field is the element's own code.
+                                _ => value.bit_width == Some(*field),
                             }
                         }
                         _ => false,
@@ -1011,9 +998,10 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     && elements.iter().all(|element| has(&supported, *element))
             }
             ProcessValueKind::Concat(parts) => {
+                let codes = concat_joins_codes(design, id);
                 parts.iter().all(|part| has(&supported, *part))
                     && parts.iter().try_fold(0u32, |width, part| {
-                        width.checked_add(concat_part_width(design, *part)?)
+                        width.checked_add(concat_part_width(design, *part, codes)?)
                     }) == value.bit_width
             }
             ProcessValueKind::String(text) => u32::try_from(text.chars().count())

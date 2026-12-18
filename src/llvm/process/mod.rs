@@ -15,7 +15,7 @@ use inkwell::AddressSpace;
 use inkwell::{FloatPredicate, IntPredicate};
 
 use siox::ir::{
-    Design, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
+    Design, ElementSpan, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
     ProcessAssignment, ProcessBinaryOp, ProcessCfg, ProcessDisplayKind, ProcessFormatPart,
     ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessLocalId, ProcessNumber,
     ProcessPattern, ProcessRuntimeOp, ProcessSensitivity, ProcessSignalState, ProcessStorageId,
@@ -37,6 +37,7 @@ mod loops;
 mod metadata;
 mod names;
 mod places;
+mod planes;
 mod slices;
 mod state;
 mod support;
@@ -60,6 +61,7 @@ use loops::*;
 pub(super) use metadata::emit_metadata;
 use names::*;
 use places::*;
+use planes::*;
 use slices::*;
 pub(super) use state::declare_state;
 pub(super) use state::validate_metadata_widths;

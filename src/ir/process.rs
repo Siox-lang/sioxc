@@ -523,8 +523,8 @@ pub enum ProcessHostValueOp {
     /// is one), which are copied too.
     ArrayCopy,
     /// Read a text file of a character enum's symbols (`read<[Logic]>`) into
-    /// a runtime array of codes: the path, and the symbols in code order.
-    /// Whitespace is skipped.
+    /// a runtime array of the codes they are stored as: the path, the symbols,
+    /// and one code for each. Whitespace is skipped.
     ReadSymbols,
     /// Append one element to a runtime array (the handle, the value); the
     /// result is the array's handle, a new one when it was empty (zero).
@@ -2097,9 +2097,18 @@ impl ProcessIr {
                         | ProcessHostValueOp::StringEqualsUtf8
                         | ProcessHostValueOp::StringEquals
                         | ProcessHostValueOp::ReadArray
-                        | ProcessHostValueOp::ReadSymbols
                         | ProcessHostValueOp::ArrayPush
                         | ProcessHostValueOp::ArrayCopy => 2,
+                        // The path, the symbols, and a code for each.
+                        ProcessHostValueOp::ReadSymbols => {
+                            2 + arguments
+                                .get(1)
+                                .and_then(|symbols| self.values.get(symbols.0 as usize))
+                                .map_or(0, |symbols| match &symbols.kind {
+                                    ProcessValueKind::String(text) => text.chars().count(),
+                                    _ => 0,
+                                })
+                        }
                         ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArraySlice => 3,
