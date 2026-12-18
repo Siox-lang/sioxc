@@ -151,14 +151,7 @@ pub(super) fn counted_bits<'ctx>(
     let Some((layout, (elements, encoding))) = packed else {
         return Some(plane);
     };
-    let mut misread = encoding
-        .value_bits
-        .iter()
-        .filter(|(code, bit)| plane_bit(encoding, **code) != Some(u64::from(**bit)))
-        .map(|(code, _)| *code)
-        .collect::<Vec<_>>();
-    misread.sort_unstable();
-    if misread.is_empty() || plane.get_type().get_bit_width() != elements {
+    if plane.get_type().get_bit_width() != elements {
         return Some(plane);
     }
     let Some(companion) = process_packed_meta_in_layout(
@@ -174,24 +167,7 @@ pub(super) fn counted_bits<'ctx>(
     ) else {
         return Some(plane);
     };
-    // Each bit of the codes as a plane, the lowest first.
-    let mut planes = vec![plane];
-    for part in companion_parts(elements, 0, elements) {
-        planes.push(extract_region(builder, companion, part.whole, part.width)?);
-    }
-    let mut wrong = plane.get_type().const_zero();
-    for code in misread {
-        let mut holds = plane.get_type().const_all_ones();
-        for (bit, plane) in planes.iter().enumerate() {
-            let plane = match code >> bit & 1 {
-                0 => builder.build_not(*plane, "pv.counted.clear").ok()?,
-                _ => *plane,
-            };
-            holds = builder.build_and(holds, plane, "pv.counted.code").ok()?;
-        }
-        wrong = builder.build_or(wrong, holds, "pv.counted.misread").ok()?;
-    }
-    builder.build_xor(plane, wrong, "pv.counted").ok()
+    number_bits(context, builder, plane, companion, encoding)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -780,6 +756,20 @@ pub(super) fn process_packed_plane<'ctx>(
         }
     );
     if bitwise || !operands.is_empty() {
+        if bitwise {
+            let plane = elementwise_plane(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            );
+            return Some(plane);
+        }
         // The bits are right wherever the result is known.
         let bits = process_value_at(
             context,
@@ -793,21 +783,6 @@ pub(super) fn process_packed_plane<'ctx>(
             index_sites,
             cache,
         )?;
-        if bitwise {
-            return elementwise_plane(
-                context,
-                module,
-                builder,
-                design,
-                id,
-                layout,
-                bits,
-                active,
-                index_sites,
-                cache,
-            )
-            .map(Some);
-        }
         let unknown = arithmetic_unknown(
             context,
             module,
