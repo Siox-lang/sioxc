@@ -27,7 +27,21 @@ pub const CODE_BITS: u32 = 4;
 /// are not in the value plane, a group for each, one bit per element. Otherwise
 /// it has a field of [`CODE_BITS`] per element, which says nothing of a `'0'`
 /// or `'1'` but that the value plane has it.
-pub const GROUPED: bool = false;
+pub const GROUPED: bool = true;
+
+/// Whether the value plane of elements none of which is unknown is the number
+/// they count as: grouped, it has the value of a binary code and the lowest bit
+/// of any other, which every code but an unknown one has to be its value.
+pub(crate) fn known_planes_count(encoding: &LogicEncoding) -> bool {
+    let counts = |(code, bit): (&u64, &bool)| {
+        let plane = match encoding.binary.contains(code) || !GROUPED {
+            true => *bit,
+            false => code & 1 == 1,
+        };
+        encoding.unknown.contains(code) || plane == *bit
+    };
+    encoding.value_bits.iter().all(counts)
+}
 
 /// The groups a companion is in, one after another.
 pub const GROUPS: u32 = if GROUPED { CODE_BITS - 1 } else { 1 };

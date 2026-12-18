@@ -650,7 +650,7 @@ fn packed_shift<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     let (width, _) = packed_logic_layout(design, layout)?;
-    let left_layout = packed_shift_operand_layout(design, layout, left)?;
+    let left_layout = packed_shift_operand_layout(design, layout, (left, right))?;
     let (left_width, _) = packed_logic_layout(design, &left_layout)?;
     // A wider operand shifts at its width, then gives the result's elements.
     let at = width.max(left_width);
@@ -961,7 +961,7 @@ fn wrapping_planes<'ctx>(
 
 /// Whether `operation` on packed vectors gives unknown elements throughout
 /// once an operand has one.
-fn packed_arithmetic(operation: &ProcessBinaryOp) -> bool {
+pub(super) fn packed_arithmetic(operation: &ProcessBinaryOp) -> bool {
     matches!(
         operation,
         ProcessBinaryOp::Add

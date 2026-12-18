@@ -372,12 +372,37 @@ impl SourceValues {
             };
             mapped.push(result);
         }
+        self.bind_uncomputed_numbers(stored);
         for (value, mut explicit) in explicit_meta {
             self.remap_expression(&mut explicit.meta, &mapped);
             self.set_explicit_meta(mapped[value.0 as usize], explicit);
         }
         self.holds = holds.iter().map(|id| mapped[id.0 as usize]).collect();
         mapped
+    }
+
+    /// A binding of a read shows the number it is read as. Where nothing
+    /// computes that number, every consumer reading the value plane as it
+    /// is stored (a slice of it), the binding shows that plane instead.
+    fn bind_uncomputed_numbers(&mut self, stored: StoredPlanes) {
+        let mut computed = HashSet::new();
+        for value in &self.ir.values {
+            crate::ir::process::for_each_process_value_dependency(&value.kind, |id| {
+                computed.insert(id);
+            });
+        }
+        let planes: StoredPlanes = stored
+            .into_iter()
+            .filter(|(number, _)| !computed.contains(number))
+            .collect();
+        if planes.is_empty() {
+            return;
+        }
+        for value in &mut self.ir.values {
+            crate::ir::process::remap_process_value_bindings(&mut value.kind, |child| {
+                Some(planes.get(&child).copied().unwrap_or(child))
+            });
+        }
     }
 
     fn meta_kind(&mut self, kind: ProcessValueKind, span: crate::diag::Span) -> ProcessValueId {

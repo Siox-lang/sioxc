@@ -240,16 +240,25 @@ pub(super) fn packed_arithmetic_operand_layout(
 
 /// A shifted operand without a layout of its own that is wider than the
 /// result is read whole, as a raw resize reads it: a right shift brings in the
-/// elements above the result's, which a read at its width has dropped.
+/// elements above the result's, which a read at its width has dropped. The
+/// number `+ - * / rem` give has bits above its elements too (`ufixed`'s
+/// product), so it is read as wide as the shift's amount, as a shift of words
+/// reads its operand.
 pub(super) fn packed_shift_operand_layout(
     design: &Design,
     target: &SourceLayout,
-    operand: ProcessValueId,
+    (operand, amount): (ProcessValueId, ProcessValueId),
 ) -> Option<SourceLayout> {
     let layout = packed_arithmetic_operand_layout(design, target, operand)?;
     let value = design.process_ir.values.get(operand.0 as usize)?;
     let (width, _) = packed_logic_layout(design, target)?;
-    match value.bit_width {
+    let number = matches!(
+        &value.kind,
+        ProcessValueKind::Binary { operation, .. } if packed_arithmetic(operation)
+    );
+    let amount = design.process_ir.values.get(amount.0 as usize)?;
+    let word = number.then_some(amount.bit_width).flatten();
+    match value.bit_width.max(word) {
         Some(whole) if layout == *target && whole > width => {
             packed_resize_operand_layout(target, whole, value.span)
         }

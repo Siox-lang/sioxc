@@ -4,8 +4,8 @@ use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
 use crate::ir::storage::{
-    bits_for, companion_parts, companion_width, counted_codes, field_bits, logic_codes, stored_as,
-    CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
+    bits_for, companion_parts, companion_width, counted_codes, field_bits, known_planes_count,
+    logic_codes, stored_as, CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
 };
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
@@ -567,6 +567,13 @@ impl<'a> Lowering<'a> {
                 let merge = self.source_values.borrow().merge_meta.get(value).cloned();
                 let mut guarded = false;
                 let outer_bound = std::mem::take(&mut temps.bound);
+                // Grouped, these codes give the value plane that is stored:
+                // what computes them is where `value` is in the source, as
+                // what computes `value` is, to a debugger.
+                let anchor = temps.anchor;
+                if GROUPED {
+                    temps.anchor = self.source_values.borrow().ir.values[value.0 as usize].span;
+                }
                 let meta = match merge {
                     Some(merge) => Some(self.merged_meta(&merge, width, temps)),
                     None if self.source_values.borrow().slice_merges.contains_key(value) => {
@@ -622,9 +629,11 @@ impl<'a> Lowering<'a> {
                     None => {
                         let node = self.source_values.borrow().operation(*value);
                         guarded = matches!(node, Expr::Select { .. });
-                        self.lower_meta_ir(&node, width, temps)
+                        (self.lower_meta_ir(&node, width, temps))
+                            .map(|codes| self.call_codes(*value, codes, width, temps))
                     }
                 };
+                temps.anchor = anchor;
                 let meta = meta.map(|expression| {
                     match self.bind_source_value(Val::Scalar(expression), temps.anchor, None) {
                         Val::Scalar(expression) => expression,
@@ -690,17 +699,20 @@ impl<'a> Lowering<'a> {
                 let lhs_width = self.meta_expr_width(lhs, width);
                 let rhs_width = self.meta_expr_width(rhs, width);
                 let anchor = temps.anchor;
+                let mut operands = Vec::with_capacity(2);
                 let cond = [
                     (self.lower_meta_ir(lhs, lhs_width, temps), lhs_width),
                     (self.lower_meta_ir(rhs, rhs_width, temps), rhs_width),
                 ]
                 .into_iter()
+                .inspect(|operand| operands.push(operand.clone()))
                 .filter_map(|(meta, operand_width)| {
                     let encoding = self.element_encoding(temps.element.as_deref())?;
                     // `any_unknown` reads the operand once per element, so an
                     // inline operand is deep-copied `operand_width` times.
                     // Bind it once and let the unroll read a leaf.
                     meta.map(|meta| {
+                        let meta = self.tested_companion(meta, operand_width, temps);
                         let leaf = match &meta {
                             Expr::Current(signal) => Some((false, signal.0, operand_width)),
                             Expr::Old(signal) => Some((true, signal.0, operand_width)),
@@ -709,13 +721,6 @@ impl<'a> Lowering<'a> {
                         if let Some(test) = leaf.and_then(|leaf| temps.unknown_tests.get(&leaf)) {
                             return test.clone();
                         }
-                        let meta = materialize(meta, self.code_bits(operand_width), temps);
-                        let (_, meta) = (self.source_values.borrow_mut()).stored_of(
-                            &Expr::Const(0),
-                            &meta,
-                            operand_width,
-                            temps.anchor,
-                        );
                         let test = self.source_values.borrow_mut().unknown_elements(
                             &meta,
                             operand_width,
@@ -730,14 +735,15 @@ impl<'a> Lowering<'a> {
                 })
                 .reduce(|a, b| self.source_binary(BinOp::Or, &a, &b, anchor))?;
                 let encoding = self.element_encoding(temps.element.as_deref())?;
-                let known = self.clean_codes(e, width, temps);
+                let known = self.known_codes(e, &operands, encoding, width, temps);
                 // Of elements that are never unknown, none is unknown now.
                 let Some(unknown) = encoding.canonical_unknown() else {
                     return Some(known);
                 };
                 let all_x = vec![unknown; width as usize];
                 let all_x = source_values::ExplicitMeta::of(&all_x, encoding).meta;
-                Some(self.source_select(&cond, &all_x, &known, temps.anchor))
+                let mut arena = self.source_values.borrow_mut();
+                Some(arena.codes_select(&cond, &all_x, &known, width, temps.anchor))
             }
             Expr::Select { cond, then, els } => {
                 let outer = temps.cond.clone();
@@ -950,6 +956,103 @@ impl<'a> Lowering<'a> {
             value => value.clone(),
         };
         (self.source_values.borrow_mut()).plane_codes(&value, width, temps.anchor)
+    }
+
+    /// The codes of `width` elements of `value`, whose result has the codes
+    /// `codes`. Grouped, a vector stores the value plane of its codes, not
+    /// what the value's own operations give: where `value` is a call, it
+    /// stays around that plane, so a debugger still finds the call, and each
+    /// of its bindings shows the plane of the value it is bound to. Codes
+    /// whose plane is not stored as the value leave the call where it is.
+    fn call_codes(
+        &self,
+        value: ProcessValueId,
+        codes: Expr,
+        width: u32,
+        temps: &MetaTemps,
+    ) -> Expr {
+        let source = match &self.source_values.borrow().ir.values[value.0 as usize].kind {
+            ProcessValueKind::InlineCall { source, .. } if GROUPED && temps.stores_value => {
+                source.clone()
+            }
+            _ => return codes,
+        };
+        let mut source = *source;
+        for binding in source.parameters.iter_mut().chain(&mut source.locals) {
+            binding.value = (binding.value).map(|bound| self.bound_plane(bound, width, temps));
+        }
+        let mut arena = self.source_values.borrow_mut();
+        arena.called_codes(value, &codes, source, width, temps.anchor)
+    }
+
+    /// What a binding to `value` shows: the value plane of its codes, where
+    /// those were built, of as many elements as `value` has; `value` itself
+    /// where they were not, or it has none.
+    fn bound_plane(
+        &self,
+        value: ProcessValueId,
+        fallback: u32,
+        temps: &MetaTemps,
+    ) -> ProcessValueId {
+        let expression = self.source_values.borrow().reference(value);
+        let width = self.meta_expr_width(&expression, fallback);
+        let guarded = (value, width, temps.ctx, temps.guard);
+        let built =
+            (temps.free_meta.get(&(value, width))).or_else(|| temps.source_meta.get(&guarded));
+        let Some(Some(codes)) = built else {
+            return value;
+        };
+        let mut arena = self.source_values.borrow_mut();
+        let (plane, _) = arena.stored_of(&Expr::Const(0), codes, width, temps.anchor);
+        arena.append(&plane, temps.anchor, None)
+    }
+
+    /// The companion that the unknown test of an operand with the `codes` of
+    /// `elements` reads. Grouped, the test reads whole groups of it as it is,
+    /// a signal's as the signal stores it. Otherwise it reads the companion
+    /// once per bit of a code, bound first.
+    fn tested_companion(&self, codes: Expr, elements: u32, temps: &mut MetaTemps) -> Expr {
+        let codes = match GROUPED {
+            true => codes,
+            false => materialize(codes, self.code_bits(elements), temps),
+        };
+        let mut arena = self.source_values.borrow_mut();
+        let (_, companion) = arena.stored_of(&Expr::Const(0), &codes, elements, temps.anchor);
+        companion
+    }
+
+    /// The codes of `width` elements of `e`, an arithmetic operation, where
+    /// its `operands` (each its codes, if it has any, and its elements) are
+    /// all known. Where a `+ - *` gives unknowns throughout once one is not,
+    /// it adds or multiplies their value planes as they are stored, if those
+    /// are the numbers known elements count as.
+    fn known_codes(
+        &self,
+        e: &Expr,
+        operands: &[(Option<Expr>, u32)],
+        encoding: &LogicEncoding,
+        width: u32,
+        temps: &MetaTemps,
+    ) -> Expr {
+        let Expr::Binary {
+            op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul),
+            lhs,
+            rhs,
+        } = e
+        else {
+            return self.clean_codes(e, width, temps);
+        };
+        if !GROUPED || !known_planes_count(encoding) {
+            return self.clean_codes(e, width, temps);
+        }
+        let mut arena = self.source_values.borrow_mut();
+        let mut plane = |operand: &Expr, (codes, elements): &(Option<Expr>, u32)| match codes {
+            Some(codes) => (arena.stored_of(&Expr::Const(0), codes, *elements, temps.anchor)).0,
+            None => operand.clone(),
+        };
+        let (lhs, rhs) = (plane(lhs, &operands[0]), plane(rhs, &operands[1]));
+        let value = arena.binary(*op, &lhs, &rhs, temps.anchor);
+        arena.plane_codes(&value, width, temps.anchor)
     }
 
     /// The codes of `width` elements of a read of `signal`, given the read of
@@ -1481,6 +1584,12 @@ impl<'a> Lowering<'a> {
         }
         self.hardware.drivers = drivers;
 
+        // A clocked update reads what it computes at its edge, and only then.
+        // A temporary is a signal of its own that settles a delta after its
+        // inputs change, so an update reading one at the edge took the value
+        // of the edge before: `a = (a << 1) or b` moved every second clock.
+        // An update keeps what it computes in itself.
+        let hoist = std::mem::replace(&mut temps.hoist, false);
         for block_index in 0..self.hardware.event_blocks.len() {
             let block_ctx = self.hardware.event_blocks[block_index].ctx;
             let block_condition = self.hardware.event_blocks[block_index].condition.clone();
@@ -1523,6 +1632,7 @@ impl<'a> Lowering<'a> {
             }
             self.hardware.event_blocks[block_index].updates = updates;
         }
+        temps.hoist = hoist;
 
         // A comparison whose operand is computed (`(a or b) != a`) tests that
         // operand's companion, built here where every companion is known and
@@ -1579,6 +1689,9 @@ impl<'a> Lowering<'a> {
         };
         temps.cond = None;
         temps.guard = None;
+        // The operand itself is what the comparison reads; its codes give
+        // only what is unknown of it.
+        temps.stores_value = false;
         for (operand, _) in computed {
             let expression = self.source_values.borrow().reference(operand);
             // Widths are assigned later; the companion pass measures it.

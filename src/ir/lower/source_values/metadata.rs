@@ -267,6 +267,33 @@ impl SourceValues {
         ))
     }
 
+    /// Codes of `elements` whose value plane is that of `codes` as the result
+    /// of the call `call`, now bound as `source` says.
+    pub(in crate::ir::lower) fn called_codes(
+        &mut self,
+        call: ProcessValueId,
+        codes: &Expr,
+        source: ProcessValueInline,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let (plane, meta) = self.stored_of(&Expr::Const(0), codes, elements, span);
+        let operand = self.append(&plane, span, None);
+        let node = &self.ir.values[call.0 as usize];
+        let value = ProcessValue {
+            span: node.span,
+            ty: node.ty.clone(),
+            bit_width: self.ir.values[operand.0 as usize].bit_width,
+            kind: ProcessValueKind::InlineCall {
+                operand,
+                source: Box::new(source),
+            },
+        };
+        let layout = self.ir.value_layouts[call.0 as usize].clone();
+        let plane = self.push_node(value, layout);
+        self.paired(self.reference(plane), meta, elements, span)
+    }
+
     /// Whether `codes` of `elements` were put together from a value plane and
     /// a companion, or are a constant.
     pub(in crate::ir::lower) fn is_paired(&self, codes: &Expr, elements: u32) -> bool {
@@ -326,6 +353,9 @@ impl SourceValues {
                     self.raw_bits.contains(id) && self.is_read(&self.reference(base))
                 }
                 ProcessValueKind::RawResize { .. } => self.read_planes.contains(id),
+                ProcessValueKind::InlineCall { operand, .. } => {
+                    self.is_read_part(&self.reference(operand))
+                }
                 _ => self.is_read(value),
             },
             value => self.is_read(value),
@@ -433,6 +463,9 @@ impl SourceValues {
         span: crate::diag::Span,
     ) -> Expr {
         let width = high - low + 1;
+        if (low, width) == (0, elements) {
+            return self.all_elements(meta, groups, elements, span);
+        }
         if let Some((plane, companion)) = self.whole_codes(meta, groups, elements) {
             let plane = self.code_slice(&plane, high, low, span);
             let companion = self.companion_slice(&companion, GROUPS, elements, (high, low), span);
@@ -445,6 +478,26 @@ impl SourceValues {
             })
             .collect();
         self.side_by_side(parts, span)
+    }
+
+    /// What all of `elements` in `groups` have: `meta` itself, its groups
+    /// where they are, cut off above them.
+    fn all_elements(
+        &mut self,
+        meta: &Expr,
+        groups: u32,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let bits = groups * GROUP_BITS * elements;
+        if let Some(words) = self.words(meta) {
+            return words_const(bits_of(&words, bits - 1, 0));
+        }
+        // Bits read of a signal are as many as it stores of them.
+        if self.is_read_part(meta) || self.whole_codes(meta, groups, elements).is_some() {
+            return meta.clone();
+        }
+        self.at_width(meta, bits, span)
     }
 
     /// The value plane and the companion of `meta`, if it is the codes of
@@ -464,6 +517,9 @@ impl SourceValues {
         low: u32,
         span: crate::diag::Span,
     ) -> Expr {
+        if (low, width) == (0, elements) {
+            return self.all_elements(meta, groups, elements, span);
+        }
         if let Some((plane, companion)) = self.whole_codes(meta, groups, width) {
             let plane = self.companion_place(&plane, 1, width, elements, low, span);
             let companion = self.companion_place(&companion, GROUPS, width, elements, low, span);

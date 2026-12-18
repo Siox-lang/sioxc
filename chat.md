@@ -555,6 +555,30 @@ processes into operations on words, in builds without debug information. Partial
 writes now build on the write before them (`SourceValues::link`), and each value
 and companion is computed once.
 
+### 2026-12-18 — Claude — vectors with their codes grouped, step 4 (feat/grouped-vectors)
+
+Working in `src/ir/storage.rs`, `src/ir/lower/**`, `src/ir/logic_planes/**`,
+`src/llvm/process/**` and `runtime/**` (wip/group-hw, wip/group-tb, merged here).
+A vector of a logic enum keeps one code per element, its bits grouped: the value
+plane is bit 0 of every code, and the companion is the other bits, a group of N
+for each. Where those bits are is in `storage.rs` (`companion_width`,
+`companion_parts`, `group_parts`, `code_words`) and `LogicEncoding::packed`:
+read and write a companion through them, never as 4 bits per element. The
+runtime gets the layout from `sx_companion_*`; the process ABI is 17.
+
+`GROUPED` switches the layout and is false until every test passes with it.
+Hardware processes compile with `plain_planes`: their IR holds stored planes.
+
+### 2026-12-18 — Claude — grouped vectors are the layout (feat/grouped-vectors)
+
+`GROUPED` is true: every vector keeps its codes grouped, and the whole suite,
+the corpus with and without bitpack, the UI, JSON and gdb scripts pass with it.
+The 4-bit-per-element companion is no longer used; its paths stay behind the
+switch until they are taken out. An operator on a vector takes the tables of its
+element enum (`MetaTemps::element`, `Lowering::element_encoding`); std's default
+logic type only where nothing names an element. A clocked update binds none of
+its operands to a temporary signal, which it would read an edge late.
+
 ### 2026-12-18 — Claude — wide vectors read and written a word at a time, step 5 (wip/step5)
 
 Step 5 of `docs/proposals/packed-storage.md`. A whole-value `and`, `not` or copy

@@ -48,15 +48,18 @@ fn nodes(design: &Design) -> usize {
 /// Asserted as a shape rather than a golden size, so it survives ordinary
 /// changes to the lowering: doubling the element count must not much more than
 /// double the IR. It was 4x (quadratic) before the operands were hoisted and is
-/// 2x (linear) after, so the 3x bound is what fails if the hoisting stops.
+/// 2x (linear) after, so the 3x bound is what fails if the hoisting stops. A
+/// companion whose bits are grouped is tested for unknowns a group at a time,
+/// not once per element, so its operands need no hoisting.
 #[test]
 fn nested_metavalue_operands_are_hoisted_not_duplicated() {
     let narrow = lower_nested(8);
     let wide = lower_nested(16);
 
+    let result = (narrow.signals.iter()).position(|signal| signal.path.ends_with(".y"));
     assert!(
-        !narrow.metavalue_temps.is_empty(),
-        "the nested operands were left inline, so nothing was hoisted"
+        result.is_some_and(|result| narrow.meta_of.contains_key(&(result as u32))),
+        "the result has no companion, so no metavalue operand was lowered"
     );
 
     let (n, w) = (nodes(&narrow), nodes(&wide));

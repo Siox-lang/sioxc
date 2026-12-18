@@ -1,6 +1,6 @@
 # Packed storage
 
-Status: **in progress** (owner, 2026-12-17). Steps 1 to 3 are implemented. They
+Status: **in progress** (owner, 2026-12-17). Steps 1 to 4 are implemented. They
 go by what std and the source declare of an enum; no logic value is named in the
 compiler.
 
@@ -68,6 +68,18 @@ the number.
 - Copies, slices, shifts and concatenation do the same to every group.
 - Reading or writing one element touches every group.
 
+A vector is two signals: its own, which holds the lowest group and so is the
+number, and a companion (`$meta`, `companion_width`) with the groups above it
+side by side. A vector that never holds an unknown has no companion.
+`src/ir/storage.rs` says where each group is (`group_parts`,
+`companion_parts`), and the runtime reads the same from
+`sx_companion_groups`, `sx_companion_group_bits` and `sx_companion_first_bit`.
+
+An operator on a vector takes the tables of its element enum: a vector of a
+logic type the source declares itself gets that type's `and`, `or` and `not`.
+Std's default logic type (`DEFAULT_LOGIC_TYPE`) is only taken where nothing
+names an element, as for a string literal of no type yet.
+
 Measured in C on 64 elements, in instructions, for the value bit and companion
 of today, for whole fields, and for groups:
 
@@ -123,7 +135,8 @@ An array of enums, `[Bit; 8]` or `[State; 3]`, is stored as a vector is, with a
 field per element: its left element is the highest. `LayoutKind::Packed` with no family
 stands for it, and `SourceLayout::array` decides it, for both engines. The field
 of an element is its variant's code, so an element of `[Logic; 8]` holds its
-unknowns itself and has no companion; a vector's are still apart (step 4). Constants keep an entry per element, since
+whole code in its field, where a vector groups the same bits across its
+elements. Constants keep an entry per element, since
 sizes and other constants read them one at a time; `bind_value_layout` joins
 them where they meet storage.
 
@@ -152,11 +165,10 @@ information.
    - Arrays of enums with fields of 2, 4, 8 bits and more
      (`WIDEST_PACKED_FIELD`). *Done.*
 4. **One code per element of a vector**, its bits grouped, in place of the value
-   plane and its companion. Both engines and the runtime share this memory and change
-   together. It has to settle one thing the companion gets wrong now: hardware
-   operators on a packed vector use the tables of std's default logic type
-   (`DEFAULT_LOGIC_TYPE`), whatever the element is. No vector of another type
-   reaches them today.
+   plane and its companion. Both engines and the runtime share this memory and
+   changed together. Hardware operators on a vector took the tables of std's
+   default logic type (`DEFAULT_LOGIC_TYPE`), whatever the element was; they
+   take the element's own now. *Done.*
 5. **Wide vectors as LLVM vectors** of 64-bit words, which use the SIMD
    registers every target has.
 6. **Arrays of vectors and structs** by the same rule: an `unsigned<8>` element
