@@ -554,3 +554,14 @@ New is `src/ir/element_loops.rs`, which turns element loops of hardware
 processes into operations on words, in builds without debug information. Partial
 writes now build on the write before them (`SourceValues::link`), and each value
 and companion is computed once.
+
+### 2026-12-18 — Claude — wide vectors read and written a word at a time, step 5 (wip/step5)
+
+Step 5 of `docs/proposals/packed-storage.md`. A whole-value `and`, `not` or copy
+of an `i1024` already becomes SIMD in LLVM, so it stays as it is. What changes is
+an element at a run-time position: today it shifts the whole integer, 200
+instructions to write one bit of 1,024. It is to read or change the one 64-bit
+word that holds the element. Hardware reads a signal through `sx_read_word`, so
+that word comes from the signal's memory. Touches `src/llvm/process/state.rs`
+(`extract_dynamic_region`, `insert_dynamic_region`, `signal_value`),
+`binary.rs`, `writes.rs` and `values.rs`; no change to the runtime ABI.
