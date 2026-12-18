@@ -578,3 +578,16 @@ switch until they are taken out. An operator on a vector takes the tables of its
 element enum (`MetaTemps::element`, `Lowering::element_encoding`); std's default
 logic type only where nothing names an element. A clocked update binds none of
 its operands to a temporary signal, which it would read an edge late.
+
+### 2026-12-18 — Claude — arrays of vectors and structs in one signal, step 6 (wip/step6)
+
+Step 6 of `docs/proposals/packed-storage.md`. An array of vectors or structs is
+to be one packed signal, as an array of enums is since step 3. Each element sits
+in a field of 1, 2, 4, ... 64 bits or whole words. A vector element's field holds
+its grouped codes, lowest group first, so `[unsigned<8>; 4]` whose elements can
+hold unknowns has four 32-bit fields. A struct element has its fields side by side
+in its field. It touches `SourceLayout::array` (`src/ir/layout.rs`), lowering of
+element reads and writes (`src/ir/lower/**`), element writers and order, both
+engines (`src/llvm/process/**`), waveforms and the debugger (`runtime/**`,
+`src/llvm/debug*`). It overlaps step 5 (wip/step5) in
+`src/llvm/process/{state,binary,writes,values}.rs`.
