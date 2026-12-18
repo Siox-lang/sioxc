@@ -680,16 +680,50 @@ impl<'a> Lowering<'a> {
         // (`.inner = K_INNER`) is a source value, folded to its word here
         // (#627); a constant computed by a call is folded only as a value
         // (ponytail: no Expr evaluator yet).
-        let words: Option<Vec<(String, u64)>> = fields
-            .into_iter()
-            .map(|(field, value)| match value {
-                Expr::Const(word) => Some((field, word)),
-                other => self.constant_expr(&other).map(|word| (field, word as u64)),
-            })
-            .collect();
-        let Some(words) = words else {
-            return false;
-        };
+        let mut words = Vec::new();
+        // A vector with metavalues (`.a = "X1"`) is no number: it seeds its
+        // codes, element by element, and an array of vectors its stored bits.
+        let mut coded = Vec::new();
+        let mut stored = Vec::new();
+        for (field, value) in fields {
+            let word = match &value {
+                Expr::Const(word) => Some(*word),
+                other => self.constant_expr(other).map(|word| word as u64),
+            };
+            if let Some(word) = word {
+                words.push((field, word));
+                continue;
+            }
+            let path = format!("{prefix}.{field}");
+            let Some(&id) = self.locals.get(&path) else {
+                // An element of an array of vectors seeded whole below.
+                let whole = (path.rsplit_once('['))
+                    .and_then(|(array, _)| self.locals.get(array))
+                    .is_some_and(|&array| self.signal_composite(array).is_some());
+                if whole {
+                    continue;
+                }
+                return false;
+            };
+            let width = self.out.signals[id.0 as usize].width;
+            if self.signal_composite(id).is_some() {
+                let Some(bits) = self.constant_bits(&value, width) else {
+                    return false;
+                };
+                stored.push((id, bits));
+                continue;
+            }
+            let Some(codes) = self.constant_codes(&value, width) else {
+                return false;
+            };
+            coded.push((id, codes));
+        }
+        for (id, bits) in stored {
+            self.seed_composite_stored(id, bits);
+        }
+        for (id, codes) in coded {
+            self.seed_packed_codes(id, &codes);
+        }
         let mut parts: HashMap<SignalId, Vec<(u32, u64)>> = HashMap::new();
         for (field, word) in words {
             let path = format!("{prefix}.{field}");
@@ -712,6 +746,33 @@ impl<'a> Lowering<'a> {
             self.seed_packed_codes(id, &codes);
         }
         true
+    }
+
+    /// The code of each of the `elements` of a constant vector `value` that
+    /// holds metavalues, by position from the lowest: what its read recorded.
+    fn constant_codes(&self, value: &Expr, elements: u32) -> Option<Vec<(u32, u64)>> {
+        let Expr::Canonical { value: id, .. } = value else {
+            return None;
+        };
+        let codes = self.leaf_codes_of(*id, elements)?;
+        let groups = crate::ir::storage::CODE_GROUPS;
+        let words = self.constant_bits(&codes, elements.checked_mul(groups)?)?;
+        let bit = |at: u32| {
+            words
+                .get(at as usize / 64)
+                .map_or(0, |word| word >> (at % 64) & 1)
+        };
+        Some(
+            (0..elements)
+                .map(|element| {
+                    let parts = crate::ir::storage::group_parts(groups, elements, element, 1);
+                    let code = (0..)
+                        .zip(parts)
+                        .fold(0, |code, (group, part)| code | bit(part.whole) << group);
+                    (element, code)
+                })
+                .collect(),
+        )
     }
 
     /// A *positional* struct literal, as the named form's arguments.

@@ -962,3 +962,50 @@ impl T {
     );
     assert_eq!(printed, ["01 10 Z0 1X X1", "X1 Z0 10 11 X1"]);
 }
+
+/// A signal seeded from a constant keeps the constant's metavalues: an array
+/// of vectors (`R = ["X1", 2]`) its elements' codes, which only their value
+/// planes reached and read `01`, and a struct its vectors' codes and an array
+/// of vectors in a field, where a field with a metavalue was no number and
+/// the initializer was reported as not constant. A testbench storage and
+/// local seeded from the same constants read the same.
+#[test]
+fn signals_seeded_from_constants_keep_their_metavalues() {
+    let printed = run(
+        "seeded_codes",
+        r#"module t;
+use std::bits::unsigned;
+struct P { pub a: unsigned<2>, pub b: unsigned<2> }
+struct S { pub n: unsigned<2>, pub xs: [unsigned<2>; 2], pub p: P }
+const R: [unsigned<2>; 2] = ["X1", 2];
+const KP: P = P { .a = "X1", .b = "Z0" };
+const KS: S = S { .n = "1Z", .xs = ["X1", "0W"], .p = { .a = 2, .b = "-1" } };
+entity H { r: [unsigned<2>; 2] out, k: P out, ks: S out }
+impl H {
+    let sr: [unsigned<2>; 2] = R;
+    let sk: P = KP;
+    let sks: S = KS;
+    r = sr; k = sk; ks = sks;
+}
+#[test]
+entity T {}
+impl T {
+    let r: [unsigned<2>; 2]; let k: P; let ks: S;
+    let h: H = { .r = r, .k = k, .ks = ks };
+    let tr: [unsigned<2>; 2] = R;
+    let tks: S = KS;
+    process {
+        await 1ns;
+        print!("| {}{} {}{} {}{} {}{} {}{} {}{} {}{} {}{}", r[0][1], r[0][0], r[1][1], r[1][0],
+            k.a[1], k.a[0], k.b[1], k.b[0], ks.n[1], ks.n[0], ks.xs[0][1], ks.xs[0][0],
+            ks.xs[1][1], ks.xs[1][0], ks.p.b[1], ks.p.b[0]);
+        let l: S = KS;
+        print!("| {}{} {}{} {}{} {}{} {}{} {}{} {}{}", tr[0][1], tr[0][0], tks.n[1], tks.n[0],
+            tks.xs[0][1], tks.xs[0][0], tks.p.b[1], tks.p.b[0], l.n[1], l.n[0],
+            l.xs[1][1], l.xs[1][0], l.p.b[1], l.p.b[0]);
+    }
+}
+"#,
+    );
+    assert_eq!(printed, ["X1 10 X1 Z0 1Z X1 0W -1", "X1 1Z X1 -1 1Z 0W -1"]);
+}
