@@ -528,7 +528,7 @@ pub(super) fn process_entry<'ctx>(
                                 range_sites,
                             )?;
                         }
-                        stage_signal(module, &builder, signal, fit(&builder, value, width)?)
+                        stage_signal_value(module, &builder, signal, fit(&builder, value, width)?)
                     } else if let Some(signals) = staged_signal_group(design, *target) {
                         let width = signals.iter().try_fold(0u32, |width, signal| {
                             width.checked_add(design.signal_width(*signal)?)

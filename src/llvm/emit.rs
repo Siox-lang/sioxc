@@ -1036,6 +1036,21 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .unwrap()
     }
 
+    /// Pointer to word `word` (an `i32`, kept below the signal's words) of
+    /// signal `id` in `@<arr>`, a signal of [`super::whole_words`].
+    #[cfg(not(feature = "bitpack"))]
+    fn word_slot_ptr(&self, arr: &str, id: SignalId, word: IntValue<'ctx>) -> PointerValue<'ctx> {
+        let words = super::words_for(self.signal_width(id));
+        // The lane is the word's place in memory, as for a bitcast.
+        let lane = super::word_lane(&self.builder, word, words).expect("a signal has words");
+        // SAFETY: the lane lies within the signal's own field of `@<arr>`.
+        unsafe {
+            self.builder
+                .build_in_bounds_gep(self.i64t(), self.slot_ptr(arr, id), &[lane], "word.ptr")
+                .unwrap()
+        }
+    }
+
     /// Load signal `id` from `@<arr>`, zero-extended to the `i64` the compute
     /// paths use.
     #[cfg(not(feature = "bitpack"))]
@@ -1135,6 +1150,46 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     i64.array_type(words),
                     self.array_ptr(arr),
                     &[i64.const_zero(), i64.const_int(word as u64, false)],
+                    "wp",
+                )
+                .unwrap()
+        }
+    }
+
+    /// Pointer to word `word` (an `i32`, kept below the signal's words) of
+    /// signal `id` in `@<arr>`: a wide signal starts at a word of its own.
+    #[cfg(feature = "bitpack")]
+    fn word_slot_ptr(&self, arr: &str, id: SignalId, word: IntValue<'ctx>) -> PointerValue<'ctx> {
+        let (i32, i64) = (self.ctx.i32_type(), self.i64t());
+        let last = i32.const_int(
+            u64::from(super::words_for(self.signal_width(id)) - 1),
+            false,
+        );
+        let inside = self
+            .builder
+            .build_int_compare(IntPredicate::ULE, word, last, "inside")
+            .unwrap();
+        let at = self
+            .builder
+            .build_select(inside, word, last, "at")
+            .unwrap()
+            .into_int_value();
+        let (first, _) = self.slots[id.0 as usize];
+        let index = self
+            .builder
+            .build_int_add(
+                self.builder.build_int_z_extend(at, i64, "at").unwrap(),
+                i64.const_int(u64::from(first), false),
+                "index",
+            )
+            .unwrap();
+        // SAFETY: `index` lies within the signal's own words of `@<arr>`.
+        unsafe {
+            self.builder
+                .build_in_bounds_gep(
+                    i64.array_type(self.words),
+                    self.array_ptr(arr),
+                    &[i64.const_zero(), index],
                     "wp",
                 )
                 .unwrap()
@@ -1386,6 +1441,41 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 )
                 .unwrap();
             self.builder.build_return(None).unwrap();
+
+            // One word of a wide signal at a run-time index: a write of an
+            // element after the whole value is staged changes that word in
+            // `pending` alone, where staging the changed value copied all of
+            // it through the stack.
+            if super::whole_words(self.signal_width(id)) {
+                let function = self.module.add_function(
+                    &format!("sx.process.stage.word.{signal}"),
+                    void.fn_type(&[self.ctx.i32_type().into(), self.i64t().into()], false),
+                    Some(Linkage::Internal),
+                );
+                self.builder
+                    .position_at_end(self.ctx.append_basic_block(function, "entry"));
+                let word = function
+                    .get_nth_param(0)
+                    .expect("word stage helper has an index")
+                    .into_int_value();
+                let value = function
+                    .get_nth_param(1)
+                    .expect("word stage helper has a word")
+                    .into_int_value();
+                let pointer = self.word_slot_ptr("pending", id, word);
+                self.builder
+                    .build_store(pointer, value)
+                    .unwrap()
+                    .set_alignment(1)
+                    .unwrap();
+                self.builder
+                    .build_store(
+                        self.process_flag_ptr("sx.process.valid", signal),
+                        byte.const_int(1, false),
+                    )
+                    .unwrap();
+                self.builder.build_return(None).unwrap();
+            }
 
             // Masked staging composes scalar-subelement transactions that
             // expire at the same simulation time. Once one lane has staged a
@@ -2194,7 +2284,60 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         {
             self.part_accessor("sx.process.read.part", "cur");
             self.part_accessor("sx.process.read.part.old", "old");
+            self.word_at_accessor("sx.process.read.at", "cur");
+            self.word_at_accessor("sx.process.read.at.old", "old");
         }
+    }
+
+    /// `sx.process.read.at[.old]`: word `word`, a run-time index, of a
+    /// signal of [`super::whole_words`], read at the word's own address. A
+    /// process that also reads all of the signal loads it whole, and a lane
+    /// of that load at a run-time index copied all of it to the stack.
+    /// Constant words keep [`Self::read_word_accessor`], whose lanes of one
+    /// load become one wide load.
+    #[cfg(not(feature = "bitpack"))]
+    fn word_at_accessor(&self, name: &str, state: &str) {
+        let i64 = self.i64t();
+        let i32 = self.ctx.i32_type();
+        let f = self.module.add_function(
+            name,
+            i64.fn_type(&[i32.into(), i32.into()], false),
+            Some(Linkage::Internal),
+        );
+        let entry = self.ctx.append_basic_block(f, "e");
+        let ret = self.ctx.append_basic_block(f, "ret");
+        let sig = f.get_nth_param(0).unwrap().into_int_value();
+        let word = f.get_nth_param(1).unwrap().into_int_value();
+        let mut cases = Vec::new();
+        let mut incoming = Vec::new();
+        for id in 0..self.n {
+            let signal = SignalId(id);
+            if !super::whole_words(self.signal_width(signal)) {
+                continue;
+            }
+            let bb = self.ctx.append_basic_block(f, "r");
+            cases.push((i32.const_int(u64::from(id), false), bb));
+            self.builder.position_at_end(bb);
+            let read = self
+                .builder
+                .build_load(i64, self.word_slot_ptr(state, signal, word), "word")
+                .unwrap()
+                .into_int_value();
+            read.as_instruction().unwrap().set_alignment(1).unwrap();
+            incoming.push((read, bb));
+            self.builder.build_unconditional_branch(ret).unwrap();
+        }
+        self.builder.position_at_end(entry);
+        self.builder.build_switch(sig, ret, &cases).unwrap();
+        self.builder.position_at_end(ret);
+        let phi = self.builder.build_phi(i64, "v").unwrap();
+        phi.add_incoming(&[(&i64.const_zero(), entry)]);
+        for (v, bb) in &incoming {
+            phi.add_incoming(&[(v as &dyn inkwell::values::BasicValue, *bb)]);
+        }
+        self.builder
+            .build_return(Some(&phi.as_basic_value().into_int_value()))
+            .unwrap();
     }
 
     /// Emit one word-at-a-time state reader. The public current-value reader

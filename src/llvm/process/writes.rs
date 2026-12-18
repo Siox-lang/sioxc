@@ -157,7 +157,7 @@ pub(super) fn write_static_place<'ctx>(
                 )?;
             }
             if whole {
-                stage_signal(module, builder, signal, value)?;
+                stage_signal_value(module, builder, signal, value)?;
             }
             Some(())
         }

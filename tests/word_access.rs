@@ -343,3 +343,39 @@ fn a_run_time_element_writes_only_its_words() {
         assert!(wide_shifts(&process).is_empty(), "{process}");
     }
 }
+
+/// A value written whole and then at element `i` is staged whole once and
+/// then the words that changed: one a plane of an `unsigned`, one of the
+/// codes of a `[Logic; N]`. Building the changed value moved all of it
+/// through the stack at a word chosen at run time.
+#[test]
+fn a_run_time_element_write_stages_only_its_word() {
+    let body = "process { y = a; y[i] = v; } process { z = c; z[i] = v; }";
+    let writers = processes(1024, body)
+        .into_iter()
+        .filter(|process| process.contains("call void @sx.process.stage."))
+        .collect::<Vec<_>>();
+    assert_eq!(writers.len(), 2, "{writers:#?}");
+    for process in writers {
+        let words = process.matches("call void @sx.process.stage.word.").count();
+        let mut wholes = process
+            .lines()
+            .filter_map(|line| line.split("call void @sx.process.stage.").nth(1))
+            .filter(|callee| !callee.starts_with("word."))
+            .map(|callee| callee.split('(').next().unwrap_or_default())
+            .collect::<Vec<_>>();
+        let staged = wholes.len();
+        wholes.sort_unstable();
+        wholes.dedup();
+        assert_eq!(
+            staged,
+            wholes.len(),
+            "a signal staged whole twice:\n{process}"
+        );
+        assert!(
+            words >= wholes.len(),
+            "{words} words for {} signals:\n{process}",
+            wholes.len()
+        );
+    }
+}
