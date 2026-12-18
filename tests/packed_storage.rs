@@ -347,6 +347,56 @@ impl T {
     assert_eq!(lines, [first, first, second, second]);
 }
 
+/// A clocked register reads, at its edge, what it computes from the values
+/// before it. An operand of `or` that lowering bound to a signal of its own,
+/// driven at the edge, was read a clock late: the SPI loopback of the corpus
+/// shifted in a bit every second clock, and an `'X'` shifted in was gone the
+/// clock after. The testbench does the same shift each clock to compare.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_clocked_register_reads_its_operands_at_its_edge() {
+    let lines = run(
+        "clocked_operands",
+        r#"module clocked_operands;
+use std::bits::unsigned;
+entity R { clk: Bit in, m: unsigned<1> in, r: unsigned<8> out }
+impl R {
+    let a: unsigned<8> = 0;
+    if clk.rising() { a = (a << 1) or unsigned<8>(m); }
+    r = a;
+}
+#[test] entity T {}
+impl T {
+    let clk: Bit = '0';
+    let m: unsigned<1>;
+    let r: unsigned<8>;
+    let d: R = { .clk = clk, .m = m, .r = r };
+    clk = not clk after 5ns;
+    check: process {
+        let e: unsigned<8> = 0;
+        for k in 0..5 {
+            if k == 3 { m = "X"; } else { m = 1; }
+            await 10ns;
+            e = (e << 1) or unsigned<8>(m);
+            print!("| {}{}{}{}{}{}{}{} {}{}{}{}{}{}{}{}",
+                r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0],
+                e[7], e[6], e[5], e[4], e[3], e[2], e[1], e[0]);
+        }
+    }
+}
+"#,
+    );
+    let expected = [
+        "00000001", "00000011", "00000111", "0000111X", "000111X1", "00111X11",
+    ];
+    let expected = expected.map(|bits| bits.chars().map(|bit| format!("'{bit}'")).collect());
+    let expected: Vec<String> = expected
+        .iter()
+        .map(|bits: &String| format!("{bits} {bits}"))
+        .collect();
+    assert_eq!(lines, expected);
+}
+
 /// A character the element has no variant for is an error where it is written.
 /// `"1X10"` into a vector of `Bit` passed the checker, which knew only std's
 /// nine symbols, and failed when the test ran.

@@ -1584,6 +1584,12 @@ impl<'a> Lowering<'a> {
         }
         self.hardware.drivers = drivers;
 
+        // A clocked update reads what it computes at its edge, and only then.
+        // A temporary is a signal of its own that settles a delta after its
+        // inputs change, so an update reading one at the edge took the value
+        // of the edge before: `a = (a << 1) or b` moved every second clock.
+        // An update keeps what it computes in itself.
+        let hoist = std::mem::replace(&mut temps.hoist, false);
         for block_index in 0..self.hardware.event_blocks.len() {
             let block_ctx = self.hardware.event_blocks[block_index].ctx;
             let block_condition = self.hardware.event_blocks[block_index].condition.clone();
@@ -1626,6 +1632,7 @@ impl<'a> Lowering<'a> {
             }
             self.hardware.event_blocks[block_index].updates = updates;
         }
+        temps.hoist = hoist;
 
         // A comparison whose operand is computed (`(a or b) != a`) tests that
         // operand's companion, built here where every companion is known and
