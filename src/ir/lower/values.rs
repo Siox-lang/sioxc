@@ -61,13 +61,17 @@ impl<'a> Lowering<'a> {
         if !self.widening.borrow_mut().insert(span) {
             return None;
         }
+        // stage-2 seam: removed by the lowering slice (leaf keys, as
+        // `FunctionTable::get_into`).
+        let leaf = |key: &str| key.rsplit("::").next().unwrap_or(key).to_string();
+        let (target_key, source_key) = (leaf(&conversion.target_key), leaf(&conversion.source_key));
         let value = self
             .free_fns
-            .get_into(&conversion.target_key, &conversion.source_key)
+            .get_into(&target_key, &source_key)
             .and_then(|function| {
                 // A plain array target (`[Logic; 8]`) is sized by the site,
                 // the `into` that builds it by its receiver.
-                let result = match (&conversion.target, conversion.target_key.strip_suffix("[]")) {
+                let result = match (&conversion.target, target_key.strip_suffix("[]")) {
                     (crate::types::Ty::Array { len, .. }, Some(element)) if *len > 0 => {
                         let element = self.named_source_layout(element, span)?;
                         Some(SourceLayout {
@@ -108,16 +112,7 @@ impl<'a> Lowering<'a> {
                     }
                     _ => None,
                 };
-                self.inline_method(
-                    function,
-                    &conversion.source_key,
-                    "into",
-                    e,
-                    e,
-                    &[],
-                    env,
-                    result,
-                )
+                self.inline_method(function, &source_key, "into", e, e, &[], env, result)
             });
         self.widening.borrow_mut().remove(&span);
         value

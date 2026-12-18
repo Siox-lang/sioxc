@@ -64,13 +64,13 @@ struct LoweringContext<'a> {
     qualified_types: Vec<(
         crate::diag::Span,
         crate::diag::Span,
-        std::collections::HashMap<String, crate::types::Ty>,
+        std::collections::HashMap<String, crate::types::TypeArgument>,
     )>,
     /// The generic parameters of each active inline, by name: the type a
     /// call binds (`T` of `mk<T>(x: T)` called with an `integer`, `N` of a
-    /// `Vector<T, N>` receiver as `Ty::Value(3)`). A local declared with
+    /// `Vector<T, N>` receiver as the value 3). A local declared with
     /// them (`let r: Vector<T, N>;`) takes the concrete type.
-    type_bindings: Vec<std::collections::HashMap<String, crate::types::Ty>>,
+    type_bindings: Vec<std::collections::HashMap<String, crate::types::TypeArgument>>,
     /// Family literals lifted out of an expression into a hidden local
     /// (`hoist_family_literals`), by the literal's span: a read of one reads
     /// its local.
@@ -408,7 +408,7 @@ fn declared_nominal_type(ty: Option<&ast::Type>, resolved: &Resolved) -> Option<
         resolved.def(definition)?.kind,
         crate::resolve::DefKind::Struct | crate::resolve::DefKind::Enum
     )
-    .then_some(crate::types::Ty::Named(definition, Vec::new()))
+    .then_some(crate::types::Ty::named(definition))
 }
 
 /// Recover the concrete scalar/nominal portion of a function signature when
@@ -431,7 +431,7 @@ fn declared_process_type(ty: &ast::Type, resolved: &Resolved) -> Option<crate::t
                 resolved.def(definition)?.kind,
                 crate::resolve::DefKind::Struct | crate::resolve::DefKind::Enum
             )
-            .then_some(crate::types::Ty::Named(definition, Vec::new()))
+            .then_some(crate::types::Ty::named(definition))
         }
     }
 }
@@ -681,19 +681,20 @@ fn process_declared_type_inner(
         }
         ast::Type::Generic { base, args, .. } => {
             match process_declared_type_inner(base, context, aliases)? {
-                crate::types::Ty::Named(id, existing) if existing.is_empty() => {
+                crate::types::Ty::Named(id, None) => {
                     let concrete: Vec<_> = args
                         .iter()
                         .filter_map(|arg| {
                             process_declared_type_inner(&arg.as_type()?, context, aliases)
+                                .map(crate::types::TypeArgument::Type)
                         })
                         .collect();
-                    let type_args = if concrete.len() == args.len() {
-                        concrete
+                    Some(if concrete.len() == args.len() {
+                        applied_named_type(id, concrete, context)
+                            .unwrap_or(crate::types::Ty::named(id))
                     } else {
-                        Vec::new()
-                    };
-                    Some(crate::types::Ty::Named(id, type_args))
+                        crate::types::Ty::named(id)
+                    })
                 }
                 // `Tagged<8>` of `struct Tagged<W: integer>(unsigned<W>)`:
                 // the base read with the arguments, or the family is unsized.
@@ -744,9 +745,7 @@ fn tuple_type_base(base: &ast::Type) -> Option<usize> {
 
 /// The condition type, `core`'s `bool` lang item.
 fn bool_type(resolved: &Resolved) -> Option<crate::types::Ty> {
-    resolved
-        .lang("bool")
-        .map(|id| crate::types::Ty::Named(id, Vec::new()))
+    resolved.lang("bool").map(crate::types::Ty::named)
 }
 
 fn nominal_type_from_name(name: &str, resolved: &Resolved) -> Option<crate::types::Ty> {
@@ -781,7 +780,7 @@ fn nominal_type_from_name(name: &str, resolved: &Resolved) -> Option<crate::type
         let first = candidates.next()?;
         candidates.next().is_none().then_some(first)
     })?;
-    Some(crate::types::Ty::Named(definition, Vec::new()))
+    Some(crate::types::Ty::named(definition))
 }
 
 /// Recover the checked value shape from the declaration-owned layout. This is
@@ -1139,9 +1138,7 @@ fn process_layout_for_type(
                 })
                 .collect::<Option<Vec<_>>>()?,
         },
-        crate::types::Ty::Void | crate::types::Ty::Value(_) | crate::types::Ty::Error => {
-            return None
-        }
+        crate::types::Ty::Void | crate::types::Ty::Error => return None,
     };
     Some(crate::ir::SourceLayout { span, kind })
 }
@@ -1155,7 +1152,7 @@ fn process_layout_for_type(
 /// The generic parameters a call binds, by name: a function's own from its
 /// arguments (`T` of `mk<T>(x: T)` called with an `integer`), an impl's from
 /// its receiver (`T` and `N` of `impl<T, N: integer> Vector<T, N>` for a
-/// `Vector<integer, 3>`, `N` as `Ty::Value(3)`). The receiver's are read off
+/// `Vector<integer, 3>`, `N` as the value 3). The receiver's are read off
 /// its layout through the struct's field declarations.
 // ponytail: an impl's parameters are matched to the struct's by position in
 // the impl's written target (`Vector<T, N>`); a target that is no plain
@@ -1166,7 +1163,7 @@ fn generic_bindings(
     arguments: &[ProcessValueId],
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
-) -> std::collections::HashMap<String, crate::types::Ty> {
+) -> std::collections::HashMap<String, crate::types::TypeArgument> {
     let mut out = std::collections::HashMap::new();
     let implementation = context
         .modules
@@ -1207,7 +1204,7 @@ fn generic_bindings(
                     if let Some(ty) = process_value_type(*argument, context)
                         .filter(|ty| is_concrete_type(ty, context))
                     {
-                        out.insert(name.text.clone(), ty);
+                        out.insert(name.text.clone(), crate::types::TypeArgument::Type(ty));
                     }
                 }
             }
@@ -1228,6 +1225,86 @@ fn generic_bindings(
     out
 }
 
+// stage-2 seam: removed by the lowering slice. Main's lowering reads a
+// nominal type's arguments by position and a value argument as its folded
+// integer; the checker's `Ty` carries each as a typed `TypeArgument`.
+fn value_argument(value: i128) -> crate::types::TypeArgument {
+    crate::types::TypeArgument::Value(Some(crate::types::ConstantArgument::from_value(
+        crate::types::consteval::Value::Integer(value),
+    )))
+}
+
+// stage-2 seam: removed by the lowering slice
+fn argument_value(argument: &crate::types::TypeArgument) -> Option<i128> {
+    let crate::types::TypeArgument::Value(Some(value)) = argument else {
+        return None;
+    };
+    match value.value() {
+        crate::types::consteval::Value::Integer(value) => Some(*value),
+        crate::types::consteval::Value::Natural(value) => Some(i128::from(*value)),
+        _ => None,
+    }
+}
+
+// stage-2 seam: removed by the lowering slice
+fn argument_type(argument: &crate::types::TypeArgument) -> Option<&crate::types::Ty> {
+    match argument {
+        crate::types::TypeArgument::Type(ty) => Some(ty),
+        crate::types::TypeArgument::Value(_) => None,
+    }
+}
+
+// stage-2 seam: removed by the lowering slice
+fn named_arguments(
+    arguments: &Option<std::sync::Arc<[(crate::resolve::DefId, crate::types::TypeArgument)]>>,
+) -> Vec<&crate::types::TypeArgument> {
+    arguments
+        .iter()
+        .flat_map(|arguments| arguments.iter().map(|(_, argument)| argument))
+        .collect()
+}
+
+// stage-2 seam: removed by the lowering slice. A nominal type applied to
+// positional arguments, each bound to its declared parameter.
+fn applied_named_type(
+    definition: crate::resolve::DefId,
+    arguments: Vec<crate::types::TypeArgument>,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    if arguments.is_empty() {
+        return Some(crate::types::Ty::named(definition));
+    }
+    let params = context
+        .modules
+        .iter()
+        .flat_map(|module| &module.items)
+        .find_map(|item| match item {
+            ast::Item::Struct(declaration)
+                if context.resolved.declared(declaration.name.span) == Some(definition) =>
+            {
+                Some(&declaration.params)
+            }
+            ast::Item::Entity(declaration)
+                if context.resolved.declared(declaration.name.span) == Some(definition) =>
+            {
+                Some(&declaration.params)
+            }
+            _ => None,
+        })?;
+    if params.params.len() != arguments.len() {
+        return None;
+    }
+    let bound = params
+        .params
+        .iter()
+        .zip(arguments)
+        .map(|(parameter, argument)| {
+            Some((context.resolved.declared(parameter.name.span)?, argument))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(crate::types::Ty::Named(definition, Some(bound.into())))
+}
+
 /// The value an active inline binds to a generic value parameter read by
 /// name (`N` in a `Vector<T, N>` method).
 fn bound_generic_value(path: &ast::Path, context: &LoweringContext<'_>) -> Option<i128> {
@@ -1238,10 +1315,7 @@ fn bound_generic_value(path: &ast::Path, context: &LoweringContext<'_>) -> Optio
     if context.resolved.kind_of(definition) != Some(crate::resolve::DefKind::Param) {
         return None;
     }
-    match context.type_bindings.last()?.get(&name.text)? {
-        crate::types::Ty::Value(value) => Some(*value),
-        _ => None,
-    }
+    argument_value(context.type_bindings.last()?.get(&name.text)?)
 }
 
 /// A declared type naming generics the active inline binds, with them put in:
@@ -1267,7 +1341,7 @@ fn bound_declared_type_inner(
     let bindings = context.type_bindings.last()?;
     fn mentions(
         ty: &ast::Type,
-        bindings: &std::collections::HashMap<String, crate::types::Ty>,
+        bindings: &std::collections::HashMap<String, crate::types::TypeArgument>,
     ) -> bool {
         match ty {
             ast::Type::Path(path) => {
@@ -1298,10 +1372,7 @@ fn bound_declared_type_inner(
     let value = |expr: &ast::Expr| -> Option<i128> {
         match expr {
             ast::Expr::Path(p) if p.segments.len() == 1 => {
-                match bindings.get(&p.segments[0].text) {
-                    Some(crate::types::Ty::Value(v)) => Some(*v),
-                    _ => None,
-                }
+                bindings.get(&p.segments[0].text).and_then(argument_value)
             }
             other => {
                 crate::ir::eval_const_fns(other, context.constant_integers, context.functions, 0)
@@ -1317,7 +1388,7 @@ fn bound_declared_type_inner(
     match ty {
         ast::Type::Path(path) => bindings
             .get(&path.segments[0].text)
-            .filter(|ty| !matches!(ty, crate::types::Ty::Value(_)))
+            .and_then(argument_type)
             .cloned(),
         ast::Type::Indexed {
             base,
@@ -1338,20 +1409,23 @@ fn bound_declared_type_inner(
                 args.iter()
                     .map(|arg| match arg {
                         ast::GenericArg::PositionalType(t)
-                        | ast::GenericArg::NamedType { ty: t, .. } => part(t),
+                        | ast::GenericArg::NamedType { ty: t, .. } => {
+                            part(t).map(crate::types::TypeArgument::Type)
+                        }
                         ast::GenericArg::Positional(e)
                         | ast::GenericArg::Named { value: e, .. } => match e {
                             ast::Expr::Path(p) if p.segments.len() == 1 => {
                                 match bindings.get(&p.segments[0].text) {
-                                    Some(ty) => Some(ty.clone()),
-                                    None => part(&ast::Type::Path(p.clone())),
+                                    Some(argument) => Some(argument.clone()),
+                                    None => part(&ast::Type::Path(p.clone()))
+                                        .map(crate::types::TypeArgument::Type),
                                 }
                             }
-                            other => value(other).map(crate::types::Ty::Value),
+                            other => value(other).map(value_argument),
                         },
                     })
                     .collect::<Option<Vec<_>>>()?;
-            Some(crate::types::Ty::Named(definition, arguments))
+            applied_named_type(definition, arguments, context)
         }
         _ => None,
     }
@@ -1365,7 +1439,7 @@ fn bound_type_layout(
     context: &LoweringContext<'_>,
 ) -> Option<SourceLayout> {
     match ty {
-        crate::types::Ty::Named(_, arguments) if !arguments.is_empty() => {
+        crate::types::Ty::Named(_, arguments) if !named_arguments(arguments).is_empty() => {
             struct_layout_with_arguments(ty, span, context)
         }
         _ => process_layout_for_type(ty, span, context),
@@ -1378,7 +1452,7 @@ fn match_generic_layout(
     written: &ast::Type,
     layout: &SourceLayout,
     params: &ast::Params,
-    out: &mut std::collections::HashMap<String, crate::types::Ty>,
+    out: &mut std::collections::HashMap<String, crate::types::TypeArgument>,
     context: &LoweringContext<'_>,
 ) {
     let generic = |name: &str| params.params.iter().any(|p| p.name.text == name);
@@ -1387,7 +1461,7 @@ fn match_generic_layout(
             if let [name] = path.segments.as_slice() {
                 if generic(&name.text) {
                     if let Some(ty) = process_type_from_layout(layout, context.resolved) {
-                        out.insert(name.text.clone(), ty);
+                        out.insert(name.text.clone(), crate::types::TypeArgument::Type(ty));
                     }
                 }
             }
@@ -1478,7 +1552,7 @@ fn solve_bounds(
     index: &ast::Expr,
     range: crate::ir::LayoutRange,
     params: &ast::Params,
-    own: &mut std::collections::HashMap<String, crate::types::Ty>,
+    own: &mut std::collections::HashMap<String, crate::types::TypeArgument>,
     context: &LoweringContext<'_>,
 ) {
     let equations: Vec<(&ast::Expr, i64)> = match index {
@@ -1494,9 +1568,9 @@ fn solve_bounds(
         for parameter in &params.params {
             known.remove(&parameter.name.text);
         }
-        for (name, ty) in own.iter() {
-            if let crate::types::Ty::Value(value) = ty {
-                if let Ok(value) = i64::try_from(*value) {
+        for (name, argument) in own.iter() {
+            if let Some(value) = argument_value(argument) {
+                if let Ok(value) = i64::try_from(value) {
                     known.insert(name.clone(), value);
                 }
             }
@@ -1523,7 +1597,7 @@ fn solve_bounds(
                 if slope != 0 && (target - zero) % slope == 0 {
                     own.insert(
                         name.clone(),
-                        crate::types::Ty::Value(i128::from((target - zero) / slope)),
+                        value_argument(i128::from((target - zero) / slope)),
                     );
                     progress = true;
                     break;
@@ -1541,13 +1615,13 @@ fn solve_bounds(
 /// a literal or a module constant.
 fn applied_array_type(
     ty: &ast::Type,
-    bound: &std::collections::HashMap<&str, &crate::types::Ty>,
+    bound: &std::collections::HashMap<&str, &crate::types::TypeArgument>,
     context: &LoweringContext<'_>,
 ) -> Option<crate::types::Ty> {
     match ty {
         ast::Type::Path(path) => match path.segments.as_slice() {
             [name] if bound.contains_key(name.text.as_str()) => {
-                Some(bound[name.text.as_str()].clone())
+                argument_type(bound[name.text.as_str()]).cloned()
             }
             _ => process_declared_type(ty, context).filter(|ty| is_concrete_type(ty, context)),
         },
@@ -1572,10 +1646,7 @@ fn applied_array_type(
                     if path.segments.len() == 1
                         && bound.contains_key(path.segments[0].text.as_str()) =>
                 {
-                    match bound[path.segments[0].text.as_str()] {
-                        crate::types::Ty::Value(value) => *value,
-                        _ => return None,
-                    }
+                    argument_value(bound[path.segments[0].text.as_str()])?
                 }
                 other => i128::from(crate::ir::eval_const_fns(
                     other,
@@ -1603,6 +1674,7 @@ fn struct_layout_with_arguments(
     let crate::types::Ty::Named(definition, arguments) = ty else {
         return None;
     };
+    let arguments = named_arguments(arguments);
     if arguments.is_empty() {
         return None;
     }
@@ -1618,7 +1690,7 @@ fn struct_layout_with_arguments(
             }
             _ => None,
         })?;
-    let bound: std::collections::HashMap<&str, &crate::types::Ty> = declaration
+    let bound: std::collections::HashMap<&str, &crate::types::TypeArgument> = declaration
         .params
         .params
         .iter()
@@ -1664,12 +1736,13 @@ fn struct_layout_with_arguments(
                                 (Some(argument), _) => Some(argument.clone()),
                                 (None, ast::GenericArg::PositionalType(ty)) => {
                                     process_declared_type(ty, context)
+                                        .map(crate::types::TypeArgument::Type)
                                 }
                                 _ => None,
                             }
                         })
                         .collect::<Option<Vec<_>>>()?;
-                    Some(crate::types::Ty::Named(definition, arguments))
+                    applied_named_type(definition, arguments, context)
                 }
                 _ => None,
             };
@@ -1685,7 +1758,9 @@ fn struct_layout_with_arguments(
             let layout = match (parameter, &applied) {
                 (_, Some(applied)) => process_layout_for_type(applied, span, context)
                     .or_else(|| struct_layout_with_arguments(applied, span, context))?,
-                (Some(argument), None) => process_layout_for_type(argument, span, context)?,
+                (Some(argument), None) => {
+                    process_layout_for_type(argument_type(argument)?, span, context)?
+                }
                 (None, None) => {
                     let declared = process_declared_type(&field.ty, context)
                         .filter(|declared| is_concrete_type(declared, context))?;
@@ -5019,7 +5094,10 @@ fn inline_process_procedure_call(
         let parameter_type = parameter.ty.as_ref().and_then(|ty| {
             process_declared_type(ty, context).or_else(|| match ty {
                 ast::Type::Path(path) => match path.segments.as_slice() {
-                    [name] => receiver_types.get(&name.text).cloned(),
+                    [name] => receiver_types
+                        .get(&name.text)
+                        .and_then(argument_type)
+                        .cloned(),
                     _ => None,
                 },
                 _ => None,
@@ -6853,10 +6931,7 @@ fn process_display_kind_for_type(
                 })?;
             Some(ProcessDisplayKind::Enum(key))
         }
-        crate::types::Ty::Tuple(_)
-        | crate::types::Ty::Void
-        | crate::types::Ty::Value(_)
-        | crate::types::Ty::Error => None,
+        crate::types::Ty::Tuple(_) | crate::types::Ty::Void | crate::types::Ty::Error => None,
     }
 }
 
@@ -6931,7 +7006,7 @@ fn enum_variant_type(
     let variant = resolved.def(definition)?;
     (variant.kind == crate::resolve::DefKind::EnumVariant)
         .then_some(variant.parent?)
-        .map(|id| crate::types::Ty::Named(id, Vec::new()))
+        .map(crate::types::Ty::named)
 }
 
 /// Result type of a layout attribute. Attributes are compiler primitives, but
@@ -9958,7 +10033,6 @@ fn process_type_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Opt
         crate::types::Ty::Array { family: None, .. }
         | crate::types::Ty::Tuple(_)
         | crate::types::Ty::Void
-        | crate::types::Ty::Value(_)
         | crate::types::Ty::Error => None,
     }
 }
@@ -10271,22 +10345,25 @@ fn lower_process_named_conversion(
         let arguments = type_args
             .iter()
             .map(|argument| match argument {
-                ast::GenericArg::PositionalType(ty) => process_declared_type(ty, context),
+                ast::GenericArg::PositionalType(ty) => {
+                    process_declared_type(ty, context).map(crate::types::TypeArgument::Type)
+                }
                 ast::GenericArg::Positional(expression) => crate::ir::eval_const_fns(
                     expression,
                     context.constant_integers,
                     context.functions,
                     0,
                 )
-                .map(|value| crate::types::Ty::Value(i128::from(value)))
+                .map(|value| value_argument(i128::from(value)))
                 .or_else(|| {
                     crate::ir::lower_helpers::expr_to_type(expression)
                         .and_then(|ty| process_declared_type(&ty, context))
+                        .map(crate::types::TypeArgument::Type)
                 }),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(crate::types::Ty::Named(definition, arguments))
+        applied_named_type(definition, arguments, context)
     };
     let target_type = written
         .or_else(|| {
@@ -10294,7 +10371,7 @@ fn lower_process_named_conversion(
                 .filter(|ty| !matches!(ty, crate::types::Ty::Error))
                 .cloned()
         })
-        .unwrap_or(crate::types::Ty::Named(definition, Vec::new()));
+        .unwrap_or(crate::types::Ty::named(definition));
     // A string literal fills a newtype's field (`B("0110")`); the raw resize
     // shapes it there.
     if matches!(argument, ast::Expr::StrLit { .. })
@@ -10331,12 +10408,15 @@ fn lower_process_named_conversion(
         (crate::types::Ty::Named(id, arguments), ast::Expr::Array { elems, .. })
             if context.resolved.lang("vec") == Some(*id) =>
         {
-            arguments.first().map(|element| crate::types::Ty::Array {
-                elem: Box::new(element.clone()),
-                len: elems.len() as u32,
-                family: None,
-                low: 0,
-            })
+            named_arguments(arguments)
+                .first()
+                .and_then(|element| argument_type(element))
+                .map(|element| crate::types::Ty::Array {
+                    elem: Box::new(element.clone()),
+                    len: elems.len() as u32,
+                    family: None,
+                    low: 0,
+                })
         }
         _ => None,
     };
@@ -10761,7 +10841,7 @@ fn lower_process_raw_resize(
                 Some(crate::types::Ty::Named(target_definition, ..))
                     if *target_definition == definition =>
                 {
-                    crate::types::Ty::Named(definition, Vec::new())
+                    crate::types::Ty::named(definition)
                 }
                 // A newtype over a vector is checked as that vector of its
                 // own family (`struct B([Bit; 4])` is `B`-family `[Bit; 4]`).
@@ -10770,9 +10850,7 @@ fn lower_process_raw_resize(
                         family: Some(name), ..
                     },
                 ) if name.rsplit("::").next() == family.rsplit("::").next() => vector.clone(),
-                None | Some(crate::types::Ty::Error) => {
-                    crate::types::Ty::Named(definition, Vec::new())
-                }
+                None | Some(crate::types::Ty::Error) => crate::types::Ty::named(definition),
                 _ => return None,
             }
         }
@@ -11544,7 +11622,7 @@ fn lower_process_default(
             definition_kind,
             crate::resolve::DefKind::Struct | crate::resolve::DefKind::Enum
         )
-        .then_some(crate::types::Ty::Named(definition, Vec::new()))
+        .then_some(crate::types::Ty::named(definition))
     })?;
     if matches!(target, crate::types::Ty::Error) {
         return None;
@@ -13002,9 +13080,12 @@ fn inline_process_call(
         }),
     ) = (return_type, function.ret.as_ref())
     {
+        let concrete_args = named_arguments(concrete_args);
         if declared_args.len() == concrete_args.len() {
-            for (declared_arg, concrete) in declared_args.iter().zip(concrete_args.iter()) {
-                if let Some(ast::Type::Path(p)) = declared_arg.as_type() {
+            for (declared_arg, concrete) in declared_args.iter().zip(concrete_args) {
+                if let (Some(ast::Type::Path(p)), Some(concrete)) =
+                    (declared_arg.as_type(), argument_type(concrete))
+                {
                     if p.segments.len() == 1 {
                         ret_bindings.insert(p.segments[0].text.clone(), concrete.clone());
                     }
@@ -13055,9 +13136,11 @@ fn inline_process_call(
                                 .qualified_types
                                 .last()
                                 .filter(|(_, span, _)| receiver.is_none() && *span == function.span)
-                                .and_then(|(_, _, types)| types.get(name).cloned())
+                                .and_then(|(_, _, types)| {
+                                    types.get(name).and_then(argument_type).cloned()
+                                })
                         })
-                        .or_else(|| receiver_types.get(name).cloned())
+                        .or_else(|| receiver_types.get(name).and_then(argument_type).cloned())
                 }
                 _ => None,
             })
@@ -13115,13 +13198,15 @@ fn inline_process_call(
                 Some(crate::types::Ty::Named(definition, arguments))
                     if context.resolved.lang("vec") == Some(*definition) =>
                 {
-                    match arguments.as_slice() {
-                        [element] => Some(crate::types::Ty::Array {
-                            elem: Box::new(element.clone()),
-                            len: 0,
-                            family: None,
-                            low: 0,
-                        }),
+                    match named_arguments(arguments).as_slice() {
+                        [element] => {
+                            argument_type(element).map(|element| crate::types::Ty::Array {
+                                elem: Box::new(element.clone()),
+                                len: 0,
+                                family: None,
+                                low: 0,
+                            })
+                        }
                         _ => None,
                     }
                 }
@@ -13790,7 +13875,7 @@ fn expand_process_function(
     // integer> = Ok(x);`): it binds what the arguments cannot (`E`).
     let caller_struct = caller_type.clone().filter(|ty| {
         matches!(ty, crate::types::Ty::Named(own, arguments)
-            if Some(*own) == declared_struct && !arguments.is_empty())
+            if Some(*own) == declared_struct && !named_arguments(arguments).is_empty())
     });
     // A `-> [Char]` return is whatever fixed text a branch returns: as the
     // branches' context it overrode each literal's own length, so they had
@@ -13906,7 +13991,9 @@ fn expand_process_function(
         context,
     )
     .map(|ty| match (&ty, &caller_struct) {
-        (crate::types::Ty::Named(_, bare), Some(caller)) if bare.is_empty() => caller.clone(),
+        (crate::types::Ty::Named(_, bare), Some(caller)) if named_arguments(bare).is_empty() => {
+            caller.clone()
+        }
         _ => ty,
     });
     context.process_ir.values[result.0 as usize].ty = ty.clone();
@@ -14106,8 +14193,9 @@ fn applied_return_type(
             }
             _ => None,
         })
+        .map(|ty| ty.map(crate::types::TypeArgument::Type))
         .collect::<Option<Vec<_>>>()?;
-    Some(crate::types::Ty::Named(definition, applied))
+    applied_named_type(definition, applied, context)
 }
 
 /// `ty` with a generic struct's dropped arguments restored from the call
@@ -14122,7 +14210,7 @@ fn with_applied_arguments(
     context: &LoweringContext<'_>,
 ) -> Option<crate::types::Ty> {
     match ty {
-        Some(crate::types::Ty::Named(definition, bare)) if bare.is_empty() => {
+        Some(crate::types::Ty::Named(definition, bare)) if named_arguments(&bare).is_empty() => {
             applied_return_type(function, receiver, arguments, process, context)
                 .filter(|applied| {
                     matches!(applied, crate::types::Ty::Named(applied, _) if *applied == definition)
@@ -14161,8 +14249,9 @@ fn receiver_type_argument(
                 }
                 _ => None,
             })?;
-        return owner_arguments
+        return named_arguments(&owner_arguments)
             .get(position)
+            .and_then(|argument| argument_type(argument))
             .filter(|ty| is_concrete_type(ty, context))
             .cloned();
     }
@@ -14215,10 +14304,12 @@ fn applied_declared_type(
                 ast::GenericArg::Positional(ast::Expr::Path(name)) => ast::Type::Path(name.clone()),
                 _ => return None,
             };
-            process_declared_type(&written, context).filter(|ty| is_concrete_type(ty, context))
+            process_declared_type(&written, context)
+                .filter(|ty| is_concrete_type(ty, context))
+                .map(crate::types::TypeArgument::Type)
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(crate::types::Ty::Named(definition, arguments))
+    applied_named_type(definition, arguments, context)
 }
 
 /// Lay out a struct literal's nested literals from `layout`'s fields: the
@@ -14640,7 +14731,7 @@ fn inline_process_binary_operator(
     // `a + a` of `Vector<integer, 3>`s, checked as a bare `Vector`: the
     // impl's declared result with the operands' generics put in.
     let bound_return = match return_type {
-        Some(crate::types::Ty::Named(_, own)) if own.is_empty() => {
+        Some(crate::types::Ty::Named(_, own)) if named_arguments(own).is_empty() => {
             let generics = generic_bindings(function, Some(left), &[right], process, context);
             context.type_bindings.push(generics);
             let bound = function
@@ -16268,7 +16359,7 @@ fn qualifier_type_bindings(
     context: &LoweringContext<'_>,
 ) -> Option<(
     crate::diag::Span,
-    std::collections::HashMap<String, crate::types::Ty>,
+    std::collections::HashMap<String, crate::types::TypeArgument>,
 )> {
     let ast::Type::Generic { args: given, .. } = qualifier else {
         return None;
@@ -16296,7 +16387,7 @@ fn qualifier_type_bindings(
                 .then_some(())?;
             let ty = process_declared_type(&given.as_type()?, context)
                 .filter(|ty| is_concrete_type(ty, context))?;
-            Some((name.text.clone(), ty))
+            Some((name.text.clone(), crate::types::TypeArgument::Type(ty)))
         })
         .collect::<std::collections::HashMap<_, _>>();
     (!types.is_empty()).then_some((function.span, types))
@@ -16327,12 +16418,14 @@ fn receiver_type_bindings(
     function: &ast::FnDecl,
     receiver: Option<ProcessValueId>,
     context: &LoweringContext<'_>,
-) -> std::collections::HashMap<String, crate::types::Ty> {
+) -> std::collections::HashMap<String, crate::types::TypeArgument> {
     let given = match receiver
         .and_then(|receiver| context.process_ir.values.get(receiver.0 as usize))
         .and_then(|value| value.ty.as_ref())
     {
-        Some(crate::types::Ty::Named(_, given)) if !given.is_empty() => given,
+        Some(crate::types::Ty::Named(_, given)) if !named_arguments(given).is_empty() => {
+            named_arguments(given)
+        }
         _ => return Default::default(),
     };
     let Some(implementation) = impl_of(function, context) else {
@@ -16357,7 +16450,8 @@ fn receiver_type_bindings(
                 .iter()
                 .any(|parameter| parameter.name.text == name.text && !parameter.is_value())
                 .then_some(())?;
-            is_concrete_type(given, context).then(|| (name.text.clone(), given.clone()))
+            let ty = argument_type(given)?;
+            is_concrete_type(ty, context).then(|| (name.text.clone(), (*given).clone()))
         })
         .collect()
 }
@@ -17615,7 +17709,7 @@ fn value_ref_with_type_inner(
             // the pending call is laid out (`m.transpose().m` prints).
             let bare = match ty.as_ref() {
                 None => true,
-                Some(crate::types::Ty::Named(_, own)) => own.is_empty(),
+                Some(crate::types::Ty::Named(_, own)) => named_arguments(own).is_empty(),
                 Some(other) => !is_concrete_type(other, context),
             };
             if let Some(function) = function.filter(|function| bare && function.body.is_some()) {
@@ -18286,7 +18380,9 @@ fn push_value(
         // Vector<integer, 2>`) is laid out too, so a recursive call's result
         // is read whole (#895).
         ProcessValueKind::Call { .. } => match ty.as_ref() {
-            Some(applied @ crate::types::Ty::Named(_, arguments)) if !arguments.is_empty() => {
+            Some(applied @ crate::types::Ty::Named(_, arguments))
+                if !named_arguments(arguments).is_empty() =>
+            {
                 struct_layout_with_arguments(applied, span, context)
                     .or_else(|| process_layout_for_type(applied, span, context))
             }
@@ -19594,7 +19690,8 @@ mod tests {
                  finish();\n\
                }\n\
              }",
-            "module std::logic; pub enum Bool { false, true } attr lang for Bool = \"bool\";",
+            "module std::logic; pub enum Bool { false, true } attr lang for Bool = \"bool\";
+             pub struct Word([Bool]); attr lang for Word = \"packed_word\";",
             "module std::attrs; use std::logic::Bool; pub attr test: Bool for entity; attr lang for test = \"test\";",
             "module std::ops; use std::logic::Bool; pub enum Ordering { Less, Equal, Greater } \
              pub trait Boolean { fn as_bool() -> Bool; } attr lang for Boolean = \"boolean\"; \
@@ -19604,7 +19701,7 @@ mod tests {
              impl<T: Not<T>> Not<T> for [T] { \
                fn not() -> [T] { let result: [T] = self; \
                  for i in self::range { result[i] = not self[i]; } return result; } } \
-             pub trait Suffix<symbol: [Char], input> { static fn suffix(data: input) {} } \
+             pub trait Suffix<symbol: [Char], input> { static fn suffix(data: input) -> Self {} } \
              attr lang for Suffix = \"suffix\";",
             "module std::prelude; pub use std::logic::Bool; pub use std::attrs::test; \
              pub use std::ops::{Boolean, Not};",

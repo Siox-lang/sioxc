@@ -432,8 +432,8 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
     let source = "module m; \
             struct Stream { value: integer } struct Queue { value: integer } \
             view Port for Stream { value out } view Port for Queue { value out } \
-            impl Stream Port { fn drive() { self.value = 11; } } \
-            impl Queue Port { fn drive() { self.value = 22; } } \
+            impl Stream Port { pub fn drive() { self.value = 11; } } \
+            impl Queue Port { pub fn drive() { self.value = 22; } } \
             entity Top { stream: Stream Port, queue: Queue Port } \
             impl Top { stream.drive(); queue.drive(); }";
     let mut sink = DiagnosticSink::new();
@@ -464,6 +464,17 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
     };
     assert!(matches!(driven(".stream.value"), Some(Expr::Const(11))));
     assert!(matches!(driven(".queue.value"), Some(Expr::Const(22))));
+
+    let private = source.replacen("pub fn drive", "fn drive", 1);
+    let mut sink = DiagnosticSink::new();
+    let mut modules = [crate::syntax::parse_module(FileId(0), &private, &mut sink)];
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    crate::types::check(&modules, &resolved, &mut sink);
+    assert_eq!(sink.error_count(), 1, "{:#?}", sink.diagnostics());
+    assert!(sink.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code == Some(crate::diag::codes::PRIVATE_MEMBER)
+            && diagnostic.message.contains("m::Stream::drive")
+    }));
 }
 
 #[test]

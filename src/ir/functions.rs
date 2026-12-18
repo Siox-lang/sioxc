@@ -173,6 +173,11 @@ impl<'a> FunctionIndex<'a> {
 
     /// The `into` body of `impl Into<target> for source`.
     pub fn get_into(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
+        // stage-2 seam: removed by the lowering slice. The checker's
+        // conversion keys are qualified layout names; `into` bodies are
+        // registered by leaf, as main's checker keyed them.
+        let target = target.rsplit("::").next().unwrap_or(target);
+        let source = source.rsplit("::").next().unwrap_or(source);
         self.intos
             .get(&(target.to_string(), source.to_string()))
             .or_else(|| self.intos.get(&("*".to_string(), source.to_string())))

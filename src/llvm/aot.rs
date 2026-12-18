@@ -998,7 +998,7 @@ signed main(void) {
                 ],
             },
         };
-        let pair_ty = siox::types::Ty::Named(siox::resolve::DefId(41), Vec::new());
+        let pair_ty = siox::types::Ty::named(siox::resolve::DefId(41));
         let number = |value| ProcessValue {
             span,
             ty: None,
