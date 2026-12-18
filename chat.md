@@ -348,3 +348,27 @@ deliberately invalid migration tests and shared foundations checkouts intact.
 PR #873 passed the frontend and default backend on GitHub but failed when
 its GDB step compiled the old corpus. Pin its corpus checkout to the tested
 revision from siox-tests #49. Leave the shared main and foundations trees alone.
+
+### 2026-12-16 — Claude — parallel LLVM optimization and code generation
+
+Owning `src/llvm/aot.rs` plus a new `src/llvm/split.rs`, with small hooks in
+`src/compiler.rs`, `src/driver.rs` and `src/driver/build.rs`, on branch
+`feat/parallel-codegen`. Profiling all 238 corpus tests (release build) put
+LLVM optimization at 42% and code generation at 32% of compile time, with
+everything before LLVM at about 10%, so only the backend is parallelized:
+function partitions are optimized and compiled on worker threads, rustc
+`-C codegen-units` style. Frontend/IR lowering stays serial (not worth it).
+No language, std or IR-lowering changes.
+
+Result: splitting *before* optimization was rejected after measuring it: it
+must export the design's internal state globals, and a stimulus process then
+optimized to 63k instead of 5.7k instructions (11×). The landed split runs
+after whole-module optimization and parallelizes code generation only, for
+native test executables; single objects and `-g` stay serial. Corpus (238
+tests, release, 16 threads): 37.8 s → 33.0 s, 21% on programs over 0.5 s,
+identical VCD/stdout; peak RSS per compile up to 2.5× (177 → 430 MB).
+Full `scripts/ci-local.sh` with Rust 1.90 under guard: all steps pass.
+Separate finding, not in this change: the giant stimulus functions come from
+`packed_meta_unknown` (llvm/process/slices.rs) and
+`process_meta_operand_unknown` (state.rs) unrolling element × unknown
+compares, and from statically false branches still emitted (float_sqrt).

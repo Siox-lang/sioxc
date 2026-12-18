@@ -14,8 +14,12 @@ mod aot;
 mod emit;
 mod foreign;
 mod process;
+mod split;
 
-pub use aot::{emit_object, emit_object_with_debug, emit_object_with_sources};
+pub use aot::{
+    default_codegen_units, emit_link_objects, emit_object, emit_object_with_debug,
+    emit_object_with_sources,
+};
 pub use emit::{emit_module_ir, emit_module_ir_with_debug};
 
 /// Width of one word in the native runtime ABI.

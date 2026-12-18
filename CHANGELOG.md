@@ -12,6 +12,13 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Parallel code generation** for native test executables, as rustc's
+  `-C codegen-units`: after the design module is optimized whole, its
+  functions are divided into partitions that LLVM compiles to objects on
+  separate threads. `--codegen-units N` sets the count (default: the host's
+  threads, at most 16; `1` is serial); small modules, `-g` builds and single
+  objects stay one unit. Output is unchanged; the corpus compiles about 13%
+  faster overall and 21% faster across programs over half a second.
 - **Testbench recursion** (#85, #89, #90, #92–#94). A function whose body is
   one value calls a shared native copy; any other recursive function keeps a
   frame per call on a per-process runtime stack, so loops, locals with X/Z
