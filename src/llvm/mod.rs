@@ -40,6 +40,14 @@ pub(crate) const fn part_words(bits: u32) -> u32 {
     1 << words.trailing_zeros()
 }
 
+/// Whether a signal of `width` bits is stored as whole 64-bit words, so that
+/// one of them is read or staged alone at a run-time index
+/// (`sx.process.stage.word.N`). A narrower signal is two registers at most,
+/// which LLVM changes as cheaply as a word.
+pub(crate) const fn whole_words(width: u32) -> bool {
+    width > 2 * ABI_WORD_BITS && width.is_multiple_of(ABI_WORD_BITS)
+}
+
 /// The lane of word `index` (an `i32`) in a vector of a value's `count`
 /// 64-bit words. A bitcast lays the words out as memory does, so the low
 /// word is the first lane only on a little-endian target.

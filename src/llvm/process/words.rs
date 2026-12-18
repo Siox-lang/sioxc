@@ -29,6 +29,9 @@ pub(super) enum Words<'ctx> {
     Signal {
         read: FunctionValue<'ctx>,
         part: Option<FunctionValue<'ctx>>,
+        /// Reads a word at a run-time index at its own address, for a signal
+        /// of whole words.
+        at: Option<FunctionValue<'ctx>>,
         signal: SignalId,
         width: u32,
         first: u32,
@@ -56,6 +59,7 @@ impl<'ctx> Words<'ctx> {
         let Self::Signal {
             read,
             part,
+            at,
             signal,
             width,
             first,
@@ -69,6 +73,7 @@ impl<'ctx> Words<'ctx> {
             Self::Signal {
                 read,
                 part,
+                at,
                 signal,
                 width,
                 first: first + skip,
@@ -83,6 +88,7 @@ impl<'ctx> Words<'ctx> {
             Self::Signal {
                 read,
                 part,
+                at,
                 signal,
                 width,
                 first,
@@ -90,6 +96,28 @@ impl<'ctx> Words<'ctx> {
             } => {
                 let i32 = index.get_type();
                 let signal = i32.const_int(u64::from(signal.0), false);
+                // A run-time word of a signal of whole words, at its address.
+                if let Some(at) = at.filter(|_| {
+                    index.get_zero_extended_constant().is_none() && super::super::whole_words(width)
+                }) {
+                    let index = match first {
+                        0 => index,
+                        _ => builder
+                            .build_int_add(
+                                index,
+                                i32.const_int(u64::from(first), false),
+                                "pv.word.at",
+                            )
+                            .ok()?,
+                    };
+                    let call = builder
+                        .build_call(at, &[signal.into(), index.into()], "pv.word")
+                        .ok()?;
+                    return match call.try_as_basic_value() {
+                        inkwell::values::ValueKind::Basic(word) => Some(word.into_int_value()),
+                        _ => None,
+                    };
+                }
                 // Words of one part are read from it, the part a constant.
                 let words = super::super::part_words(width);
                 let whole = super::super::words_for(width);
@@ -391,14 +419,21 @@ pub(super) fn signal_words<'ctx>(
             let [signal] = signals.as_slice() else {
                 return None;
             };
-            let (read, part) = match state {
-                ProcessSignalState::Current => ("sx_read_word", "sx.process.read.part"),
-                ProcessSignalState::Old => ("sx.process.read.old", "sx.process.read.part.old"),
+            let (read, part, at) = match state {
+                ProcessSignalState::Current => {
+                    ("sx_read_word", "sx.process.read.part", "sx.process.read.at")
+                }
+                ProcessSignalState::Old => (
+                    "sx.process.read.old",
+                    "sx.process.read.part.old",
+                    "sx.process.read.at.old",
+                ),
                 ProcessSignalState::Event => return None,
             };
             (design.signal_width(*signal)? == width).then_some(Words::Signal {
                 read: module.get_function(read)?,
                 part: module.get_function(part),
+                at: module.get_function(at),
                 signal: *signal,
                 width,
                 first: 0,
@@ -430,7 +465,11 @@ pub(super) fn companion_signal_words<'ctx>(
     width: u32,
 ) -> Option<Words<'ctx>> {
     let Words::Signal {
-        read, part, signal, ..
+        read,
+        part,
+        at,
+        signal,
+        ..
     } = signal_words(module, design, id, width)?
     else {
         return None;
@@ -446,6 +485,7 @@ pub(super) fn companion_signal_words<'ctx>(
     (design.signal_width(companion)? == companion_width).then_some(Words::Signal {
         read,
         part,
+        at,
         signal: companion,
         width: companion_width,
         first: 0,
@@ -1179,4 +1219,467 @@ fn whole<'ctx>(
         .build_insert_element(joined, sparse.low, lane, "pv.place.insert")
         .ok()?;
     from_lanes(builder, joined, width)
+}
+
+/// How far [`patched`] follows the operations that join a value.
+const PATCH_DEPTH: u32 = 8;
+
+/// A wide value as another with some of its words replaced: what
+/// [`sparse_chain`] and [`write_window`] build for an element written at a
+/// run-time position, and concatenations of such, as a companion's groups
+/// are joined.
+struct Patched<'ctx> {
+    /// The value but for the words below.
+    rest: IntValue<'ctx>,
+    /// The index of each replaced word (an `i32`) and the word, in the order
+    /// they apply: a later one at the same index replaces an earlier one.
+    words: Vec<(IntValue<'ctx>, IntValue<'ctx>)>,
+    /// The words the indexes lie in, `low..high`.
+    lanes: (u32, u32),
+}
+
+/// The operand `index` of `instruction` as a value.
+fn operand_value<'ctx>(
+    instruction: inkwell::values::InstructionValue<'ctx>,
+    index: u32,
+) -> Option<inkwell::values::BasicValueEnum<'ctx>> {
+    match instruction.get_operand(index)? {
+        inkwell::values::Operand::Value(value) => Some(value),
+        inkwell::values::Operand::Block(_) => None,
+    }
+}
+
+/// A constant shift amount of `instruction`'s second operand, at any width:
+/// LLVM reads a constant's number only up to 64 bits.
+fn constant_operand(instruction: inkwell::values::InstructionValue<'_>) -> Option<u64> {
+    let amount = operand_value(instruction, 1)?;
+    if !amount.is_int_value() {
+        return None;
+    }
+    let amount = amount.into_int_value();
+    if !amount.is_constant_int() {
+        return None;
+    }
+    let ty = amount.get_type();
+    if ty.get_bit_width() <= WORD_BITS {
+        return amount.get_zero_extended_constant();
+    }
+    let low = amount
+        .const_truncate(ty.get_context().i64_type())
+        .get_zero_extended_constant()?;
+    // Constants are unique, so the same number is the same value.
+    (ty.const_int(low, false) == amount).then_some(low)
+}
+
+/// The 64-bit words of `value` that can be other than zero, `low..high`,
+/// by the operations that built it.
+fn occupied(value: IntValue<'_>, depth: u32) -> (u32, u32) {
+    let width = value.get_type().get_bit_width();
+    let all = (0, super::super::words_for(width));
+    if value.is_constant_int() && value.is_null() {
+        return (0, 0);
+    }
+    let Some(instruction) = value.as_instruction().filter(|_| depth > 0) else {
+        return all;
+    };
+    let inner = |index| {
+        operand_value(instruction, index)
+            .filter(|operand| operand.is_int_value())
+            .map(|operand| occupied(operand.into_int_value(), depth - 1))
+    };
+    use inkwell::values::InstructionOpcode as Op;
+    let (low, high) = match instruction.get_opcode() {
+        Op::ZExt => inner(0).unwrap_or(all),
+        Op::Shl => match (inner(0), constant_operand(instruction)) {
+            (Some((low, high)), Some(amount)) if amount < u64::from(width) => {
+                let amount = amount as u32;
+                (
+                    (low * WORD_BITS + amount) / WORD_BITS,
+                    (high * WORD_BITS + amount).div_ceil(WORD_BITS),
+                )
+            }
+            _ => all,
+        },
+        Op::Or | Op::Xor => match (inner(0), inner(1)) {
+            (Some(left), Some(right)) if left.0 == left.1 => right,
+            (Some(left), Some(right)) if right.0 == right.1 => left,
+            (Some(left), Some(right)) => (left.0.min(right.0), left.1.max(right.1)),
+            _ => all,
+        },
+        Op::And => match (inner(0), inner(1)) {
+            (Some(left), Some(right)) => (left.0.max(right.0), left.1.min(right.1)),
+            _ => all,
+        },
+        _ => all,
+    };
+    (low.min(all.1), high.min(all.1).max(low.min(all.1)))
+}
+
+/// `value` as another with some of its words replaced, when it was built so.
+fn patched<'ctx>(
+    builder: &Builder<'ctx>,
+    value: IntValue<'ctx>,
+    depth: u32,
+) -> Option<Patched<'ctx>> {
+    let instruction = value.as_instruction().filter(|_| depth > 0)?;
+    let ty = value.get_type();
+    let width = ty.get_bit_width();
+    let words = super::super::words_for(width);
+    let int = |index| {
+        operand_value(instruction, index)
+            .filter(|operand| operand.is_int_value())
+            .map(|operand| operand.into_int_value())
+    };
+    use inkwell::values::InstructionOpcode as Op;
+    match instruction.get_opcode() {
+        // The words of a vector of them with some inserted.
+        Op::BitCast => {
+            let mut lanes = operand_value(instruction, 0)?;
+            let mut replaced = Vec::new();
+            while let Some(insert) = lanes
+                .is_vector_value()
+                .then(|| lanes.into_vector_value().as_instruction())
+                .flatten()
+                .filter(|insert| insert.get_opcode() == Op::InsertElement)
+            {
+                let word = operand_value(insert, 1)?.into_int_value();
+                let lane = operand_value(insert, 2)?.into_int_value();
+                if word.get_type().get_bit_width() != WORD_BITS {
+                    return None;
+                }
+                replaced.push((lane, word));
+                lanes = operand_value(insert, 0)?;
+            }
+            if !lanes.is_vector_value() {
+                return None;
+            }
+            let vector = lanes.into_vector_value();
+            let element = vector.get_type().get_element_type();
+            if replaced.is_empty()
+                || !element.is_int_type()
+                || element.into_int_type().get_bit_width() != WORD_BITS
+                || vector.get_type().get_size() != words
+                || !width.is_multiple_of(WORD_BITS)
+            {
+                return None;
+            }
+            replaced.reverse();
+            // The words of a value are that value.
+            let rest = match vector
+                .as_instruction()
+                .filter(|cast| cast.get_opcode() == Op::BitCast)
+                .and_then(|cast| operand_value(cast, 0))
+                .filter(|whole| whole.is_int_value() && whole.into_int_value().get_type() == ty)
+            {
+                Some(whole) => whole.into_int_value(),
+                None => builder
+                    .build_bit_cast(vector, ty, "pv.rest")
+                    .ok()?
+                    .into_int_value(),
+            };
+            Some(Patched {
+                rest,
+                words: replaced,
+                lanes: (0, words),
+            })
+        }
+        Op::ZExt => {
+            let inner = patched(builder, int(0)?, depth - 1)?;
+            let rest = builder.build_int_z_extend(inner.rest, ty, "pv.rest").ok()?;
+            Some(Patched { rest, ..inner })
+        }
+        Op::Trunc => {
+            let inner = patched(builder, int(0)?, depth - 1)?;
+            if !width.is_multiple_of(WORD_BITS) || inner.lanes.1 > words {
+                return None;
+            }
+            let rest = builder.build_int_truncate(inner.rest, ty, "pv.rest").ok()?;
+            Some(Patched { rest, ..inner })
+        }
+        // Moved up by whole words, every word with it.
+        Op::Shl => {
+            let amount = constant_operand(instruction)?;
+            if amount >= u64::from(width) || amount % u64::from(WORD_BITS) != 0 {
+                return None;
+            }
+            let shift = u32::try_from(amount).ok()? / WORD_BITS;
+            let inner = patched(builder, int(0)?, depth - 1)?;
+            if inner.lanes.1 + shift > words {
+                return None;
+            }
+            let rest = builder
+                .build_left_shift(inner.rest, ty.const_int(amount, false), "pv.rest")
+                .ok()?;
+            let words = inner
+                .words
+                .into_iter()
+                .map(|(lane, word)| {
+                    let by = lane.get_type().const_int(u64::from(shift), false);
+                    Some((builder.build_int_add(lane, by, "pv.rest.lane").ok()?, word))
+                })
+                .collect::<Option<_>>()?;
+            Some(Patched {
+                rest,
+                words,
+                lanes: (inner.lanes.0 + shift, inner.lanes.1 + shift),
+            })
+        }
+        // Side by side: each side's replaced words are zero in the other.
+        Op::Or => {
+            let (left, right) = (int(0)?, int(1)?);
+            let sides = [left, right].map(|side| (side, patched(builder, side, depth - 1)));
+            if sides.iter().all(|(_, patched)| patched.is_none()) {
+                return None;
+            }
+            let mut rest = None;
+            let mut replaced = Vec::new();
+            let mut lanes = (words, 0);
+            for (index, (side, patched)) in sides.iter().enumerate() {
+                let (other, _) = sides[1 - index];
+                let value = match patched {
+                    Some(patched) => {
+                        let (low, high) = occupied(other, PATCH_DEPTH);
+                        if low < high && low < patched.lanes.1 && patched.lanes.0 < high {
+                            return None;
+                        }
+                        replaced.extend(patched.words.iter().copied());
+                        lanes = (lanes.0.min(patched.lanes.0), lanes.1.max(patched.lanes.1));
+                        patched.rest
+                    }
+                    None => *side,
+                };
+                rest = Some(match rest {
+                    Some(rest) => builder.build_or(rest, value, "pv.rest").ok()?,
+                    None => value,
+                });
+            }
+            Some(Patched {
+                rest: rest?,
+                words: replaced,
+                lanes,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `value` without operations that leave it as it is: an `and` with all
+/// ones, an `or` or `xor` with zero, as a chain's other words come out.
+fn plain(value: IntValue<'_>) -> IntValue<'_> {
+    let mut value = value;
+    while let Some(instruction) = value.as_instruction() {
+        use inkwell::values::InstructionOpcode as Op;
+        let identity: fn(IntValue<'_>) -> bool = match instruction.get_opcode() {
+            Op::And => |side| side.is_constant_int() && side == side.get_type().const_all_ones(),
+            Op::Or | Op::Xor => |side| side.is_constant_int() && side.is_null(),
+            _ => return value,
+        };
+        let sides = [0, 1].map(|index| {
+            operand_value(instruction, index)
+                .filter(|side| side.is_int_value())
+                .map(|side| side.into_int_value())
+        });
+        value = match sides {
+            [Some(left), Some(right)] if identity(right) => left,
+            [Some(left), Some(right)] if identity(left) => right,
+            _ => return value,
+        };
+    }
+    value
+}
+
+/// Where the low `bits` bits of `value` come from: bits `offset..` of
+/// another value, through slices and casts.
+fn slice_of(value: IntValue<'_>, bits: u32, depth: u32) -> (IntValue<'_>, u32) {
+    let value = plain(value);
+    let own = (value, 0);
+    let Some(instruction) = value.as_instruction().filter(|_| depth > 0) else {
+        return own;
+    };
+    let Some(inner) = operand_value(instruction, 0).filter(|inner| inner.is_int_value()) else {
+        return own;
+    };
+    let inner = inner.into_int_value();
+    let inner_width = inner.get_type().get_bit_width();
+    use inkwell::values::InstructionOpcode as Op;
+    match instruction.get_opcode() {
+        Op::Trunc => slice_of(inner, bits, depth - 1),
+        Op::ZExt if bits <= inner_width => slice_of(inner, bits, depth - 1),
+        Op::LShr => match constant_operand(instruction).and_then(|by| u32::try_from(by).ok()) {
+            Some(by) if by.checked_add(bits).is_some_and(|end| end <= inner_width) => {
+                let (from, offset) = slice_of(inner, bits + by, depth - 1);
+                (from, offset + by)
+            }
+            _ => own,
+        },
+        _ => own,
+    }
+}
+
+/// The parts of `value` side by side: each part's value, the bit of it the
+/// part starts at, where the part lies in `value` and its width.
+fn side_by_side<'ctx>(
+    value: IntValue<'ctx>,
+    at: u32,
+    parts: &mut Vec<(IntValue<'ctx>, u32, u32, u32)>,
+    depth: u32,
+) -> Option<()> {
+    let value = plain(value);
+    let width = value.get_type().get_bit_width();
+    let instruction = value.as_instruction().filter(|_| depth > 0);
+    use inkwell::values::InstructionOpcode as Op;
+    match instruction.map(|instruction| (instruction, instruction.get_opcode())) {
+        Some((instruction, Op::Or)) => {
+            for index in 0..2 {
+                let side = operand_value(instruction, index)?.into_int_value();
+                side_by_side(side, at, parts, depth - 1)?;
+            }
+            Some(())
+        }
+        Some((instruction, Op::ZExt)) => {
+            let inner = operand_value(instruction, 0)?.into_int_value();
+            side_by_side(inner, at, parts, depth - 1)
+        }
+        Some((instruction, Op::Shl)) => {
+            let by = u32::try_from(constant_operand(instruction)?).ok()?;
+            let inner = operand_value(instruction, 0)?.into_int_value();
+            let mut shifted = Vec::new();
+            side_by_side(inner, at.checked_add(by)?, &mut shifted, depth - 1)?;
+            // Bits shifted past the top are gone.
+            let inside = shifted
+                .iter()
+                .all(|(_, _, place, bits)| place + bits <= at + width);
+            inside.then(|| parts.extend(shifted))
+        }
+        _ => {
+            let (from, offset) = slice_of(value, width, PATCH_DEPTH);
+            parts.push((from, offset, at, width));
+            Some(())
+        }
+    }
+}
+
+/// `value` when it puts the slices of one value back where they were.
+fn reassembled(value: IntValue<'_>) -> IntValue<'_> {
+    let mut parts = Vec::new();
+    let width = value.get_type().get_bit_width();
+    if side_by_side(value, 0, &mut parts, PATCH_DEPTH).is_none() || parts.len() < 2 {
+        return value;
+    }
+    let from = parts[0].0;
+    parts.sort_by_key(|part| part.2);
+    let mut next = 0;
+    for (part, offset, at, bits) in parts {
+        if part != from || offset != at || at != next {
+            return value;
+        }
+        next = at + bits;
+    }
+    if next == width && from.get_type().get_bit_width() == width {
+        from
+    } else {
+        value
+    }
+}
+
+/// The block that alone leads to `block`, as a write's check for a latched
+/// failure leads on to the rest of the process.
+fn only_predecessor(
+    block: inkwell::basic_block::BasicBlock<'_>,
+) -> Option<inkwell::basic_block::BasicBlock<'_>> {
+    let edge = block.get_first_use()?;
+    if edge.get_next_use().is_some() {
+        return None;
+    }
+    match edge.get_user() {
+        inkwell::values::AnyValueEnum::InstructionValue(branch) => branch.get_parent(),
+        _ => None,
+    }
+}
+
+/// Whether the process being built has staged `value` as all of `signal`
+/// already, on its one way here, with nothing else staged into it or called
+/// since.
+fn staged_already(builder: &Builder<'_>, signal: SignalId, value: IntValue<'_>) -> bool {
+    let whole = format!("sx.process.stage.{}", signal.0);
+    let suffix = format!(".{}", signal.0);
+    let mut block = builder.get_insert_block();
+    let mut instruction = block.and_then(|block| block.get_last_instruction());
+    let mut blocks = PATCH_DEPTH;
+    loop {
+        let Some(at) = instruction else {
+            // Back through the block that alone leads here.
+            blocks = match blocks.checked_sub(1) {
+                Some(left) => left,
+                None => return false,
+            };
+            block = block.and_then(only_predecessor);
+            instruction = block.and_then(|block| block.get_last_instruction());
+            if block.is_none() {
+                return false;
+            }
+            continue;
+        };
+        instruction = at.get_previous_instruction();
+        if at.get_opcode() != inkwell::values::InstructionOpcode::Call {
+            continue;
+        }
+        let callee = at
+            .get_operand(at.get_num_operands() - 1)
+            .and_then(|callee| match callee {
+                inkwell::values::Operand::Value(callee) if callee.is_pointer_value() => callee
+                    .into_pointer_value()
+                    .get_name()
+                    .to_str()
+                    .ok()
+                    .map(String::from),
+                _ => None,
+            });
+        let Some(callee) = callee else {
+            return false;
+        };
+        if callee == whole {
+            return operand_value(at, 0)
+                .is_some_and(|staged| staged.is_int_value() && staged.into_int_value() == value);
+        }
+        let harmless = callee.starts_with("llvm.")
+            || callee.starts_with("sx.process.read")
+            || callee == "sx_read_word"
+            || (callee.starts_with("sx.process.stage.") && !callee.ends_with(&suffix));
+        if !harmless {
+            return false;
+        }
+    }
+}
+
+/// Stage `value`, all of `signal`, as [`stage_signal`] does. A value that
+/// is another with a few words replaced stages that other and then those
+/// words alone, in `pending`: an element written at a run-time position
+/// costs a copy and a word, where the changed value went through the stack.
+pub(super) fn stage_signal_value<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+) -> Option<()> {
+    // The words are lanes as memory holds them, the low one first only on a
+    // little-endian target.
+    let by_word = module
+        .get_function(&format!("sx.process.stage.word.{}", signal.0))
+        .filter(|_| cfg!(target_endian = "little"));
+    let patched = by_word.and_then(|stage| Some((stage, patched(builder, value, PATCH_DEPTH)?)));
+    let Some((stage_word, patched)) = patched else {
+        return stage_signal(module, builder, signal, value);
+    };
+    // Written whole first (`y = a; y[i] = v;`), it is staged already.
+    let rest = reassembled(plain(patched.rest));
+    if !staged_already(builder, signal, rest) {
+        stage_signal(module, builder, signal, rest)?;
+    }
+    for (lane, word) in patched.words {
+        builder
+            .build_call(stage_word, &[lane.into(), word.into()], "")
+            .ok()?;
+    }
+    Some(())
 }
