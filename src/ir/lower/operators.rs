@@ -32,12 +32,11 @@ impl<'a> Lowering<'a> {
         if t == "Char" {
             return Some(Expr::Const(c as u32 as u64));
         }
-        let vars = self.enum_variants.get(&t)?;
-        vars.get(&format!("'{c}'")).map(|&d| Expr::Const(d))
+        self.char_disc(c, &t).map(Expr::Const)
     }
 
     /// A char literal's value in enum `en` — its position in that enum's own
-    /// declaration (VHDL `T'pos`), from `enum_variants`. Char variants are keyed
+    /// declaration (VHDL `T'pos`), from shared enum facts. Char variants are keyed
     /// with quotes (`'g'`). `None` if `en` has no such variant.
     pub(super) fn char_disc(&self, ch: char, en: &str) -> Option<u64> {
         self.enum_variant(en, &format!("'{ch}'"))
@@ -46,16 +45,34 @@ impl<'a> Lowering<'a> {
     /// The discriminant of `variant` in enum `en`, from std's declaration —
     /// the one place enum values come from. `None` if either is unknown.
     pub(super) fn enum_variant(&self, en: &str, variant: &str) -> Option<u64> {
-        self.enum_variants
-            .get(en)
-            .and_then(|m| m.get(variant))
-            .copied()
+        self.enum_members(en)?
+            .find_map(|(name, value)| (name == variant).then_some(value))
+    }
+
+    /// Only known representable discriminants enter native consumers; unknown
+    /// members remain unknown, rather than acquiring guessed positions.
+    pub(super) fn enum_members(
+        &self,
+        en: &str,
+    ) -> Option<impl Iterator<Item = (&str, u64)> + Clone> {
+        let owner = self.free_fns.enum_key_id(en)?;
+        Some(
+            self.free_fns
+                .enum_members(owner)?
+                .iter()
+                .filter_map(move |(variant, value)| {
+                    Some((
+                        self.resolved.def(*variant)?.name.as_str(),
+                        u64::try_from((*value)?).ok()?,
+                    ))
+                }),
+        )
     }
 
     /// The discriminant an `Enum::Variant` path names.
     pub(super) fn enum_variant_path(&self, path: &ast::Path) -> Option<u64> {
-        let (enumeration, variant) = self.free_fns.enum_variant_key(path)?;
-        self.enum_variant(&enumeration, &variant)
+        let (owner, variant) = self.free_fns.declarations().enum_variant(path)?;
+        self.free_fns.enum_value(owner, variant)
     }
 
     /// Decode a bit-string literal into `(value, discs)`, MSB-first: `value` is
@@ -149,11 +166,7 @@ impl<'a> Lowering<'a> {
     /// Whether `e` is typed as a scalar logic enum (`Logic`), whose read is
     /// its discriminant rather than one value bit.
     pub(super) fn is_logic_scalar(&self, e: &ast::Expr) -> bool {
-        let logic = |name: &str| {
-            self.logic_encodings
-                .keys()
-                .any(|key| key.rsplit("::").next() == name.rsplit("::").next())
-        };
+        let logic = |name: &str| self.logic_encoding(name).is_some();
         // Hardware bodies carry no checked types: a signal says it itself.
         if let Some(id) = expr_path(e).and_then(|path| self.locals.get(&path)) {
             let signal = &self.out.signals[id.0 as usize];
@@ -167,11 +180,7 @@ impl<'a> Lowering<'a> {
         matches!(
             self.expr_types.get(&ast::expr_span(e)),
             Some(crate::types::Ty::Named(definition, ..))
-                if self.resolved.def(*definition).is_some_and(|definition| {
-                    self.logic_encodings
-                        .keys()
-                        .any(|key| key.rsplit("::").next() == Some(definition.name.as_str()))
-                })
+                if self.encoded_enum_owners.contains(definition)
         )
     }
 
@@ -213,7 +222,7 @@ impl<'a> Lowering<'a> {
     /// The std-derived encoding for a logic type, which owns the value table
     /// rather than the backend.
     pub(super) fn logic_encoding(&self, ty: &str) -> Option<&LogicEncoding> {
-        self.logic_encodings.get(ty)
+        self.out.logic_encodings.get(ty)
     }
 
     /// Whether any discriminant in the set is a metavalue, so a companion plane
@@ -241,10 +250,11 @@ impl<'a> Lowering<'a> {
     /// only `Const`s, so no engine hardcodes what `'0'`/`'Z'`/… mean.
     pub(super) fn normalize_logic_literals(&mut self) {
         let lut = self
-            .enum_variants
-            .get(DEFAULT_LOGIC_TYPE)
-            .cloned()
-            .unwrap_or_default();
+            .enum_members(DEFAULT_LOGIC_TYPE)
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
         let arena = self.source_values.get_mut();
         arena.normalize_logic_literals(&lut);
     }
@@ -270,7 +280,7 @@ impl<'a> Lowering<'a> {
         let sig = &self.out.signals[target.0 as usize];
         // A char literal assigned to an enum-typed signal takes that variant's
         // position in the enum's *own* declaration (VHDL `T'pos`) — data-driven
-        // from `enum_variants`, not a hardcoded Logic map, so a user char enum
+        // from shared enum facts, not a hardcoded Logic map, so a user char enum
         // (`enum Color { 'r','g','b' }`) resolves correctly.
         if let (Some(en), Expr::Logic(c)) = (&sig.enum_type, &expr) {
             if let Some(d) = self.char_disc(*c, en) {
@@ -873,15 +883,14 @@ impl<'a> Lowering<'a> {
         // InnerMode(Mode)`) is the enum's own value: the newtype's signal is
         // laid out, and its operand typed, as the enum (#712).
         if src == target
-            || self.enum_variants.contains_key(target) && self.struct_derives_from(src, target)
+            || self.free_fns.enum_key_id(target).is_some() && self.struct_derives_from(src, target)
         {
             return Some(self.lower_val_env(arg, env));
         }
         // Enum case: chain-connected and source variants subset of target.
-        if let (Some(sv), Some(tv)) = (self.enum_variants.get(src), self.enum_variants.get(target))
-        {
+        if let (Some(mut sv), Some(tv)) = (self.enum_members(src), self.enum_members(target)) {
             let connected = self.enum_ancestor(src, target) || self.enum_ancestor(target, src);
-            let total = sv.keys().all(|v| tv.contains_key(v));
+            let total = sv.all(|(name, _)| tv.clone().any(|(other, _)| name == other));
             if connected && total {
                 return Some(self.lower_val_env(arg, env)); // identity
             }
@@ -912,8 +921,8 @@ impl<'a> Lowering<'a> {
         // hardware (#604).
         if self.struct_derives_from(target, src)
             && self
-                .structs
-                .get(target)
+                .free_fns
+                .structure_by_key(target)
                 .is_some_and(|declaration| declaration.fields.is_empty())
         {
             return Some(self.lower_val_env(arg, env));
@@ -923,16 +932,22 @@ impl<'a> Lowering<'a> {
 
     /// Whether `anc` is a (transitive) enum-derivation ancestor of `name`.
     pub(super) fn enum_ancestor(&self, anc: &str, name: &str) -> bool {
-        let mut cur = name.to_string();
+        let Some((ancestor, mut current)) = self
+            .free_fns
+            .enum_key_id(anc)
+            .zip(self.free_fns.enum_key_id(name))
+        else {
+            return false;
+        };
         let mut seen = HashSet::new();
-        while let Some(b) = self.enum_bases.get(&cur) {
-            if !seen.insert(cur.clone()) {
+        while seen.insert(current) {
+            let Some(base) = self.free_fns.declarations().enum_base(current) else {
                 break;
-            }
-            if b == anc {
+            };
+            if base == ancestor {
                 return true;
             }
-            cur = b.clone();
+            current = base;
         }
         false
     }
@@ -941,7 +956,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn struct_derives_from(&self, name: &str, base: &str) -> bool {
         let mut cur = name.to_string();
         let mut seen = HashSet::new();
-        while let Some(s) = self.structs.get(&cur) {
+        while let Some(s) = self.free_fns.structure_by_key(&cur) {
             if !seen.insert(cur.clone()) {
                 break;
             }
@@ -975,7 +990,7 @@ impl<'a> Lowering<'a> {
         if !seen.insert(name.to_string()) {
             return Vec::new();
         }
-        let Some(s) = self.structs.get(name) else {
+        let Some(s) = self.free_fns.structure_by_key(name) else {
             return Vec::new();
         };
         let mut out = match s

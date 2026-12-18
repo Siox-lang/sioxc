@@ -58,16 +58,18 @@ impl Lowering<'_> {
         let chosen = match rhs {
             Some(rhs) => functions
                 .iter()
-                .find(|(function, argument)| declared(function, argument).as_deref() == Some(rhs))
+                .find(|(function, argument, _)| {
+                    declared(function, argument).as_deref() == Some(rhs)
+                })
                 .or_else(|| {
                     functions
                         .iter()
-                        .find(|(_, argument)| argument.as_deref() == Some("*"))
+                        .find(|(_, argument, _)| argument.as_deref() == Some("*"))
                 })
                 .or_else(|| {
                     (rhs == "integer")
                         .then(|| {
-                            functions.iter().find(|(function, argument)| {
+                            functions.iter().find(|(function, argument, _)| {
                                 declared(function, argument).as_deref() == Some(lhs)
                             })
                         })
@@ -81,8 +83,8 @@ impl Lowering<'_> {
         };
         if chosen.is_none()
             && self
-                .structs
-                .get(lhs)
+                .free_fns
+                .structure_by_key(lhs)
                 .is_some_and(|st| !st.fields.is_empty())
         {
             self.bad_operators.borrow_mut().push((
@@ -92,15 +94,15 @@ impl Lowering<'_> {
                 span,
             ));
         }
-        chosen.map(|(function, _)| *function)
+        chosen.map(|(function, _, _)| *function)
     }
 
     pub(super) fn source_unary_operator(&self, op: &str, family: &str) -> Option<&ast::FnDecl> {
         self.op_impls
             .get(op, family)?
             .iter()
-            .find(|(function, _)| function.params.iter().all(|parameter| parameter.is_self))
-            .map(|(function, _)| *function)
+            .find(|(function, _, _)| function.params.iter().all(|parameter| parameter.is_self))
+            .map(|(function, _, _)| *function)
     }
 
     /// Borrow the implementation body; bind values, not synthetic caller paths.

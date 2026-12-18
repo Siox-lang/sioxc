@@ -23,7 +23,6 @@ use crate::syntax::ast::*;
 use crate::syntax::Module;
 
 mod applications;
-#[allow(unused_imports)] // used by the lowering slice that follows
 pub(crate) use applications::nominal_application;
 mod assignments;
 pub use applications::{ConstantArgument, TypeArgument};
@@ -243,10 +242,8 @@ pub struct Typed {
     /// span (conversions proposal).
     conversions: HashMap<Span, Conversion>,
     /// Explicit applied `From` calls selected with a concrete array operand.
-    #[allow(dead_code)] // used by the lowering slice that follows
     array_from_calls: HashMap<Span, ArrayFromCall>,
     /// Specialized or applied-view receiver calls, keyed by the callee span.
-    #[allow(dead_code)] // used by the lowering slice that follows
     specialized_calls: HashMap<Span, DefId>,
     /// Each `match` whose arms cover its scrutinee without a `_` (every
     /// combination of a tuple, every value of a number), by the match's
@@ -289,7 +286,6 @@ pub struct Conversion {
 
 /// Checked source contract of an explicit nominal array conversion.
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // used by the lowering slice that follows
 pub(crate) struct ArrayFromCall {
     pub(crate) source: Ty,
     pub(crate) target: Ty,
@@ -297,12 +293,10 @@ pub(crate) struct ArrayFromCall {
 }
 
 impl Typed {
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn specialized_calls(&self) -> &HashMap<Span, DefId> {
         &self.specialized_calls
     }
 
-    #[allow(dead_code)] // used by the lowering slice that follows
     pub(crate) fn array_from_calls(&self) -> &HashMap<Span, ArrayFromCall> {
         &self.array_from_calls
     }
@@ -359,7 +353,7 @@ pub use enum_values::refresh_enum_values;
 pub use expand::{
     expand_constructor_formats, expand_partial_ranges, expand_type_attrs, flatten_slice_chains,
     fold_metadata_constants, fold_type_attributes, fold_value_lengths, inline_loop_ranges,
-    rename_specialized_methods, type_instance_slots,
+    type_instance_slots,
 };
 pub use tuples::{lower_tuples, tuple_struct_arity, tuple_struct_name};
 

@@ -227,7 +227,13 @@ impl<'a> Lowering<'a> {
         let mut names = std::mem::take(&mut *self.unresolved_names.borrow_mut());
         names.sort_by_key(|(name, span)| (span.start, name.clone()));
         names.dedup();
-        names.retain(|(name, _)| !self.unfolded_constants.contains(name));
+        names.retain(|(_, span)| {
+            !self
+                .resolved
+                .resolved(*span)
+                .and_then(|id| self.resolved.def(id)?.span)
+                .is_some_and(|declaration| self.unfolded_constants.contains(&declaration))
+        });
         for (name, span) in names {
             self.sink.emit(
                 crate::diag::Diagnostic::error(format!("no value named `{name}` is in scope"))
@@ -241,88 +247,13 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Report a reference to an in-range instance-array slot that concrete
-    /// generate elaboration omitted. This is distinct from an out-of-bounds
-    /// index: the slot belongs to the declaration, but no child instance (and
-    /// therefore no port signals) exists for this parameter set.
-    pub(super) fn report_unelaborated_instance_uses(&mut self) {
-        let mut uses = std::mem::take(&mut *self.unelaborated_instance_uses.borrow_mut());
-        uses.sort_by_key(|use_| {
-            (
-                use_.use_span.file.0,
-                use_.use_span.start,
-                use_.slot.clone(),
-                use_.parent_path.clone(),
-            )
-        });
-        uses.dedup_by(|left, right| {
-            left.use_span == right.use_span
-                && left.slot == right.slot
-                && left.parent_path == right.parent_path
-        });
-        for use_ in uses {
-            self.sink.emit(
-                crate::diag::Diagnostic::error(format!(
-                    "instance `{}` was not elaborated in `{}`",
-                    use_.slot, use_.parent_path
-                ))
-                .with_code(crate::diag::codes::INSTANCE_NOT_ELABORATED)
-                .at(use_.use_span)
-                .label(
-                    use_.declaration_span,
-                    format!("instance array `{}` declared here", use_.slot_root()),
-                )
-                .help(
-                    "this slot was omitted by the active generate conditions; \
-                     guard the reference with the same condition, or construct \
-                     the slot for this parameter set",
-                ),
-            );
-        }
-    }
-
-    /// Record `e` when its flattened path begins with a declared-but-unbuilt
-    /// instance slot in the body currently being lowered.
-    pub(super) fn record_unelaborated_instance_use(&self, e: &ast::Expr) -> bool {
-        let Some(path) = self.folded_elem_path(e).or_else(|| expr_path(e)) else {
-            return false;
-        };
-        let Some(facts) = self.instance_array_facts.get(&self.cur_instance_path) else {
-            return false;
-        };
-        for fact in facts {
-            for &index in &fact.declared {
-                if fact.built.contains(&index) {
-                    continue;
-                }
-                let slot = format!("{}[{index}]", fact.name);
-                if path == slot
-                    || path
-                        .strip_prefix(&slot)
-                        .is_some_and(|rest| rest.starts_with('.'))
-                {
-                    self.unelaborated_instance_uses
-                        .borrow_mut()
-                        .push(UnelaboratedInstanceUse {
-                            slot,
-                            parent_path: self.cur_instance_path.clone(),
-                            use_span: ast::expr_span(e),
-                            declaration_span: fact.span,
-                        });
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     /// Whether the entity being lowered has a value parameter with no value:
     /// a generic root analysed by `check` on its own. Its widths, array
     /// lengths and loop bounds are unknown, not wrong.
     pub(super) fn has_unbound_parameters(&self) -> bool {
         self.lower_stack
             .last()
-            .and_then(|entity| self.entities.get(entity))
+            .and_then(|entity| self.free_fns.entity(*entity))
             .is_some_and(|decl| {
                 decl.params
                     .params
@@ -706,7 +637,7 @@ impl<'a> Lowering<'a> {
         // idiom this protects is the ordinary one for a generated chain —
         // `if i == 0 { s[0] = d; } else { s[i] = s[i - 1]; }` — whose `else`
         // reads `s[-1]` on the very iteration that does not take it.
-        let taken = self.eval_const(&iff.cond, &self.cur_env).map(|v| v != 0);
+        let taken = self.eval_condition(&iff.cond, &self.cur_env);
         if taken != Some(false) {
             for s in &iff.then.stmts {
                 self.collect_stmt_bad_indices(s, out);

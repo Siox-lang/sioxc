@@ -21,7 +21,7 @@ impl<'a> Lowering<'a> {
         let ast::Type::Generic { args, .. } = ty else {
             return out;
         };
-        let decl = self.entities.get(&entity_id);
+        let decl = self.free_fns.entity(entity_id);
         for (i, a) in args.iter().enumerate() {
             match a {
                 ast::GenericArg::Named { name, value } => {
@@ -56,7 +56,7 @@ impl<'a> Lowering<'a> {
         entity_id: DefId,
     ) -> HashMap<String, ast::Type> {
         let mut out = HashMap::new();
-        let (Some(decl), ast::Type::Generic { args, .. }) = (self.entities.get(&entity_id), ty)
+        let (Some(decl), ast::Type::Generic { args, .. }) = (self.free_fns.entity(entity_id), ty)
         else {
             return out;
         };
@@ -176,9 +176,14 @@ impl<'a> Lowering<'a> {
             .array_element_enums
             .get(&signal)
             .filter(|element| {
-                self.blanket_array_impls
-                    .get("Resolve")
-                    .is_some_and(|requirement| self.op_impls.contains(requirement, element))
+                self.op_impls
+                    .get("Resolve", element)
+                    .is_some_and(|functions| {
+                        functions.iter().any(|(_, _, implementation)| {
+                            self.free_fns
+                                .blanket_operator_accepts("Resolve", 1, implementation)
+                        })
+                    })
             })
             .cloned()
     }
@@ -345,7 +350,7 @@ impl<'a> Lowering<'a> {
             let neutral = self
                 .logic_encoding(&ty)
                 .and_then(LogicEncoding::high_impedance_value)
-                .or_else(|| self.new_defaults.get(&ty).copied())
+                .or_else(|| self.out.new_defaults.get(&ty).copied())
                 .unwrap_or(0);
             let mut contributions = Vec::new();
             for idxs in ctxs.values() {
@@ -549,7 +554,7 @@ impl<'a> Lowering<'a> {
         layout: Option<&SourceLayout>,
     ) -> Option<Expr> {
         let fns = self.op_impls.get("Resolve", ty)?;
-        let (f, _) = fns.first()?;
+        let (f, _, _) = fns.first()?;
         f.body.as_ref()?;
         let mut env: HashMap<String, Val> = HashMap::new();
         env.insert("self".to_string(), Val::Scalar(a));

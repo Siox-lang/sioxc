@@ -2,10 +2,34 @@
 
 use std::collections::HashMap;
 
-use crate::resolve::{is_compiler_trait, DefId, Resolved};
+use crate::resolve::declarations::DeclarationIndex;
+use crate::resolve::{compiler_trait_key, DefId, Resolved};
 use crate::syntax::ast;
+use crate::types::{conversion_heads::ConversionHead, Ty};
 
 use super::OperatorImpls;
+
+/// One selected body can belong to several implementations through a default.
+#[derive(Clone, Copy)]
+pub(crate) struct SelectedOperator<'a> {
+    pub(crate) function: &'a ast::FnDecl,
+    pub(crate) implementation: &'a ast::ImplDecl,
+}
+
+struct BlanketArrayOperator<'a> {
+    body: &'a ast::FnDecl,
+    required_trait: DefId,
+}
+
+impl BlanketArrayOperator<'_> {
+    fn arity(&self) -> usize {
+        self.body
+            .params
+            .iter()
+            .filter(|parameter| !parameter.is_self)
+            .count()
+    }
+}
 
 /// A built-in function of `core::intrinsics`, by what it computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,29 +52,26 @@ pub enum Intrinsic {
 pub struct FunctionIndex<'a> {
     /// Resolution this index was built over, for definition lookup.
     resolved: &'a Resolved,
-    /// Module-level and foreign functions, by declaration identity.
-    free: HashMap<DefId, &'a ast::FnDecl>,
+    /// Borrowed entities, constants, aliases and free/foreign functions by identity.
+    declarations: DeclarationIndex<'a>,
+    /// The same computed phase facts owned by Typed/Hierarchy, never a second table.
+    enum_values: Option<std::sync::Arc<crate::types::enum_values::EnumValues>>,
     /// Static associated functions, keyed by `Type::name` because they do
     /// not yet receive a `DefId` of their own.
     /// Keyed owner first, then name, so a lookup borrows both.
     associated: HashMap<String, HashMap<String, &'a ast::FnDecl>>,
-    /// The impl declaring each static associated function, by the
-    /// function's span: its parameters bind from a call's applied type.
-    owners: HashMap<crate::diag::Span, &'a ast::ImplDecl>,
     /// Concrete operator implementations, keyed by source symbol and resolved
     /// owner type. Each candidate retains the impl's declared input type for
     /// overload selection; the function body remains ordinary Siox source and
     /// is inlined by the IR consumer that selected it.
     operators: OperatorImpls<'a>,
-    /// Source-declared operator implementations over unconstrained `[T]`.
+    /// Source-declared operator implementations over unconstrained `T[]`.
     /// Their loop-shaped bodies are expanded by Process lowering, while each
     /// element still dispatches through its concrete source implementation.
-    blanket_array_operators: HashMap<String, &'a ast::FnDecl>,
+    blanket_array_operators: HashMap<String, Vec<BlanketArrayOperator<'a>>>,
     /// Exact `impl From<Source> for Target` bodies, keyed by both nominal
     /// identities so equal leaves in different modules cannot collide.
-    conversions: HashMap<(String, String), &'a ast::FnDecl>,
-    /// `impl Into<T> for S` bodies by the checker's `(T, S)` keys.
-    intos: HashMap<(String, String), &'a ast::FnDecl>,
+    conversions: HashMap<ConversionHead, HashMap<ConversionHead, &'a ast::FnDecl>>,
     /// Functions of an `extern "intrinsic"` block (`core::intrinsics`): the
     /// compiler emits them natively instead of calling a foreign symbol.
     intrinsics: std::collections::HashSet<DefId>,
@@ -61,15 +82,33 @@ impl<'a> FunctionIndex<'a> {
     pub fn new(resolved: &'a Resolved) -> Self {
         Self {
             resolved,
-            free: HashMap::new(),
+            declarations: DeclarationIndex::new(resolved),
+            enum_values: None,
             associated: HashMap::new(),
-            owners: HashMap::new(),
             operators: OperatorImpls::default(),
             blanket_array_operators: HashMap::new(),
             conversions: HashMap::new(),
-            intos: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
         }
+    }
+
+    /// Entity source declarations share the resolved declaration index.
+    pub(crate) fn entity(&self, id: DefId) -> Option<&'a ast::EntityDecl> {
+        self.declarations.entity(id)
+    }
+
+    pub(crate) fn entity_type_id(&self, ty: &ast::Type) -> Option<DefId> {
+        self.declarations.entity_type_id(ty)
+    }
+
+    pub(crate) fn normalize_type<'t>(
+        &self,
+        ty: &'t ast::Type,
+    ) -> Option<std::borrow::Cow<'t, ast::Type>>
+    where
+        'a: 't,
+    {
+        self.declarations.normalize_type(ty)
     }
 
     /// Register the executable body of an exact `From<Source>` conversion.
@@ -77,135 +116,89 @@ impl<'a> FunctionIndex<'a> {
         let Some(trait_path) = implementation.trait_.as_ref() else {
             return;
         };
-        if self.trait_path_key(trait_path).as_deref() == Some("Into") {
-            self.insert_into_impl(implementation);
-            return;
-        }
         if self.trait_path_key(trait_path).as_deref() != Some("From") {
             return;
         }
-        let Some(target) = self.type_head_key(&implementation.target) else {
+        let Some(function) = implementation.items.iter().find_map(|item| match item {
+            ast::ImplItem::Fn(function) if function.name.text == "from" => Some(function),
+            _ => None,
+        }) else {
             return;
         };
-        // `impl<T> From<T> for Box<T>` converts any source (#608), and
-        // `From<[T; N]>` any array.
-        let array_source = implementation
-            .trait_args
-            .first()
-            .and_then(ast::GenericArg::as_type)
-            .is_some_and(|ty| generic_array_type(&ty, implementation));
+        let Some(target) = ConversionHead::written(&self.declarations, &implementation.target)
+        else {
+            return;
+        };
+        // `impl<T> From<T> for Box<T>` converts any source (#608).
         let Some(source) = implementation
             .trait_args
             .first()
-            .and_then(|argument| match argument {
-                _ if array_source => Some("*[]".to_string()),
-                ast::GenericArg::Positional(ast::Expr::Path(path))
-                    if impl_type_parameter(implementation, path) =>
-                {
-                    Some("*".to_string())
-                }
-                ast::GenericArg::PositionalType(ast::Type::Path(path))
-                    if impl_type_parameter(implementation, path) =>
-                {
-                    Some("*".to_string())
-                }
-                ast::GenericArg::Positional(ast::Expr::Path(path)) => self.type_path_key(path),
-                ast::GenericArg::PositionalType(ty) => self.trait_arg_key(ty),
-                _ => None,
-            })
+            .and_then(ast::GenericArg::as_type)
+            .and_then(|ty| ConversionHead::written(&self.declarations, &ty))
         else {
             return;
         };
-        if let Some(function) = implementation.items.iter().find_map(|item| match item {
-            ast::ImplItem::Fn(function) if function.name.text == "from" => Some(function),
-            _ => None,
-        }) {
-            self.conversions.insert((target, source), function);
-        }
+        self.conversions
+            .entry(target)
+            .or_default()
+            .insert(source, function);
     }
 
-    /// Register `impl Into<T> for S` under the checker's keys: a head's last
-    /// segment, or `[Logic]` for a plain array.
-    fn insert_into_impl(&mut self, implementation: &'a ast::ImplDecl) {
-        let short = |key: String| key.rsplit("::").next().unwrap_or(&key).to_string();
-        let key = |ty: &ast::Type| match ty {
-            ast::Type::Indexed {
-                base, index: None, ..
-            } => Some(format!("{}[]", short(self.type_head_key(base)?))),
-            other => self.type_head_key(other).map(short),
-        };
-        // An array of the impl's own type parameter (`for [T; N]`, `for
-        // [[T; C]; R]`): any array, as the checker keys it.
-        let source = if generic_array_type(&implementation.target, implementation) {
-            Some("*[]".to_string())
-        } else {
-            key(&implementation.target)
-        };
-        let Some(source) = source else {
-            return;
-        };
-        let Some(target) = implementation
-            .trait_args
-            .first()
-            .and_then(|argument| match argument {
-                // `impl<T> Into<T> for Box<T>`: to whatever `T` binds (#777).
-                ast::GenericArg::Positional(ast::Expr::Path(path))
-                    if impl_type_parameter(implementation, path) =>
-                {
-                    Some("*".to_string())
-                }
-                ast::GenericArg::Positional(ast::Expr::Path(path)) => {
-                    self.type_path_key(path).map(short)
-                }
-                ast::GenericArg::PositionalType(ty) => key(ty),
-                _ => None,
-            })
-        else {
-            return;
-        };
-        if let Some(function) = implementation.items.iter().find_map(|item| match item {
-            ast::ImplItem::Fn(function) if function.name.text == "into" => Some(function),
-            _ => None,
-        }) {
-            self.intos.insert((target, source), function);
-        }
-    }
-
-    /// The `into` body of `impl Into<target> for source`.
-    pub fn get_into(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
-        // stage-2 seam: removed by the lowering slice. The checker's
-        // conversion keys are qualified layout names; `into` bodies are
-        // registered by leaf, as main's checker keyed them, and an impl for
-        // any array (`for [T; N]`) under `*[]`.
-        let target = target.rsplit("::").next().unwrap_or(target);
-        let source = source.rsplit("::").next().unwrap_or(source);
-        let any_array = source.ends_with("[]").then_some("*[]");
-        [Some(source), any_array]
-            .into_iter()
-            .flatten()
-            .find_map(|source| {
-                self.intos
-                    .get(&(target.to_string(), source.to_string()))
-                    .or_else(|| self.intos.get(&("*".to_string(), source.to_string())))
-            })
-            .copied()
+    /// The exact `into` body selected before lowering.
+    pub fn get_into(&self, definition: DefId) -> Option<&'a ast::FnDecl> {
+        self.impl_method(definition)
     }
 
     /// Select the exact source/target conversion body.
-    pub fn get_conversion(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
-        self.conversions
-            .get(&(target.to_string(), source.to_string()))
-            .or_else(|| {
-                source
-                    .ends_with("[]")
-                    .then(|| {
-                        self.conversions
-                            .get(&(target.to_string(), "*[]".to_string()))
-                    })
-                    .flatten()
-            })
-            .or_else(|| self.conversions.get(&(target.to_string(), "*".to_string())))
+    pub(crate) fn get_conversion(&self, target: &Ty, source: &Ty) -> Option<&'a ast::FnDecl> {
+        let target = match target {
+            Ty::Array {
+                elem,
+                len: 0,
+                family: None,
+                ..
+            } => {
+                let role = if matches!(elem.as_ref(), Ty::Char) {
+                    "String"
+                } else {
+                    "vec"
+                };
+                ConversionHead::Definition(self.resolved.lang(role)?)
+            }
+            _ => self.conversion_head(target)?,
+        };
+        self.lookup_conversion(&target, source)
+    }
+
+    pub(crate) fn get_written_conversion(
+        &self,
+        target: &ast::Type,
+        source: &Ty,
+    ) -> Option<&'a ast::FnDecl> {
+        let target = ConversionHead::written(&self.declarations, target)?;
+        self.lookup_conversion(&target, source)
+    }
+
+    fn lookup_conversion(&self, target: &ConversionHead, source: &Ty) -> Option<&'a ast::FnDecl> {
+        let candidates = self.conversions.get(target)?;
+        let source = self.conversion_head(source)?;
+        candidates
+            .get(&source)
+            .or_else(|| candidates.get(&ConversionHead::Any))
             .copied()
+    }
+
+    fn conversion_head(&self, ty: &Ty) -> Option<ConversionHead> {
+        ConversionHead::checked(self.resolved, ty, &|family| {
+            self.declarations
+                .structures()
+                .find_map(|(id, declaration)| {
+                    (self.resolved.qualified_name_str(id) == Some(family)
+                        || declaration.name.text == family
+                            && self.struct_id_key(id).as_deref() == Some(family))
+                    .then_some(id)
+                })
+        })
     }
 
     /// Register an `extern` block's functions; an `"intrinsic"` one's are
@@ -236,9 +229,50 @@ impl<'a> FunctionIndex<'a> {
 
     /// Register a module-level or foreign function declaration.
     pub fn insert_free(&mut self, function: &'a ast::FnDecl) {
-        if let Some(id) = self.resolved.declared(function.name.span) {
-            self.free.insert(id, function);
+        self.declarations.insert_function(function);
+    }
+
+    pub(crate) fn insert_declaration(&mut self, item: &'a ast::Item) {
+        self.declarations.insert_item(item);
+    }
+
+    pub(crate) fn declarations(&self) -> &DeclarationIndex<'a> {
+        &self.declarations
+    }
+
+    pub(crate) fn set_enum_values(
+        &mut self,
+        values: std::sync::Arc<crate::types::enum_values::EnumValues>,
+    ) {
+        self.enum_values = Some(values);
+    }
+
+    /// Declaration order and discriminants belong to the shared phase facts.
+    pub(crate) fn first_enum_value(&self, owner: DefId) -> Option<u64> {
+        let values = self.enum_values.as_deref()?;
+        let first = values.members(owner)?.first()?.0;
+        values.value(owner, first)
+    }
+
+    /// Borrow computed source members without duplicating their phase facts.
+    pub(crate) fn enum_members(&self, owner: DefId) -> Option<&[(DefId, Option<i128>)]> {
+        self.enum_values.as_deref()?.members(owner)
+    }
+
+    pub(crate) fn enum_value(&self, owner: DefId, variant: DefId) -> Option<u64> {
+        self.enum_values.as_deref()?.value(owner, variant)
+    }
+
+    pub(crate) fn constant_source(&self) -> crate::types::consteval::Source<'_, 'a> {
+        let source = crate::types::consteval::Source::new(&self.declarations);
+        match self.enum_values.as_deref() {
+            Some(values) => source.with_enums(values),
+            None => source,
         }
+    }
+
+    pub(crate) fn resolved(&self) -> &'a Resolved {
+        self.resolved
     }
 
     /// Register a static associated function, replacing an inherited default.
@@ -250,14 +284,17 @@ impl<'a> FunctionIndex<'a> {
             .insert(name.to_owned(), function);
     }
 
-    /// Record the impl declaring `function`.
-    pub fn insert_owner(&mut self, function: &'a ast::FnDecl, owner: &'a ast::ImplDecl) {
-        self.owners.insert(function.span, owner);
+    pub(crate) fn impl_method(&self, id: DefId) -> Option<&'a ast::FnDecl> {
+        self.declarations
+            .impl_method(id)
+            .map(|(function, _)| function)
     }
 
     /// The impl declaring `function`, when it is a static associated one.
     pub fn owner(&self, function: &ast::FnDecl) -> Option<&'a ast::ImplDecl> {
-        self.owners.get(&function.span).copied()
+        self.declarations
+            .impl_method(self.resolved.declared(function.name.span)?)
+            .map(|(_, owner)| owner)
     }
 
     /// Register an inherited static default unless the impl overrides it.
@@ -272,7 +309,7 @@ impl<'a> FunctionIndex<'a> {
 
     /// Register the executable body of one operator impl: a named trait's
     /// method (`Add::add`) or a `BinaryOperator`'s `apply`. Blanket
-    /// `[T]` declarations are indexed separately from concrete nominal owners;
+    /// `T[]` declarations are indexed separately from concrete nominal owners;
     /// Process lowering expands their loop shape before selecting element
     /// implementations.
     pub fn insert_operator_impl(&mut self, implementation: &'a ast::ImplDecl) {
@@ -292,6 +329,7 @@ impl<'a> FunctionIndex<'a> {
         // its parameters (`get_unary_operator`).
         let unary_custom = trait_key == "UnaryOperator";
         let custom = trait_key == "BinaryOperator" || unary_custom;
+        let blanket = is_blanket_array_impl(implementation);
         let (symbol, method) = if custom {
             let Some(symbol) =
                 implementation
@@ -312,6 +350,10 @@ impl<'a> FunctionIndex<'a> {
             // type as an operator by its right operand: `Index<integer, _>`
             // and `Index<Range, _>` may both exist.
             ("[]".to_string(), "index")
+        } else if trait_key == "IndexAssign" {
+            ("[]=".to_string(), "index_assign")
+        } else if trait_key == "Resolve" && blanket {
+            ("Resolve".to_string(), "resolve")
         } else {
             match (
                 ast::operator_trait_symbol(&trait_key),
@@ -321,12 +363,21 @@ impl<'a> FunctionIndex<'a> {
                 _ => return,
             }
         };
-        if is_blanket_array_impl(implementation) {
-            if let Some(function) = implementation.items.iter().find_map(|item| match item {
+        if blanket {
+            let function = implementation.items.iter().find_map(|item| match item {
                 ast::ImplItem::Fn(function) if function.name.text == method => Some(function),
                 _ => None,
-            }) {
-                self.blanket_array_operators.insert(symbol, function);
+            });
+            if let Some((body, required_trait)) =
+                function.zip(self.blanket_element_requirement(implementation))
+            {
+                self.blanket_array_operators
+                    .entry(symbol)
+                    .or_default()
+                    .push(BlanketArrayOperator {
+                        body,
+                        required_trait,
+                    });
             }
             return;
         }
@@ -357,9 +408,11 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if function.name.text == method {
-                self.operators
-                    .entry(&symbol, owner.clone())
-                    .push((function, input.clone()));
+                self.operators.entry(&symbol, owner.clone()).push((
+                    function,
+                    input.clone(),
+                    implementation,
+                ));
             }
         }
     }
@@ -378,9 +431,11 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if let Some(symbol) = comparison_symbol(&function.name.text) {
-                self.operators
-                    .entry(symbol, owner.clone())
-                    .push((function, input.clone()));
+                self.operators.entry(symbol, owner.clone()).push((
+                    function,
+                    input.clone(),
+                    implementation,
+                ));
             }
         }
     }
@@ -403,7 +458,9 @@ impl<'a> FunctionIndex<'a> {
         };
         if !overridden {
             let input = self.comparison_input(implementation);
-            self.operators.entry(symbol, owner).push((function, input));
+            self.operators
+                .entry(symbol, owner)
+                .push((function, input, implementation));
         }
     }
 
@@ -443,6 +500,16 @@ impl<'a> FunctionIndex<'a> {
         owner: &str,
         input: Option<&str>,
     ) -> Option<&'a ast::FnDecl> {
+        self.select_binary_operator(symbol, owner, input)
+            .map(|selected| selected.function)
+    }
+
+    pub(crate) fn select_binary_operator(
+        &self,
+        symbol: &str,
+        owner: &str,
+        input: Option<&str>,
+    ) -> Option<SelectedOperator<'a>> {
         let candidates = self.operators.get(symbol, owner)?;
         // The impl's declared input, else its parameter's type; `Self` is
         // the owner. Borrowed where it can be: this runs per candidate.
@@ -465,49 +532,63 @@ impl<'a> FunctionIndex<'a> {
             };
             (if input == "Self" { owner } else { input }) == wanted
         };
-        match input {
+        let selected = match input {
             Some(input) => candidates
                 .iter()
-                .find(|(function, declared)| matches(function, declared, input))
+                .find(|(function, declared, _)| matches(function, declared, input))
                 .or_else(|| {
                     candidates
                         .iter()
-                        .find(|(_, declared)| declared.as_deref() == Some("*"))
+                        .find(|(_, declared, _)| declared.as_deref() == Some("*"))
                 })
                 .or_else(|| {
                     if input == "integer" {
                         candidates
                             .iter()
-                            .find(|(function, declared)| matches(function, declared, owner))
+                            .find(|(function, declared, _)| matches(function, declared, owner))
                     } else {
                         None
                     }
-                })
-                .map(|(function, _)| *function),
-            // A kernel owner's operator is chosen by its right operand only:
-            // `impl Mul<Complex, Complex> for integer` is no `integer * x` (#530).
+                }),
+            // Kernel owners need a known right operand (#530).
             None if candidates.len() == 1 && !matches!(owner, "integer" | "natural" | "real") => {
-                candidates.first().map(|(function, _)| *function)
+                candidates.first()
             }
             None => None,
-        }
+        }?;
+        Some(SelectedOperator {
+            function: selected.0,
+            implementation: selected.2,
+        })
     }
 
     /// Select the receiver-only `apply(self)` implementation of a unary
     /// operator. Input/output trait parameters describe its contract but do
     /// not add a runtime argument.
     pub fn get_unary_operator(&self, symbol: &str, owner: &str) -> Option<&'a ast::FnDecl> {
+        self.select_unary_operator(symbol, owner)
+            .map(|selected| selected.function)
+    }
+
+    pub(crate) fn select_unary_operator(
+        &self,
+        symbol: &str,
+        owner: &str,
+    ) -> Option<SelectedOperator<'a>> {
         self.operators
             .get(symbol, owner)?
             .iter()
-            .find_map(|(function, _)| {
+            .find_map(|(function, _, implementation)| {
                 (function
                     .params
                     .iter()
                     .filter(|parameter| !parameter.is_self)
                     .count()
                     == 0)
-                    .then_some(*function)
+                    .then_some(SelectedOperator {
+                        function,
+                        implementation,
+                    })
             })
     }
 
@@ -517,14 +598,65 @@ impl<'a> FunctionIndex<'a> {
     pub fn has_blanket_array_operator(&self, symbol: &str, argument_count: usize) -> bool {
         self.blanket_array_operators
             .get(symbol)
-            .is_some_and(|function| {
-                function
-                    .params
+            .is_some_and(|contracts| {
+                contracts
                     .iter()
-                    .filter(|parameter| !parameter.is_self)
-                    .count()
-                    == argument_count
+                    .any(|contract| contract.arity() == argument_count)
             })
+    }
+
+    /// The picked scalar body must implement the blanket contract's actual
+    /// required trait, not merely a similarly named trait or symbol.
+    pub(crate) fn blanket_operator_accepts(
+        &self,
+        symbol: &str,
+        argument_count: usize,
+        element: &ast::ImplDecl,
+    ) -> bool {
+        let Some(trait_id) = element
+            .trait_
+            .as_ref()
+            .and_then(|path| self.resolved.resolved(path.span))
+        else {
+            return false;
+        };
+        let trait_id = self.resolved.canonical_lang_item(trait_id);
+        self.blanket_array_operators
+            .get(symbol)
+            .is_some_and(|contracts| {
+                contracts.iter().any(|contract| {
+                    contract.arity() == argument_count && contract.required_trait == trait_id
+                })
+            })
+    }
+
+    fn blanket_element_requirement(&self, implementation: &ast::ImplDecl) -> Option<DefId> {
+        let ast::Type::Indexed { base, .. } = &implementation.target else {
+            return None;
+        };
+        let ast::Type::Path(element) = base.as_ref() else {
+            return None;
+        };
+        let binder = self.resolved.resolved(element.span)?;
+        let parameter = implementation
+            .params
+            .params
+            .iter()
+            .find(|parameter| self.resolved.declared(parameter.name.span) == Some(binder))?;
+        let path = match parameter.bound.as_ref() {
+            Some(ast::Type::Path(path)) => path,
+            Some(ast::Type::Generic { base, .. }) => {
+                let ast::Type::Path(path) = base.as_ref() else {
+                    return None;
+                };
+                path
+            }
+            None => implementation.trait_.as_ref()?,
+            _ => return None,
+        };
+        self.resolved
+            .resolved(path.span)
+            .map(|id| self.resolved.canonical_lang_item(id))
     }
 
     /// Look up an associated declaration after the caller has resolved the
@@ -533,6 +665,13 @@ impl<'a> FunctionIndex<'a> {
     pub fn get_associated(&self, owner: &str, name: &str) -> Option<&'a ast::FnDecl> {
         if let Some(function) = self.associated.get(owner).and_then(|f| f.get(name)) {
             return Some(function);
+        }
+        if let Some((view, backing)) = owner.split_once('@').filter(|_| !owner.contains('#')) {
+            // The applied view is already selected. Try its bare impl, then
+            // its own backing struct; never scan a different view's methods.
+            return [view, backing, "*"]
+                .into_iter()
+                .find_map(|owner| self.associated.get(owner)?.get(name).copied());
         }
         // A runtime `Char` store is a `String` or a `Vec<Char>`, one type once
         // checked: a method `String` does not declare is `Vec`'s (`pop`,
@@ -577,27 +716,53 @@ impl<'a> FunctionIndex<'a> {
             .copied()
     }
 
-    /// Retrieve a free function using a canonical callee's resolved identity.
-    pub(crate) fn get_definition(&self, definition: DefId) -> Option<&'a ast::FnDecl> {
-        self.free
-            .get(&definition)
-            .copied()
-            .or_else(|| self.impl_member(definition))
+    /// Index assignment selects its index/value contract, not the last method stored
+    /// under that name. Ordinary inherent methods retain their existing lookup.
+    pub(crate) fn get_index_assignment(
+        &self,
+        owner: &str,
+        input: Option<&str>,
+        value: Option<&str>,
+    ) -> Option<&'a ast::FnDecl> {
+        let Some(candidates) = self.operators.get("[]=", owner) else {
+            return self.get_associated(owner, "index_assign");
+        };
+        if let [(function, _, _)] = candidates.as_slice() {
+            return Some(function);
+        }
+        let matches = |wanted: Option<&str>, declared: Option<&str>| {
+            wanted.is_none_or(|wanted| {
+                declared.is_some_and(|declared| {
+                    declared == wanted || (declared == "Self" && wanted == owner)
+                })
+            })
+        };
+        let mut matching = candidates.iter().filter(|(function, declared, _)| {
+            let mut parameters = function
+                .params
+                .iter()
+                .filter(|parameter| !parameter.is_self);
+            let parameter_type = |parameter: Option<&ast::FnParam>| {
+                parameter
+                    .and_then(|parameter| parameter.ty.as_ref())
+                    .and_then(|ty| self.type_head_key(ty))
+            };
+            let index_parameter = parameters.next();
+            let inferred_index = declared
+                .is_none()
+                .then(|| parameter_type(index_parameter))
+                .flatten();
+            let index_type = declared.as_deref().or(inferred_index.as_deref());
+            let value_type = parameter_type(parameters.next());
+            matches(input, index_type) && matches(value, value_type.as_deref())
+        });
+        let function = matching.next()?.0;
+        matching.next().is_none().then_some(function)
     }
 
-    /// An impl's own function called unqualified from that impl's body
-    /// (`double(x)` in `impl Top`): the impl scope binds the name as a local
-    /// at the function's declaration (#292, #391).
-    fn impl_member(&self, id: DefId) -> Option<&'a ast::FnDecl> {
-        if self.resolved.kind_of(id) != Some(crate::resolve::DefKind::Local) {
-            return None;
-        }
-        let span = self.resolved.def(id)?.span?;
-        self.associated
-            .values()
-            .flat_map(|functions| functions.values())
-            .find(|function| function.name.span == span)
-            .copied()
+    /// Retrieve a free function using a canonical callee's resolved identity.
+    pub(crate) fn get_definition(&self, definition: DefId) -> Option<&'a ast::FnDecl> {
+        self.declarations.function(definition)
     }
 
     /// Stable owner key for an already-resolved nominal type. This is the
@@ -606,6 +771,7 @@ impl<'a> FunctionIndex<'a> {
         match self.resolved.kind_of(id)? {
             crate::resolve::DefKind::Enum => self.enum_id_key(id),
             crate::resolve::DefKind::Struct => self.struct_id_key(id),
+            crate::resolve::DefKind::View => self.view_id_key(id),
             crate::resolve::DefKind::TypeAlias => self.resolved.qualified_name(id),
             _ => self.resolved.qualified_name(id),
         }
@@ -639,10 +805,7 @@ impl<'a> FunctionIndex<'a> {
     pub fn get(&self, callee: &ast::Expr) -> Option<&'a ast::FnDecl> {
         if let ast::Expr::Path(path) = callee {
             if let Some(id) = self.resolved.resolved(path.span) {
-                if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Fn) {
-                    return self.free.get(&id).copied();
-                }
-                if let Some(function) = self.impl_member(id) {
+                if let Some(function) = self.get_definition(id) {
                     return Some(function);
                 }
             }
@@ -654,45 +817,29 @@ impl<'a> FunctionIndex<'a> {
         None
     }
 
-    /// Stable table key for a module constant declaration. Implementation
-    /// constants have no module-level declaration identity and deliberately
-    /// retain their local leaf spelling.
+    /// Declaration-selected key for the legacy string-keyed constant tables.
+    /// Impl members may share both a leaf name and a module-qualified name.
     pub fn constant_decl_key(&self, constant: &ast::ConstDecl) -> String {
         self.resolved
             .declared(constant.name.span)
             .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Const))
-            .filter(|id| !self.impl_constant(*id))
-            .and_then(|id| self.resolved.qualified_name(id))
+            .map(|id| format!("@const:{}", id.0))
             .unwrap_or_else(|| constant.name.text.clone())
     }
 
-    /// Resolver-selected key for a constant path. A bare implementation
-    /// constant or function parameter is local and falls back to its leaf;
+    /// Resolver-selected key for a constant path. A function parameter or an
+    /// unresolved synthetic local retains its leaf spelling;
     /// multi-segment non-constant paths (notably enum variants) return `None`.
     pub fn constant_path_key(&self, path: &ast::Path) -> Option<String> {
         if let Some(id) = self.resolved.resolved(path.span) {
-            if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Const)
-                && !self.impl_constant(id)
-            {
-                return self.resolved.qualified_name(id);
+            if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Const) {
+                return Some(format!("@const:{}", id.0));
             }
         }
         match path.segments.as_slice() {
             [name] => Some(name.text.clone()),
             _ => None,
         }
-    }
-
-    /// An impl's own `const`: lowering keys it by leaf, and the resolver now
-    /// gives it a `Const` identity where main bound it as a local.
-    // stage-1 seam: removed by the checker slice
-    fn impl_constant(&self, id: crate::resolve::DefId) -> bool {
-        use crate::resolve::DefinitionPath;
-        matches!(
-            self.resolved.persistent_id(id).map(|id| &id.path),
-            Some(DefinitionPath::Named { parent: Some(parent), .. })
-                if matches!(**parent, DefinitionPath::Implementation { .. })
-        )
     }
 
     /// Constant key for scalar/struct paths (`N`, `a::N`, `K.field`). Indexing
@@ -746,13 +893,18 @@ impl<'a> FunctionIndex<'a> {
     /// Enum named directly by a type/call path, or by the owner portion of
     /// `Enum::new`.
     pub fn enum_owner_key(&self, path: &ast::Path) -> Option<String> {
-        self.enum_path_key(path).or_else(|| {
-            let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
-            let id = self.resolved.resolved(owner.span)?;
-            (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Enum))
-                .then(|| self.enum_id_key(id))
-                .flatten()
-        })
+        self.enum_owner_id(path).and_then(|id| self.enum_id_key(id))
+    }
+
+    pub(crate) fn enum_owner_id(&self, path: &ast::Path) -> Option<DefId> {
+        self.resolved
+            .resolved(path.span)
+            .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Enum))
+            .or_else(|| {
+                let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
+                let id = self.resolved.resolved(owner.span)?;
+                (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Enum)).then_some(id)
+            })
     }
 
     /// Stable table key for a struct declaration.
@@ -773,6 +925,11 @@ impl<'a> FunctionIndex<'a> {
             .resolved
             .resolved(path.span)
             .or_else(|| self.resolved.declared(path.span))?;
+        let id = if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Local) {
+            self.declarations.nominal_owner(id)?
+        } else {
+            id
+        };
         (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Struct))
             .then(|| self.struct_id_key(id))
             .flatten()
@@ -783,9 +940,9 @@ impl<'a> FunctionIndex<'a> {
     /// functions and therefore need the same stable owner identity as types.
     pub fn entity_path_key(&self, path: &ast::Path) -> Option<String> {
         let id = self.resolved.resolved(path.span)?;
-        (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Entity))
-            .then(|| self.resolved.qualified_name(id))
-            .flatten()
+        self.resolved
+            .entity_id(id)
+            .and_then(|id| self.resolved.qualified_name(id))
     }
 
     /// Stable table key for a view declaration.
@@ -811,13 +968,7 @@ impl<'a> FunctionIndex<'a> {
         let Some(id) = self.resolved.declared(name.span) else {
             return name.text.clone();
         };
-        if is_compiler_trait(self.resolved, id) {
-            name.text.clone()
-        } else {
-            self.resolved
-                .qualified_name(id)
-                .unwrap_or_else(|| name.text.clone())
-        }
+        self.trait_key(id).unwrap_or_else(|| name.text.clone())
     }
 
     /// Resolver-selected identity of a path that names a trait.
@@ -827,10 +978,8 @@ impl<'a> FunctionIndex<'a> {
 
     /// The key a trait definition is registered under.
     pub fn trait_key(&self, id: DefId) -> Option<String> {
-        if is_compiler_trait(self.resolved, id) {
-            self.resolved
-                .def(id)
-                .map(|definition| definition.name.clone())
+        if let Some(key) = compiler_trait_key(self.resolved, id) {
+            Some(key.to_owned())
         } else {
             (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Trait))
                 .then(|| self.resolved.qualified_name(id))
@@ -841,11 +990,18 @@ impl<'a> FunctionIndex<'a> {
     /// Nominal type named directly by a constructor path, or by the owner of
     /// `T::new`. Every declared owner uses its identity-preserving key.
     pub fn type_owner_key(&self, path: &ast::Path) -> Option<String> {
-        let type_key = |id: DefId| match self.resolved.kind_of(id)? {
-            crate::resolve::DefKind::Enum => self.enum_id_key(id),
-            crate::resolve::DefKind::TypeAlias => self.resolved.qualified_name(id),
-            crate::resolve::DefKind::Struct => self.struct_id_key(id),
-            _ => None,
+        let type_key = |id: DefId| {
+            let id = if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Local) {
+                self.declarations.nominal_owner(id)?
+            } else {
+                id
+            };
+            match self.resolved.kind_of(id)? {
+                crate::resolve::DefKind::Enum => self.enum_id_key(id),
+                crate::resolve::DefKind::TypeAlias => self.resolved.qualified_name(id),
+                crate::resolve::DefKind::Struct => self.struct_id_key(id),
+                _ => None,
+            }
         };
         self.resolved
             .resolved(path.span)
@@ -866,29 +1022,30 @@ impl<'a> FunctionIndex<'a> {
         let function = path.segments.last()?;
         let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
         let id = self.resolved.resolved(owner.span)?;
-        let owner = match self.resolved.kind_of(id)? {
-            crate::resolve::DefKind::Enum => self.enum_id_key(id),
-            crate::resolve::DefKind::TypeAlias => self.resolved.qualified_name(id),
-            crate::resolve::DefKind::Struct => self.struct_id_key(id),
-            crate::resolve::DefKind::Entity => self.resolved.qualified_name(id),
-            _ => None,
-        }?;
+        let nominal_key = |id| {
+            matches!(
+                self.resolved.kind_of(id),
+                Some(
+                    crate::resolve::DefKind::Enum
+                        | crate::resolve::DefKind::Struct
+                        | crate::resolve::DefKind::Entity
+                        | crate::resolve::DefKind::TypeAlias
+                )
+            )
+            .then(|| self.nominal_type_key(id))
+            .flatten()
+        };
+        let owner = nominal_key(id)
+            .filter(|owner| self.get_associated(owner, &function.text).is_some())
+            .or_else(|| nominal_key(self.declarations.associated_owner(path)?))?;
         Some(format!("{owner}::{}", function.text))
     }
 
     /// Enum identity and variant leaf selected by a variant expression path.
     pub fn enum_variant_key(&self, path: &ast::Path) -> Option<(String, String)> {
-        let variant = self.resolved.resolved(path.span)?;
+        let (owner, variant) = self.declarations.enum_variant(path)?;
         let definition = self.resolved.def(variant)?;
-        if definition.kind != crate::resolve::DefKind::EnumVariant {
-            return None;
-        }
-        let written_owner = path
-            .segments
-            .get(path.segments.len().checked_sub(2)?)
-            .and_then(|name| self.resolved.resolved(name.span))
-            .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Enum));
-        let owner = self.enum_id_key(written_owner.or(definition.parent)?)?;
+        let owner = self.enum_id_key(owner)?;
         Some((owner, definition.name.clone()))
     }
 
@@ -899,61 +1056,70 @@ impl<'a> FunctionIndex<'a> {
     /// key so compiler-known `Bool`, `Logic`, and `Ordering` tables do not move
     /// merely because user code declares a namesake; that user declaration is
     /// the one that receives a qualified key.
-    fn enum_id_key(&self, id: DefId) -> Option<String> {
-        let definition = self.resolved.def(id)?;
-        let colliders: Vec<_> = self
-            .resolved
-            .defs()
-            .iter()
-            .filter(|other| {
-                other.kind == crate::resolve::DefKind::Enum
-                    && other.name == definition.name
-                    && other.module != definition.module
-            })
-            .collect();
-        let is_std = definition
-            .module
-            .as_deref()
-            .is_some_and(crate::resolve::is_library_module);
-        let other_std = colliders.iter().any(|other| {
-            other
-                .module
-                .as_deref()
-                .is_some_and(crate::resolve::is_library_module)
-        });
-        if !colliders.is_empty() && (!is_std || other_std) {
-            self.resolved.qualified_name(id)
-        } else {
-            Some(definition.name.clone())
-        }
+    pub(crate) fn enum_id_key(&self, id: DefId) -> Option<String> {
+        self.layout_nominal_key(id)
+    }
+
+    /// Legacy IR key entry points resolve once; semantic queries retain the owner.
+    pub(crate) fn enum_key_id(&self, key: &str) -> Option<DefId> {
+        let leaf = key.rsplit("::").next()?;
+        let mut owners = self
+            .declarations
+            .enumerations()
+            .filter(|(_, declaration)| declaration.name.text == leaf)
+            .filter_map(|(owner, _)| {
+                (self.enum_id_key(owner).as_deref() == Some(key)).then_some(owner)
+            });
+        let owner = owners.next()?;
+        owners.next().is_none().then_some(owner)
+    }
+
+    /// Query original enum representation without a second name-keyed width table.
+    pub(crate) fn enum_width(&self, owner: DefId) -> Option<u32> {
+        self.enum_values.as_deref()?.width(owner)
+    }
+
+    /// Borrow an original struct at a legacy IR key boundary, never by leaf alone.
+    pub(crate) fn structure_by_key(&self, key: &str) -> Option<&'a ast::StructDecl> {
+        let leaf = key.rsplit("::").next()?;
+        let mut structures = self
+            .declarations
+            .structures()
+            .filter(|(_, declaration)| declaration.name.text == leaf)
+            .filter_map(|(owner, declaration)| {
+                (self.struct_id_key(owner).as_deref() == Some(key)).then_some(declaration)
+            });
+        let declaration = structures.next()?;
+        structures.next().is_none().then_some(declaration)
     }
 
     /// Struct counterpart of [`Self::enum_id_key`]. Standard vector/kernel
     /// newtypes retain their historical short keys; a user namesake receives
     /// a qualified key, while unrelated user collisions qualify both sides.
     fn struct_id_key(&self, id: DefId) -> Option<String> {
+        self.layout_nominal_key(id)
+    }
+
+    /// Structs and enums share output default keys, so a collision across
+    /// their kinds needs the same qualification as a collision within one.
+    fn layout_nominal_key(&self, id: DefId) -> Option<String> {
+        use crate::resolve::DefKind;
         let definition = self.resolved.def(id)?;
-        let colliders: Vec<_> = self
-            .resolved
-            .defs()
-            .iter()
-            .filter(|other| {
-                other.kind == crate::resolve::DefKind::Struct
-                    && other.name == definition.name
-                    && other.module != definition.module
-            })
-            .collect();
         let is_std = definition
             .module
             .as_deref()
             .is_some_and(crate::resolve::is_library_module);
-        let other_std = colliders.iter().any(|other| {
-            other
-                .module
-                .as_deref()
-                .is_some_and(crate::resolve::is_library_module)
+        let collides = self.resolved.defs().iter().any(|other| {
+            matches!(other.kind, DefKind::Struct | DefKind::Enum)
+                && other.name == definition.name
+                && other.module != definition.module
+                && (!is_std
+                    || other
+                        .module
+                        .as_deref()
+                        .is_some_and(crate::resolve::is_library_module))
         });
-        if !colliders.is_empty() && (!is_std || other_std) {
+        if collides {
             self.resolved.qualified_name(id)
         } else {
             Some(definition.name.clone())
@@ -995,13 +1161,14 @@ impl<'a> FunctionIndex<'a> {
     pub fn type_path_key(&self, path: &ast::Path) -> Option<String> {
         self.enum_path_key(path)
             .or_else(|| self.struct_path_key(path))
+            .or_else(|| self.view_path_key(path))
             .or_else(|| self.entity_path_key(path))
             .or_else(|| self.type_alias_path_key(path))
             .or_else(|| path.segments.last().map(|name| name.text.clone()))
     }
 
     /// A trait argument's key: an unconstrained array keeps its `[]`, so
-    /// `From<[Logic]>` (a vector) is not `From<Logic>` (one element).
+    /// `From<Logic[]>` (a vector) is not `From<Logic>` (one element).
     pub fn trait_arg_key(&self, ty: &ast::Type) -> Option<String> {
         match ty {
             ast::Type::Indexed {
@@ -1030,7 +1197,7 @@ impl<'a> FunctionIndex<'a> {
 }
 
 /// Whether an implementation targets an unconstrained array of one of its
-/// own type parameters, as in `impl<T: And<T, T>> And<T, T> for [T]`.
+/// own type parameters, as in `impl<T: And<T, T>> And<T, T> for T[]`.
 fn is_blanket_array_impl(implementation: &ast::ImplDecl) -> bool {
     let ast::Type::Indexed {
         base, index: None, ..
@@ -1072,18 +1239,6 @@ fn split_associated_key(key: &str) -> (&str, &str) {
 /// Whether `path` names one of `implementation`'s own type parameters
 /// (`T` of `impl<T> Add<T, Box<T>> for Box<T>`): an operator input keyed
 /// as `*`, matched after the exact ones, in both lowering paths (#608).
-/// Whether `ty` is an array, at any depth, of one of `implementation`'s type
-/// parameters (`[T; N]`, `[[T; C]; R]`): such an impl converts any array.
-pub(crate) fn generic_array_type(ty: &ast::Type, implementation: &ast::ImplDecl) -> bool {
-    let mut ty = ty;
-    let mut array = false;
-    while let ast::Type::Indexed { base, .. } = ty {
-        array = true;
-        ty = base;
-    }
-    array && matches!(ty, ast::Type::Path(path) if impl_type_parameter(implementation, path))
-}
-
 pub(crate) fn impl_type_parameter(implementation: &ast::ImplDecl, path: &ast::Path) -> bool {
     matches!(path.segments.as_slice(), [only] if implementation
         .params

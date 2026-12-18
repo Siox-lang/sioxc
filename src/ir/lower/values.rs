@@ -57,23 +57,27 @@ impl<'a> Lowering<'a> {
     /// the body runs, so the receiver itself lowers unconverted.
     pub(super) fn converted_value(&self, e: &ast::Expr, env: &HashMap<String, Val>) -> Option<Val> {
         let span = ast::expr_span(e);
+        if let Some(call) = self.array_from_calls.and_then(|calls| calls.get(&span)) {
+            let ast::Expr::Call { callee, args, .. } = e else {
+                return None;
+            };
+            let method = self.free_fns.impl_method(call.function)?;
+            return self.inline_function(method, method.name.text.clone(), callee, args, env);
+        }
         let conversion = self.conversions.get(&span)?;
         if !self.widening.borrow_mut().insert(span) {
             return None;
         }
-        // stage-2 seam: removed by the lowering slice (leaf keys, as
-        // `FunctionTable::get_into`).
-        let leaf = |key: &str| key.rsplit("::").next().unwrap_or(key).to_string();
-        let (target_key, source_key) = (leaf(&conversion.target_key), leaf(&conversion.source_key));
         let value = self
             .free_fns
-            .get_into(&target_key, &source_key)
+            .get_into(conversion.function)
             .and_then(|function| {
                 // A plain array target (`[Logic; 8]`) is sized by the site,
                 // the `into` that builds it by its receiver.
-                let result = match (&conversion.target, target_key.strip_suffix("[]")) {
+                let result = match (&conversion.target, conversion.target_key.strip_suffix("[]")) {
                     (crate::types::Ty::Array { len, .. }, Some(element)) if *len > 0 => {
-                        let element = self.named_source_layout(element, span)?;
+                        let element = self.free_fns.canonical_type_key(element);
+                        let element = self.named_source_layout(&element, span)?;
                         Some(SourceLayout {
                             span,
                             kind: LayoutKind::Array {
@@ -112,7 +116,12 @@ impl<'a> Lowering<'a> {
                     }
                     _ => None,
                 };
-                self.inline_method(function, &source_key, "into", e, e, &[], env, result)
+                let source = if let Some(element) = conversion.source_key.strip_suffix("[]") {
+                    format!("{}[]", self.free_fns.canonical_type_key(element))
+                } else {
+                    self.free_fns.canonical_type_key(&conversion.source_key)
+                };
+                self.inline_method(function, &source, "into", e, e, &[], env, result)
             });
         self.widening.borrow_mut().remove(&span);
         value
@@ -140,6 +149,9 @@ impl<'a> Lowering<'a> {
             return value;
         }
         if matches!(e, ast::Expr::Field { .. } | ast::Expr::Index { .. }) {
+            if let Some(value) = self.source_constant_access(e, env) {
+                return value;
+            }
             if let Some(value) = self.block_local_slice(e) {
                 return value;
             }
@@ -153,13 +165,12 @@ impl<'a> Lowering<'a> {
                 return value;
             }
             // A composite part of a constant read whole: a table's row
-            // (`[M; 0]`) or struct element (`[P; 0]`), a struct field of a struct.
+            // (`M[0]`) or struct element (`P[0]`), a struct field of a struct.
             if let Some(key) = self.free_fns.constant_expr_key(e) {
-                if let Some(values) = self.const_arrays.get(&key) {
+                if let Some(table) = self.const_array_for(e) {
                     return Val::Fields(
-                        values
-                            .iter()
-                            .enumerate()
+                        table
+                            .labelled()
                             .map(|(index, value)| (format!("[{index}]"), value.clone()))
                             .collect(),
                     );
@@ -177,6 +188,9 @@ impl<'a> Lowering<'a> {
             }
         }
         match e {
+            ast::Expr::Concat { parts, .. } => {
+                Val::Scalar(self.lower_concat_env(parts, env, ast::expr_span(e)))
+            }
             // `self::length` inside an operator-impl body: the bound operand's
             // width (inline_op stashes it under the "param::attr" key).
             ast::Expr::SysAttr { base, attr, .. } => {
@@ -394,7 +408,7 @@ impl<'a> Lowering<'a> {
                     // lexes as.
                     let field_ty = struct_name
                         .as_deref()
-                        .and_then(|n| self.structs.get(n))
+                        .and_then(|n| self.free_fns.structure_by_key(n))
                         .and_then(|sd| sd.fields.iter().find(|f| f.name.text == fname))
                         .map(|f| f.ty.clone());
                     let vals: Vec<(String, Expr)> = match &a
@@ -523,31 +537,30 @@ impl<'a> Lowering<'a> {
         let ast::Expr::SuffixLit { text, suffix, .. } = e else {
             return None;
         };
-        let (_, f) = self.suffix_impls.get(&suffix.text)?;
+        let (implementation, f) = *self.suffix_impls.get(&suffix.text)?;
         f.body.as_ref()?;
+        let parameter = f.params.iter().find(|p| !p.is_self);
+        // A `real` parameter (directly or through an alias) takes the
+        // literal's float value.
+        let is_real = parameter
+            .and_then(|p| p.ty.as_ref())
+            .and_then(|ty| self.free_fns.declarations().scalar_type_id(ty))
+            .is_some_and(|id| Some(id) == self.free_fns.resolved().builtin("real"));
         // `1.5ns` of an integer suffix is its whole count in the base unit
         // (1500000 fs), as a constant initializer reads it; parsed as an
         // integer it was 0 (#612).
-        let integer_parameter = f
-            .params
-            .iter()
-            .find(|p| !p.is_self)
-            .and_then(|p| p.ty.as_ref())
-            .and_then(type_head_name)
-            != Some("real");
-        if integer_parameter && text.contains('.') {
+        if !is_real && text.contains('.') {
             let scale = crate::syntax::ast::suffix_scale(&suffix.text)?;
             let value = text.replace('_', "").parse::<f64>().ok()? * scale as f64;
             return (value.fract() == 0.0 && value >= 0.0)
                 .then_some(Val::Scalar(Expr::Const(value as u64)));
         }
         let mut env: HashMap<String, Val> = HashMap::new();
-        if let Some(p) = f.params.iter().find(|p| !p.is_self) {
+        if let Some(p) = parameter {
             if let Some(n) = &p.name {
-                // A `real` parameter takes the literal's float value.
-                let is_real = p.ty.as_ref().and_then(type_head_name) == Some("real");
                 let v = if is_real {
-                    Expr::Real(text.replace('_', "").parse().unwrap_or(0.0))
+                    let input = text.replace('_', "").parse().ok()?;
+                    Expr::Real(input)
                 } else {
                     Expr::Const(parse_int(text).unwrap_or(0))
                 };
@@ -556,9 +569,7 @@ impl<'a> Lowering<'a> {
         }
         let _shapes = self.source_shape_scope(
             HashMap::new(),
-            f.ret
-                .as_ref()
-                .map(|ty| self.source_layout(ty, &self.cur_env)),
+            Some(self.source_layout(&implementation.target, &self.cur_env)),
         );
         self.inline_source_function(f, ast::expr_span(e), &mut env, None)
     }
@@ -574,7 +585,7 @@ impl<'a> Lowering<'a> {
     /// The per-field value of a struct-typed local (`p` -> `p.re`, `p.im`).
     pub(super) fn struct_local_val(&self, name: &str) -> Option<Val> {
         let sname = self.local_struct_repr.get(name)?;
-        let s = self.structs.get(sname)?;
+        let s = self.free_fns.structure_by_key(sname)?;
         Some(Val::Fields(
             s.fields
                 .iter()
@@ -640,9 +651,8 @@ impl<'a> Lowering<'a> {
 
     /// The declared index range `(left, right)` in written order of a vector or
     /// array type — `[Logic; 7..0]` -> `(7, 0)`, a named `range` const keeps its
-    /// direction, a width-only `[Bit; 4]` -> `(0, 3)` (ascending) but a width-only
-    /// vector family `unsigned<8>` -> `(7, 0)`, VHDL's `unsigned(7 downto 0)`:
-    /// its left index is the MSB (#853). `None` for a non-indexed type.
+    /// direction. Bracket counts ascend; packed widths descend, with the
+    /// left index at the MSB. Non-indexed types have no range.
     pub(super) fn declared_range(
         &self,
         ty: &ast::Type,
@@ -656,33 +666,10 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
-        let width = |n: i64| {
-            if *vector {
-                ((n - 1).max(0), 0)
-            } else {
-                (0, (n - 1).max(0))
-            }
-        };
-        match idx.as_ref() {
-            // A written range keeps its direction (`[7..0]` is descending); the
-            // `Range` fields are first/second as written, not numerically sorted.
-            ast::Expr::Range { lo, hi, .. } => {
-                Some((self.eval_const(lo, env)?, self.eval_const(hi, env)?))
-            }
-            // A named range constant (`const BYTE: range = 7..0;`).
-            ast::Expr::Path(path) => {
-                if let Some(bounds) = self
-                    .free_fns
-                    .constant_path_key(path)
-                    .and_then(|key| self.const_ranges.get(&key).copied())
-                {
-                    Some(bounds)
-                } else {
-                    Some(width(self.eval_const(idx, env)?))
-                }
-            }
-            _ => Some(width(self.eval_const(idx, env)?)),
-        }
+        Some(match self.eval_index(idx, env)? {
+            EvaluatedIndex::Range(left, right) => (left, right),
+            EvaluatedIndex::Scalar(n) => crate::types::consteval::width_array_labels(n, *vector),
+        })
     }
 
     /// Lower a system attribute. `clk.rising()`/`falling`/`edge` expand into
@@ -882,7 +869,7 @@ impl<'a> Lowering<'a> {
 
     /// Lower a system attribute (`'event`, `'old`, `'length`) into its IR form.
     pub(super) fn lower_sysattr(&self, base: &ast::Expr, attr: &str) -> Expr {
-        if let Some(layout) = self.source_call_layout(base) {
+        if let Some(layout) = self.source_operand_layout(base, &HashMap::new()) {
             let range = layout.index_range();
             let value = match attr {
                 "length" => match &layout.kind {
@@ -909,13 +896,9 @@ impl<'a> Lowering<'a> {
         // attribute serves both — VHDL's `'length`).
         if attr == "length" {
             if let Some(ty) = self.block_local_type(base) {
-                if let Some((_, indices)) = array_of(
-                    &ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                ) {
+                if let Some((_, indices)) =
+                    array_of(&ty, &self.cur_env, &self.array_families, &self.free_fns)
+                {
                     return Expr::Const(indices.len() as u64);
                 }
                 return Expr::Const(self.block_local_width(&ty) as u64);

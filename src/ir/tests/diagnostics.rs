@@ -857,7 +857,6 @@ fn enum_signals_carry_symbols() {
     // consumers can print `'X'` instead of `3`.
     let d = lower_src(
         "module m;\n\
-             enum Logic { '0', '1', 'Z', 'X' }\n\
              enum State { Idle, Run }\n\
              entity E { a: Logic in, s: State out }\n\
              impl E { s = State::Idle; }\n\

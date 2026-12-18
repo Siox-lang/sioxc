@@ -98,11 +98,11 @@ impl<'a> Lowering<'a> {
                 }
             }
             ast::Stmt::If(conditional) => {
-                let Some(selected) = self.eval_const(&conditional.cond, &self.cur_env) else {
+                let Some(selected) = self.eval_condition(&conditional.cond, &self.cur_env) else {
                     seen.clear();
                     return;
                 };
-                if selected != 0 {
+                if selected {
                     for nested in &conditional.then.stmts {
                         self.lint_generated_dead_statement(nested, true, seen);
                     }
@@ -217,7 +217,6 @@ impl<'a> Lowering<'a> {
                 array_of(
                     &base_type,
                     &self.cur_env,
-                    &self.const_ranges,
                     &self.array_families,
                     &self.free_fns,
                 )
@@ -460,13 +459,9 @@ impl<'a> Lowering<'a> {
                 )
             }
             AccessStep::Index(index) => {
-                if let Some((element_ty, indices)) = array_of(
-                    ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                ) {
+                if let Some((element_ty, indices)) =
+                    array_of(ty, &self.cur_env, &self.array_families, &self.free_fns)
+                {
                     let (&last, earlier) = indices.split_last()?;
                     let lowered_index = self.checked_runtime_index(index, &indices)?;
                     let element = |position: i64| {
@@ -507,27 +502,15 @@ impl<'a> Lowering<'a> {
         self.enum_representation(ty)
             .map(|(width, _)| width)
             .or_else(|| self.ranged_numeric(ty).map(|(width, _, _)| width))
-            .unwrap_or_else(|| {
-                type_width(
-                    ty,
-                    &self.cur_env,
-                    &self.free_fns,
-                    &self.structs,
-                    &self.const_ranges,
-                )
-            })
+            .unwrap_or_else(|| type_width(ty, &self.cur_env, &self.free_fns))
     }
 
     /// The structural default of a block local's type -- always initialized,
     /// even when undriven.
     pub(super) fn block_local_default(&self, ty: &ast::Type) -> Val {
-        if let Some((element, indices)) = array_of(
-            ty,
-            &self.cur_env,
-            &self.const_ranges,
-            &self.array_families,
-            &self.free_fns,
-        ) {
+        if let Some((element, indices)) =
+            array_of(ty, &self.cur_env, &self.array_families, &self.free_fns)
+        {
             let mut fields = Vec::new();
             for index in indices {
                 Self::prefix_block_value(
@@ -545,10 +528,8 @@ impl<'a> Lowering<'a> {
             return Val::Fields(fields);
         }
         let value = self
-            .new_defaults
-            .get(&head)
-            .or_else(|| self.enum_first_disc.get(&head))
-            .copied()
+            .source_default_owner(ty)
+            .and_then(|owner| self.source_type_default(owner))
             .unwrap_or(0);
         Val::Scalar(Expr::Const(value))
     }
@@ -607,12 +588,12 @@ impl<'a> Lowering<'a> {
             }
         }
         let head = self.free_fns.type_head_key(ty).unwrap_or_default();
-        if head == "Char" || struct_derives_kernel(&head, "Char", &self.structs, &self.free_fns) {
+        if head == "Char" || struct_derives_kernel(&head, "Char", &self.free_fns) {
             if let Expr::Logic(character) = expression {
                 expression = Expr::Const(character as u32 as u64);
             }
         }
-        if head == "real" || struct_derives_kernel(&head, "real", &self.structs, &self.free_fns) {
+        if head == "real" || struct_derives_kernel(&head, "real", &self.free_fns) {
             return Val::Scalar(self.coerce_real(expression, span));
         }
         let width = self.block_local_width(ty);
@@ -683,15 +664,15 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The written type of a call argument: a block local's, or a port's of
-    /// the entity being lowered.
+    /// The written type of a call argument, retaining the generic arguments
+    /// of its lexical binding or resolved source declaration.
     pub(super) fn argument_written_type(&self, argument: &ast::Expr) -> Option<ast::Type> {
         self.block_local_type(argument).or_else(|| {
             // A compound operand (`(a + b).scale(2)`) is written as its
             // operator's or method's result, the impl's parameters bound
             // from its own operands (#888).
             let result = |function: &ast::FnDecl, base: &ast::Expr, args: &[ast::Expr]| {
-                self.impl_instance(function, base, args)
+                self.hardware_impl_instance(function, base, args)
                     .and_then(|instance| instance.ret)
                     .or_else(|| function.ret.clone())
             };
@@ -717,25 +698,11 @@ impl<'a> Lowering<'a> {
                 }
                 _ => return None,
             };
-            let [name] = path.segments.as_slice() else {
-                return None;
-            };
-            let id = self.lower_stack.last()?;
-            let entity = self.entities.get(id)?;
-            entity
-                .ports
-                .iter()
-                .find(|port| port.name.text == name.text)
-                .map(|port| port.ty.clone())
-                // An entity body's own `let swap: Matrix<..> = ..`.
-                .or_else(|| {
-                    self.impls.get(id)?.iter().find_map(|im| {
-                        im.items.iter().find_map(|item| match item {
-                            ast::ImplItem::Let(l) if l.name.text == name.text => l.ty.clone(),
-                            _ => None,
-                        })
-                    })
-                })
+            let declaration = self.resolved.resolved(path.span)?;
+            self.free_fns
+                .declarations()
+                .value_type(declaration)
+                .cloned()
         })
     }
 
@@ -910,7 +877,6 @@ impl<'a> Lowering<'a> {
                             array_of(
                                 &previous.ty,
                                 &self.cur_env,
-                                &self.const_ranges,
                                 &self.array_families,
                                 &self.free_fns,
                             ),
@@ -1142,13 +1108,8 @@ impl<'a> Lowering<'a> {
                 )
             }
             AccessStep::Index(index) => {
-                let (element_ty, indices) = array_of(
-                    ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                )?;
+                let (element_ty, indices) =
+                    array_of(ty, &self.cur_env, &self.array_families, &self.free_fns)?;
                 let lowered_index = self.checked_runtime_index(index, &indices)?;
                 let mut target_ty = None;
                 for position in indices {

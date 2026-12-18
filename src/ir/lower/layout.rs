@@ -24,21 +24,10 @@ impl<'a> Lowering<'a> {
             subst_ty = subst_type_params(ty, &self.cur_type_env);
             &subst_ty
         };
-        // Substitute `type X = T;` aliases transitively. An index never fills
-        // an alias's unconstrained length: `[Bytes; 4]` is four `Bytes`.
-        let resolved;
-        let ty = match ty {
-            ast::Type::Path(_) => {
-                let terminal = self.resolve_alias(ty);
-                if std::ptr::eq(terminal, ty) {
-                    ty
-                } else {
-                    resolved = terminal.clone();
-                    &resolved
-                }
-            }
-            _ => ty,
-        };
+        // Substitute aliases transitively without consuming an array dimension:
+        // `[Bytes; 4]` is four `Bytes`, even when `Bytes` is unconstrained.
+        let normalized = self.free_fns.normalize_type(ty);
+        let ty = normalized.as_deref().unwrap_or(ty);
         // An unconstrained array (`[Char]`) has no length to flatten with.
         if let ast::Type::Indexed { index: None, .. } = ty {
             self.sink.emit(
@@ -119,7 +108,7 @@ impl<'a> Lowering<'a> {
                     // A newtype's own `impl Default` (`Score(42)` for
                     // `struct Score(unsigned<8>)`), as a testbench local of
                     // it starts at (#708).
-                    if let Some(&default) = self.new_defaults.get(family) {
+                    if let Some(&default) = self.out.new_defaults.get(family) {
                         if *width <= 64 {
                             self.out.signals[id.0 as usize].init = vec![default];
                         }
@@ -139,7 +128,7 @@ impl<'a> Lowering<'a> {
                 if let Some(nominal) = nominal {
                     self.local_numeric.insert(name.to_string(), nominal.clone());
                     self.sig_type.insert(id.0, nominal.clone());
-                    if let Some(&default) = self.new_defaults.get(nominal) {
+                    if let Some(&default) = self.out.new_defaults.get(nominal) {
                         self.out.signals[id.0 as usize].init = vec![default];
                     }
                 }
@@ -158,11 +147,7 @@ impl<'a> Lowering<'a> {
                         self.local_enum.insert(name.to_string(), enum_name.clone());
                         self.sig_type.insert(id.0, enum_name.clone());
                         signal.enum_type = Some(enum_name.clone());
-                        if let Some(&default) = self
-                            .new_defaults
-                            .get(enum_name)
-                            .or_else(|| self.enum_first_disc.get(enum_name))
-                        {
+                        if let Some(&default) = self.out.new_defaults.get(enum_name) {
                             signal.init = vec![default];
                         }
                     }
@@ -188,14 +173,14 @@ impl<'a> Lowering<'a> {
         name: &str,
         span: crate::diag::Span,
     ) -> Option<SourceLayout> {
-        if let Some(declaration) = self.structs.get(name) {
+        if let Some(declaration) = self.free_fns.structure_by_key(name) {
             let definition = self.resolved.declared(declaration.name.span)?;
             return self.out.type_layouts.get(&definition).cloned();
         }
         Some(SourceLayout {
             span,
             kind: LayoutKind::Scalar {
-                width: *self.enum_reprs.get(name)?,
+                width: self.free_fns.enum_width(self.free_fns.enum_key_id(name)?)?,
                 domain: ScalarDomain::Enum(name.to_owned()),
                 nominal: Some(name.to_owned()),
                 value_range: None,
@@ -258,7 +243,7 @@ impl<'a> Lowering<'a> {
         // `std::ffi::c_float` is a `real` by type; the layout keeps its name
         // so a C call can store it as a `float`.
         let c_float = crate::ir::CScalar::of(ty, self.resolved, |path| {
-            self.aliases.get(&self.free_fns.type_alias_path_key(path)?)
+            self.alias_target(path).map(|(_, target)| target)
         }) == Some(crate::ir::CScalar::Float);
         let ty = self.normalize_layout_type(ty);
         let span = source_type_span(&ty);
@@ -269,6 +254,25 @@ impl<'a> Lowering<'a> {
                 kind: LayoutKind::Array {
                     range: None,
                     element: Box::new(element),
+                },
+            };
+        }
+
+        if let ast::Type::Tuple { elems, .. } = &ty {
+            return SourceLayout {
+                span,
+                kind: LayoutKind::Struct {
+                    name: rendered,
+                    view: None,
+                    fields: elems
+                        .iter()
+                        .enumerate()
+                        .map(|(index, ty)| LayoutField {
+                            name: index.to_string(),
+                            direction: None,
+                            layout: self.source_layout_at(ty, env, expanding),
+                        })
+                        .collect(),
                 },
             };
         }
@@ -285,21 +289,11 @@ impl<'a> Lowering<'a> {
                 };
             }
             let (name, view) = match &ty {
-                ast::Type::View { view, target, .. } => (
+                ast::Type::View { target, .. } => (
                     self.free_fns
                         .type_head_key(target)
                         .unwrap_or_else(|| "<anonymous>".to_string()),
-                    self.view_of(&ty).or_else(|| {
-                        view.segments.last().map(|name| {
-                            format!(
-                                "{}@{}",
-                                name.text,
-                                self.free_fns
-                                    .type_head_key(target)
-                                    .unwrap_or_else(|| "<anonymous>".to_string())
-                            )
-                        })
-                    }),
+                    self.view_of(&ty),
                 ),
                 ast::Type::Generic { base, .. } => (
                     self.free_fns
@@ -314,20 +308,21 @@ impl<'a> Lowering<'a> {
                     None,
                 ),
             };
-            let directions = self
-                .view_of(&ty)
-                .and_then(|view_key| self.view_dirs.get(&view_key));
+            let selected_view = self
+                .free_fns
+                .declarations()
+                .applied_view(&ty)
+                .map(|(_, view)| view);
             let fields = fields
                 .into_iter()
                 .map(|(name, ty)| {
-                    let direction =
-                        directions
-                            .and_then(|directions| directions.get(&name))
-                            .map(|direction| match direction {
-                                ast::Direction::In => LayoutDirection::In,
-                                ast::Direction::Out => LayoutDirection::Out,
-                                ast::Direction::Inout => LayoutDirection::InOut,
-                            });
+                    let direction = selected_view
+                        .and_then(|view| view.fields.iter().find(|field| field.name.text == name))
+                        .map(|field| match field.dir {
+                            ast::Direction::In => LayoutDirection::In,
+                            ast::Direction::Out => LayoutDirection::Out,
+                            ast::Direction::Inout => LayoutDirection::InOut,
+                        });
                     LayoutField {
                         name,
                         direction,
@@ -345,7 +340,7 @@ impl<'a> Lowering<'a> {
         // An unconstrained ordinary array still has an array shape even though
         // its concrete range comes from a declaration use or initializer.
         // `array_of` intentionally handles only `index: Some(_)`; falling
-        // through here used to turn `string = [Char]` into a zero-width Char
+        // through here used to turn `string = Char[]` into a zero-width Char
         // scalar and discarded the very dimension later stages must constrain.
         if let ast::Type::Indexed {
             base, index: None, ..
@@ -367,13 +362,7 @@ impl<'a> Lowering<'a> {
             }
         }
 
-        if let Some((element, indices)) = array_of(
-            &ty,
-            env,
-            &self.const_ranges,
-            &self.array_families,
-            &self.free_fns,
-        ) {
+        if let Some((element, indices)) = array_of(&ty, env, &self.array_families, &self.free_fns) {
             let range = indices
                 .first()
                 .copied()
@@ -389,12 +378,16 @@ impl<'a> Lowering<'a> {
         }
 
         if let Some(family) = self.packed_family(&ty, env) {
-            let width = type_width(&ty, env, &self.free_fns, &self.structs, &self.const_ranges);
+            let range = self.layout_range(&ty, env);
+            let width = range
+                .and_then(|range| range.len())
+                .and_then(|width| u32::try_from(width).ok())
+                .unwrap_or_else(|| type_width(&ty, env, &self.free_fns));
             return SourceLayout {
                 span,
                 kind: LayoutKind::Packed {
                     width,
-                    range: self.layout_range(&ty, env, &mut HashSet::new()),
+                    range,
                     element_enum: self.array_element_enum(&family),
                     family,
                 },
@@ -429,20 +422,23 @@ impl<'a> Lowering<'a> {
             };
         }
 
-        let width = type_width(&ty, env, &self.free_fns, &self.structs, &self.const_ranges);
+        let width = type_width(&ty, env, &self.free_fns);
         let head = self.free_fns.type_head_key(&ty);
         let domain = match head.as_deref() {
             Some("real") => Some(ScalarDomain::Real),
             Some("integer") => Some(ScalarDomain::Integer),
             Some("natural") => Some(ScalarDomain::Natural),
             Some("Char") => Some(ScalarDomain::Character),
-            Some(name) if struct_derives_kernel(name, "real", &self.structs, &self.free_fns) => {
+            Some(name) if struct_derives_kernel(name, "real", &self.free_fns) => {
                 Some(ScalarDomain::Real)
             }
-            Some(name) if struct_derives_kernel(name, "integer", &self.structs, &self.free_fns) => {
+            Some(name) if struct_derives_kernel(name, "integer", &self.free_fns) => {
                 Some(ScalarDomain::Integer)
             }
-            Some(name) if struct_derives_kernel(name, "Char", &self.structs, &self.free_fns) => {
+            Some(name) if struct_derives_kernel(name, "natural", &self.free_fns) => {
+                Some(ScalarDomain::Natural)
+            }
+            Some(name) if struct_derives_kernel(name, "Char", &self.free_fns) => {
                 Some(ScalarDomain::Character)
             }
             Some(_) if width != 0 => Some(ScalarDomain::Bits),
@@ -482,10 +478,13 @@ impl<'a> Lowering<'a> {
         } else {
             subst_type_params(ty, &self.cur_type_env)
         };
-        match &substituted {
-            ast::Type::Path(path) if path.segments.len() == 1 => {
-                self.resolve_alias(&substituted).clone()
+        if let Some(normalized) = self.free_fns.normalize_type(&substituted) {
+            if !std::ptr::eq(normalized.as_ref(), &substituted) {
+                return normalized.into_owned();
             }
+        }
+        match &substituted {
+            ast::Type::Path(_) => self.resolve_alias(&substituted).clone(),
             _ => substituted,
         }
     }
@@ -497,36 +496,37 @@ impl<'a> Lowering<'a> {
         env: &HashMap<String, i64>,
     ) -> Option<String> {
         match ty {
-            ast::Type::Indexed { base, .. } => {
+            ast::Type::Indexed {
+                base, vector: true, ..
+            } => {
                 let name = self.free_fns.type_head_key(base)?;
                 self.array_families.contains(&name).then_some(name)
             }
             ast::Type::Path(_) => {
                 let name = self.free_fns.type_head_key(ty)?;
                 (self.array_families.contains(&name)
-                    && type_width(ty, env, &self.free_fns, &self.structs, &self.const_ranges) != 0)
-                    .then_some(name)
+                    && self
+                        .layout_range(ty, env)
+                        .and_then(|range| range.len())
+                        .is_some_and(|length| length > 0))
+                .then_some(name)
             }
             _ => None,
         }
     }
 
-    /// The declared index range of a type, guarding against an alias cycle.
+    /// Written labels through the same checked nominal/alias representation.
     pub(super) fn layout_range(
         &self,
         ty: &ast::Type,
         env: &HashMap<String, i64>,
-        seen: &mut HashSet<String>,
     ) -> Option<LayoutRange> {
-        if let Some((left, right)) = self.declared_range(ty, env) {
-            return Some(LayoutRange { left, right });
-        }
-        let name = self.free_fns.type_head_key(ty)?;
-        if !seen.insert(name.clone()) {
+        let representation = self.free_fns.declarations().array_representation(ty)?;
+        if type_width(&representation, env, &self.free_fns) == 0 {
             return None;
         }
-        let base = self.structs.get(&name)?.base.as_ref()?;
-        self.layout_range(base, env, seen)
+        let (left, right) = self.declared_range(&representation, env)?;
+        Some(LayoutRange { left, right })
     }
 
     /// The element enum of an array family, so companions can render variants.
@@ -534,21 +534,36 @@ impl<'a> Lowering<'a> {
         let mut current = family.to_string();
         let mut seen = HashSet::new();
         while seen.insert(current.clone()) {
-            let base = self.structs.get(&current)?.base.as_ref()?;
-            let element = match base {
+            let base = self.free_fns.structure_by_key(&current)?.base.as_ref()?;
+            let representation = self
+                .free_fns
+                .declarations()
+                .array_representation(base)
+                .or_else(|| self.free_fns.normalize_type(base))?;
+            let element = match representation.as_ref() {
                 ast::Type::Indexed { base, .. } => base.as_ref(),
-                ast::Type::Path(_) => base,
+                base @ ast::Type::Path(_) => base,
                 _ => return None,
             };
             if let ast::Type::Path(path) = element {
                 if let Some(key) = self.free_fns.enum_path_key(path) {
-                    if self.enum_reprs.contains_key(&key) {
+                    if self
+                        .free_fns
+                        .enum_key_id(&key)
+                        .and_then(|owner| self.free_fns.enum_width(owner))
+                        .is_some()
+                    {
                         return Some(key);
                     }
                 }
             }
             let head = self.free_fns.type_head_key(element)?;
-            if self.enum_reprs.contains_key(&head) {
+            if self
+                .free_fns
+                .enum_key_id(&head)
+                .and_then(|owner| self.free_fns.enum_width(owner))
+                .is_some()
+            {
                 return Some(head);
             }
             current = head;
@@ -576,16 +591,8 @@ impl<'a> Lowering<'a> {
         if kind == "real" {
             return Some((64, true, None)); // range is a constraint, storage is f64
         }
-        let (a, b) = match arg {
-            ast::Expr::Range { lo, hi, .. } => (
-                self.eval_const(lo, &self.cur_env)?,
-                self.eval_const(hi, &self.cur_env)?,
-            ),
-            ast::Expr::Path(path) => self
-                .free_fns
-                .constant_path_key(path)
-                .and_then(|key| self.const_ranges.get(&key).copied())?,
-            _ => return None,
+        let EvaluatedIndex::Range(a, b) = self.eval_index(arg, &self.cur_env)? else {
+            return None;
         };
         let (lo, hi) = (a.min(b), a.max(b));
         // Smallest width whose (signed, when lo < 0) domain covers [lo, hi].
@@ -609,27 +616,31 @@ impl<'a> Lowering<'a> {
         let ast::Type::Path(_) = ty else {
             return None;
         };
-        let mut name = self.free_fns.type_head_key(ty)?;
+        let declarations = self.free_fns.declarations();
+        let mut current = declarations.normalize_type(ty)?;
         let mut seen = HashSet::new();
-        while seen.insert(name.clone()) {
-            if let Some(width) = self.enum_reprs.get(&name) {
-                return Some((*width, name));
+        loop {
+            let (head, args) = match current.as_ref() {
+                ast::Type::Path(_) => (current.as_ref(), &[][..]),
+                ast::Type::Generic { base, args, .. } => (base.as_ref(), args.as_slice()),
+                // An array newtype is not its element enum wearing another name.
+                _ => return None,
+            };
+            let owner = declarations.scalar_type_id(head)?;
+            if !seen.insert(owner) {
+                return None;
             }
-            let declaration = self.structs.get(&name)?;
+            if let Some(width) = self.free_fns.enum_width(owner) {
+                return Some((width, self.free_fns.enum_id_key(owner)?));
+            }
+            let declaration = declarations.structure(owner)?;
             if !declaration.fields.is_empty() {
                 return None;
             }
             let base = declaration.base.as_ref()?;
-            // A newtype over an *array* is a derived vector, not an enum
-            // wearing a new name: `struct Byte(unsigned<8>)` is eight bits.
-            // Walking on reached `unsigned` -> `[Logic]` -> `Logic` and took
-            // the element's four, so every `Byte` signal silently truncated.
-            if matches!(base, ast::Type::Indexed { .. }) {
-                return None;
-            }
-            name = self.free_fns.type_head_key(base)?;
+            let arguments = declarations.arguments(&declaration.params, args).ok()?;
+            current = declarations.instantiate_type(&arguments, base)?;
         }
-        None
     }
 
     /// The `(field name, field type)` list if `ty` names a known struct —
@@ -645,8 +656,8 @@ impl<'a> Lowering<'a> {
         entity_id: DefId,
     ) -> Vec<(String, ast::Expr)> {
         let order: Vec<String> = self
-            .entities
-            .get(&entity_id)
+            .free_fns
+            .entity(entity_id)
             .map(|d| d.ports.iter().map(|p| p.name.text.clone()).collect())
             .unwrap_or_default();
         conns
@@ -662,8 +673,8 @@ impl<'a> Lowering<'a> {
                 // (`.p = { 7, 8 }`) is a struct literal, not the concat it
                 // lexes as. It connected nothing and the child read zeros.
                 let port_ty = self
-                    .entities
-                    .get(&entity_id)
+                    .free_fns
+                    .entity(entity_id)
                     .and_then(|d| d.ports.iter().find(|p| p.name.text == port))
                     .map(|p| p.ty.clone());
                 let value = self.as_struct_literal(port_ty.as_ref(), &c.value.clone()?);
@@ -674,12 +685,19 @@ impl<'a> Lowering<'a> {
 
     /// The declared fields of a struct type, or `None` when it is not one.
     pub(super) fn struct_fields(&self, ty: &ast::Type) -> Option<Vec<(String, ast::Type)>> {
-        match ty {
+        // Declaration-layout anchors identify a terminal struct without a reference span.
+        let normalized = match ty {
+            ast::Type::Path(path) if self.free_fns.struct_path_key(path).is_some() => {
+                std::borrow::Cow::Borrowed(ty)
+            }
+            _ => self.free_fns.normalize_type(ty)?,
+        };
+        match normalized.as_ref() {
             // A generic application: substitute the type parameters into the
             // base struct's field types.
             ast::Type::Generic { base, args, .. } => {
                 let sname = self.free_fns.type_head_key(base)?;
-                let s = self.structs.get(&sname)?;
+                let s = self.free_fns.structure_by_key(&sname)?;
                 let mut subst: HashMap<String, ast::Type> = HashMap::new();
                 // Value parameters (`D: integer`) size fields (`unsigned<D>`):
                 // substitute the argument expression, which the field's layout
@@ -788,17 +806,18 @@ impl<'a> Lowering<'a> {
 
     /// The struct's own declared fields, before derivation bases are merged in.
     pub(super) fn raw_struct_fields(&self, name: &str) -> Option<Vec<(String, ast::Type)>> {
-        let s = self.structs.get(name)?;
+        let s = self.free_fns.structure_by_key(name)?;
+        let owner = self.free_fns.resolved().declared(s.name.span)?;
         // Derived struct: inherited base fields come first (spec: derivation).
         // A cyclic derivation is reported by resolve, but lowering still runs
         // (best-effort) — and `struct_fields` calls straight back here, so
         // without this guard the pair recursed until the stack overflowed and
         // the process aborted.
         let mut fields = match &s.base {
-            Some(_) if !self.expanding_structs.borrow_mut().insert(name.to_string()) => Vec::new(),
+            Some(_) if !self.expanding_structs.borrow_mut().insert(owner) => Vec::new(),
             Some(b) => {
                 let inherited = self.struct_fields(b).unwrap_or_default();
-                self.expanding_structs.borrow_mut().remove(name);
+                self.expanding_structs.borrow_mut().remove(&owner);
                 inherited
             }
             None => Vec::new(),
@@ -809,14 +828,368 @@ impl<'a> Lowering<'a> {
 
     /// The view applied to a type, if any.
     pub(super) fn view_of(&self, ty: &ast::Type) -> Option<String> {
-        if let ast::Type::View { view, target, .. } = ty {
-            return Some(format!(
-                "{}@{}",
-                self.free_fns.view_path_key(view)?,
-                self.free_fns.type_head_key(target)?
-            ));
+        let declarations = self.free_fns.declarations();
+        let (_, view) = declarations.applied_view(ty)?;
+        let backing = declarations.structure(declarations.view_target_id(&view.target)?)?;
+        Some(format!(
+            "{}@{}",
+            self.free_fns.view_decl_key(&view.name),
+            self.free_fns.struct_decl_key(&backing.name)
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lowering_struct_queries_borrow_original_contracts_and_kernel_aliases() {
+        let sources = [
+            "module left;
+             pub type Kernel = real;
+             pub struct Measure(Kernel);
+             pub struct Count(integer);
+             pub struct Label(Char);
+             pub struct Samples([real; 2]);
+             pub struct Pair { pub count: integer }
+             pub struct Derived(Pair);",
+            "module right;
+             pub struct Measure(integer);
+             pub struct Pair { pub count: real }
+             pub struct Derived(Pair);",
+        ];
+        for reversed in [false, true] {
+            let mut sink = DiagnosticSink::new();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(
+                        crate::diag::FileId(index as u32),
+                        source,
+                        &mut sink,
+                    )
+                })
+                .collect();
+            if reversed {
+                modules.reverse();
+            }
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let mut lowering = Lowering::new(&mut sink, &resolved);
+            lowering.collect(&modules);
+            assert!(lowering.free_fns.structure_by_key("Measure").is_none());
+            assert!(lowering
+                .free_fns
+                .structure_by_key("unrelated::Measure")
+                .is_none());
+            for declaration in modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .filter_map(|item| match item {
+                    ast::Item::Struct(declaration) => Some(declaration),
+                    _ => None,
+                })
+            {
+                let key = lowering.free_fns.struct_decl_key(&declaration.name);
+                let borrowed = lowering.free_fns.structure_by_key(&key).unwrap();
+                assert!(std::ptr::eq(borrowed, declaration), "{key}");
+            }
+            for (name, kernel, expected) in [
+                ("left::Measure", "real", true),
+                ("left::Measure", "integer", false),
+                ("right::Measure", "integer", true),
+                ("right::Measure", "real", false),
+                ("Count", "integer", true),
+                ("Label", "Char", true),
+                ("Samples", "real", false),
+                ("right::Pair", "real", false),
+            ] {
+                assert_eq!(
+                    struct_derives_kernel(name, kernel, &lowering.free_fns),
+                    expected,
+                    "{name}: {kernel}"
+                );
+            }
+            assert_eq!(lowering.struct_field_names("left::Derived"), ["count"]);
+            assert_eq!(lowering.struct_field_names("right::Derived"), ["count"]);
         }
-        let head = self.free_fns.type_head_key(ty)?;
-        self.views.contains_key(&head).then_some(head)
+    }
+
+    #[test]
+    fn borrowed_struct_kernel_cycles_do_not_hide_healthy_declarations() {
+        let mut sink = DiagnosticSink::new();
+        let mut modules = [crate::syntax::parse_module(
+            crate::diag::FileId(0),
+            "module cyclic; struct Left(Right); struct Right(Left); struct Healthy(real);",
+            &mut sink,
+        )];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        assert!(
+            sink.has_errors(),
+            "resolution must still report cyclic bases"
+        );
+        let mut lowering = Lowering::new(&mut sink, &resolved);
+        lowering.collect(&modules);
+        for _ in 0..2 {
+            assert!(!struct_derives_kernel("Left", "real", &lowering.free_fns));
+            assert!(!struct_derives_kernel("Right", "real", &lowering.free_fns));
+            assert!(struct_derives_kernel("Healthy", "real", &lowering.free_fns));
+            assert!(lowering.free_fns.structure_by_key("missing").is_none());
+        }
+    }
+
+    #[test]
+    fn enum_layout_contracts_keep_original_owners_widths_and_scalar_bases() {
+        let sources = [
+            "module left;
+             pub enum Cell { First = 3, Last = 9 }
+             pub type Alias = Cell;
+             pub enum Derived(Alias);
+             pub enum Wide { Low = 1, High = 0x8000000000000000 }
+             pub struct Scalar(Alias);
+             pub struct Array([Cell; 8]);
+             pub struct Identity<T>(T);
+             pub struct Repeated<T>([T]);
+             type Applied = Identity<Alias>;
+             type AppliedArray = Repeated<Cell>;
+             fn shapes(scalar: Scalar, array: Array, applied: Applied, repeated: AppliedArray) {}",
+            "module right; pub enum Cell { First = 17, Last = 31 }",
+        ];
+        for reversed in [false, true] {
+            let mut sink = DiagnosticSink::new();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(
+                        crate::diag::FileId(index as u32),
+                        source,
+                        &mut sink,
+                    )
+                })
+                .collect();
+            if reversed {
+                modules.reverse();
+            }
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let declarations =
+                crate::resolve::declarations::DeclarationIndex::collect(&resolved, &modules);
+            let values = std::sync::Arc::new(crate::types::enum_values::EnumValues::collect(
+                &declarations,
+            ));
+            let mut lowering = Lowering::new(&mut sink, &resolved);
+            lowering.free_fns.set_enum_values(values);
+            lowering.collect(&modules);
+            assert!(lowering.free_fns.enum_key_id("Cell").is_none());
+            assert!(lowering.free_fns.enum_key_id("unrelated::Cell").is_none());
+            for (owner, declaration) in declarations.enumerations() {
+                let key = lowering.free_fns.enum_id_key(owner).unwrap();
+                assert_eq!(lowering.free_fns.enum_key_id(&key), Some(owner));
+                let expected = match key.as_str() {
+                    "left::Cell" | "Derived" => 4,
+                    "right::Cell" => 5,
+                    "Wide" => 64,
+                    _ => panic!("unexpected enum {key}"),
+                };
+                assert_eq!(lowering.free_fns.enum_width(owner), Some(expected));
+                assert_eq!(
+                    lowering
+                        .named_source_layout(&key, declaration.span)
+                        .unwrap()
+                        .packed_width(),
+                    Some(expected)
+                );
+            }
+            assert!(lowering.enum_ancestor("left::Cell", "Derived"));
+            assert!(!lowering.enum_ancestor("right::Cell", "Derived"));
+            assert!(!lowering.enum_ancestor("Cell", "Derived"));
+            assert!(!lowering.enum_ancestor("left::Cell", "left::Cell"));
+            let function = modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .find_map(|item| match item {
+                    ast::Item::Fn(function) => Some(function),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                lowering.enum_representation(function.params[0].ty.as_ref().unwrap()),
+                Some((4, "left::Cell".to_string()))
+            );
+            assert!(lowering
+                .enum_representation(function.params[1].ty.as_ref().unwrap())
+                .is_none());
+            assert_eq!(
+                lowering.enum_representation(function.params[2].ty.as_ref().unwrap()),
+                Some((4, "left::Cell".to_string()))
+            );
+            assert!(lowering
+                .enum_representation(function.params[3].ty.as_ref().unwrap())
+                .is_none());
+            assert_eq!(
+                lowering.array_element_enum("Array").as_deref(),
+                Some("left::Cell")
+            );
+            // Semantic queries do not depend on the serialized output cache.
+            assert!(lowering.out.enum_bases.is_empty());
+        }
+    }
+
+    #[test]
+    fn enum_layout_cycles_and_missing_facts_do_not_invent_widths() {
+        let mut sink = DiagnosticSink::new();
+        let mut modules = [crate::syntax::parse_module(
+            crate::diag::FileId(0),
+            "module cyclic;
+             enum Left(Right);
+             enum Right(Left);
+             enum Invalid(integer);
+             type InvalidBase = integer;
+             enum InvalidAlias(InvalidBase);
+             enum InvalidArray(Healthy[12]);
+             enum InvalidChild(InvalidAlias);
+             enum Healthy { Value = 11 }",
+            &mut sink,
+        )];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let declarations =
+            crate::resolve::declarations::DeclarationIndex::collect(&resolved, &modules);
+        let values = std::sync::Arc::new(crate::types::enum_values::EnumValues::collect(
+            &declarations,
+        ));
+        let mut lowering = Lowering::new(&mut sink, &resolved);
+        lowering.collect(&modules);
+        let healthy = lowering.free_fns.enum_key_id("Healthy").unwrap();
+        assert!(lowering.free_fns.enum_width(healthy).is_none());
+        for name in ["Invalid", "InvalidAlias", "InvalidArray", "InvalidChild"] {
+            let owner = lowering.free_fns.enum_key_id(name).unwrap();
+            assert_eq!(lowering.free_fns.enum_width(owner), None, "{name}");
+        }
+        lowering.free_fns.set_enum_values(values);
+        for _ in 0..2 {
+            for name in ["Invalid", "InvalidAlias", "InvalidArray", "InvalidChild"] {
+                let owner = lowering.free_fns.enum_key_id(name).unwrap();
+                assert_eq!(lowering.free_fns.enum_width(owner), None, "{name}");
+            }
+            assert!(!lowering.enum_ancestor("Healthy", "Left"));
+            assert!(lowering
+                .free_fns
+                .enum_width(lowering.free_fns.enum_key_id("Left").unwrap())
+                .is_none());
+            assert!(lowering
+                .free_fns
+                .enum_width(lowering.free_fns.enum_key_id("Right").unwrap())
+                .is_none());
+            assert_eq!(lowering.free_fns.enum_width(healthy), Some(4));
+        }
+    }
+
+    #[test]
+    fn derivation_expansion_tracks_original_owners_and_restores_active_scopes() {
+        let sources = [
+            "module left;
+             pub struct Base { pub integer_field: integer }
+             pub struct Node(Base);",
+            "module right;
+             pub struct Base { pub real_field: real }
+             pub struct Node(Base);",
+        ];
+        for reverse in [false, true] {
+            let mut sink = DiagnosticSink::default();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(
+                        crate::diag::FileId(index as u32),
+                        source,
+                        &mut sink,
+                    )
+                })
+                .collect();
+            if reverse {
+                modules.reverse();
+            }
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let mut lowering = Lowering::new(&mut sink, &resolved);
+            lowering.collect(&modules);
+            let nodes: Vec<_> = modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .filter_map(|item| match item {
+                    ast::Item::Struct(declaration) if declaration.name.text == "Node" => {
+                        Some(declaration)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(nodes.len(), 2);
+            let active = resolved.declared(nodes[0].name.span).unwrap();
+            let active_key = lowering.free_fns.struct_decl_key(&nodes[0].name);
+            let other_key = lowering.free_fns.struct_decl_key(&nodes[1].name);
+            assert_ne!(active_key, other_key);
+            lowering.expanding_structs.borrow_mut().insert(active);
+
+            let active_fields = lowering.raw_struct_fields(&active_key).unwrap();
+            assert!(active_fields.is_empty(), "skip only the active base chain");
+            let other_fields = lowering.raw_struct_fields(&other_key).unwrap();
+            assert_eq!(other_fields.len(), 1, "the other Node keeps its own base");
+            let base_name = if reverse {
+                "integer_field"
+            } else {
+                "real_field"
+            };
+            assert_eq!(other_fields[0].0, base_name);
+            assert_eq!(lowering.expanding_structs.borrow().len(), 1);
+            assert!(lowering.expanding_structs.borrow_mut().remove(&active));
+
+            let fields = lowering.raw_struct_fields(&active_key).unwrap();
+            assert_eq!(fields.len(), 1, "a completed expansion is not still active");
+            assert_eq!(
+                fields[0].0,
+                if reverse {
+                    "real_field"
+                } else {
+                    "integer_field"
+                }
+            );
+            assert!(lowering.expanding_structs.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn cyclic_derivation_field_recovery_terminates_without_leaking_active_owners() {
+        let mut sink = DiagnosticSink::default();
+        let module = crate::syntax::parse_module(
+            crate::diag::FileId(0),
+            "module cyclic;
+             struct Left(Right);
+             struct Right(Left);
+             struct Healthy { pub value: integer }",
+            &mut sink,
+        );
+        let mut modules = [module];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        assert!(sink.has_errors(), "resolution must still reject the cycle");
+        let mut lowering = Lowering::new(&mut sink, &resolved);
+        lowering.collect(&modules);
+        for declaration in modules[0].items.iter().filter_map(|item| match item {
+            ast::Item::Struct(declaration) => Some(declaration),
+            _ => None,
+        }) {
+            let key = lowering.free_fns.struct_decl_key(&declaration.name);
+            let fields = lowering.raw_struct_fields(&key).unwrap();
+            if declaration.name.text == "Healthy" {
+                assert_eq!(fields.len(), 1);
+                assert_eq!(fields[0].0, "value");
+            } else {
+                assert!(fields.is_empty(), "a cyclic newtype has no record fields");
+            }
+            assert!(lowering.expanding_structs.borrow().is_empty());
+        }
     }
 }

@@ -22,18 +22,17 @@ impl<'a> Lowering<'a> {
             })
             .unwrap_or_default();
         for constant in &body_consts {
-            let name = &constant.name.text;
+            let name = &self.free_fns.constant_decl_key(constant);
             self.consts.remove(name);
             self.const_values.remove(name);
-            self.const_arrays.remove(name);
-            self.consts_real.remove(name);
-            self.const_ranges.remove(name);
+            if let Some(owner) = self.resolved.declared(constant.name.span) {
+                self.const_arrays.remove(&owner);
+            }
             let member = |key: &String| {
                 key.strip_prefix(name.as_str())
                     .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
             };
             self.const_values.retain(|key, _| !member(key));
-            self.const_arrays.retain(|key, _| !member(key));
             self.consts.retain(|key, _| !member(key));
         }
         for _ in 0..=body_consts.len() {
@@ -41,10 +40,11 @@ impl<'a> Lowering<'a> {
             for constant in &body_consts {
                 let mut scope = self.consts.clone();
                 scope.extend(env.iter().map(|(name, value)| (name.clone(), *value)));
-                if self.fold_const(&constant.name.text, constant, &scope) {
+                let key = self.free_fns.constant_decl_key(constant);
+                if self.fold_const(&key, constant, &scope) {
                     progressed = true;
-                    if let Some(&value) = self.consts.get(&constant.name.text) {
-                        env.insert(constant.name.text.clone(), value);
+                    if let Some(&value) = self.consts.get(&key) {
+                        env.insert(key, value);
                     }
                 }
             }
@@ -53,7 +53,11 @@ impl<'a> Lowering<'a> {
             }
         }
         for constant in &body_consts {
-            self.report_unfolded_constant(&constant.name.text, constant);
+            self.report_unfolded_constant(
+                &self.free_fns.constant_decl_key(constant),
+                constant,
+                env,
+            );
         }
     }
 
@@ -108,7 +112,7 @@ impl<'a> Lowering<'a> {
         aliases: &HashMap<String, SignalId>,
         is_root: bool,
     ) -> HashMap<String, (SignalId, Option<ast::Direction>)> {
-        let Some(edecl) = self.entities.get(&entity_id).copied() else {
+        let Some(edecl) = self.free_fns.entity(entity_id) else {
             return HashMap::new();
         };
 
@@ -169,8 +173,6 @@ impl<'a> Lowering<'a> {
         let saved_consts = self.consts.clone();
         let saved_const_values = self.const_values.clone();
         let saved_const_arrays = self.const_arrays.clone();
-        let saved_consts_real = self.consts_real.clone();
-        let saved_const_ranges = self.const_ranges.clone();
         self.fold_impl_constants(entity_id, &mut renamed);
         let env = &renamed;
         let type_env = &renamed_types;
@@ -214,12 +216,19 @@ impl<'a> Lowering<'a> {
             while let ast::Type::Indexed { base, .. } = element {
                 element = base;
             }
-            let view = self.view_of(element).and_then(|k| self.view_dirs.get(&k));
+            let view = self
+                .free_fns
+                .declarations()
+                .applied_view(element)
+                .map(|(_, view)| view);
             for (k, &id) in &self.locals {
                 if *k == p.name.text || k.starts_with(&dot) || k.starts_with(&idx) {
                     let dir = match view {
-                        Some(m) => view_leaf(&k[p.name.text.len()..])
-                            .and_then(|field| m.get(field).copied())
+                        Some(view) => view_leaf(&k[p.name.text.len()..])
+                            .and_then(|name| {
+                                view.fields.iter().find(|field| field.name.text == name)
+                            })
+                            .map(|field| field.dir)
                             .or(p.dir),
                         None => p.dir,
                     };
@@ -249,8 +258,6 @@ impl<'a> Lowering<'a> {
                         s,
                         env,
                         &crate::elab::GenPath::default(),
-                        &self.entities,
-                        self.resolved,
                         &self.free_fns,
                         &mut subinsts,
                     );
@@ -271,8 +278,7 @@ impl<'a> Lowering<'a> {
                     // e.g. `unsigned<8>`) is a signal even when some entity is also
                     // named `T` — let it fall through to the signal path, where
                     // `add_typed_signal` substitutes `T` via `cur_type_env`.
-                    if let Some((cty, args)) = instance_let_parts(l, &self.entities, self.resolved)
-                    {
+                    if let Some((cty, args)) = instance_let_parts(l, &self.free_fns) {
                         let is_type_param =
                             type_head_name(&cty).is_some_and(|h| self.cur_type_env.contains_key(h));
                         if !is_type_param {
@@ -284,15 +290,11 @@ impl<'a> Lowering<'a> {
                     // one built; `stage[i] = Cell { .. }` and later port
                     // writes wire them (#290).
                     // `[[Cell; R]; C]` nests (#300).
-                    let slots =
-                        l.ty.as_ref()
-                            .filter(|_| l.value.is_none())
-                            .and_then(|ty| crate::elab::instance_array_slots(ty, env));
+                    let slots = l.ty.as_ref().filter(|_| l.value.is_none()).and_then(|ty| {
+                        crate::elab::instance_array_slots(ty, env, self.free_fns.constant_source())
+                    });
                     if let Some((base, slots)) = slots {
-                        let entity = type_def_id(base, self.resolved)
-                            .is_some_and(|id| self.entities.contains_key(&id))
-                            && !type_head_name(base)
-                                .is_some_and(|head| self.cur_type_env.contains_key(head));
+                        let entity = self.free_fns.entity_type_id(base).is_some();
                         if entity {
                             self.instance_arrays.insert(l.name.text.clone());
                             // Each level's labels, for bounds checks; no signals.
@@ -512,8 +514,7 @@ impl<'a> Lowering<'a> {
                     // An instance array (`let stage: [Inc; N]`, Inc an entity) is
                     // built element-wise, not driven — never a signal to check.
                     let is_instance_array = l.ty.as_ref().is_some_and(|ty| {
-                        type_def_id(ty, self.resolved)
-                            .is_some_and(|id| self.entities.contains_key(&id))
+                        self.free_fns.entity_type_id(ty).is_some()
                             && !type_head_name(ty)
                                 .is_some_and(|head| self.cur_type_env.contains_key(head))
                     });
@@ -681,7 +682,7 @@ impl<'a> Lowering<'a> {
         // parent's. The recursion saves/restores this body's scope, so the
         // parent's names resolve again here.
         for (inst, cty, conns) in &subinsts {
-            let Some(sub_id) = type_def_id(cty, self.resolved) else {
+            let Some(sub_id) = self.free_fns.entity_type_id(cty) else {
                 continue;
             };
             // Cyclic instantiation (already diagnosed by the elaborator): don't
@@ -702,7 +703,7 @@ impl<'a> Lowering<'a> {
             // order), used both for inout aliasing and the wiring below.
             let norm = self.norm_conns(conns, sub_id);
             let mut aliases: HashMap<String, SignalId> = HashMap::new();
-            if let Some(decl) = self.entities.get(&sub_id).copied() {
+            if let Some(decl) = self.free_fns.entity(sub_id) {
                 // `child.io = io;` after the instance drives the port one way:
                 // the child's own drivers never reached the parent net (#191).
                 // An inout shares its net only through the construction.
@@ -1143,8 +1144,6 @@ impl<'a> Lowering<'a> {
         self.consts = saved_consts;
         self.const_values = saved_const_values;
         self.const_arrays = saved_const_arrays;
-        self.consts_real = saved_consts_real;
-        self.const_ranges = saved_const_ranges;
         self.cur_instance_path = saved_instance_path;
         ports
     }

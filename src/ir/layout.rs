@@ -32,6 +32,19 @@ impl LayoutRange {
         self.left <= self.right
     }
 
+    /// Label of an element in declaration order, including negative labels.
+    pub(crate) fn label_at(self, offset: usize) -> Option<i64> {
+        let offset = u64::try_from(offset).ok()?;
+        if offset > self.left.abs_diff(self.right) {
+            return None;
+        }
+        if self.ascending() {
+            self.left.checked_add_unsigned(offset)
+        } else {
+            self.left.checked_sub_unsigned(offset)
+        }
+    }
+
     /// A packed label's bit position: the right index is the LSB and the
     /// left the MSB, whichever way the range runs (VHDL; #853).
     pub fn bit_position(self, label: i64) -> Option<u32> {
