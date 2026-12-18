@@ -692,3 +692,35 @@ Hardware `TABLE[i].v`, a field of a constant table at a run-time index
 (E-P017): `src/ir/lower/**`. (3) The debugger's `$logic` view and waveforms
 of an array in a field of a struct element: `src/llvm/process/composites.rs`
 and `debug/logic.rs`, through `storage::companion_spans`.
+
+### 2026-12-18 — Claude — bit methods, element writes, wide shifts (wip/std-words)
+
+Three patterns of the machine-code audit, on top of 461145e6. (1) std's
+`count_ones`, `leading_zeros`, `trailing_zeros` (and the ones' counts) in
+`std/bits.siox` as log-step algorithms instead of a loop per bit, same results
+for metavalues. (2) A write of an element at a run-time position into a whole
+signal: `src/llvm/process/{state,words,writes}.rs` and the staging code in
+`src/llvm/emit.rs`. (3) Variable shifts of 65-192-bit values in
+`src/llvm/process/**`, and maybe the widths of `std/float.siox`'s
+intermediates. I keep out of `src/ir/lower/{metavalue,resolution,logic_planes}.rs`
+(wip/op-tables) and composites/initializers (wip/composite-gaps).
+
+### 2026-12-19 — Claude — outcome: element writes, float helpers, bit methods (wip/std-words)
+
+Done on wip/std-words (not pushed). (1) An element written at a run-time
+position into a signal of whole words (>128 bits, multiple of 64) is staged
+as the value it was made from and then its changed words, through
+`sx.process.stage.word.N` (`src/llvm/emit.rs`, `src/llvm/process/words.rs`):
+`y = a; y[i] = v` at 1,024 elements 255 -> 118 instructions (a copy is 72).
+(2) `std/float.siox`: `low_bits` as a remainder and the sign flips of `-` and
+`neg` as a choice keep the hardware intermediates near 64 bits (binary32 `-`
+2090 -> 936, `*` 1657 -> 1236). Variable shifts of 65-209 bits are no dearer
+than a word-wise form in LLVM 23, so the compiler keeps them. (3) The bit
+methods are not changed: std can tell `'1'` from `'H'` and `'U'` only by
+comparing each element, and the compiler merges such a loop into word
+operations (`src/ir/element_loops.rs`) only when it writes a signal, where a
+mask of the `'1'`s costs 13 instructions at 64 bits. A log-step count over a
+local mask costs what the loop does. Left for whoever takes it: merging element
+loops whose result feeds an expression, and one masked write of the grouped
+companion for an element write of a signal up to two words (40 instructions
+over a copy at 8 elements, IR lowering).
