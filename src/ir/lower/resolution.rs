@@ -2,7 +2,7 @@
 
 use super::element_writers::add_bits;
 use super::*;
-use crate::ir::storage::companion_width;
+use crate::ir::storage::CODE_GROUPS;
 
 impl<'a> Lowering<'a> {
     /// Concrete parameter bindings written on an instance type
@@ -663,8 +663,9 @@ impl<'a> Lowering<'a> {
         let span = self.meta_temps.borrow().anchor;
         let mut contributions = Vec::new();
         for indices in contexts.values() {
-            let (value, meta) = encoding.packed(&vec![z; width as usize]);
-            let (mut value, mut meta) = (words_const(value), words_const(meta));
+            let codes = vec![z; width as usize];
+            let mut value = words_const(encoding.packed(&codes).0);
+            let mut meta = source_values::ExplicitMeta::of(&codes, encoding).meta;
             for &index in indices {
                 let driver = &self.hardware.drivers[index];
                 let next_value = driver.expr.clone();
@@ -673,10 +674,10 @@ impl<'a> Lowering<'a> {
                     let outer = temps.cond.clone();
                     let outer_guard = temps.guard;
                     self.set_meta_guard(&mut temps, driver.cond.clone());
-                    let metadata = self.lower_meta_ir(&driver.expr, width, &mut temps);
+                    let metadata = self.codes(&driver.expr, width, &mut temps);
                     temps.cond = outer;
                     temps.guard = outer_guard;
-                    metadata.unwrap_or(Expr::Const(0))
+                    metadata
                 };
                 match &driver.cond {
                     None => {
@@ -705,7 +706,7 @@ impl<'a> Lowering<'a> {
                 .map(|(value, meta)| {
                     Some((
                         materialize(value, width, &mut temps),
-                        materialize(meta, companion_width(width)?, &mut temps),
+                        materialize(meta, self.code_bits(width), &mut temps),
                     ))
                 })
                 .collect::<Option<_>>()?
@@ -721,7 +722,7 @@ impl<'a> Lowering<'a> {
         for index in 0..width {
             let mut incoming = contributions.iter();
             let (first_value, first_meta) = incoming.next()?;
-            let mut result = self.source_values.borrow_mut().element_disc(
+            let mut result = self.source_values.borrow_mut().code_element(
                 first_value,
                 first_meta,
                 (width, index),
@@ -729,7 +730,7 @@ impl<'a> Lowering<'a> {
                 span,
             );
             for (incoming_value, incoming_meta) in incoming {
-                let right = self.source_values.borrow_mut().element_disc(
+                let right = self.source_values.borrow_mut().code_element(
                     incoming_value,
                     incoming_meta,
                     (width, index),
@@ -749,7 +750,7 @@ impl<'a> Lowering<'a> {
             let shifted = arena.binary(BinOp::Shl, &value_bit, &Expr::Const(index as u64), span);
             value = arena.binary(BinOp::Or, &value, &shifted, span);
             let element = arena.element_companion(&result, encoding, span);
-            let placed = arena.companion_place(&element, 1, width, index, span);
+            let placed = arena.companion_place(&element, CODE_GROUPS, 1, width, index, span);
             meta = arena.binary(BinOp::Or, &meta, &placed, span);
         }
         Some((value, meta))

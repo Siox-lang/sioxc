@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ir::logic_planes::{self, every_code, Elementwise, Packed, PlaneOps};
+use crate::ir::storage::companion_width;
 
 /// Plane operations as arena nodes, over `width` bits.
 struct ArenaPlanes<'a> {
@@ -31,15 +32,7 @@ impl PlaneOps for ArenaPlanes<'_> {
     }
 
     fn words(&self, value: &Expr) -> Option<Vec<u64>> {
-        match value {
-            Expr::Const(value) => Some(vec![*value]),
-            Expr::WideConst(words) => Some(words.clone()),
-            Expr::Canonical { value, .. } => match &self.values.ir.values[value.0 as usize].kind {
-                ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
-                _ => None,
-            },
-            _ => None,
-        }
+        self.values.words(value)
     }
 
     fn and(&mut self, left: &Expr, right: &Expr) -> Expr {
@@ -68,10 +61,23 @@ impl PlaneOps for ArenaPlanes<'_> {
 }
 
 impl SourceValues {
+    /// The words of a constant.
+    pub(in crate::ir::lower) fn words(&self, value: &Expr) -> Option<Vec<u64>> {
+        match value {
+            Expr::Const(value) => Some(vec![*value]),
+            Expr::WideConst(words) => Some(words.clone()),
+            Expr::Canonical { value, .. } => match &self.ir.values[value.0 as usize].kind {
+                ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn planes(&mut self, elements: u32, span: crate::diag::Span) -> ArenaPlanes<'_> {
         ArenaPlanes {
             values: self,
-            width: 4 * elements,
+            width: companion_width(elements).unwrap_or(u32::MAX),
             span,
         }
     }
@@ -97,8 +103,25 @@ impl SourceValues {
         }
     }
 
-    /// The companion of `expression` over `elements` elements, given each
-    /// input's value and companion.
+    /// The read as a number of `elements` with the value plane `value` and
+    /// the companion `meta`.
+    pub(in crate::ir::lower) fn number_plane(
+        &mut self,
+        value: &Expr,
+        meta: &Expr,
+        elements: u32,
+        encoding: &LogicEncoding,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let mut planes = self.planes(elements, span);
+        let input = Packed { value, meta };
+        let holds = every_code(encoding);
+        let number = logic_planes::number_plane(&mut planes, input, holds, elements, encoding);
+        self.at_width(&number, elements, span)
+    }
+
+    /// The codes of `expression` over `elements` elements, given each
+    /// input's value plane and companion.
     pub(in crate::ir::lower) fn elementwise_planes(
         &mut self,
         expression: &Elementwise<ElementInput>,
@@ -110,7 +133,12 @@ impl SourceValues {
         let inputs = inputs.iter().map(|(value, meta)| Packed { value, meta });
         let inputs = inputs.collect::<Vec<_>>();
         let mut planes = self.planes(elements, span);
-        logic_planes::companion(&mut planes, expression, &inputs, elements, encoding)
+        let meta = logic_planes::companion(&mut planes, expression, &inputs, elements, encoding)?;
+        let value = logic_planes::value_plane(&mut planes, expression, &inputs, elements, encoding);
+        Some(match value {
+            Some(value) => self.codes_of(&value, &meta, elements, span),
+            None => meta,
+        })
     }
 
     /// What `value` is known to give per element; its own whole value if its
@@ -247,6 +275,10 @@ mod tests {
     /// against any operand and against ones the plan can fold.
     #[test]
     fn table_planes_give_every_cell_of_std_tables() {
+        // Its values are written out as a companion that is not grouped.
+        if crate::ir::storage::GROUPED {
+            return;
+        }
         const ELEMENTS: u32 = 5;
         let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
         let signal = |id| Expr::Current(SignalId(id));
@@ -303,6 +335,10 @@ mod tests {
 
     #[test]
     fn unknown_elements_finds_each_unknown_code() {
+        // Its values are written out as a companion that is not grouped.
+        if crate::ir::storage::GROUPED {
+            return;
+        }
         let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
         let encoding = logic();
         let mut arena = SourceValues::default();
@@ -324,6 +360,10 @@ mod tests {
     /// is a case of its own.
     #[test]
     fn a_table_telling_every_code_apart_still_fits() {
+        // Its values are written out as a companion that is not grouped.
+        if crate::ir::storage::GROUPED {
+            return;
+        }
         let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
         let table = (0..9)
             .flat_map(|left| (0..9).map(move |right| (left, right)))

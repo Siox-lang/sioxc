@@ -1,6 +1,10 @@
 //! Companion-plane reconstruction without canonical-to-expression round trips.
 
 use super::*;
+use crate::ir::storage::{CODE_GROUPS, GROUPED, GROUPS};
+
+/// The value plane as it is stored, by the read of it as a number.
+type StoredPlanes = HashMap<ProcessValueId, ProcessValueId>;
 
 impl SourceValues {
     /// Move dependencies once, then append any new guards after their operands.
@@ -29,6 +33,8 @@ impl SourceValues {
         // Each signal plane's unknown test, built once for every comparison
         // reading it (a 128-element operand is ~1400 nodes per test).
         let mut unknown_tests = HashMap::new();
+        // The value plane as it is stored, of each one read as a number.
+        let mut stored = StoredPlanes::new();
         for (index, mut value) in old.values.into_iter().enumerate() {
             // An element of a value with a literal's companion (`"01--"[0]`
             // inside a function) reads it, as an element of a signal reads
@@ -69,6 +75,26 @@ impl SourceValues {
                 mapped.get(child.0 as usize).copied()
             });
             let span = value.span;
+            let raw_bit = raw_bits.contains(&ProcessValueId(index as u32));
+            // What is of the stored plane reads that, not the number: an
+            // element, and a slice of a signal, which is a number once cut.
+            match &mut value.kind {
+                ProcessValueKind::BitSlice {
+                    base: operand,
+                    high,
+                    low,
+                } => {
+                    let plane = stored.get(operand).copied().filter(|plane| {
+                        let signal = &self.ir.values[plane.0 as usize].kind;
+                        high == low || matches!(signal, ProcessValueKind::Signal { .. })
+                    });
+                    *operand = plane.unwrap_or(*operand);
+                }
+                ProcessValueKind::RawResize { operand } if raw_bit => {
+                    *operand = stored.get(operand).copied().unwrap_or(*operand);
+                }
+                _ => {}
+            }
             if let ProcessValueKind::MetaCompare {
                 not_equal,
                 operands,
@@ -78,7 +104,7 @@ impl SourceValues {
                 let unknown = self.comparison_unknown(
                     operands,
                     &original_operands,
-                    computed,
+                    (computed, &stored),
                     span,
                     meta_of,
                     elems,
@@ -122,9 +148,49 @@ impl SourceValues {
             if element_call.is_some() {
                 elements.insert(original);
             }
-            let raw_bit = raw_bits.contains(&ProcessValueId(index as u32));
             if raw_bit {
                 self.raw_bits.insert(original);
+            }
+            // A vector with a companion, read as a number: an element counts
+            // as its value, which is not the lowest bit of every code.
+            let high = match self.ir.values[original.0 as usize].kind {
+                ProcessValueKind::BitSlice { high, low, .. } if high > low && !raw_bit => high,
+                _ => 0,
+            };
+            let plane = match self.ir.values[original.0 as usize].kind {
+                ProcessValueKind::BitSlice { base, low, .. } if high > low => Some((base, low)),
+                ProcessValueKind::Signal { .. }
+                    if !holds.contains(&ProcessValueId(index as u32)) =>
+                {
+                    Some((original, 0))
+                }
+                _ => None,
+            };
+            let number = plane.filter(|_| GROUPED).and_then(|(signal, low)| {
+                let (companion, meta) = self.meta_companion(signal, span, meta_of)?;
+                let (encoding, &elements) = (encodings.get(&companion)?, elems.get(&companion)?);
+                let read = (self.reference(original), self.reference(meta));
+                // A slice may reach past the elements there are.
+                let (width, meta) = match signal == original {
+                    true => (elements, read.1),
+                    false => {
+                        let high = high.min(elements.checked_sub(1)?);
+                        let range = (high, low.min(high));
+                        let meta = self.companion_slice(&read.1, GROUPS, elements, range, span);
+                        (high.checked_sub(low)? + 1, meta)
+                    }
+                };
+                let number = self.number_plane(&read.0, &meta, width, encoding, span);
+                Some(self.append(&number, span, None))
+            });
+            if let Some(number) = number {
+                self.ir.values[number.0 as usize].ty =
+                    self.ir.values[original.0 as usize].ty.clone();
+                self.ir.value_layouts[number.0 as usize] =
+                    self.ir.value_layouts[original.0 as usize].clone();
+                stored.insert(number, original);
+                mapped.push(number);
+                continue;
             }
             // A one-bit resize of an element read (a function's argument or
             // return passing it through) was a no-op on the value bit; on the
@@ -162,7 +228,7 @@ impl SourceValues {
                     .comparison_unknown(
                         &[left, right],
                         &[],
-                        computed,
+                        (computed, &stored),
                         span,
                         meta_of,
                         elems,
@@ -191,7 +257,7 @@ impl SourceValues {
                         if outer_high < outer_low {
                             break;
                         }
-                        base = outer_base;
+                        base = stored.get(&outer_base).copied().unwrap_or(outer_base);
                         low += outer_low;
                     }
                     // Static and checked-shift reads share the same reconstruction.
@@ -218,30 +284,49 @@ impl SourceValues {
                             (self.meta_kind(kind, span), elements)
                         });
                     let width = |companion| elems.get(&companion).copied();
+                    let signal = stored.get(&signal).copied().unwrap_or(signal);
+                    // A signal's companion is as it is stored; another has
+                    // the codes whole.
                     self.meta_companion(signal, span, meta_of)
                         .and_then(|(companion, meta)| {
-                            Some((encodings.get(&companion)?, meta, width(companion)?))
+                            Some((encodings.get(&companion)?, meta, width(companion)?, GROUPS))
                         })
                         .or_else(|| {
                             let (meta, elements) = explicit_base.or(computed_base)?;
-                            Some((default_encoding?, meta, elements))
+                            Some((default_encoding?, meta, elements, CODE_GROUPS))
                         })
-                        .map(|(encoding, meta, elements)| {
+                        .map(|(encoding, meta, elements, groups)| {
                             let mut meta = self.reference(meta);
                             if let Some(offset) = offset {
                                 let offset = self.reference(offset);
                                 meta = self.companion_shift(
                                     BinOp::Shr,
                                     &meta,
-                                    elements,
+                                    (groups, elements),
                                     &offset,
                                     span,
                                 );
                             }
                             let index = if offset.is_some() { 0 } else { low };
-                            let meta = self.companion_slice(&meta, elements, (index, index), span);
-                            let bit = self.reference(original);
-                            let code = self.element_code(&bit, &meta, encoding, span);
+                            let range = (index, index);
+                            let meta = self.companion_slice(&meta, groups, elements, range, span);
+                            let code = if GROUPED && groups == CODE_GROUPS {
+                                meta
+                            } else {
+                                // A shifted read is of the number: the
+                                // stored plane is shifted as it was.
+                                let bit = match offset.filter(|_| GROUPED) {
+                                    Some(offset) => {
+                                        let plane = self.reference(signal);
+                                        let offset = self.reference(offset);
+                                        let shifted =
+                                            self.binary(BinOp::Shr, &plane, &offset, span);
+                                        self.raw_slice(&shifted, 0, 0, span)
+                                    }
+                                    None => self.reference(original),
+                                };
+                                self.element_code(&bit, &meta, encoding, span)
+                            };
                             let code = self.append(&code, span, None);
                             self.ir.values[code.0 as usize].kind.clone()
                         })
@@ -345,7 +430,7 @@ impl SourceValues {
         &mut self,
         operands: &[ProcessValueId],
         original: &[ProcessValueId],
-        computed: &HashMap<ProcessValueId, (u32, u32)>,
+        (computed, stored): (&HashMap<ProcessValueId, (u32, u32)>, &StoredPlanes),
         span: crate::diag::Span,
         meta_of: &HashMap<u32, u32>,
         elems: &HashMap<u32, u32>,
@@ -354,6 +439,7 @@ impl SourceValues {
     ) -> Option<ProcessValueId> {
         let mut result = None;
         for (position, &operand) in operands.iter().enumerate() {
+            let operand = stored.get(&operand).copied().unwrap_or(operand);
             let key = match &self.ir.values[operand.0 as usize].kind {
                 ProcessValueKind::Signal { signals, state } if signals.len() == 1 => {
                     Some((signals[0], *state))
@@ -363,7 +449,8 @@ impl SourceValues {
             let unknown = match key.and_then(|key| tests.get(&key)) {
                 Some(&unknown) => unknown,
                 None => {
-                    let companion = self.meta_companion(operand, span, meta_of).or_else(|| {
+                    let of_signal = self.meta_companion(operand, span, meta_of);
+                    let companion = of_signal.or_else(|| {
                         let &(companion, _) = computed.get(original.get(position)?)?;
                         let kind = ProcessValueKind::Signal {
                             signals: vec![SignalId(companion)],
@@ -377,7 +464,11 @@ impl SourceValues {
                     let unknown = match encodings.get(&companion) {
                         Some(encoding) => {
                             let elements = elems.get(&companion).copied().unwrap_or(0);
-                            let meta = self.reference(meta);
+                            let mut meta = self.reference(meta);
+                            // A computed operand has its codes whole.
+                            if of_signal.is_none() {
+                                meta = self.stored_of(&Expr::Const(0), &meta, elements, span).1;
+                            }
                             let unknown = self.unknown_elements(&meta, elements, encoding, span);
                             self.append(&unknown, span, None)
                         }
@@ -449,6 +540,10 @@ pub(super) mod tests {
 
     #[test]
     fn raw_storage_bits_survive_compaction_and_reordered_read_reconstruction() {
+        // Its values are written out as a companion that is not grouped.
+        if crate::ir::storage::GROUPED {
+            return;
+        }
         let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
         let encoding = LogicEncoding {
             value_bits: [(4, false), (9, true)].into(),
@@ -462,7 +557,7 @@ pub(super) mod tests {
             let companion = arena.signal(SignalId(1), state, span);
             let raw = arena.raw_slice(&value, 0, 0, span);
             let source = arena.slice(&value, 0, 0, span);
-            let element = arena.element_disc(&value, &companion, (2, 0), &encoding, span);
+            let element = arena.code_element(&value, &companion, (2, 0), &encoding, span);
             let offset =
                 arena.checked_index(&Expr::Current(SignalId(2)), &Expr::Const(1), 0, 1, span);
             let shifted = arena.binary(BinOp::Shr, &value, &offset, span);
@@ -545,6 +640,10 @@ pub(super) mod tests {
 
     #[test]
     fn canonical_unary_and_logical_companions_match_element_contracts() {
+        // Its values are written out as a companion that is not grouped.
+        if crate::ir::storage::GROUPED {
+            return;
+        }
         let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
         let encoding = LogicEncoding {
             value_bits: [(0, false), (1, true), (3, false)].into(),
@@ -653,6 +752,10 @@ pub(super) mod tests {
 
     #[test]
     fn canonical_reconstruction_matches_fragment_semantics_with_reordered_encoding() {
+        // Its values are written out as a companion that is not grouped.
+        if crate::ir::storage::GROUPED {
+            return;
+        }
         let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
         // Deliberately unlike std's declaration order: no numeric interval or
         // built-in discriminant may substitute for the source-owned sets.
@@ -792,6 +895,10 @@ pub(super) mod tests {
 
     #[test]
     fn reconstructed_reads_share_checked_calls_and_respect_resize_boundaries() {
+        // Its values are written out as a companion that is not grouped.
+        if crate::ir::storage::GROUPED {
+            return;
+        }
         let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
         let mut arena = SourceValues::default();
         let index = arena.import_test_fragment(

@@ -325,10 +325,13 @@ fn wide_metavalue_initializers_have_no_element_limit() {
         .position(|s| s.path.ends_with(".v"))
         .expect("v signal");
     let cid = *d.meta_of.get(&(v as u32)).expect("wide companion");
-    assert_eq!(d.signals[cid as usize].width, 68);
+    let mut codes = vec![code_of(&d, "Logic", "'0'"); 17];
+    codes[16] = code_of(&d, "Logic", "'X'");
+    let expected = crate::ir::storage::companion_words(&codes, &codes[..1]);
+    let width = crate::ir::storage::companion_width(17);
+    assert_eq!(Some(d.signals[cid as usize].width), width);
     assert_eq!(
-        d.signals[cid as usize].init,
-        vec![0, code_of(&d, "Logic", "'X'")],
+        d.signals[cid as usize].init, expected,
         "the top element's code crosses the first ABI word"
     );
 
@@ -338,10 +341,13 @@ fn wide_metavalue_initializers_have_no_element_limit() {
              impl E { v = \"X0000000000000000\"; }\n",
     );
     let cid = *driven.meta_of.values().next().expect("driven companion");
-    let expected = [0, code_of(&driven, "Logic", "'X'")];
     assert!(driven.drivers.iter().any(|driver| {
-        driver.target == SignalId(cid)
-            && matches!(&driver.expr, Expr::WideConst(words) if words == &expected)
+        let words = match &driver.expr {
+            Expr::WideConst(words) => words.clone(),
+            Expr::Const(word) => vec![*word],
+            _ => Vec::new(),
+        };
+        driver.target == SignalId(cid) && words == expected
     }));
 }
 
@@ -483,8 +489,13 @@ fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
             .expr,
         &design,
     );
+    // One bit of every element: of each nibble, or the group of them.
+    let every = match crate::ir::storage::GROUPED {
+        true => 0xFF,
+        false => 0x1111_1111u32,
+    };
     assert!(
-        rendered.contains(&format!("and {}) != 0", 0x1111_1111)),
+        rendered.contains(&format!("and {every}) != 0")),
         "the poison predicate must inspect element 7 of the 8-element operand: {rendered}"
     );
 }

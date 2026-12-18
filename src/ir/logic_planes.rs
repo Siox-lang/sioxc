@@ -7,6 +7,9 @@
 //! `4 * i`, so an operation is a fixed number of word operations whatever the
 //! element count.
 //!
+//! A companion that is [`GROUPED`] has its planes side by side and takes
+//! none of what follows to find them: [`grouped`] has its operations.
+//!
 //! A std truth table has 81 cells but tells few codes apart: `'L'` and `'H'`
 //! act as their value bit does, `'U'` is one case and the other unknowns one
 //! more. [`TablePlan`] groups each operand's codes by what the table does with
@@ -27,8 +30,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::design::LogicEncoding;
+use super::storage::{GROUPED, GROUP_BITS};
 
-/// Operations on values of one width, four bits for each element.
+mod grouped;
+
+/// Operations on values of one width, that of a companion.
 pub(crate) trait PlaneOps {
     type Value: Clone;
     /// `value` cut or zero-extended to the width.
@@ -581,7 +587,7 @@ fn mask(positions: impl IntoIterator<Item = u32>) -> Vec<u64> {
 
 /// A plane with every element's bit set.
 fn ones<O: PlaneOps>(ops: &mut O, elements: u32) -> O::Value {
-    ops.constant(mask((0..elements).map(|element| 4 * element)))
+    ops.constant(mask((0..elements).map(|element| GROUP_BITS * element)))
 }
 
 /// A packed companion and its copies shifted so each of a nibble's bits comes
@@ -730,8 +736,9 @@ fn spread_bits<O: PlaneOps>(ops: &mut O, value: &O::Value, elements: u32) -> O::
     spread
 }
 
-/// One bit per element, at `4 * i`, where `meta`, whose nibbles are codes of
-/// `holds`, holds an unknown; `None` for an encoding without any.
+/// One bit per element, at `GROUP_BITS * i`, where `meta`, the companion of
+/// elements with codes of `holds`, holds an unknown; `None` for an encoding
+/// without any.
 pub(crate) fn unknown_plane<O: PlaneOps>(
     ops: &mut O,
     meta: &O::Value,
@@ -739,22 +746,56 @@ pub(crate) fn unknown_plane<O: PlaneOps>(
     elements: u32,
     encoding: &LogicEncoding,
 ) -> Option<O::Value> {
+    if GROUPED {
+        return grouped::unknown_plane(ops, meta, holds, elements, encoding);
+    }
     let membership = Membership::new(code_set(&encoding.unknown), holds)?;
     let ones = ones(ops, elements);
     Some(Nibbles::new(ops, meta).members(ops, &membership, &ones))
 }
 
-/// The companion of `expression` over `elements` elements, given each of its
-/// inputs; `None` when the encoding does not fit a [`TablePlan`].
-pub(crate) fn companion<O: PlaneOps, L: Clone + PartialEq>(
+/// One bit per element where a read of the vector `input` as a number has
+/// one: its value plane, but for an element whose code has another lowest bit
+/// than its value. Elements hold codes of `holds`.
+pub(crate) fn number_plane<O: PlaneOps>(
+    ops: &mut O,
+    input: Packed<O::Value>,
+    holds: Codes,
+    elements: u32,
+    encoding: &LogicEncoding,
+) -> O::Value {
+    match GROUPED {
+        true => grouped::number_plane(ops, input, holds, elements, encoding),
+        false => input.value.clone(),
+    }
+}
+
+/// The value plane of `expression` where it is the lowest bit of each code,
+/// as [`companion`] has the other bits. `None` where it is not: there the
+/// operation itself gives it from its inputs' value planes.
+pub(crate) fn value_plane<O: PlaneOps, L: Clone + PartialEq>(
     ops: &mut O,
     expression: &Elementwise<L>,
     inputs: &[Packed<O::Value>],
     elements: u32,
     encoding: &LogicEncoding,
 ) -> Option<O::Value> {
+    match GROUPED {
+        true => grouped::value_plane(ops, expression, inputs, elements, encoding),
+        false => None,
+    }
+}
+
+/// What each operand of `expression` is known as before it is read.
+fn known<O: PlaneOps, L>(
+    ops: &O,
+    expression: &Elementwise<L>,
+    inputs: &[Packed<O::Value>],
+    elements: u32,
+    encoding: &LogicEncoding,
+) -> [Known; 2] {
     let binary = binary_codes(encoding);
-    let known = [0, 1].map(|side| {
+    [0, 1].map(|side| {
         let (Some((_, holds)), Some(Packed { value, meta })) =
             (expression.inputs.get(side), inputs.get(side))
         else {
@@ -777,7 +818,22 @@ pub(crate) fn companion<O: PlaneOps, L: Clone + PartialEq>(
             },
             value: bit(0).filter(|first| (1..elements).all(|i| bit(i) == Some(*first))),
         }
-    });
+    })
+}
+
+/// The companion of `expression` over `elements` elements, given each of its
+/// inputs; `None` when the encoding does not fit a [`TablePlan`].
+pub(crate) fn companion<O: PlaneOps, L: Clone + PartialEq>(
+    ops: &mut O,
+    expression: &Elementwise<L>,
+    inputs: &[Packed<O::Value>],
+    elements: u32,
+    encoding: &LogicEncoding,
+) -> Option<O::Value> {
+    if GROUPED {
+        return grouped::companion(ops, expression, inputs, elements, encoding);
+    }
+    let known = known(ops, expression, inputs, elements, encoding);
     let plan = TablePlan::new(&expression.cells, encoding, known)?;
     let ones = ones(ops, elements);
     let used = tested(&plan.results);

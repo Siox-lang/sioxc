@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::ir::logic_planes::Elementwise;
+use crate::ir::storage::code_words;
 use std::sync::Arc;
 
 mod build;
@@ -71,7 +72,7 @@ impl ExplicitMeta {
     pub(super) fn of(codes: &[u64], encoding: &LogicEncoding) -> Self {
         Self {
             elements: codes.len() as u32,
-            meta: words_const(encoding.packed(codes).1),
+            meta: words_const(code_words(codes, &encoding.binary_codes())),
         }
     }
 }
@@ -104,6 +105,9 @@ pub(super) struct SourceValues {
     /// Physical bit projections used to compute companion planes, not source
     /// element reads. Keep this intent until read reconstruction has finished.
     raw_bits: HashSet<ProcessValueId>,
+    /// The value plane and the companion that codes were put together from,
+    /// and how many elements they are of.
+    stored_codes: HashMap<ProcessValueId, (Expr, Expr, u32)>,
     /// Reads of what a signal holds where a continuous write of other elements
     /// leaves it: not a dependency of the signal on itself.
     pub(super) holds: HashSet<ProcessValueId>,

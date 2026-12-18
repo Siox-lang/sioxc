@@ -5,7 +5,7 @@ use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
 use crate::ir::storage::{
     bits_for, companion_parts, companion_width, counted_codes, field_bits, logic_codes, stored_as,
-    GROUP_BITS,
+    CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
 };
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
@@ -496,10 +496,12 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The companion of `width` elements a driver expression produces, or `None`
-    /// if it is provably clean. Recursive operands derive their own widths from
-    /// the IR rather than inheriting a narrowed destination width, and their
-    /// companions are resized to the count that is asked for. Covers: a signal
+    /// The codes of `width` elements a driver expression produces, or `None` if
+    /// it is provably clean: its companion, with the value plane that is stored
+    /// beside it before it where a companion is [`GROUPED`]. Recursive operands
+    /// derive their own widths from the IR rather than inheriting a narrowed
+    /// destination width, and their codes are resized to the count that is
+    /// asked for. Covers: a signal
     /// read (its companion — copies and port
     /// connections carry the metavalue), `numeric_std` arithmetic (any metavalue
     /// operand poisons the whole result to `'X'`), and a mux (per branch).
@@ -588,7 +590,7 @@ impl<'a> Lowering<'a> {
                             Expr::Current(signal) => {
                                 (self.out.meta_of.get(&signal.0)).map(|&companion| {
                                     let held = self.held(SignalId(companion));
-                                    self.resized(&held, self.element_count(signal), width, temps)
+                                    self.signal_codes(e, &held, signal, width, temps)
                                 })
                             }
                             _ => None,
@@ -603,10 +605,8 @@ impl<'a> Lowering<'a> {
                             } => {
                                 let mut part = |part: &Expr| {
                                     let part_width = self.meta_expr_width(part, width);
-                                    let meta = self.lower_meta_ir(part, part_width, temps);
-                                    meta.map_or(Expr::Const(0), |meta| {
-                                        self.resized(&meta, part_width, width, temps)
-                                    })
+                                    let meta = self.codes(part, part_width, temps);
+                                    self.resized(&meta, part_width, width, temps)
                                 };
                                 let (lhs, rhs) = (part(&lhs), part(&rhs));
                                 Some(self.source_binary(BinOp::Or, &lhs, &rhs, temps.anchor))
@@ -635,12 +635,12 @@ impl<'a> Lowering<'a> {
                 let meta = meta.map(|expression| {
                     if guarded && self.companion_exceeds(&expression, BIND_COMPANION_ABOVE) {
                         if temps.bound {
-                            return materialize(expression, self.companion_bits(width), temps);
+                            return materialize(expression, self.code_bits(width), temps);
                         }
                         // Free of any activity, so is its temporary, and the
                         // writes after this one all read the same.
                         let cond = temps.cond.take();
-                        let bound = materialize(expression, self.companion_bits(width), temps);
+                        let bound = materialize(expression, self.code_bits(width), temps);
                         temps.cond = cond;
                         temps.bound = false;
                         bound
@@ -675,7 +675,7 @@ impl<'a> Lowering<'a> {
                     Expr::Old(_) => Expr::Old(SignalId(companion)),
                     _ => Expr::Current(SignalId(companion)),
                 };
-                self.resized(&companion, self.element_count(*id), width, temps)
+                self.signal_codes(e, &companion, *id, width, temps)
             }),
             Expr::Binary {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
@@ -704,7 +704,13 @@ impl<'a> Lowering<'a> {
                         if let Some(test) = leaf.and_then(|leaf| temps.unknown_tests.get(&leaf)) {
                             return test.clone();
                         }
-                        let meta = materialize(meta, self.companion_bits(operand_width), temps);
+                        let meta = materialize(meta, self.code_bits(operand_width), temps);
+                        let (_, meta) = (self.source_values.borrow_mut()).stored_of(
+                            &Expr::Const(0),
+                            &meta,
+                            operand_width,
+                            temps.anchor,
+                        );
                         let test = self.source_values.borrow_mut().unknown_elements(
                             &meta,
                             operand_width,
@@ -721,7 +727,8 @@ impl<'a> Lowering<'a> {
                 let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
                 let all_x = vec![self.x_disc(); width as usize];
                 let all_x = source_values::ExplicitMeta::of(&all_x, encoding).meta;
-                Some(self.source_select(&cond, &all_x, &Expr::Const(0), temps.anchor))
+                let known = self.clean_codes(e, width, temps);
+                Some(self.source_select(&cond, &all_x, &known, temps.anchor))
             }
             Expr::Select { cond, then, els } => {
                 let outer = temps.cond.clone();
@@ -749,12 +756,9 @@ impl<'a> Lowering<'a> {
                 if mt.is_none() && me.is_none() {
                     return None;
                 }
-                Some(self.source_select(
-                    cond,
-                    &mt.unwrap_or(Expr::Const(0)),
-                    &me.unwrap_or(Expr::Const(0)),
-                    temps.anchor,
-                ))
+                let mt = mt.unwrap_or_else(|| self.clean_codes(then, width, temps));
+                let me = me.unwrap_or_else(|| self.clean_codes(els, width, temps));
+                Some(self.source_select(cond, &mt, &me, temps.anchor))
             }
             Expr::Binary {
                 op: BinOp::And | BinOp::Or | BinOp::Xor,
@@ -772,6 +776,7 @@ impl<'a> Lowering<'a> {
                 let m = self.resized(&m, base_width, elements, temps);
                 let sliced = self.source_values.borrow_mut().companion_slice(
                     &m,
+                    CODE_GROUPS,
                     elements,
                     (*hi, *lo),
                     temps.anchor,
@@ -796,7 +801,7 @@ impl<'a> Lowering<'a> {
                 let shifted = (self.source_values.borrow_mut()).companion_shift(
                     *op,
                     &m,
-                    elements,
+                    (CODE_GROUPS, elements),
                     rhs,
                     temps.anchor,
                 );
@@ -814,15 +819,10 @@ impl<'a> Lowering<'a> {
         temps: &mut MetaTemps,
     ) -> Expr {
         let slice_width = merge.hi - merge.lo + 1;
-        let base = self
-            .lower_meta_ir(&merge.base, merge.width, temps)
-            .unwrap_or(Expr::Const(0));
+        let base = self.codes(&merge.base, merge.width, temps);
         let value_width = self.meta_expr_width(&merge.value, slice_width);
-        let value = self
-            .lower_meta_ir(&merge.value, value_width, temps)
-            .map_or(Expr::Const(0), |value| {
-                self.resized(&value, value_width, slice_width, temps)
-            });
+        let value = self.codes(&merge.value, value_width, temps);
+        let value = self.resized(&value, value_width, slice_width, temps);
         self.source_values.borrow_mut().companion_replace(
             &base,
             &value,
@@ -840,16 +840,12 @@ impl<'a> Lowering<'a> {
         temps: &mut MetaTemps,
     ) -> Expr {
         let anchor = temps.anchor;
-        let base = self
-            .lower_meta_ir(&merge.base, merge.width, temps)
-            .unwrap_or(Expr::Const(0));
-        let value = self
-            .lower_meta_ir(&merge.value, merge.region_width, temps)
-            .unwrap_or(Expr::Const(0));
+        let base = self.codes(&merge.base, merge.width, temps);
+        let value = self.codes(&merge.value, merge.region_width, temps);
         let mut arena = self.source_values.borrow_mut();
         let position = arena.companion_offset(&merge.position, anchor);
-        let base = arena.companion_groups(&base, merge.width, anchor);
-        let value = arena.companion_groups(&value, merge.region_width, anchor);
+        let base = arena.companion_groups(&base, CODE_GROUPS, merge.width, anchor);
+        let value = arena.companion_groups(&value, CODE_GROUPS, merge.region_width, anchor);
         drop(arena);
         let groups = base.into_iter().zip(value).map(|(base, value)| {
             self.merge_dynamic_slice(
@@ -874,15 +870,11 @@ impl<'a> Lowering<'a> {
         temps: &mut MetaTemps,
     ) -> Expr {
         let anchor = temps.anchor;
-        let base = self
-            .lower_meta_ir(&merge.base, width, temps)
-            .unwrap_or(Expr::Const(0));
+        let base = self.codes(&merge.base, width, temps);
         let element = match merge.literal {
             Some(discriminant) => Expr::Const(discriminant),
             None if merge.discriminant => merge.element.clone(),
-            None => self
-                .lower_meta_ir(&merge.element, 1, temps)
-                .unwrap_or(Expr::Const(0)),
+            None => self.codes(&merge.element, 1, temps),
         };
         (self.source_values.borrow_mut())
             .companion_replace(&base, &element, 1, width, merge.bit, anchor)
@@ -891,6 +883,57 @@ impl<'a> Lowering<'a> {
     /// The bits of a companion of `elements`.
     fn companion_bits(&self, elements: u32) -> u32 {
         companion_width(elements).unwrap_or(u32::MAX)
+    }
+
+    /// The bits of the codes of `elements`.
+    pub(super) fn code_bits(&self, elements: u32) -> u32 {
+        elements.saturating_mul(CODE_GROUPS * GROUP_BITS)
+    }
+
+    /// The codes of `width` elements of `e`, with or without a companion.
+    pub(super) fn codes(&self, e: &Expr, width: u32, temps: &mut MetaTemps) -> Expr {
+        match self.lower_meta_ir(e, width, temps) {
+            Some(codes) => codes,
+            None => self.clean_codes(e, width, temps),
+        }
+    }
+
+    /// The codes of `width` elements of `e`, which has no companion: nothing
+    /// of a `'0'` or `'1'` but the value plane where that is apart.
+    fn clean_codes(&self, e: &Expr, width: u32, temps: &MetaTemps) -> Expr {
+        if !GROUPED {
+            return Expr::Const(0);
+        }
+        // An operation whose operands alone are in the arena yet.
+        let value = match e {
+            Expr::Binary { op, lhs, rhs } => self.source_binary(*op, lhs, rhs, temps.anchor),
+            value => value.clone(),
+        };
+        (self.source_values.borrow_mut()).stored_plane(&value, width, temps.anchor)
+    }
+
+    /// The codes of `width` elements of a read of `signal`, given the read of
+    /// its companion.
+    fn signal_codes(
+        &self,
+        value: &Expr,
+        companion: &Expr,
+        signal: SignalId,
+        width: u32,
+        temps: &MetaTemps,
+    ) -> Expr {
+        if GROUPED && self.is_element(signal) {
+            return value.clone();
+        }
+        let elements = self.element_count(signal);
+        let codes =
+            (self.source_values.borrow_mut()).codes_of(value, companion, elements, temps.anchor);
+        self.resized(&codes, elements, width, temps)
+    }
+
+    /// Whether a signal is one element, not a vector of them.
+    fn is_element(&self, signal: SignalId) -> bool {
+        self.out.signals[signal.0 as usize].enum_type.is_some()
     }
 
     /// The elements of a vector signal.
@@ -1026,11 +1069,17 @@ impl<'a> Lowering<'a> {
                 clean &= meta.is_none();
                 // Both planes are read more than once: bind each, or a nested
                 // expression is built again at every read of it.
-                let meta = meta.map_or(Expr::Const(0), |meta| {
-                    let meta = materialize(meta, self.companion_bits(own), temps);
-                    self.resized(&meta, own, width, temps)
-                });
-                (materialize(input.0.clone(), own, temps), meta)
+                let Some(meta) = meta else {
+                    return (materialize(input.0.clone(), own, temps), Expr::Const(0));
+                };
+                let meta = materialize(meta, self.code_bits(own), temps);
+                let meta = self.resized(&meta, own, width, temps);
+                // Grouped, the codes have the value plane.
+                let value = match GROUPED {
+                    true => Expr::Const(0),
+                    false => materialize(input.0.clone(), own, temps),
+                };
+                (self.source_values.borrow_mut()).stored_of(&value, &meta, width, temps.anchor)
             })
             .collect::<Vec<_>>();
         if clean {
@@ -1254,7 +1303,7 @@ impl<'a> Lowering<'a> {
             .unwrap_or_else(|| crate::diag::Span::new(crate::diag::FileId(0), 0..0));
         let mut temps = MetaTemps::new(self.out.signals.len() as u32, 0, anchor);
         let mut drivers = Vec::with_capacity(self.hardware.drivers.len() * 2);
-        for driver in std::mem::take(&mut self.hardware.drivers) {
+        for mut driver in std::mem::take(&mut self.hardware.drivers) {
             if companion_ids.contains(&driver.target.0) {
                 drivers.push(driver);
                 continue;
@@ -1263,18 +1312,27 @@ impl<'a> Lowering<'a> {
             temps.ctx = driver.ctx;
             temps.anchor = self.out.signals[driver.target.0 as usize].declaration_span;
             self.set_meta_guard(&mut temps, driver.cond.clone());
+            let elements = self.element_count(driver.target);
             let meta = companion.map(|_| {
-                let width = self.out.signals[driver.target.0 as usize].width;
-                self.lower_meta_ir(&driver.expr, width, &mut temps)
-                    .unwrap_or(Expr::Const(0))
+                let written = driver.part.iter().map(|(hi, lo)| hi - lo + 1).sum();
+                // Grouped, a companion has its elements at places that depend
+                // on how many there are.
+                let width = if GROUPED && written != 0 {
+                    written
+                } else {
+                    elements
+                };
+                self.stored(driver.target, &mut driver.expr, width, &mut temps)
             });
             let cond = driver.cond.clone();
             let ctx = driver.ctx;
             let span = driver.span;
-            let elements = self.element_count(driver.target);
-            let part = driver.part.iter().flat_map(|&(hi, lo)| {
-                companion_parts(elements, lo, hi - lo + 1)
-                    .map(|part| (part.whole + part.width - 1, part.whole))
+            // A group of every part, then the next group.
+            let part = (0..GROUPS as usize).flat_map(|group| {
+                let part = driver.part.iter().filter_map(move |&(hi, lo)| {
+                    companion_parts(elements, lo, hi - lo + 1).nth(group)
+                });
+                part.map(|part| (part.whole + part.width - 1, part.whole))
             });
             let part = part.collect();
             drivers.push(driver);
@@ -1296,7 +1354,7 @@ impl<'a> Lowering<'a> {
             let block_condition = self.hardware.event_blocks[block_index].condition.clone();
             let mut updates =
                 Vec::with_capacity(self.hardware.event_blocks[block_index].updates.len() * 2);
-            for update in std::mem::take(&mut self.hardware.event_blocks[block_index].updates) {
+            for mut update in std::mem::take(&mut self.hardware.event_blocks[block_index].updates) {
                 if companion_ids.contains(&update.target.0) {
                     updates.push(update);
                     continue;
@@ -1315,8 +1373,7 @@ impl<'a> Lowering<'a> {
                 self.set_meta_guard(&mut temps, guard);
                 let meta = companion.map(|_| {
                     let width = self.out.signals[update.target.0 as usize].width;
-                    self.lower_meta_ir(&update.expr, width, &mut temps)
-                        .unwrap_or(Expr::Const(0))
+                    self.stored(update.target, &mut update.expr, width, &mut temps)
                 });
                 let cond = update.cond.clone();
                 let span = update.span;
@@ -1396,13 +1453,40 @@ impl<'a> Lowering<'a> {
             let Some(meta) = self.lower_meta_ir(&expression, width, &mut temps) else {
                 continue;
             };
-            if let Expr::Current(signal) = materialize(meta, self.companion_bits(width), &mut temps)
-            {
+            if let Expr::Current(signal) = materialize(meta, self.code_bits(width), &mut temps) {
                 self.compare_companions.insert(operand, (signal.0, width));
             }
         }
 
         self.materialize_meta_temps(&mut temps);
+    }
+
+    /// The companion to store for `width` elements of `value`, which becomes
+    /// the value plane to store beside it.
+    fn stored(
+        &self,
+        target: SignalId,
+        value: &mut Expr,
+        width: u32,
+        temps: &mut MetaTemps,
+    ) -> Expr {
+        let Some(codes) = self.lower_meta_ir(value, width, temps) else {
+            return Expr::Const(0);
+        };
+        // A signal of one element has its code whole, and a temporary is
+        // read as what was bound to it.
+        let bound = self.out.metavalue_temps.contains(&target.0);
+        if GROUPED && (bound || self.is_element(target)) {
+            return Expr::Const(0);
+        }
+        let (plane, meta) =
+            (self.source_values.borrow_mut()).stored_of(value, &codes, width, temps.anchor);
+        // What is no vector of such elements, a number that was read from one,
+        // keeps its value and has their unknowns beside it.
+        if self.holds_metavalues(target) {
+            *value = plane;
+        }
+        meta
     }
 
     /// Turn everything a sink hoisted into ordinary combinational signals.

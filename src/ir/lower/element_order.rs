@@ -833,7 +833,7 @@ fn shifted_up(words: &[u64], by: u32) -> Vec<u64> {
 }
 
 /// The bits `hi..=lo` of little-endian words.
-fn bits_of(words: &[u64], hi: u32, lo: u32) -> Vec<u64> {
+pub(super) fn bits_of(words: &[u64], hi: u32, lo: u32) -> Vec<u64> {
     let word = |at: usize| words.get(at).copied().unwrap_or(0);
     let width = hi - lo + 1;
     (0..width.div_ceil(64))

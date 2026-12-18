@@ -1,7 +1,8 @@
 //! Canonical companion-plane construction from source-owned logic encodings.
 
+use super::super::element_order::bits_of;
 use super::*;
-use crate::ir::storage::{companion_mask, companion_parts, CODE_BITS, GROUPS, GROUP_BITS};
+use crate::ir::storage::{group_mask, group_parts, CODE_BITS, CODE_GROUPS, GROUPED, GROUP_BITS};
 
 impl SourceValues {
     /// Project storage bits without turning a physical 0/1 into an enum value.
@@ -92,21 +93,26 @@ impl SourceValues {
         self.raw_slice(&shifted, bits - 1, 0, span)
     }
 
-    /// The code of element `index` of a vector of `elements`.
-    pub(in crate::ir::lower) fn element_disc(
+    /// The code of element `index` of `elements` that have the codes `codes`
+    /// and the value plane `value`.
+    pub(in crate::ir::lower) fn code_element(
         &mut self,
         value: &Expr,
-        meta: &Expr,
+        codes: &Expr,
         (elements, index): (u32, u32),
         encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
-        let meta = self.companion_slice(meta, elements, (index, index), span);
+        let element = self.companion_slice(codes, CODE_GROUPS, elements, (index, index), span);
+        if GROUPED {
+            return element;
+        }
         let bit = self.raw_slice(value, index, index, span);
-        self.element_code(&bit, &meta, encoding, span)
+        self.element_code(&bit, &element, encoding, span)
     }
 
-    /// The code of an element from its value bit and its companion.
+    /// The code of an element from its bit of the value plane and its
+    /// companion.
     pub(in crate::ir::lower) fn element_code(
         &mut self,
         bit: &Expr,
@@ -114,6 +120,9 @@ impl SourceValues {
         encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
+        if GROUPED {
+            return self.side_by_side(vec![(bit.clone(), 0), (meta.clone(), 1)], span);
+        }
         let binary = self.disc_in(meta, &encoding.binary, span);
         let is_meta = self.binary(BinOp::Eq, &binary, &Expr::Const(0), span);
         let low = encoding.binary_value(false).unwrap_or(0);
@@ -122,26 +131,96 @@ impl SourceValues {
         self.select(&is_meta, meta, &binary_value, span)
     }
 
-    /// The companion of one element of this code.
+    /// The codes of one element of this code.
     pub(in crate::ir::lower) fn element_companion(
         &mut self,
         code: &Expr,
         encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
+        if GROUPED {
+            return code.clone();
+        }
         let binary = self.disc_in(code, &encoding.binary, span);
         self.select(&binary, &Expr::Const(0), code, span)
     }
 
-    /// The companion of the elements `high..=low` of `elements`.
+    /// The codes of `elements` that have the value plane `value` and the
+    /// companion `meta`.
+    pub(in crate::ir::lower) fn codes_of(
+        &mut self,
+        value: &Expr,
+        meta: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if !GROUPED {
+            return meta.clone();
+        }
+        let plane = self.stored_plane(value, elements, span);
+        let codes = self.side_by_side(vec![(plane.clone(), 0), (meta.clone(), elements)], span);
+        if let Expr::Canonical { value, .. } = &codes {
+            self.stored_codes
+                .insert(*value, (plane, meta.clone(), elements));
+        }
+        codes
+    }
+
+    /// `value` as the value plane of `elements` that is stored: not the number
+    /// a read of it is.
+    pub(in crate::ir::lower) fn stored_plane(
+        &mut self,
+        value: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let plane = self.at_width(value, elements, span);
+        if let Expr::Canonical { value, .. } = plane {
+            self.raw_bits.insert(value);
+        }
+        plane
+    }
+
+    /// The value plane and the companion that are stored for the codes `codes`
+    /// of `elements`, `value` being their value plane.
+    pub(in crate::ir::lower) fn stored_of(
+        &mut self,
+        value: &Expr,
+        codes: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> (Expr, Expr) {
+        if !GROUPED {
+            return (value.clone(), codes.clone());
+        }
+        // Codes that were stored so are stored on as they are.
+        if let Expr::Canonical { value, .. } = codes {
+            if let Some((plane, meta, _)) =
+                (self.stored_codes.get(value)).filter(|stored| stored.2 == elements)
+            {
+                return (plane.clone(), meta.clone());
+            }
+        }
+        let bits = elements * CODE_GROUPS;
+        if let Some(words) = self.words(codes).filter(|_| elements != 0) {
+            let part = |high, low| words_const(bits_of(&words, high, low));
+            return (part(elements - 1, 0), part(bits - 1, elements));
+        }
+        let codes = self.at_width(codes, bits, span);
+        let meta = self.binary(BinOp::Shr, &codes, &Expr::Const(u64::from(elements)), span);
+        (self.at_width(&codes, elements, span), meta)
+    }
+
+    /// Of `elements` in `groups`, what the elements `high..=low` have.
     pub(in crate::ir::lower) fn companion_slice(
         &mut self,
         meta: &Expr,
+        groups: u32,
         elements: u32,
         (high, low): (u32, u32),
         span: crate::diag::Span,
     ) -> Expr {
-        let parts = companion_parts(elements, low, high - low + 1);
+        let parts = group_parts(groups, elements, low, high - low + 1);
         let parts: Vec<_> = parts
             .map(|part| {
                 let bits = self.raw_slice(meta, part.whole + part.width - 1, part.whole, span);
@@ -151,18 +230,19 @@ impl SourceValues {
         self.side_by_side(parts, span)
     }
 
-    /// The companion of `elements`, of which `width` have the companion `meta`
-    /// from `low` on and the rest are `'0'` and `'1'`.
+    /// What `elements` in `groups` have, of which `width` have `meta` from
+    /// `low` on and the rest are `'0'`.
     pub(in crate::ir::lower) fn companion_place(
         &mut self,
         meta: &Expr,
+        groups: u32,
         width: u32,
         elements: u32,
         low: u32,
         span: crate::diag::Span,
     ) -> Expr {
         // Masked, not sliced: a slice of a signal reads as a part of it.
-        let parts: Vec<_> = companion_parts(elements, low, width)
+        let parts: Vec<_> = group_parts(groups, elements, low, width)
             .map(|part| {
                 let bits = match part.alone {
                     0 => meta.clone(),
@@ -175,7 +255,7 @@ impl SourceValues {
         self.side_by_side(parts, span)
     }
 
-    /// `base`, the companion of `elements`, with that of the `width` elements
+    /// `base`, the codes of `elements`, with those of the `width` elements
     /// from `low` on replaced by `meta`.
     pub(in crate::ir::lower) fn companion_replace(
         &mut self,
@@ -186,19 +266,19 @@ impl SourceValues {
         low: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        let all = companion_mask(elements, 0, elements);
-        let written = companion_mask(elements, low, width);
+        let all = group_mask(CODE_GROUPS, elements, 0, elements);
+        let written = group_mask(CODE_GROUPS, elements, low, width);
         let keep = all
             .iter()
             .zip(&written)
             .map(|(all, written)| all & !written);
         let kept = self.binary(BinOp::And, base, &words_const(keep.collect()), span);
-        let placed = self.companion_place(meta, width, elements, low, span);
+        let placed = self.companion_place(meta, CODE_GROUPS, width, elements, low, span);
         self.binary(BinOp::Or, &kept, &placed, span)
     }
 
-    /// The companion of `from` elements as that of `to`: those above are cut
-    /// off, or `'0'`.
+    /// The codes of `from` elements as those of `to`: the elements above are
+    /// cut off, or `'0'`.
     pub(in crate::ir::lower) fn companion_resize(
         &mut self,
         meta: &Expr,
@@ -206,33 +286,34 @@ impl SourceValues {
         to: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        // A single group has the elements in order, whatever their count.
-        if GROUPS == 1 || from == to {
+        // Not grouped, the elements are in order whatever their count.
+        if !GROUPED || from == to {
             meta.clone()
         } else if from > to {
-            self.companion_slice(meta, from, (to - 1, 0), span)
+            self.companion_slice(meta, CODE_GROUPS, from, (to - 1, 0), span)
         } else {
-            self.companion_place(meta, from, to, 0, span)
+            self.companion_place(meta, CODE_GROUPS, from, to, 0, span)
         }
     }
 
-    /// Each group of the companion `meta` of `elements`.
+    /// Each of the `groups` that `elements` have in `meta`.
     pub(in crate::ir::lower) fn companion_groups(
         &mut self,
         meta: &Expr,
+        groups: u32,
         elements: u32,
         span: crate::diag::Span,
     ) -> Vec<Expr> {
-        if GROUPS == 1 {
+        if groups == 1 {
             return vec![meta.clone()];
         }
         let width = elements * GROUP_BITS;
-        (0..GROUPS)
+        (0..groups)
             .map(|group| self.raw_slice(meta, (group + 1) * width - 1, group * width, span))
             .collect()
     }
 
-    /// The companion of `elements` that has these groups.
+    /// What `elements` have in these groups.
     pub(in crate::ir::lower) fn companion_of_groups(
         &mut self,
         groups: Vec<Expr>,
@@ -249,17 +330,17 @@ impl SourceValues {
         self.side_by_side(groups, span)
     }
 
-    /// The companion of `elements` shifted by `amount` elements.
+    /// What `elements` have in `groups`, shifted by `amount` elements.
     pub(in crate::ir::lower) fn companion_shift(
         &mut self,
         operation: BinOp,
         meta: &Expr,
-        elements: u32,
+        (groups, elements): (u32, u32),
         amount: &Expr,
         span: crate::diag::Span,
     ) -> Expr {
         let amount = self.companion_offset(amount, span);
-        let groups = self.companion_groups(meta, elements, span);
+        let groups = self.companion_groups(meta, groups, elements, span);
         let groups = groups.iter();
         let groups = groups.map(|group| self.binary(operation, group, &amount, span));
         let groups = groups.collect();
