@@ -1079,6 +1079,41 @@ pub(super) fn process_value<'ctx>(
             }
             value
         }
+        // A word or less of a wide value reads only the words that hold it,
+        // as an element at a run-time position does.
+        ProcessValueKind::BitSlice { base, high, low }
+            if cache.debug.is_none()
+                && high
+                    .checked_sub(*low)
+                    .is_some_and(|span| span < super::super::ABI_WORD_BITS)
+                && design
+                    .process_ir
+                    .values
+                    .get(base.0 as usize)
+                    .and_then(|base| base.bit_width)
+                    .is_some_and(|whole| whole > NARROW_BITS && *high < whole) =>
+        {
+            let whole = design.process_ir.values.get(base.0 as usize)?.bit_width?;
+            let signed = !process_value_layout(design, *base)
+                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
+                && process_value_is_signed(design, *base);
+            let bits = process_bits(
+                context,
+                module,
+                builder,
+                design,
+                (*base, whole),
+                (*low, high - low + 1),
+                active,
+                index_sites,
+                cache,
+            )?;
+            if signed {
+                fit_signed(builder, bits, width)?
+            } else {
+                fit(builder, bits, width)?
+            }
+        }
         ProcessValueKind::BitSlice { base, high, low } => {
             // A slice introduced for a packed conversion is a raw resize even
             // when its family is named `signed`; its high bit is data. A

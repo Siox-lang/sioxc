@@ -48,6 +48,7 @@ mod support;
 mod tables;
 mod value_types;
 mod values;
+mod words;
 mod writes;
 
 use aggregate_logic::*;
@@ -74,6 +75,7 @@ use support::*;
 use tables::*;
 use value_types::*;
 use values::*;
+use words::*;
 use writes::*;
 
 /// Version of the native process metadata ABI emitted into every object.

@@ -17,6 +17,20 @@ pub(super) fn process_bitwise_chain<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let sparse = sparse_chain(
+        context,
+        module,
+        builder,
+        design,
+        root,
+        width,
+        active,
+        index_sites,
+        cache,
+    );
+    if let Some(Some(value)) = sparse {
+        return Some(value);
+    }
     let mut pending = vec![(root, 0, active)];
     let mut operands = Vec::new();
     while let Some((id, phase, active)) = pending.pop() {
@@ -951,6 +965,19 @@ pub(super) fn dynamic_index_region<'ctx>(
             )
             .ok()?
     };
+    let aligned = element_width.trailing_zeros();
+    // An element of a wide signal is read from the words that hold it.
+    let signal = signal_words(module, design, base, base_width).filter(|_| {
+        base_width > NARROW_BITS
+            && element_width <= super::super::ABI_WORD_BITS
+            && cache.debug.is_none()
+            && !cache.parameters.contains_key(&base)
+    });
+    if let Some(words) = signal {
+        let straddle = can_straddle(element_width, aligned);
+        let element = read_window(builder, &words, offset, element_width, straddle, true)?;
+        return fit(builder, element, result_width);
+    }
     let base = process_value_in_layout(
         context,
         module,
@@ -962,10 +989,8 @@ pub(super) fn dynamic_index_region<'ctx>(
         index_sites,
         cache,
     )?;
-    let shifted = builder
-        .build_right_shift(base, offset, false, "pv.index.extract")
-        .ok()?;
-    fit(builder, shifted, result_width)
+    let element = extract_dynamic_aligned(builder, base, offset, element_width, aligned)?;
+    fit(builder, element, result_width)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -997,17 +1022,32 @@ pub(super) fn packed_index_discriminant<'ctx>(
         index_sites,
         cache,
     )?;
-    let metadata = process_packed_meta_in_layout(
-        context,
-        module,
-        builder,
-        design,
-        base,
-        layout,
-        active,
-        index_sites,
-        cache,
-    )?;
+    // The companion of a wide signal is read from the words that hold the
+    // element's part of it.
+    let companion = companion_signal_words(module, design, base, base_width).filter(|_| {
+        cache.debug.is_none()
+            && !cache.parameters.contains_key(&base)
+            && !cache
+                .meta_free
+                .get(base.0 as usize)
+                .copied()
+                .unwrap_or(false)
+            && !aggregate_metadata_projection(design, base)
+    });
+    let metadata = match companion {
+        Some(_) => None,
+        None => Some(process_packed_meta_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            base,
+            layout,
+            active,
+            index_sites,
+            cache,
+        )?),
+    };
     let position = dynamic_index_position(
         context,
         module,
@@ -1021,7 +1061,11 @@ pub(super) fn packed_index_discriminant<'ctx>(
         index_sites,
         cache,
     )?;
-    let metadata = extract_dynamic_companion(builder, metadata, position, 1)?;
+    let metadata = match (companion, metadata) {
+        (Some(words), _) => extract_companion_words(builder, &words, base_width, position, 1)?,
+        (None, Some(metadata)) => extract_dynamic_companion(builder, metadata, position, 1)?,
+        (None, None) => return None,
+    };
     packed_discriminant(
         context,
         builder,

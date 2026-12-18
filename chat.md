@@ -579,6 +579,32 @@ element enum (`MetaTemps::element`, `Lowering::element_encoding`); std's default
 logic type only where nothing names an element. A clocked update binds none of
 its operands to a temporary signal, which it would read an edge late.
 
+### 2026-12-18 — Claude — wide vectors read and written a word at a time, step 5 (wip/step5)
+
+Step 5 of `docs/proposals/packed-storage.md`. A whole-value `and`, `not` or copy
+of an `i1024` already becomes SIMD in LLVM, so it stays as it is. What changes is
+an element at a run-time position: today it shifts the whole integer, 200
+instructions to write one bit of 1,024. It is to read or change the one 64-bit
+word that holds the element. Hardware reads a signal through `sx_read_word`, so
+that word comes from the signal's memory. Touches `src/llvm/process/state.rs`
+(`extract_dynamic_region`, `insert_dynamic_region`, `signal_value`),
+`binary.rs`, `writes.rs` and `values.rs`; no change to the runtime ABI.
+
+### 2026-12-18 — Claude — step 5: what the word paths are (wip/step5)
+
+The word paths live in `src/llvm/process/words.rs`: `process_bits` (a slice of a
+word or less of a wide value), `sparse_chain` (a bitwise chain that places an
+element by `v << i`), `read_window`/`write_window` (used by
+`extract_dynamic_aligned`/`insert_dynamic_aligned` in `state.rs`). Values up to
+128 bits keep their shifts. `emit.rs` also changed: a wide signal's word in
+`sx_read_word` and `sx_set_word` is a lane of its words, and the internal
+`sx.process.read.part[.old]` reads a word of one part of a signal (a group of a
+companion) so that LLVM loads that part alone: lanes of one load are copied
+whole to the stack once two are read. Keep `%sx.state` packed and free of
+variable offsets: GlobalOpt splits it into one global a signal only then, and
+the grouped `not` of 1,024 elements went from 58 to 149 instructions without
+that. `writes.rs` and `signal_value` did not change.
+
 ### 2026-12-18 — Claude — arrays of vectors and structs in one signal, step 6 (wip/step6)
 
 Step 6 of `docs/proposals/packed-storage.md`. An array of vectors or structs is

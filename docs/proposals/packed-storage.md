@@ -1,6 +1,6 @@
 # Packed storage
 
-Status: **in progress** (owner, 2026-12-17). Steps 1 to 4 are implemented. They
+Status: **in progress** (owner, 2026-12-17). Steps 1 to 5 are implemented. They
 go by what std and the source declare of an enum; no logic value is named in the
 compiler.
 
@@ -170,7 +170,13 @@ information.
    default logic type (`DEFAULT_LOGIC_TYPE`), whatever the element was; they
    take the element's own now. *Done.*
 5. **Wide vectors as LLVM vectors** of 64-bit words, which use the SIMD
-   registers every target has.
+   registers every target has. A whole-value `and`, `not` or copy of an `i1024`
+   already became SIMD in LLVM, and stays as it was. An element at a run-time
+   position now reads and changes only the word or two that hold it
+   (`src/llvm/process/words.rs`), and a wide signal's words are lanes LLVM
+   loads and stores one at a time. For 1,024 elements, grouped, in machine
+   instructions: reading `a[i]` went from 123 to 28, writing `y[i]` from 438
+   to 147, and a clocked write from 787 to 245. *Done.*
 6. **Arrays of vectors and structs** by the same rule: an `unsigned<8>` element
    with metavalues is a 32-bit field.
 
