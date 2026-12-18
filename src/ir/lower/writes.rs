@@ -99,6 +99,16 @@ impl<'a> Lowering<'a> {
     /// read of a signal array is. A constant has no signal, so only a read
     /// through one (`tab[i].v` with `tab = TABLE`) had a hardware form.
     pub(super) fn lower_const_table_access(&self, access: &ast::Expr) -> Option<Expr> {
+        match self.lower_const_table_val(access)? {
+            Val::Scalar(value) => Some(value),
+            Val::Fields(_) => None,
+        }
+    }
+
+    /// A part of a constant table at a run-time index as a value: a leaf, or
+    /// a whole element (`TABLE[i]`) as its leaves, each the mux over the
+    /// elements' own.
+    pub(super) fn lower_const_table_val(&self, access: &ast::Expr) -> Option<Val> {
         let mut steps = Vec::new();
         let mut base = access;
         let key = loop {
@@ -127,9 +137,10 @@ impl<'a> Lowering<'a> {
 
     /// Read through a walked access path into the folded leaves of a
     /// constant, keyed as a constant read spells them (`TABLE[0].v`).
-    fn lower_const_table_from(&self, key: &str, steps: &[AccessStep<'_>]) -> Option<Expr> {
+    fn lower_const_table_from(&self, key: &str, steps: &[AccessStep<'_>]) -> Option<Val> {
         let Some((step, rest)) = steps.split_first() else {
-            return self.const_values.get(key).cloned();
+            return (self.const_values.get(key).cloned().map(Val::Scalar))
+                .or_else(|| self.const_struct_value(key).map(Val::Fields));
         };
         match step {
             AccessStep::Field(field) => {
@@ -159,7 +170,27 @@ impl<'a> Lowering<'a> {
                         &self.source_index_label(label, span),
                         span,
                     );
-                    result = self.source_select(&condition, &element(label)?, &result, span);
+                    result = match (element(label)?, result) {
+                        (Val::Scalar(value), Val::Scalar(other)) => {
+                            Val::Scalar(self.source_select(&condition, &value, &other, span))
+                        }
+                        // An element whole: each leaf of it the mux over the
+                        // elements' same leaf.
+                        (Val::Fields(fields), Val::Fields(others)) => {
+                            let others = others.into_iter().collect::<HashMap<_, _>>();
+                            Val::Fields(
+                                (fields.into_iter())
+                                    .map(|(name, value)| {
+                                        let other = others.get(&name)?;
+                                        let value =
+                                            self.source_select(&condition, &value, other, span);
+                                        Some((name, value))
+                                    })
+                                    .collect::<Option<Vec<_>>>()?,
+                            )
+                        }
+                        _ => return None,
+                    };
                 }
                 Some(result)
             }
