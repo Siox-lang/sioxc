@@ -88,12 +88,11 @@ fn cfg_macro_is_the_predicate_as_bool_and_host_facts_are_set() {
         other => panic!("{other:?}"),
     };
     assert!(
-        expanded(&[]).contains("core::primitive::Bool::false or core::primitive::Bool::false"),
+        expanded(&[]).contains("false or false"),
         "{}",
         expanded(&[])
     );
-    assert!(expanded(&["feature=\"fast\""])
-        .contains("core::primitive::Bool::true or core::primitive::Bool::false"));
+    assert!(expanded(&["feature=\"fast\""]).contains("true or false"));
 }
 
 #[test]
