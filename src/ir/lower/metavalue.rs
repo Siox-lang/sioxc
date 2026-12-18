@@ -4,8 +4,8 @@ use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
 use crate::ir::storage::{
-    bits_for, companion_parts, companion_width, counted_codes, field_bits, logic_codes, stored_as,
-    CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
+    bits_for, companion_parts, companion_width, counted_codes, field_bits, known_planes_count,
+    logic_codes, stored_as, CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
 };
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
@@ -690,17 +690,20 @@ impl<'a> Lowering<'a> {
                 let lhs_width = self.meta_expr_width(lhs, width);
                 let rhs_width = self.meta_expr_width(rhs, width);
                 let anchor = temps.anchor;
+                let mut operands = Vec::with_capacity(2);
                 let cond = [
                     (self.lower_meta_ir(lhs, lhs_width, temps), lhs_width),
                     (self.lower_meta_ir(rhs, rhs_width, temps), rhs_width),
                 ]
                 .into_iter()
+                .inspect(|operand| operands.push(operand.clone()))
                 .filter_map(|(meta, operand_width)| {
                     let encoding = self.element_encoding(temps.element.as_deref())?;
                     // `any_unknown` reads the operand once per element, so an
                     // inline operand is deep-copied `operand_width` times.
                     // Bind it once and let the unroll read a leaf.
                     meta.map(|meta| {
+                        let meta = self.tested_companion(meta, operand_width, temps);
                         let leaf = match &meta {
                             Expr::Current(signal) => Some((false, signal.0, operand_width)),
                             Expr::Old(signal) => Some((true, signal.0, operand_width)),
@@ -709,13 +712,6 @@ impl<'a> Lowering<'a> {
                         if let Some(test) = leaf.and_then(|leaf| temps.unknown_tests.get(&leaf)) {
                             return test.clone();
                         }
-                        let meta = materialize(meta, self.code_bits(operand_width), temps);
-                        let (_, meta) = (self.source_values.borrow_mut()).stored_of(
-                            &Expr::Const(0),
-                            &meta,
-                            operand_width,
-                            temps.anchor,
-                        );
                         let test = self.source_values.borrow_mut().unknown_elements(
                             &meta,
                             operand_width,
@@ -730,14 +726,15 @@ impl<'a> Lowering<'a> {
                 })
                 .reduce(|a, b| self.source_binary(BinOp::Or, &a, &b, anchor))?;
                 let encoding = self.element_encoding(temps.element.as_deref())?;
-                let known = self.clean_codes(e, width, temps);
+                let known = self.known_codes(e, &operands, encoding, width, temps);
                 // Of elements that are never unknown, none is unknown now.
                 let Some(unknown) = encoding.canonical_unknown() else {
                     return Some(known);
                 };
                 let all_x = vec![unknown; width as usize];
                 let all_x = source_values::ExplicitMeta::of(&all_x, encoding).meta;
-                Some(self.source_select(&cond, &all_x, &known, temps.anchor))
+                let mut arena = self.source_values.borrow_mut();
+                Some(arena.codes_select(&cond, &all_x, &known, width, temps.anchor))
             }
             Expr::Select { cond, then, els } => {
                 let outer = temps.cond.clone();
@@ -950,6 +947,54 @@ impl<'a> Lowering<'a> {
             value => value.clone(),
         };
         (self.source_values.borrow_mut()).plane_codes(&value, width, temps.anchor)
+    }
+
+    /// The companion that the unknown test of an operand with the `codes` of
+    /// `elements` reads. Grouped, the test reads whole groups of it as it is,
+    /// a signal's as the signal stores it. Otherwise it reads the companion
+    /// once per bit of a code, bound first.
+    fn tested_companion(&self, codes: Expr, elements: u32, temps: &mut MetaTemps) -> Expr {
+        let codes = match GROUPED {
+            true => codes,
+            false => materialize(codes, self.code_bits(elements), temps),
+        };
+        let mut arena = self.source_values.borrow_mut();
+        let (_, companion) = arena.stored_of(&Expr::Const(0), &codes, elements, temps.anchor);
+        companion
+    }
+
+    /// The codes of `width` elements of `e`, an arithmetic operation, where
+    /// its `operands` (each its codes, if it has any, and its elements) are
+    /// all known. Where a `+ - *` gives unknowns throughout once one is not,
+    /// it adds or multiplies their value planes as they are stored, if those
+    /// are the numbers known elements count as.
+    fn known_codes(
+        &self,
+        e: &Expr,
+        operands: &[(Option<Expr>, u32)],
+        encoding: &LogicEncoding,
+        width: u32,
+        temps: &MetaTemps,
+    ) -> Expr {
+        let Expr::Binary {
+            op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul),
+            lhs,
+            rhs,
+        } = e
+        else {
+            return self.clean_codes(e, width, temps);
+        };
+        if !GROUPED || !known_planes_count(encoding) {
+            return self.clean_codes(e, width, temps);
+        }
+        let mut arena = self.source_values.borrow_mut();
+        let mut plane = |operand: &Expr, (codes, elements): &(Option<Expr>, u32)| match codes {
+            Some(codes) => (arena.stored_of(&Expr::Const(0), codes, *elements, temps.anchor)).0,
+            None => operand.clone(),
+        };
+        let (lhs, rhs) = (plane(lhs, &operands[0]), plane(rhs, &operands[1]));
+        let value = arena.binary(*op, &lhs, &rhs, temps.anchor);
+        arena.plane_codes(&value, width, temps.anchor)
     }
 
     /// The codes of `width` elements of a read of `signal`, given the read of
