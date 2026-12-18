@@ -5,7 +5,7 @@ use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
 use crate::ir::storage::{
     bits_for, companion_parts, companion_width, counted_codes, field_bits, known_planes_count,
-    logic_codes, stored_as, CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
+    logic_codes, stored_as, CODE_GROUPS, GROUPS,
 };
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
@@ -246,10 +246,10 @@ impl<'a> Lowering<'a> {
         }
         // A packed vector over a plain enum (`struct States([State; 2])`, no
         // `impl LogicEncoding`) packs as `Logic` does: the first two variants
-        // are the value bit's 0 and 1, every other one is carried whole by
-        // the companion plane (4 bits, so up to 16 variants). A plain enum
-        // has no metavalues, so nothing is unknown (#561). One of a single
-        // variant or more than 16 is reported instead
+        // are the value bit's 0 and 1, and the companion has the bits of
+        // every code above its lowest (a code is 4 bits, so up to 16
+        // variants). A plain enum has no metavalues, so nothing is unknown
+        // (#561). One of a single variant or more than 16 is reported instead
         // (`report_unpackable_enum_families`, #775).
         let families: Vec<String> = self.array_families.iter().cloned().collect();
         for family in families {
@@ -279,8 +279,9 @@ impl<'a> Lowering<'a> {
         out
     }
 
-    /// A packed vector over a plain enum carries each element whole in the
-    /// 4-bit companion plane, so its enum may have at most 16 variants; one
+    /// A packed vector over a plain enum carries each element's code whole in
+    /// its value plane and companion, [`CODE_BITS`](crate::ir::storage::CODE_BITS)
+    /// bits, so its enum may have at most 16 variants; one
     /// of a single variant carries nothing. Either had no encoding, and its
     /// elements were silently truncated to their value bit, or a testbench
     /// write aborted the run (#775).
@@ -505,7 +506,7 @@ impl<'a> Lowering<'a> {
 
     /// The codes of `width` elements a driver expression produces, or `None` if
     /// it is provably clean: its companion, with the value plane that is stored
-    /// beside it before it where a companion is [`GROUPED`]. Recursive operands
+    /// beside it before it. Recursive operands
     /// derive their own widths from the IR rather than inheriting a narrowed
     /// destination width, and their codes are resized to the count that is
     /// asked for. Covers: a signal
@@ -574,13 +575,11 @@ impl<'a> Lowering<'a> {
                 let merge = self.source_values.borrow().merge_meta.get(value).cloned();
                 let mut guarded = false;
                 let outer_bound = std::mem::take(&mut temps.bound);
-                // Grouped, these codes give the value plane that is stored:
-                // what computes them is where `value` is in the source, as
-                // what computes `value` is, to a debugger.
+                // These codes give the value plane that is stored: what
+                // computes them is where `value` is in the source, as what
+                // computes `value` is, to a debugger.
                 let anchor = temps.anchor;
-                if GROUPED {
-                    temps.anchor = self.source_values.borrow().ir.values[value.0 as usize].span;
-                }
+                temps.anchor = self.source_values.borrow().ir.values[value.0 as usize].span;
                 let meta = match merge {
                     Some(merge) => Some(self.merged_meta(&merge, width, temps)),
                     None if self.source_values.borrow().slice_merges.contains_key(value) => {
@@ -677,8 +676,8 @@ impl<'a> Lowering<'a> {
                 temps.bound |= outer_bound;
                 meta
             }
-            // A logic enum signal is its own discriminant: one element's
-            // companion nibble (`o[1] = a` with `a = 'X'` kept `'0'`).
+            // A logic enum signal is its own code: one element's codes
+            // (`o[1] = a` with `a = 'X'` kept `'0'`).
             Expr::Current(id) | Expr::Old(id) if !self.out.meta_of.contains_key(&id.0) => {
                 let logic = width == 1
                     && self.out.signals[id.0 as usize]
@@ -715,9 +714,8 @@ impl<'a> Lowering<'a> {
                 .inspect(|operand| operands.push(operand.clone()))
                 .filter_map(|(meta, operand_width)| {
                     let encoding = self.element_encoding(temps.element.as_deref())?;
-                    // `any_unknown` reads the operand once per element, so an
-                    // inline operand is deep-copied `operand_width` times.
-                    // Bind it once and let the unroll read a leaf.
+                    // The test of a signal's companion is built once per
+                    // driver, however many operations read it.
                     meta.map(|meta| {
                         let meta = self.tested_companion(meta, operand_width, temps);
                         let leaf = match &meta {
@@ -748,7 +746,7 @@ impl<'a> Lowering<'a> {
                     return Some(known);
                 };
                 let all_x = vec![unknown; width as usize];
-                let all_x = source_values::ExplicitMeta::of(&all_x, encoding).meta;
+                let all_x = source_values::ExplicitMeta::of(&all_x).meta;
                 let mut arena = self.source_values.borrow_mut();
                 Some(arena.codes_select(&cond, &all_x, &known, width, temps.anchor))
             }
@@ -896,17 +894,16 @@ impl<'a> Lowering<'a> {
         let base = self.codes(&merge.base, merge.width, temps);
         let value = self.codes(&merge.value, merge.region_width, temps);
         let mut arena = self.source_values.borrow_mut();
-        let position = arena.companion_offset(&merge.position, anchor);
         let base = arena.companion_groups(&base, CODE_GROUPS, merge.width, anchor);
         let value = arena.companion_groups(&value, CODE_GROUPS, merge.region_width, anchor);
         drop(arena);
         let groups = base.into_iter().zip(value).map(|(base, value)| {
             self.merge_dynamic_slice(
                 base,
-                position.clone(),
-                merge.region_width * GROUP_BITS,
+                merge.position.clone(),
+                merge.region_width,
                 value,
-                merge.width * GROUP_BITS,
+                merge.width,
                 anchor,
             )
         });
@@ -940,7 +937,7 @@ impl<'a> Lowering<'a> {
 
     /// The bits of the codes of `elements`.
     pub(super) fn code_bits(&self, elements: u32) -> u32 {
-        elements.saturating_mul(CODE_GROUPS * GROUP_BITS)
+        elements.saturating_mul(CODE_GROUPS)
     }
 
     /// The codes of `width` elements of `e`, with or without a companion.
@@ -951,12 +948,9 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The codes of `width` elements of `e`, which has no companion: nothing
-    /// of a `'0'` or `'1'` but the value plane where that is apart.
+    /// The codes of `width` elements of `e`, which has no companion: its value
+    /// plane, and zeros above it.
     fn clean_codes(&self, e: &Expr, width: u32, temps: &MetaTemps) -> Expr {
-        if !GROUPED {
-            return Expr::Const(0);
-        }
         // An operation whose operands alone are in the arena yet.
         let value = match e {
             Expr::Binary { op, lhs, rhs } => self.source_binary(*op, lhs, rhs, temps.anchor),
@@ -966,7 +960,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// The codes of `width` elements of `value`, whose result has the codes
-    /// `codes`. Grouped, a vector stores the value plane of its codes, not
+    /// `codes`. A vector stores the value plane of its codes, not
     /// what the value's own operations give: where `value` is a call, it
     /// stays around that plane, so a debugger still finds the call, and each
     /// of its bindings shows the plane of the value it is bound to. Codes
@@ -979,9 +973,7 @@ impl<'a> Lowering<'a> {
         temps: &MetaTemps,
     ) -> Expr {
         let source = match &self.source_values.borrow().ir.values[value.0 as usize].kind {
-            ProcessValueKind::InlineCall { source, .. } if GROUPED && temps.stores_value => {
-                source.clone()
-            }
+            ProcessValueKind::InlineCall { source, .. } if temps.stores_value => source.clone(),
             _ => return codes,
         };
         let mut source = *source;
@@ -1010,21 +1002,16 @@ impl<'a> Lowering<'a> {
             return value;
         };
         let mut arena = self.source_values.borrow_mut();
-        let (plane, _) = arena.stored_of(&Expr::Const(0), codes, width, temps.anchor);
+        let (plane, _) = arena.stored_of(codes, width, temps.anchor);
         arena.append(&plane, temps.anchor, None)
     }
 
     /// The companion that the unknown test of an operand with the `codes` of
-    /// `elements` reads. Grouped, the test reads whole groups of it as it is,
-    /// a signal's as the signal stores it. Otherwise it reads the companion
-    /// once per bit of a code, bound first.
-    fn tested_companion(&self, codes: Expr, elements: u32, temps: &mut MetaTemps) -> Expr {
-        let codes = match GROUPED {
-            true => codes,
-            false => materialize(codes, self.code_bits(elements), temps),
-        };
+    /// `elements` reads: the test reads whole groups of it as it is, a
+    /// signal's as the signal stores it.
+    fn tested_companion(&self, codes: Expr, elements: u32, temps: &MetaTemps) -> Expr {
         let mut arena = self.source_values.borrow_mut();
-        let (_, companion) = arena.stored_of(&Expr::Const(0), &codes, elements, temps.anchor);
+        let (_, companion) = arena.stored_of(&codes, elements, temps.anchor);
         companion
     }
 
@@ -1049,12 +1036,12 @@ impl<'a> Lowering<'a> {
         else {
             return self.clean_codes(e, width, temps);
         };
-        if !GROUPED || !known_planes_count(encoding) {
+        if !known_planes_count(encoding) {
             return self.clean_codes(e, width, temps);
         }
         let mut arena = self.source_values.borrow_mut();
         let mut plane = |operand: &Expr, (codes, elements): &(Option<Expr>, u32)| match codes {
-            Some(codes) => (arena.stored_of(&Expr::Const(0), codes, *elements, temps.anchor)).0,
+            Some(codes) => (arena.stored_of(codes, *elements, temps.anchor)).0,
             None => operand.clone(),
         };
         let (lhs, rhs) = (plane(lhs, &operands[0]), plane(rhs, &operands[1]));
@@ -1072,7 +1059,7 @@ impl<'a> Lowering<'a> {
         width: u32,
         temps: &MetaTemps,
     ) -> Expr {
-        if GROUPED && self.is_element(signal) {
+        if self.is_element(signal) {
             return value.clone();
         }
         let elements = self.element_count(signal);
@@ -1292,12 +1279,7 @@ impl<'a> Lowering<'a> {
                 let Some(meta) = meta else {
                     return (materialize(input.0.clone(), own, temps), Expr::Const(0));
                 };
-                if GROUPED {
-                    return self.code_planes(meta, own, width, temps);
-                }
-                let meta = materialize(meta, self.code_bits(own), temps);
-                let value = materialize(input.0.clone(), own, temps);
-                (self.source_values.borrow_mut()).stored_of(&value, &meta, width, temps.anchor)
+                self.code_planes(meta, own, width, temps)
             })
             .collect::<Vec<_>>();
         if clean {
@@ -1323,12 +1305,8 @@ impl<'a> Lowering<'a> {
             false => materialize(codes, self.code_bits(own), temps),
         };
         let codes = self.resized(&codes, own, width, temps);
-        let (plane, meta) = (self.source_values.borrow_mut()).stored_of(
-            &Expr::Const(0),
-            &codes,
-            width,
-            temps.anchor,
-        );
+        let (plane, meta) =
+            (self.source_values.borrow_mut()).stored_of(&codes, width, temps.anchor);
         let mut bound =
             |part: Expr, bits: u32| match self.source_values.borrow().is_read_part(&part) {
                 true => part,
@@ -1751,11 +1729,11 @@ impl<'a> Lowering<'a> {
         // A signal of one element has its code whole, and a temporary is
         // read as what was bound to it.
         let bound = self.out.metavalue_temps.contains(&target.0);
-        if GROUPED && (bound || self.is_element(target)) {
+        if bound || self.is_element(target) {
             return Expr::Const(0);
         }
         let (plane, meta) =
-            (self.source_values.borrow_mut()).stored_of(value, &codes, width, temps.anchor);
+            (self.source_values.borrow_mut()).stored_of(&codes, width, temps.anchor);
         // What is no vector of such elements, a number that was read from one,
         // keeps its value and has their unknowns beside it.
         if self.holds_metavalues(target) {

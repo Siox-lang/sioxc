@@ -262,10 +262,8 @@ impl<'a> Lowering<'a> {
     pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<source_values::ExplicitMeta> {
         let codes = self.bit_string_words(e)?.1?;
         let element = self.literal_element(ast::expr_span(e));
-        Some(source_values::ExplicitMeta::of(
-            &codes,
-            self.logic_encoding(&element)?,
-        ))
+        self.logic_encoding(&element)?;
+        Some(source_values::ExplicitMeta::of(&codes))
     }
 
     /// The std-derived encoding for a logic type, which owns the value table

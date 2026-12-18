@@ -309,21 +309,18 @@ static unsigned sx_wave_bit(uint32_t signal, uint64_t bit) {
                       1u);
 }
 
-/* The code of an element of a vector; 0 for a '1' where the companion alone
- * tells the code. */
+/* The code of an element of a vector: its bit of the value plane, and the
+ * bits above from the companion. */
 static uint64_t sx_wave_discriminant(uint32_t descriptor, uint32_t element) {
     uint32_t companion = sx_wave_signal_companions[descriptor];
     uint32_t width = sx_wave_signal_widths[descriptor];
-    uint32_t first = sx_companion_first_bit, bits = sx_companion_group_bits;
     uint32_t base = sx_wave_base_bit(sx_wave_signal_fields[descriptor]);
     uint32_t codes =
         sx_wave_base_bit(sx_wave_signal_companion_fields[descriptor]);
-    uint64_t code =
-        first ? sx_wave_bit(sx_wave_signal_ids[descriptor], base + element) : 0;
-    for (uint32_t index = 0; index < sx_companion_bits(); index += bits) {
+    uint64_t code = sx_wave_bit(sx_wave_signal_ids[descriptor], base + element);
+    for (uint32_t index = 0; index < sx_companion_bits(); ++index) {
         uint32_t at = codes + sx_companion_bit(width, element, index);
-        uint64_t part = sx_read_word(companion, at / 64u) >> (at % 64u);
-        code |= (part & ((UINT64_C(1) << bits) - 1)) << (first + index);
+        code |= (uint64_t)sx_wave_bit(companion, at) << (index + 1);
     }
     return code;
 }

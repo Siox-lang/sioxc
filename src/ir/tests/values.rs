@@ -489,13 +489,9 @@ fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
             .expr,
         &design,
     );
-    // One bit of every element: of each nibble, or the group of them.
-    let every = match crate::ir::storage::GROUPED {
-        true => 0xFF,
-        false => 0x1111_1111u32,
-    };
+    // One bit of every element: the group of them.
     assert!(
-        rendered.contains(&format!("and {every}) != 0")),
+        rendered.contains("and 255) != 0"),
         "the poison predicate must inspect element 7 of the 8-element operand: {rendered}"
     );
 }

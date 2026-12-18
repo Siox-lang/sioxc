@@ -160,8 +160,6 @@ impl Settled {
         let id = signals.iter().position(|signal| signal.path == path);
         let id = id.unwrap_or_else(|| panic!("no signal {path}"));
         let symbols = &self.design.enum_syms["Logic"];
-        let code = |symbol: &str| code_of(&self.design, "Logic", symbol);
-        let binary = [code("'0'"), code("'1'")];
         let width = signals[id].width;
         let companion = self.design.meta_of.get(&(id as u32));
         let element = |at: u32| {
@@ -173,11 +171,7 @@ impl Settled {
                     rest << part.width | bits as u64 & ((1 << part.width) - 1)
                 })
             });
-            let code = match (crate::ir::storage::GROUPED, rest) {
-                (true, rest) => rest << 1 | bit as u64,
-                (false, 0) => binary[bit],
-                (false, code) => code,
-            };
+            let code = rest << 1 | bit as u64;
             symbols[&code].trim_matches('\'').to_string()
         };
         (0..width).rev().map(element).collect()

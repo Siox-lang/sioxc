@@ -447,7 +447,7 @@ fn runtime_packed_bit_read_write_updates_value_and_metavalue_planes() {
             .filter(|update| update.target.0 == meta)
             .count(),
         1,
-        "one checked masked companion update for the selected nibble"
+        "one checked masked companion update for the selected element"
     );
     let q = design
         .signals

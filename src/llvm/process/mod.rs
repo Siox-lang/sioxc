@@ -15,8 +15,7 @@ use inkwell::AddressSpace;
 use inkwell::{FloatPredicate, IntPredicate};
 
 use siox::ir::storage::{
-    companion_parts, companion_width, companion_words, group_mask, CompanionPart, CODE_BITS,
-    GROUPED, GROUPS,
+    companion_parts, companion_width, companion_words, group_mask, CompanionPart, CODE_BITS, GROUPS,
 };
 use siox::ir::{
     Design, ElementSpan, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
@@ -85,7 +84,7 @@ use writes::*;
 /// This is deliberately a data version rather than the compiler package
 /// version: the reusable native runtime only needs to change when one of the
 /// exported table layouts, encodings or runtime call signatures changes.
-const PROCESS_ABI_VERSION: u32 = 18;
+const PROCESS_ABI_VERSION: u32 = 19;
 
 /// A process returned normally and has no pending resume.
 const PROCESS_COMPLETED: u8 = 0;

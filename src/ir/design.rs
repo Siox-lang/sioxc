@@ -216,12 +216,8 @@ impl LogicEncoding {
     pub fn packed(&self, codes: &[u64]) -> (Vec<u64>, Vec<u64>) {
         let mut value = vec![0u64; codes.len().div_ceil(64).max(1)];
         for (element, &code) in codes.iter().enumerate() {
-            // Grouped, the value plane has the lowest bit of every code.
-            let bit = match crate::ir::storage::GROUPED {
-                true => code & 1,
-                false => self.value_bit(code).unwrap_or(0),
-            };
-            value[element / 64] |= bit << (element % 64);
+            // The value plane has the lowest bit of every code.
+            value[element / 64] |= (code & 1) << (element % 64);
         }
         let companion = crate::ir::storage::companion_words(codes, &self.binary_codes());
         (value, companion)

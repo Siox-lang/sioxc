@@ -1481,7 +1481,7 @@ impl Drop for ValueLocationGuard<'_, '_> {
 }
 
 /// Whether a source frame of `id` read in `layout` runs on its number rather
-/// than its plane: with grouped codes the two differ, and the frame's
+/// than its plane: beside a companion the two differ, and the frame's
 /// bindings and return show numbers. A body with effects runs once, as ever.
 pub(in crate::llvm::process) fn frames_numbers(
     design: &Design,
@@ -1494,8 +1494,7 @@ pub(in crate::llvm::process) fn frames_numbers(
     };
     let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
     let effects = debug.value_effects.get(id.0 as usize).copied();
-    GROUPED
-        && !cache.plain_planes
+    !cache.plain_planes
         && !meta_free
         && effects == Some(false)
         && packed_logic_layout(design, layout).is_some()
@@ -2662,7 +2661,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
         let mut values = arguments
             .values
             .iter()
-            .map(|((id, _, _, layout), value)| (*id, GROUPED && layout.is_some(), *value))
+            .map(|((id, _, _, layout), value)| (*id, layout.is_some(), *value))
             .collect::<Vec<_>>();
         values.sort_by_key(|(id, plane, value)| {
             (
@@ -3102,16 +3101,13 @@ pub(in crate::llvm::process) fn capture_metadata<'ctx>(
     }
 }
 
-/// The plane `id` has in a layout `width` elements wide, where its codes are
-/// grouped and it was emitted or passed in.
+/// The plane `id` has in a layout `width` elements wide, where it was
+/// emitted or passed in.
 fn emitted_plane<'ctx>(
     cache: &ProcessValueCache<'ctx, '_>,
     id: ProcessValueId,
     width: u32,
 ) -> Option<IntValue<'ctx>> {
-    if !GROUPED {
-        return None;
-    }
     let emitted = cache.emitted.iter().find_map(|((of, active, at), plane)| {
         (*of == id && active.is_none() && *at == Some(width)).then_some(*plane)
     });
@@ -3143,7 +3139,7 @@ fn constant_integer<'ctx>(
 }
 
 /// Show `value` in the bindings of `id`. A `plane` is of `id` in its layout,
-/// which with grouped codes is not the number a numeric view shows.
+/// which beside a companion is not the number a numeric view shows.
 fn capture_binding<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
@@ -3211,9 +3207,9 @@ fn capture_binding<'ctx>(
                 if metadata.is_none() && !meta_free {
                     continue;
                 }
-                // Beside a grouped companion only the plane in the layout has
-                // the lowest bit of every code.
-                if let (true, Some(_), Some(width), false) = (GROUPED, metadata, width, plane) {
+                // Beside a companion only the plane in the layout has the
+                // lowest bit of every code.
+                if let (Some(_), Some(width), false) = (metadata, width, plane) {
                     let Some(plane) = emitted_plane(cache, id, width) else {
                         continue;
                     };
@@ -3224,7 +3220,7 @@ fn capture_binding<'ctx>(
                 None
             };
             // A number counts each element as its value bit, which beside a
-            // grouped companion its bit of the plane need not be. Without the
+            // companion its bit of the plane need not be. Without the
             // companion the plane is all there is, as for a clean value.
             if let (ValueInspection::Packed(layout), true, false) =
                 (&binding.inspection, plane, meta_free)

@@ -270,9 +270,11 @@ impl<'a> Lowering<'a> {
         if !self.holds_metavalues(signal) {
             return value_bit;
         }
-        let meta = arena.element_companion(&expr, encoding, span);
         drop(arena);
-        let explicit = source_values::ExplicitMeta { elements: 1, meta };
+        let explicit = source_values::ExplicitMeta {
+            elements: 1,
+            meta: expr,
+        };
         self.with_metavalues(&value_bit, explicit, span)
     }
 
@@ -520,7 +522,7 @@ impl<'a> Lowering<'a> {
         if encoding.binary.contains(&neutral) {
             return Some(value);
         }
-        let explicit = source_values::ExplicitMeta::of(&codes, encoding);
+        let explicit = source_values::ExplicitMeta::of(&codes);
         Some(self.with_metavalues(&value, explicit, span))
     }
 
@@ -570,8 +572,8 @@ impl<'a> Lowering<'a> {
         match code {
             None => self.lower_expr(source),
             Some((code, bit, encoding)) if encoding.binary.contains(&code) => Expr::Const(bit),
-            Some((code, bit, encoding)) => {
-                let explicit = source_values::ExplicitMeta::of(&[code], encoding);
+            Some((code, bit, _)) => {
+                let explicit = source_values::ExplicitMeta::of(&[code]);
                 self.with_metavalues(&Expr::Const(bit), explicit, ast::expr_span(source))
             }
         }

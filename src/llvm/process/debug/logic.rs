@@ -1,4 +1,4 @@
-//! Source-enum inspection of packed value/metadata planes; never raw nibbles.
+//! Source-enum inspection of packed value/metadata planes; never raw codes.
 
 use super::*;
 
@@ -83,7 +83,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
                 element: Box::new(SourceLayout {
                     span: layout.span,
                     kind: LayoutKind::Scalar {
-                        width: 8, // Existing packed metadata ABI: four-bit enum discriminants.
+                        width: 8, // A byte for each element's code.
                         domain: ScalarDomain::Enum(name.clone()),
                         nominal: Some(name.clone()),
                         value_range: None,

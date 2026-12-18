@@ -72,8 +72,8 @@ A vector is two signals: its own, which holds the lowest group and so is the
 number, and a companion (`$meta`, `companion_width`) with the groups above it
 side by side. A vector that never holds an unknown has no companion.
 `src/ir/storage.rs` says where each group is (`group_parts`,
-`companion_parts`), and the runtime reads the same from
-`sx_companion_groups`, `sx_companion_group_bits` and `sx_companion_first_bit`.
+`companion_parts`), and the runtime reads how many groups there are from
+`sx_companion_groups`.
 
 An operator on a vector takes the tables of its element enum: a vector of a
 logic type the source declares itself gets that type's `and`, `or` and `not`.
@@ -257,7 +257,9 @@ information.
    plane and its companion. Both engines and the runtime share this memory and
    changed together. Hardware operators on a vector took the tables of std's
    default logic type (`DEFAULT_LOGIC_TYPE`), whatever the element was; they
-   take the element's own now. *Done.*
+   take the element's own now. *Done.* The 4-bit companion and the switches
+   between the layouts (`GROUPED`, `PACKED_VECTORS`, `PACKED_STRUCTS`) are
+   gone.
 5. **Wide vectors as LLVM vectors** of 64-bit words, which use the SIMD
    registers every target has. A whole-value `and`, `not` or copy of an `i1024`
    already became SIMD in LLVM, and stays as it was. An element at a run-time

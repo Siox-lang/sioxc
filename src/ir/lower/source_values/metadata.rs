@@ -2,9 +2,7 @@
 
 use super::super::element_order::bits_of;
 use super::*;
-use crate::ir::storage::{
-    group_mask, group_parts, CODE_BITS, CODE_GROUPS, GROUPED, GROUPS, GROUP_BITS,
-};
+use crate::ir::storage::{group_mask, group_parts, CODE_BITS, CODE_GROUPS, GROUPS};
 
 impl SourceValues {
     /// Project storage bits without turning a physical 0/1 into an enum value.
@@ -23,27 +21,6 @@ impl SourceValues {
             self.raw_bits.insert(value);
         }
         result
-    }
-
-    pub(in crate::ir::lower) fn disc_in(
-        &mut self,
-        discriminant: &Expr,
-        members: &HashSet<u64>,
-        span: crate::diag::Span,
-    ) -> Expr {
-        let value = self.append(discriminant, span, None);
-        let discriminant = self.reference(value);
-        let mut members = members.iter().copied().collect::<Vec<_>>();
-        members.sort_unstable();
-        let mut result = None;
-        for member in members {
-            let equal = self.binary(BinOp::Eq, &discriminant, &Expr::Const(member), span);
-            result = Some(match result {
-                Some(previous) => self.binary(BinOp::Or, &previous, &equal, span),
-                None => equal,
-            });
-        }
-        result.unwrap_or(Expr::Const(0))
     }
 
     pub(in crate::ir::lower) fn value_bit(
@@ -95,22 +72,14 @@ impl SourceValues {
         self.raw_slice(&shifted, bits - 1, 0, span)
     }
 
-    /// The code of element `index` of `elements` that have the codes `codes`
-    /// and the value plane `value`.
+    /// The code of element `index` of `elements` that have the codes `codes`.
     pub(in crate::ir::lower) fn code_element(
         &mut self,
-        value: &Expr,
         codes: &Expr,
         (elements, index): (u32, u32),
-        encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
-        let element = self.companion_slice(codes, CODE_GROUPS, elements, (index, index), span);
-        if GROUPED {
-            return element;
-        }
-        let bit = self.raw_slice(value, index, index, span);
-        self.element_code(&bit, &element, encoding, span)
+        self.companion_slice(codes, CODE_GROUPS, elements, (index, index), span)
     }
 
     /// The code of an element from its bit of the value plane and its
@@ -119,32 +88,9 @@ impl SourceValues {
         &mut self,
         bit: &Expr,
         meta: &Expr,
-        encoding: &LogicEncoding,
         span: crate::diag::Span,
     ) -> Expr {
-        if GROUPED {
-            return self.side_by_side(vec![(bit.clone(), 0), (meta.clone(), 1)], span);
-        }
-        let binary = self.disc_in(meta, &encoding.binary, span);
-        let is_meta = self.binary(BinOp::Eq, &binary, &Expr::Const(0), span);
-        let low = encoding.binary_value(false).unwrap_or(0);
-        let high = encoding.binary_value(true).unwrap_or(low);
-        let binary_value = self.select(bit, &Expr::Const(high), &Expr::Const(low), span);
-        self.select(&is_meta, meta, &binary_value, span)
-    }
-
-    /// The codes of one element of this code.
-    pub(in crate::ir::lower) fn element_companion(
-        &mut self,
-        code: &Expr,
-        encoding: &LogicEncoding,
-        span: crate::diag::Span,
-    ) -> Expr {
-        if GROUPED {
-            return code.clone();
-        }
-        let binary = self.disc_in(code, &encoding.binary, span);
-        self.select(&binary, &Expr::Const(0), code, span)
+        self.side_by_side(vec![(bit.clone(), 0), (meta.clone(), 1)], span)
     }
 
     /// The codes of `elements` that have the value plane `value` and the
@@ -156,9 +102,6 @@ impl SourceValues {
         elements: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        if !GROUPED {
-            return meta.clone();
-        }
         let plane = self.stored_plane(value, elements, span);
         self.paired(plane, meta.clone(), elements, span)
     }
@@ -172,9 +115,6 @@ impl SourceValues {
         elements: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        if !GROUPED {
-            return meta.clone();
-        }
         let plane = self.stored_plane(read, elements, span);
         if let Expr::Canonical { value, .. } = &plane {
             self.read_planes.insert(*value);
@@ -215,10 +155,7 @@ impl SourceValues {
         span: crate::diag::Span,
     ) -> Expr {
         let plane = self.stored_plane(value, elements, span);
-        match GROUPED {
-            true => self.paired(plane, Expr::Const(0), elements, span),
-            false => plane,
-        }
+        self.paired(plane, Expr::Const(0), elements, span)
     }
 
     /// The codes of `elements` that have the value plane of `value` and the
@@ -230,10 +167,7 @@ impl SourceValues {
         elements: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        if !GROUPED {
-            return codes.clone();
-        }
-        let (_, meta) = self.stored_of(&Expr::Const(0), codes, elements, span);
+        let (_, meta) = self.stored_of(codes, elements, span);
         let plane = self.stored_plane(value, elements, span);
         self.paired(plane, meta, elements, span)
     }
@@ -283,7 +217,7 @@ impl SourceValues {
         elements: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        let (plane, meta) = self.stored_of(&Expr::Const(0), codes, elements, span);
+        let (plane, meta) = self.stored_of(codes, elements, span);
         let operand = self.append(&plane, span, None);
         let node = &self.ir.values[call.0 as usize];
         let value = ProcessValue {
@@ -303,7 +237,7 @@ impl SourceValues {
     /// Whether `codes` of `elements` were put together from a value plane and
     /// a companion, or are a constant.
     pub(in crate::ir::lower) fn is_paired(&self, codes: &Expr, elements: u32) -> bool {
-        GROUPED && self.apart(codes, elements).is_some()
+        self.apart(codes, elements).is_some()
     }
 
     /// Codes of `elements` that share no element, together.
@@ -435,17 +369,13 @@ impl SourceValues {
     }
 
     /// The value plane and the companion that are stored for the codes `codes`
-    /// of `elements`, `value` being their value plane.
+    /// of `elements`.
     pub(in crate::ir::lower) fn stored_of(
         &mut self,
-        value: &Expr,
         codes: &Expr,
         elements: u32,
         span: crate::diag::Span,
     ) -> (Expr, Expr) {
-        if !GROUPED {
-            return (value.clone(), codes.clone());
-        }
         // Codes that were put together so are stored on as they are.
         if let Some(apart) = self.apart(codes, elements) {
             return apart;
@@ -495,7 +425,7 @@ impl SourceValues {
         elements: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        let bits = groups * GROUP_BITS * elements;
+        let bits = groups * elements;
         if let Some(words) = self.words(meta) {
             return words_const(bits_of(&words, bits - 1, 0));
         }
@@ -509,7 +439,7 @@ impl SourceValues {
     /// The value plane and the companion of `meta`, if it is the codes of
     /// `elements` in `groups` and was put together from them.
     fn whole_codes(&self, meta: &Expr, groups: u32, elements: u32) -> Option<(Expr, Expr)> {
-        (GROUPED && groups == CODE_GROUPS).then(|| self.apart(meta, elements))?
+        (groups == CODE_GROUPS).then(|| self.apart(meta, elements))?
     }
 
     /// What `elements` in `groups` have, of which `width` have `meta` from
@@ -532,8 +462,7 @@ impl SourceValues {
             return self.paired(plane, companion, elements, span);
         }
         if let Some(words) = self.words(meta) {
-            let mut placed =
-                vec![0u64; (elements * groups * GROUP_BITS).div_ceil(64).max(1) as usize];
+            let mut placed = vec![0u64; (elements * groups).div_ceil(64).max(1) as usize];
             for part in group_parts(groups, elements, low, width) {
                 for bit in 0..part.width {
                     let from = part.alone + bit;
@@ -611,8 +540,7 @@ impl SourceValues {
         to: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        // Not grouped, the elements are in order whatever their count.
-        if !GROUPED || from == to {
+        if from == to {
             meta.clone()
         } else if from > to {
             self.companion_slice(meta, CODE_GROUPS, from, (to - 1, 0), span)
@@ -637,9 +565,11 @@ impl SourceValues {
             groups.extend(self.companion_groups(&companion, GROUPS, elements, span));
             return groups;
         }
-        let width = elements * GROUP_BITS;
         (0..groups)
-            .map(|group| self.code_slice(meta, (group + 1) * width - 1, group * width, span))
+            .map(|group| {
+                let low = group * elements;
+                self.code_slice(meta, low + elements - 1, low, span)
+            })
             .collect()
     }
 
@@ -650,17 +580,16 @@ impl SourceValues {
         elements: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        let width = elements * GROUP_BITS;
-        if GROUPED && groups.len() == CODE_GROUPS as usize {
+        if groups.len() == CODE_GROUPS as usize {
             let mut groups = groups.into_iter();
             let plane = groups.next().expect("a value plane");
-            let plane = self.at_width(&plane, width, span);
+            let plane = self.at_width(&plane, elements, span);
             let companion = self.companion_of_groups(groups.collect(), elements, span);
             return self.paired(plane, companion, elements, span);
         }
         let cut = groups.len() > 1;
         let groups = (0..).zip(groups).map(|(group, bits)| match cut {
-            true => (self.at_width(&bits, width, span), group * width),
+            true => (self.at_width(&bits, elements, span), group * elements),
             false => (bits, 0),
         });
         let groups = groups.collect();
@@ -676,24 +605,11 @@ impl SourceValues {
         amount: &Expr,
         span: crate::diag::Span,
     ) -> Expr {
-        let amount = self.companion_offset(amount, span);
         let groups = self.companion_groups(meta, groups, elements, span);
         let groups = groups.iter();
-        let groups = groups.map(|group| self.binary(operation, group, &amount, span));
+        let groups = groups.map(|group| self.binary(operation, group, amount, span));
         let groups = groups.collect();
         self.companion_of_groups(groups, elements, span)
-    }
-
-    /// Where a group has the element at `position`.
-    pub(in crate::ir::lower) fn companion_offset(
-        &mut self,
-        position: &Expr,
-        span: crate::diag::Span,
-    ) -> Expr {
-        match GROUP_BITS {
-            1 => position.clone(),
-            bits => self.binary(BinOp::Mul, position, &Expr::Const(u64::from(bits)), span),
-        }
     }
 
     /// Values that share no bit, each moved up to its place.

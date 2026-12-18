@@ -652,3 +652,20 @@ a companion now keeps the companion (`write_scheduled_place_masked`).
 Correction to the entry above: `logic_vector_conversions` passes on the default
 stack again since 71ad5ee3 (`host_call_value` out of line); do not raise
 `RUST_MIN_STACK` for it.
+
+### 2026-12-18 — Claude — remove the old storage layouts (wip/one-layout)
+
+The grouped companion and packed arrays of vectors and structs are on for good,
+so their switches go: `GROUPED`, `PACKED_VECTORS` and `PACKED_STRUCTS` in
+`src/ir/storage.rs`, with every branch, helper and test that only the 4-bit
+companion used. Touches `src/ir/{storage,logic_planes,passes,design}.rs`,
+`src/ir/lower/{metavalue,resolution,writes}.rs`, `src/ir/lower/source_values/**`,
+`src/llvm/process/{mod,values,logic,metadata}.rs` and `debug/inline_values.rs`,
+`runtime/{process.h,wave.c}` (the companion layout the runtime reads; that
+bumps `PROCESS_ABI_VERSION`), the tests that skip under the grouped layout,
+and comments that still describe nibbles. I leave
+`src/ir/lower/initializers.rs` and the testbench's constant-table seeding to
+wip/const-tables. For that merge: `storage::code_words(codes)`,
+`ExplicitMeta::of(codes)`, `stored_of(codes, ..)` and `code_element(codes, ..)`
+lost the binary codes, encoding or value plane they no longer read, and
+`GROUP_BITS` is gone (it was 1).

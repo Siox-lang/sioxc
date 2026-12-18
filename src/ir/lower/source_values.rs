@@ -40,21 +40,21 @@ pub(super) struct DynamicMerge {
 }
 
 /// One element written into a packed vector inside a hardware function
-/// (`r[k] = 'X'`). The value plane is the ordinary bit merge; the companion
-/// is the base's with element `bit`'s nibble replaced, so the element holds
-/// the written value whatever it is, as an enum vector element does.
+/// (`r[k] = 'X'`). The value plane is the ordinary bit merge; the codes are
+/// the base's with element `bit`'s replaced, so the element holds the written
+/// value whatever it is, as an enum vector element does.
 #[derive(Clone)]
 pub(super) struct MetaMerge {
     /// The vector before the write.
     pub(super) base: Expr,
     /// The written element's value, whose companion a copy carries.
     pub(super) element: Expr,
-    /// A literal's discriminant, the element's whole companion nibble.
+    /// A literal's code, the element's whole code.
     pub(super) literal: Option<u64>,
     /// Whether that literal is a metavalue, so the result has a companion.
     pub(super) metavalue: bool,
     /// The element is a logic enum value (`v[k]` of a `[Logic]`), which is its
-    /// own discriminant: the companion nibble, and possibly a metavalue.
+    /// own code, and possibly a metavalue.
     pub(super) discriminant: bool,
     /// The element's storage position.
     pub(super) bit: u32,
@@ -69,10 +69,10 @@ pub(super) struct ExplicitMeta {
 
 impl ExplicitMeta {
     /// That of elements with these codes, the lowest first.
-    pub(super) fn of(codes: &[u64], encoding: &LogicEncoding) -> Self {
+    pub(super) fn of(codes: &[u64]) -> Self {
         Self {
             elements: codes.len() as u32,
-            meta: words_const(code_words(codes, &encoding.binary_codes())),
+            meta: words_const(code_words(codes)),
         }
     }
 }
@@ -94,7 +94,7 @@ pub(super) struct SourceValues {
     /// Explicit literal planes survive a captured argument without retaining
     /// its syntax. Computed planes still follow arena dependencies normally.
     pub(super) explicit_meta: HashMap<ProcessValueId, ExplicitMeta>,
-    /// Element writes whose companion is the base's with one nibble replaced.
+    /// Element writes whose codes are the base's with one element's replaced.
     pub(super) merge_meta: HashMap<ProcessValueId, MetaMerge>,
     /// Writes of a range of elements (`v[k] = x`, `v[7..4] = y`), whose
     /// companion is the base's with those elements' replaced, not what the

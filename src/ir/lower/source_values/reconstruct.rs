@@ -1,7 +1,7 @@
 //! Companion-plane reconstruction without canonical-to-expression round trips.
 
 use super::*;
-use crate::ir::storage::{CODE_GROUPS, GROUPED, GROUPS};
+use crate::ir::storage::{CODE_GROUPS, GROUPS};
 
 /// The value plane as it is stored, by the read of it as a number.
 type StoredPlanes = HashMap<ProcessValueId, ProcessValueId>;
@@ -167,7 +167,7 @@ impl SourceValues {
                 }
                 _ => None,
             };
-            let number = plane.filter(|_| GROUPED).and_then(|(signal, low)| {
+            let number = plane.and_then(|(signal, low)| {
                 let (companion, meta) = self.meta_companion(signal, span, meta_of)?;
                 let (encoding, &elements) = (encodings.get(&companion)?, elems.get(&companion)?);
                 let read = (self.reference(original), self.reference(meta));
@@ -304,18 +304,20 @@ impl SourceValues {
                     let width = |companion| elems.get(&companion).copied();
                     let signal = stored.get(&signal).copied().unwrap_or(signal);
                     // A signal's companion is as it is stored; another has
-                    // the codes whole.
+                    // the codes whole. Either is of a logic encoding.
                     self.meta_companion(signal, span, meta_of)
                         .and_then(|(companion, meta)| {
-                            Some((encodings.get(&companion)?, meta, width(companion)?, GROUPS))
+                            encodings.get(&companion)?;
+                            Some((meta, width(companion)?, GROUPS))
                         })
                         .or_else(|| {
                             let explicit =
                                 explicit_base.map(|(meta, elements)| (meta, elements, None));
                             let (meta, elements, encoding) = explicit.or(computed_base)?;
-                            Some((encoding.or(default_encoding)?, meta, elements, CODE_GROUPS))
+                            encoding.or(default_encoding)?;
+                            Some((meta, elements, CODE_GROUPS))
                         })
-                        .map(|(encoding, meta, elements, groups)| {
+                        .map(|(meta, elements, groups)| {
                             let mut meta = self.reference(meta);
                             if let Some(offset) = offset {
                                 let offset = self.reference(offset);
@@ -330,12 +332,12 @@ impl SourceValues {
                             let index = if offset.is_some() { 0 } else { low };
                             let range = (index, index);
                             let meta = self.companion_slice(&meta, groups, elements, range, span);
-                            let code = if GROUPED && groups == CODE_GROUPS {
+                            let code = if groups == CODE_GROUPS {
                                 meta
                             } else {
                                 // A shifted read is of the number: the
                                 // stored plane is shifted as it was.
-                                let bit = match offset.filter(|_| GROUPED) {
+                                let bit = match offset {
                                     Some(offset) => {
                                         let plane = self.reference(signal);
                                         let offset = self.reference(offset);
@@ -345,7 +347,7 @@ impl SourceValues {
                                     }
                                     None => self.reference(original),
                                 };
-                                self.element_code(&bit, &meta, encoding, span)
+                                self.element_code(&bit, &meta, span)
                             };
                             let code = self.append(&code, span, None);
                             self.ir.values[code.0 as usize].kind.clone()
@@ -512,7 +514,7 @@ impl SourceValues {
                             let mut meta = self.reference(meta);
                             // A computed operand has its codes whole.
                             if of_signal.is_none() {
-                                meta = self.stored_of(&Expr::Const(0), &meta, elements, span).1;
+                                meta = self.stored_of(&meta, elements, span).1;
                             }
                             let unknown = self.unknown_elements(&meta, elements, encoding, span);
                             self.append(&unknown, span, None)
@@ -535,379 +537,8 @@ impl SourceValues {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
-
-    /// `expression` over three signals' current and old values.
-    pub(in crate::ir::lower::source_values) fn evaluate(
-        expression: &Expr,
-        frames: &[[u64; 3]; 2],
-    ) -> u64 {
-        match expression {
-            Expr::Const(value) => *value,
-            Expr::Current(signal) => frames[0][signal.0 as usize],
-            Expr::Old(signal) => frames[1][signal.0 as usize],
-            Expr::Slice { base, hi, lo } => {
-                (evaluate(base, frames) >> lo) & ((1 << (hi - lo + 1)) - 1)
-            }
-            Expr::Binary { op, lhs, rhs } => {
-                let left = evaluate(lhs, frames);
-                let right = evaluate(rhs, frames);
-                match op {
-                    BinOp::And => left & right,
-                    BinOp::Or => left | right,
-                    BinOp::Xor => left ^ right,
-                    BinOp::Add => left.wrapping_add(right),
-                    BinOp::Mul => left.wrapping_mul(right),
-                    BinOp::Shl => left.checked_shl(right as u32).unwrap_or(0),
-                    BinOp::Shr => left.checked_shr(right as u32).unwrap_or(0),
-                    BinOp::Eq => u64::from(left == right),
-                    BinOp::Ne => u64::from(left != right),
-                    BinOp::SLt => u64::from((left as i64) < (right as i64)),
-                    _ => panic!("unexpected test operation: {op:?}"),
-                }
-            }
-            Expr::Select { cond, then, els } => evaluate(
-                if evaluate(cond, frames) != 0 {
-                    then
-                } else {
-                    els
-                },
-                frames,
-            ),
-            Expr::CheckedIndex { index, valid, .. } => {
-                assert_ne!(evaluate(valid, frames), 0);
-                evaluate(index, frames)
-            }
-            _ => panic!("unexpected test expression: {expression:?}"),
-        }
-    }
-
-    #[test]
-    fn raw_storage_bits_survive_compaction_and_reordered_read_reconstruction() {
-        // Its values are written out as a companion that is not grouped.
-        if crate::ir::storage::GROUPED {
-            return;
-        }
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
-        let encoding = LogicEncoding {
-            value_bits: [(4, false), (9, true)].into(),
-            binary: [4, 9].into(),
-            ..Default::default()
-        };
-        for state in [ProcessSignalState::Current, ProcessSignalState::Old] {
-            let mut arena = SourceValues::default();
-            arena.import_test_fragment(&Expr::Const(99), span, None); // Unreachable prefix forces remapping.
-            let value = arena.signal(SignalId(0), state, span);
-            let companion = arena.signal(SignalId(1), state, span);
-            let raw = arena.raw_slice(&value, 0, 0, span);
-            let source = arena.slice(&value, 0, 0, span);
-            let element = arena.code_element(&value, &companion, (2, 0), &encoding, span);
-            let offset =
-                arena.checked_index(&Expr::Current(SignalId(2)), &Expr::Const(1), 0, 1, span);
-            let shifted = arena.binary(BinOp::Shr, &value, &offset, span);
-            let raw_shift = arena.raw_slice(&shifted, 0, 0, span);
-            let source_shift = arena.slice(&shifted, 0, 0, span);
-            let mut draft = HardwareDraft::default();
-            for expr in [raw, source, element, raw_shift, source_shift] {
-                draft.drivers.push(Driver {
-                    target: SignalId(2),
-                    cond: None,
-                    expr,
-                    ctx: 0,
-                    span: Some(span),
-                    part: Vec::new(),
-                });
-            }
-            arena.retain_reachable(&mut draft);
-            let mapped = arena.reconstruct_metavalues(
-                &[(0, 1)].into(),
-                &[(1, 2)].into(),
-                &[(1, encoding.clone())].into(),
-                None,
-                &HashMap::new(),
-                &HashMap::new(),
-            );
-            for driver in &mut draft.drivers {
-                arena.remap_expression(&mut driver.expr, &mapped);
-            }
-            let roots = draft
-                .drivers
-                .iter()
-                .map(|driver| {
-                    let Expr::Canonical { value, .. } = driver.expr else {
-                        unreachable!()
-                    };
-                    assert_eq!(arena.ir.values[value.0 as usize].span, span);
-                    crate::ir::derive::materialize_digital_expression(&arena.ir, value).unwrap()
-                })
-                .collect::<Vec<_>>();
-            for bits in 0..4 {
-                for meta in [4, 9] {
-                    for index in 0..2 {
-                        let frames = [
-                            [bits, meta | (meta << 4), index],
-                            [bits ^ 3, meta | (meta << 4), index],
-                        ];
-                        let bits = match state {
-                            ProcessSignalState::Current => bits,
-                            _ => bits ^ 3,
-                        };
-                        let bit = bits & 1;
-                        assert_eq!(
-                            evaluate(&roots[0], &frames),
-                            bit,
-                            "raw projection stays 0/1"
-                        );
-                        let disc = if bit == 0 { 4 } else { 9 };
-                        assert_eq!(
-                            evaluate(&roots[1], &frames),
-                            disc,
-                            "source read decodes enum"
-                        );
-                        assert_eq!(
-                            evaluate(&roots[2], &frames),
-                            disc,
-                            "metadata reads the physical bit"
-                        );
-                        let bit = (bits >> index) & 1;
-                        assert_eq!(evaluate(&roots[3], &frames), bit, "checked raw shift");
-                        assert_eq!(
-                            evaluate(&roots[4], &frames),
-                            if bit == 0 { 4 } else { 9 },
-                            "checked source shift"
-                        );
-                    }
-                }
-            }
-            assert!(arena.ir.validate(3).is_empty());
-        }
-    }
-
-    #[test]
-    fn canonical_unary_and_logical_companions_match_element_contracts() {
-        // Its values are written out as a companion that is not grouped.
-        if crate::ir::storage::GROUPED {
-            return;
-        }
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
-        let encoding = LogicEncoding {
-            value_bits: [(0, false), (1, true), (3, false)].into(),
-            binary: [0, 1].into(),
-            unknown: [3].into(),
-            unary_ops: [("not".into(), [(0, 1), (1, 0), (3, 3)].into())].into(),
-            binary_ops: [("and", BinOp::And), ("or", BinOp::Or), ("xor", BinOp::Xor)]
-                .into_iter()
-                .map(|(name, operation)| {
-                    let mut table = HashMap::new();
-                    for left in [0, 1, 3] {
-                        for right in [0, 1, 3] {
-                            let result = match operation {
-                                BinOp::And if left == 0 || right == 0 => 0,
-                                BinOp::Or if left == 1 || right == 1 => 1,
-                                _ if left == 3 || right == 3 => 3,
-                                BinOp::And => left & right,
-                                BinOp::Or => left | right,
-                                BinOp::Xor => left ^ right,
-                                _ => unreachable!(),
-                            };
-                            table.insert((left, right), result);
-                        }
-                    }
-                    (name.into(), table)
-                })
-                .collect(),
-            ..Default::default()
-        };
-        for operation in [None, Some(BinOp::And), Some(BinOp::Or), Some(BinOp::Xor)] {
-            let mut sink = DiagnosticSink::new();
-            let resolved = Resolved::default();
-            let mut lowering = Lowering::new(&mut sink, &resolved);
-            lowering.add_signal("E", "value", 2, span);
-            lowering.add_signal("E", "meta", 8, span);
-            lowering.out.meta_of.insert(0, 1);
-            lowering
-                .logic_encodings
-                .insert(DEFAULT_LOGIC_TYPE.into(), encoding.clone());
-            let mut temps = MetaTemps::inline_only();
-            let value = Box::new(Expr::Current(SignalId(0)));
-            let expression = match operation {
-                None => Expr::Unary {
-                    op: UnOp::Not,
-                    rhs: value,
-                },
-                Some(op) => Expr::Binary {
-                    op,
-                    lhs: value,
-                    rhs: Box::new(Expr::Const(1)),
-                },
-            };
-            let expression = lowering
-                .lower_meta_ir(&expression, 2, &mut temps)
-                .expect("companion must be built");
-            let Expr::Canonical { value: root, .. } = expression else {
-                panic!("companion constructor must return a canonical root");
-            };
-            let arena = lowering.source_values.get_mut();
-            let mapped = arena.reconstruct_metavalues(
-                &[(0, 1)].into(),
-                &[(1, 2)].into(),
-                &[(1, encoding.clone())].into(),
-                None,
-                &HashMap::new(),
-                &HashMap::new(),
-            );
-            let actual = crate::ir::derive::materialize_digital_expression(
-                &arena.ir,
-                mapped[root.0 as usize],
-            )
-            .unwrap();
-            for first in [0, 1, 3] {
-                for second in [0, 1, 3] {
-                    let frames = [[
-                        u64::from(first == 1) | (u64::from(second == 1) << 1),
-                        first | (second << 4),
-                        0,
-                    ]; 2];
-                    let mut expected = 0;
-                    for (index, disc) in [first, second].into_iter().enumerate() {
-                        let result = match operation {
-                            None => encoding.unary_ops["not"][&disc],
-                            Some(operation) => {
-                                let name = match operation {
-                                    BinOp::And => "and",
-                                    BinOp::Or => "or",
-                                    _ => "xor",
-                                };
-                                encoding.binary_ops[name][&(disc, u64::from(index == 0))]
-                            }
-                        };
-                        if !encoding.binary.contains(&result) {
-                            expected |= result << (4 * index);
-                        }
-                    }
-                    assert_eq!(
-                        evaluate(&actual, &frames),
-                        expected,
-                        "{operation:?}: {frames:?}"
-                    );
-                }
-            }
-            assert!(arena.ir.validate(2).is_empty());
-        }
-    }
-
-    #[test]
-    fn canonical_reconstruction_matches_fragment_semantics_with_reordered_encoding() {
-        // Its values are written out as a companion that is not grouped.
-        if crate::ir::storage::GROUPED {
-            return;
-        }
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
-        // Deliberately unlike std's declaration order: no numeric interval or
-        // built-in discriminant may substitute for the source-owned sets.
-        let encoding = LogicEncoding {
-            value_bits: [(4, false), (9, true), (2, false), (6, true)].into(),
-            binary: [4, 9].into(),
-            unknown: [11, 12].into(),
-            ..Default::default()
-        };
-        let meta_of = [(0, 1)].into();
-        let elems = [(1, 2)].into();
-        let encodings = [(1, encoding)].into();
-        let mut expressions = Vec::new();
-        for value in [Expr::Current(SignalId(0)), Expr::Old(SignalId(0))] {
-            expressions.push(Expr::Slice {
-                base: Box::new(value.clone()),
-                hi: 1,
-                lo: 1,
-            });
-            expressions.push(Expr::Slice {
-                base: Box::new(Expr::Binary {
-                    op: BinOp::Shr,
-                    lhs: Box::new(value.clone()),
-                    rhs: Box::new(Expr::CheckedIndex {
-                        index: Box::new(Expr::Current(SignalId(2))),
-                        valid: Box::new(Expr::Const(1)),
-                        left: 1,
-                        right: 0,
-                        span,
-                    }),
-                }),
-                hi: 0,
-                lo: 0,
-            });
-            for operation in [BinOp::Eq, BinOp::Ne, BinOp::SLt] {
-                expressions.push(Expr::Binary {
-                    op: operation,
-                    lhs: Box::new(value.clone()),
-                    rhs: Box::new(Expr::Const(0)),
-                });
-            }
-            for ne in [false, true] {
-                expressions.push(Expr::MetaCmp {
-                    ne,
-                    operands: vec![value.clone()],
-                    inner: Box::new(Expr::Binary {
-                        op: BinOp::Eq,
-                        lhs: Box::new(value.clone()),
-                        rhs: Box::new(Expr::Const(0)),
-                    }),
-                });
-            }
-        }
-        let mut arena = SourceValues::default();
-        let roots = expressions
-            .iter()
-            .map(|expression| arena.import_test_fragment(expression, span, None))
-            .collect::<Vec<_>>();
-        let mapped = arena.reconstruct_metavalues(
-            &meta_of,
-            &elems,
-            &encodings,
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        );
-        assert!(
-            arena.ir.validate(3).is_empty(),
-            "{:?}",
-            arena.ir.validate(3)
-        );
-        assert_eq!(
-            arena
-                .ir
-                .values
-                .iter()
-                .filter(|node| matches!(node.kind, ProcessValueKind::CheckedIndex { .. }))
-                .count(),
-            2
-        );
-        for (mut expected, root) in expressions.into_iter().zip(roots) {
-            reconstruct_expr(&mut expected, &meta_of, &elems, &encodings);
-            let root = mapped[root.0 as usize];
-            assert_eq!(arena.ir.values[root.0 as usize].span, span);
-            let actual =
-                crate::ir::derive::materialize_digital_expression(&arena.ir, root).unwrap();
-            for first in [2, 4, 6, 9, 11, 12] {
-                for second in [2, 4, 6, 9, 11, 12] {
-                    for bits in 0..4 {
-                        for index in 0..2 {
-                            let frames = [
-                                [bits, first | (second << 4), index],
-                                [bits ^ 3, second | (first << 4), index],
-                            ];
-                            assert_eq!(
-                                evaluate(&actual, &frames),
-                                evaluate(&expected, &frames),
-                                "{expected:?}, frames={frames:?}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     #[test]
     fn reconstruction_moves_unprojectable_nodes_and_retains_full_formats() {
@@ -945,148 +576,5 @@ pub(super) mod tests {
         assert_eq!(arena.ir.value_layouts[root.0 as usize], Some(layout));
         assert_eq!(arena.reads[root.0 as usize].as_ref(), &[SignalId(0)]);
         assert!(arena.ir.validate(1).is_empty());
-    }
-
-    #[test]
-    fn reconstructed_reads_share_checked_calls_and_respect_resize_boundaries() {
-        // Its values are written out as a companion that is not grouped.
-        if crate::ir::storage::GROUPED {
-            return;
-        }
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
-        let mut arena = SourceValues::default();
-        let index = arena.import_test_fragment(
-            &Expr::CheckedIndex {
-                index: Box::new(Expr::CCall {
-                    name: "next_index".into(),
-                    args: vec![],
-                    f64_args: vec![],
-                    integer_args: vec![],
-                    f64_ret: false,
-                    integer_ret: true,
-                    c_args: Vec::new(),
-                    c_ret: None,
-                }),
-                valid: Box::new(Expr::Const(1)),
-                left: 7,
-                right: 0,
-                span,
-            },
-            span,
-            None,
-        );
-        let shifted = arena.import_test_fragment(
-            &Expr::Binary {
-                op: BinOp::Shr,
-                lhs: Box::new(Expr::Old(SignalId(0))),
-                rhs: Box::new(arena.reference(index)),
-            },
-            span,
-            None,
-        );
-        let read = Expr::Slice {
-            base: Box::new(arena.reference(shifted)),
-            hi: 0,
-            lo: 0,
-        };
-        let first = arena.import_test_fragment(&read, span, None);
-        let second = arena.import_test_fragment(&read, span, None);
-        let boundary = arena.bind_scalar(shifted, Some(crate::types::Ty::Integer), span);
-        let bounded = arena.import_test_fragment(
-            &Expr::Slice {
-                base: Box::new(arena.reference(boundary)),
-                hi: 0,
-                lo: 0,
-            },
-            span,
-            None,
-        );
-        let layout = SourceLayout {
-            span,
-            kind: LayoutKind::Scalar {
-                width: 4,
-                domain: ScalarDomain::Integer,
-                nominal: Some("integer".into()),
-                value_range: Some((-8, 7)),
-            },
-        };
-        arena.ir.values[first.0 as usize].bit_width = Some(4);
-        arena.ir.values[first.0 as usize].ty = Some(crate::types::Ty::Integer);
-        arena.ir.value_layouts.resize(arena.ir.values.len(), None);
-        arena.ir.value_layouts[first.0 as usize] = Some(layout.clone());
-        let encoding = LogicEncoding {
-            value_bits: [(4, false), (9, true)].into(),
-            binary: [4, 9].into(),
-            ..Default::default()
-        };
-        let mapped = arena.reconstruct_metavalues(
-            &[(0, 1)].into(),
-            &[(1, 8)].into(),
-            &[(1, encoding)].into(),
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        );
-        for root in [first, second] {
-            let root = mapped[root.0 as usize];
-            assert!(matches!(
-                arena.ir.values[root.0 as usize].kind,
-                ProcessValueKind::Select { .. }
-            ));
-            assert_eq!(arena.ir.values[root.0 as usize].span, span);
-            assert!(arena.reads[root.0 as usize].contains(&SignalId(1)));
-        }
-        let first = mapped[first.0 as usize];
-        assert_eq!(arena.ir.values[first.0 as usize].bit_width, Some(4));
-        assert_eq!(
-            arena.ir.values[first.0 as usize].ty,
-            Some(crate::types::Ty::Integer)
-        );
-        assert_eq!(arena.ir.value_layouts[first.0 as usize], Some(layout));
-        assert!(
-            matches!(arena.ir.values[mapped[bounded.0 as usize].0 as usize].kind,
-            ProcessValueKind::BitSlice { base, .. } if base == mapped[boundary.0 as usize])
-        );
-        assert_eq!(
-            arena
-                .ir
-                .values
-                .iter()
-                .filter(|node| matches!(node.kind, ProcessValueKind::ForeignCall { .. }))
-                .count(),
-            1
-        );
-        assert_eq!(
-            arena
-                .ir
-                .values
-                .iter()
-                .filter(|node| matches!(node.kind, ProcessValueKind::CheckedIndex { .. }))
-                .count(),
-            1
-        );
-        let mut checked_users = 0;
-        for node in &arena.ir.values {
-            match &node.kind {
-                ProcessValueKind::Binary {
-                    operation: ProcessBinaryOp::Mul,
-                    left,
-                    ..
-                } => {
-                    assert_eq!(*left, mapped[index.0 as usize]);
-                    checked_users += 1;
-                }
-                ProcessValueKind::Signal { signals, state } if signals == &[SignalId(1)] => {
-                    assert_eq!(*state, ProcessSignalState::Old);
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(checked_users, 2);
-        assert!(
-            arena.ir.validate(2).is_empty(),
-            "{:?}",
-            arena.ir.validate(2)
-        );
     }
 }

@@ -85,9 +85,9 @@ pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
     facts
 }
 
-/// Emit the exact discriminant plane for one packed Process value. A zero
-/// nibble is the compact representation of an ordinary binary element: reads
-/// reconstruct its source-defined `0`/`1` discriminant from the value plane.
+/// Emit the companion of one packed Process value: the bits of each element's
+/// code above the lowest, which the value plane has. Those of a binary element
+/// are zero: reads take its code from the value plane.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_packed_meta_in_layout<'ctx>(
     context: &'ctx Context,
@@ -117,7 +117,7 @@ pub(super) fn process_packed_meta_in_layout<'ctx>(
         cache,
     )?;
     cache.metadata.insert(key, value);
-    if GROUPED && cache.debug.is_some() {
+    if cache.debug.is_some() {
         // An inspected value shows its plane in this layout beside it.
         process_value_in_layout(
             context,
@@ -137,7 +137,7 @@ pub(super) fn process_packed_meta_in_layout<'ctx>(
 
 /// The bits of `plane`, which `id` is stored as, for what its elements count
 /// as a number or a condition: of an unknown one its encoding's value bit,
-/// which the plane beside a grouped companion need not hold.
+/// which the plane beside a companion need not hold.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn counted_bits<'ctx>(
     context: &'ctx Context,
@@ -153,7 +153,7 @@ pub(super) fn counted_bits<'ctx>(
     let free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
     let packed = process_value_layout(design, id)
         .and_then(|layout| Some((layout, packed_logic_layout(design, layout)?)))
-        .filter(|_| GROUPED && !cache.plain_planes && !free);
+        .filter(|_| !cache.plain_planes && !free);
     let Some((layout, (elements, encoding))) = packed else {
         return Some(plane);
     };
@@ -745,7 +745,7 @@ pub(super) fn process_packed_plane<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<Option<IntValue<'ctx>>> {
     let free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
-    if !GROUPED || cache.plain_planes || free {
+    if cache.plain_planes || free {
         return Some(None);
     }
     let Some((width, encoding)) = packed_logic_layout(design, layout) else {
@@ -1000,9 +1000,9 @@ pub(super) fn packed_arithmetic(operation: &ProcessBinaryOp) -> bool {
 }
 
 /// The bit the value plane holds for an element of `code`: the value of a
-/// binary one, and with the codes grouped the lowest bit of any other.
+/// binary one, and the lowest bit of any other.
 pub(super) fn plane_bit(encoding: &siox::ir::LogicEncoding, code: u64) -> Option<u64> {
-    if GROUPED && !encoding.binary.contains(&code) {
+    if !encoding.binary.contains(&code) {
         return encoding.value_bits.contains_key(&code).then_some(code & 1);
     }
     encoding.value_bit(code)
@@ -1033,57 +1033,31 @@ pub(super) fn packed_discriminant<'ctx>(
     let Some(metadata) = metadata else {
         return Some(clean);
     };
-    if GROUPED {
-        // The companion has the code's bits above the plane's.
-        let wide = width.max(CODE_BITS);
-        let rest = fit(builder, metadata, wide)?;
-        let held = rest
-            .get_type()
-            .const_int(u64::from(CODE_BITS) - u64::from(rest_bits()), false);
-        let rest = builder.build_left_shift(rest, held, "pv.logic.rest").ok()?;
-        let code = builder
-            .build_or(rest, fit(builder, bit, wide)?, "pv.logic.code")
-            .ok()?;
-        let code = fit(builder, code, width)?;
-        // A binary value's code need not be its bit.
-        if low.is_null() && high == ty.const_int(1, false) {
-            return Some(code);
-        }
-        let known = builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                metadata,
-                metadata.get_type().const_zero(),
-                "pv.logic.known",
-            )
-            .ok()?;
-        let code = builder.build_select(known, clean, code, "pv.logic.discriminant");
-        return code.ok().map(|value| value.into_int_value());
+    // The companion has the code's bits above the plane's.
+    let wide = width.max(CODE_BITS);
+    let rest = fit(builder, metadata, wide)?;
+    let held = rest
+        .get_type()
+        .const_int(u64::from(CODE_BITS - GROUPS), false);
+    let rest = builder.build_left_shift(rest, held, "pv.logic.rest").ok()?;
+    let code = builder
+        .build_or(rest, fit(builder, bit, wide)?, "pv.logic.code")
+        .ok()?;
+    let code = fit(builder, code, width)?;
+    // A binary value's code need not be its bit.
+    if low.is_null() && high == ty.const_int(1, false) {
+        return Some(code);
     }
-    let metadata = fit(builder, metadata, width)?;
-    let mut binary = context.bool_type().const_zero();
-    for discriminant in &encoding.binary {
-        let member = builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                metadata,
-                ty.const_int(*discriminant, false),
-                "pv.logic.binary.member",
-            )
-            .ok()?;
-        binary = builder
-            .build_or(binary, member, "pv.logic.binary.any")
-            .ok()?;
-    }
-    builder
-        .build_select(binary, clean, metadata, "pv.logic.discriminant")
-        .ok()
-        .map(|value| value.into_int_value())
-}
-
-/// How many bits of a code a companion holds.
-fn rest_bits() -> u32 {
-    companion_parts(1, 0, 1).map(|part| part.width).sum()
+    let known = builder
+        .build_int_compare(
+            IntPredicate::EQ,
+            metadata,
+            metadata.get_type().const_zero(),
+            "pv.logic.known",
+        )
+        .ok()?;
+    let code = builder.build_select(known, clean, code, "pv.logic.discriminant");
+    code.ok().map(|value| value.into_int_value())
 }
 
 /// The value bit of an element that is `value`. X/Z and weak states need not
@@ -1150,7 +1124,7 @@ pub(super) fn compact_discriminant<'ctx>(
     encoding: &siox::ir::LogicEncoding,
     value: IntValue<'ctx>,
 ) -> Option<IntValue<'ctx>> {
-    let nibble = context
+    let code = context
         .custom_width_int_type(std::num::NonZeroU32::new(CODE_BITS)?)
         .ok()?;
     let value = fit(builder, value, CODE_BITS)?;
@@ -1160,7 +1134,7 @@ pub(super) fn compact_discriminant<'ctx>(
             .build_int_compare(
                 IntPredicate::EQ,
                 value,
-                nibble.const_int(*discriminant, false),
+                code.const_int(*discriminant, false),
                 "pv.logic.compact.member",
             )
             .ok()?;
@@ -1169,10 +1143,10 @@ pub(super) fn compact_discriminant<'ctx>(
             .ok()?;
     }
     let field = builder
-        .build_select(binary, nibble.const_zero(), value, "pv.logic.compact")
+        .build_select(binary, code.const_zero(), value, "pv.logic.compact")
         .ok()?
         .into_int_value();
-    extract_region(builder, field, CODE_BITS - rest_bits(), rest_bits())
+    extract_region(builder, field, CODE_BITS - GROUPS, GROUPS)
 }
 
 /// Convert one scalar logic enum through the source-defined `LogicEncoding`

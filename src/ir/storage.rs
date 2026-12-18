@@ -24,18 +24,12 @@ pub(crate) const WIDEST_PACKED_FIELD: u32 = 64;
 /// The bits of a logic element's code.
 pub const CODE_BITS: u32 = 4;
 
-/// Whether a companion has the bits of its elements' codes grouped: those that
-/// are not in the value plane, a group for each, one bit per element. Otherwise
-/// it has a field of [`CODE_BITS`] per element, which says nothing of a `'0'`
-/// or `'1'` but that the value plane has it.
-pub const GROUPED: bool = true;
-
 /// Whether the value plane of elements none of which is unknown is the number
-/// they count as: grouped, it has the value of a binary code and the lowest bit
-/// of any other, which every code but an unknown one has to be its value.
+/// they count as: it has the value of a binary code and the lowest bit of any
+/// other, which every code but an unknown one has to be its value.
 pub(crate) fn known_planes_count(encoding: &LogicEncoding) -> bool {
     let counts = |(code, bit): (&u64, &bool)| {
-        let plane = match encoding.binary.contains(code) || !GROUPED {
+        let plane = match encoding.binary.contains(code) {
             true => *bit,
             false => code & 1 == 1,
         };
@@ -44,16 +38,13 @@ pub(crate) fn known_planes_count(encoding: &LogicEncoding) -> bool {
     encoding.value_bits.iter().all(counts)
 }
 
-/// The groups a companion is in, one after another.
-pub const GROUPS: u32 = if GROUPED { CODE_BITS - 1 } else { 1 };
-
-/// The bits each element has in a group.
-pub const GROUP_BITS: u32 = if GROUPED { 1 } else { CODE_BITS };
+/// The groups a companion is in, one after another: one for each bit of a
+/// code above the lowest, which the value plane has, one bit per element.
+pub const GROUPS: u32 = CODE_BITS - 1;
 
 /// The groups of a companion and the value plane before them: every bit of
-/// every code, as lowering has a value's companion until it is stored. Not
-/// grouped, that is the companion alone.
-pub(crate) const CODE_GROUPS: u32 = if GROUPED { CODE_BITS } else { 1 };
+/// every code, as lowering has a value's companion until it is stored.
+pub(crate) const CODE_GROUPS: u32 = CODE_BITS;
 
 /// Bits of a companion that stay together when elements move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +58,7 @@ pub struct CompanionPart {
 
 /// The width of a companion of `elements`.
 pub fn companion_width(elements: u32) -> Option<u32> {
-    elements.checked_mul(GROUPS * GROUP_BITS)
+    elements.checked_mul(GROUPS)
 }
 
 /// Where the companion of `total` elements has what belongs to the `width`
@@ -88,26 +79,17 @@ pub(crate) fn group_parts(
     offset: u32,
     width: u32,
 ) -> impl DoubleEndedIterator<Item = CompanionPart> + Clone {
-    parts((groups, GROUP_BITS), total, offset, width)
-}
-
-fn parts(
-    (groups, bits): (u32, u32),
-    total: u32,
-    offset: u32,
-    width: u32,
-) -> impl DoubleEndedIterator<Item = CompanionPart> + Clone {
     (0..groups).map(move |group| CompanionPart {
-        whole: (group * total + offset) * bits,
-        alone: group * width * bits,
-        width: width * bits,
+        whole: group * total + offset,
+        alone: group * width,
+        width,
     })
 }
 
 /// The words that have ones where a value of `groups` has what belongs to the
 /// `width` elements from `offset` on, of `total`.
 pub(crate) fn group_mask(groups: u32, total: u32, offset: u32, width: u32) -> Vec<u64> {
-    let bits = (groups * GROUP_BITS) as usize * total as usize;
+    let bits = groups as usize * total as usize;
     let mut words = vec![0u64; bits.div_ceil(64).max(1)];
     for part in group_parts(groups, total, offset, width) {
         for bit in part.whole..part.whole + part.width {
@@ -120,36 +102,25 @@ pub(crate) fn group_mask(groups: u32, total: u32, offset: u32, width: u32) -> Ve
 /// The words of the companion that holds `codes`, the first at the lowest bit.
 /// A binary code is zero in it: the value plane has those.
 pub fn companion_words(codes: &[u64], binary: &[u64]) -> Vec<u64> {
-    words_of(GROUPED, codes, binary)
-}
-
-/// The words of every bit of `codes`: the value plane and then the companion
-/// when they are grouped, else the companion.
-pub(crate) fn code_words(codes: &[u64], binary: &[u64]) -> Vec<u64> {
-    match GROUPED {
-        true => layout_words((CODE_BITS, 1), 0, codes),
-        false => companion_words(codes, binary),
-    }
-}
-
-fn words_of(grouped: bool, codes: &[u64], binary: &[u64]) -> Vec<u64> {
     let known = |code: &u64| if binary.contains(code) { 0 } else { *code };
     let codes: Vec<u64> = codes.iter().map(known).collect();
-    // The value plane has the lowest bit of a grouped code.
-    match grouped {
-        true => layout_words((CODE_BITS - 1, 1), 1, &codes),
-        false => layout_words((1, CODE_BITS), 0, &codes),
-    }
+    // The value plane has the lowest bit of a code.
+    layout_words(GROUPS, 1, &codes)
 }
 
-/// The words of `codes` without their lowest `skipped` bits, in groups.
-fn layout_words(layout: (u32, u32), skipped: u32, codes: &[u64]) -> Vec<u64> {
+/// The words of every bit of `codes`: the value plane and then the companion.
+pub(crate) fn code_words(codes: &[u64]) -> Vec<u64> {
+    layout_words(CODE_GROUPS, 0, codes)
+}
+
+/// The words of `codes` without their lowest `skipped` bits, in `groups`.
+fn layout_words(groups: u32, skipped: u32, codes: &[u64]) -> Vec<u64> {
     let total = codes.len() as u32;
-    let bits = total as usize * (layout.0 * layout.1) as usize;
+    let bits = total as usize * groups as usize;
     let mut words = vec![0; bits.div_ceil(64).max(1)];
     for (element, code) in (0..).zip(codes) {
         let mut left = code >> skipped;
-        for part in parts(layout, total, element, 1) {
+        for part in group_parts(groups, total, element, 1) {
             let mask = (1 << part.width) - 1;
             words[part.whole as usize / 64] |= (left & mask) << (part.whole % 64);
             left >>= part.width;
@@ -157,12 +128,6 @@ fn layout_words(layout: (u32, u32), skipped: u32, codes: &[u64]) -> Vec<u64> {
     }
     words
 }
-
-/// Whether arrays of vectors are packed signals, each element in a field.
-pub const PACKED_VECTORS: bool = true;
-
-/// Whether arrays of structs are packed signals, each element in a field.
-pub const PACKED_STRUCTS: bool = true;
 
 /// Whether a vector of elements of `encoding` keeps codes beyond its value
 /// plane: whether they can be more than the two binary values.
@@ -273,8 +238,8 @@ pub fn element_field(bits: u32) -> Option<u32> {
 /// it is a vector or a struct that can be stored so.
 pub fn composite_field(layout: &SourceLayout, holds_codes: &dyn Fn(&str) -> bool) -> Option<u32> {
     let composite = match &layout.kind {
-        LayoutKind::Packed { family, .. } => PACKED_VECTORS && !family.is_empty(),
-        LayoutKind::Struct { .. } => PACKED_STRUCTS && !kept_apart(layout),
+        LayoutKind::Packed { family, .. } => !family.is_empty(),
+        LayoutKind::Struct { .. } => !kept_apart(layout),
         _ => false,
     };
     if !composite {
@@ -545,28 +510,24 @@ mod tests {
     }
 
     #[test]
-    /// What the parts of some elements name is the companion those have alone,
-    /// whichever way a companion is laid out.
+    /// What the parts of some elements name is the companion those have alone.
     fn parts_are_the_companion_of_the_elements_alone() {
         let bit = |words: &[u64], at: u32| words[at as usize / 64] >> (at % 64) & 1;
         let codes: Vec<u64> = (0..70)
             .map(|at| [0, 1, 2, 3, 8, 9, 10, 12, 14][at * at % 9])
             .collect();
-        for grouped in [false, true] {
-            let whole = words_of(grouped, &codes, &[0, 1]);
-            for (offset, width) in [(0, 70), (0, 1), (69, 1), (3, 64), (60, 10)] {
-                let some = &codes[offset as usize..(offset + width) as usize];
-                let alone = words_of(grouped, some, &[0, 1]);
-                let mut covered = 0;
-                let layout = if grouped { (3, 1) } else { (1, 4) };
-                for part in parts(layout, 70, offset, width) {
-                    for at in 0..part.width {
-                        assert_eq!(bit(&whole, part.whole + at), bit(&alone, part.alone + at));
-                    }
-                    covered += part.width;
+        let whole = companion_words(&codes, &[0, 1]);
+        for (offset, width) in [(0, 70), (0, 1), (69, 1), (3, 64), (60, 10)] {
+            let some = &codes[offset as usize..(offset + width) as usize];
+            let alone = companion_words(some, &[0, 1]);
+            let mut covered = 0;
+            for part in companion_parts(70, offset, width) {
+                for at in 0..part.width {
+                    assert_eq!(bit(&whole, part.whole + at), bit(&alone, part.alone + at));
                 }
-                assert_eq!(covered, width * if grouped { 3 } else { 4 });
+                covered += part.width;
             }
+            assert_eq!(covered, width * GROUPS);
         }
     }
 

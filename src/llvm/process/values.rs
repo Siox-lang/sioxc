@@ -91,7 +91,7 @@ fn plane_at<'ctx>(
 ) -> Option<IntValue<'ctx>> {
     let packed = |layout: &SourceLayout| packed_logic_layout(design, layout).is_some();
     let own = process_value_layout(design, id)
-        .filter(|own| GROUPED && packed(layout) && packed(own) && *own != layout);
+        .filter(|own| packed(layout) && packed(own) && *own != layout);
     match own {
         Some(own) => {
             let plane = process_value_in_layout(
@@ -1984,8 +1984,8 @@ pub(super) fn process_value<'ctx>(
                     index_sites,
                     cache,
                 )?;
-                // A logic scalar joins as its value bit; its discriminant
-                // is the element's companion nibble.
+                // A logic scalar joins as its value bit; the bits of its
+                // code above it are the element's in the companion.
                 let part = match logic {
                     Some(encoding) => builder
                         .build_int_z_extend(

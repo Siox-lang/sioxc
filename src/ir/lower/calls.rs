@@ -2504,7 +2504,7 @@ impl<'a> Lowering<'a> {
                     let bit = part.left;
                     // The element holds whatever value is written, `'X'` as
                     // much as `'1'`: the value plane takes its bit, and the
-                    // companion its discriminant (`merge_meta`).
+                    // companion the rest of its code (`merge_meta`).
                     let element_enum = match &layout.kind {
                         LayoutKind::Packed {
                             element_enum: Some(element),
@@ -2530,8 +2530,8 @@ impl<'a> Lowering<'a> {
                     let metavalue = literal.is_some_and(|discriminant| {
                         encoding.is_some_and(|encoding| !encoding.binary.contains(&discriminant))
                     });
-                    // A logic enum read is its discriminant; its low bit is the
-                    // value plane's for '0'/'1', and the nibble decides the rest.
+                    // A logic enum read is its code; its low bit is the value
+                    // plane's, and the companion has the bits above it.
                     let scalar = match literal {
                         None => self.logic_scalar(value),
                         Some(_) => None,
