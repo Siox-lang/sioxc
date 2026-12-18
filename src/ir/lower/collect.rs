@@ -73,6 +73,7 @@ impl<'a> Lowering<'a> {
             meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
             code_elements: HashMap::new(),
             compare_companions: HashMap::new(),
+            compare_elements: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
             depth_exceeded: std::cell::RefCell::new(Vec::new()),
             procedural_loop: std::cell::Cell::new(None),

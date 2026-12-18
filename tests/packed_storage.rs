@@ -273,6 +273,80 @@ impl LogicEncoding for Level {
     }
 }
 
+/// A vector's operators are its elements' own: `and`, `or` and `not` of a
+/// vector of a user's logic type give, per element, what that type's impls
+/// give, in hardware as in a testbench. Hardware once took std's tables for
+/// every vector, so `'X' and '0'` was `'0'` here too, and `not 'X'` was
+/// `'X'`. The tables are unlike std's on purpose: `'Z'` dominates `and`,
+/// `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_vector_of_a_users_logic_type_uses_its_tables() {
+    let lines = run(
+        "own_tables",
+        r#"module own_tables;
+use core::ops::LogicEncoding;
+enum Q { 'X' = 7, '0' = 3, '1' = 10, 'Z' = 12 }
+impl LogicEncoding for Q {
+    fn to_bool() -> Bool { return self == '1'; }
+    fn is_binary() -> Bool { return self == '0' or self == '1'; }
+    fn is_high_impedance() -> Bool { return self == 'Z'; }
+    fn to_x01() -> Q { if self == 'Z' { return 'X'; } return self; }
+}
+impl And<Q, Q> for Q {
+    fn and(rhs: Q) -> Q {
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' and rhs == '1' { return '1'; }
+        return '0';
+    }
+}
+impl Or<Q, Q> for Q {
+    fn or(rhs: Q) -> Q {
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' or rhs == '1' { return '1'; }
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        return '0';
+    }
+}
+impl Not<Q> for Q {
+    fn not() -> Q {
+        if self == '0' { return '1'; }
+        if self == '1' { return '0'; }
+        if self == 'X' { return 'Z'; }
+        return 'X';
+    }
+}
+struct Word([Q]);
+entity E {
+    a: Word<4> in, b: Word<4> in,
+    y: Word<4> out, z: Word<4> out, n: Word<4> out, m: Word<4> out
+}
+impl E { y = a and b; z = a or b; n = not a; m = not (a and b); }
+#[test] entity T {}
+impl T {
+    let a: Word<4> = "0X1Z"; let b: Word<4> = "0001";
+    let y: Word<4>; let z: Word<4>; let n: Word<4>; let m: Word<4>;
+    let dut: E = { .a = a, .b = b, .y = y, .z = z, .n = n, .m = m };
+    run: process {
+        for step in 0..1 {
+            if step == 1 { a = "Z10X"; b = "1Z1Z"; }
+            await 1ns;
+            print!("| {} {} {} {}", y, z, n, m);
+            let la: Word<4> = a; let lb: Word<4> = b;
+            let ly: Word<4> = la and lb; let lz: Word<4> = la or lb;
+            let ln: Word<4> = not la; let lm: Word<4> = not (la and lb);
+            print!("| {} {} {} {}", ly, lz, ln, lm);
+        }
+    }
+}
+"#,
+    );
+    let first = "0X0Z 0X11 1Z0X 1Z1X";
+    let second = "ZZ0Z 111X X01Z XX1X";
+    assert_eq!(lines, [first, first, second, second]);
+}
+
 /// A character the element has no variant for is an error where it is written.
 /// `"1X10"` into a vector of `Bit` passed the checker, which knew only std's
 /// nine symbols, and failed when the test ran.

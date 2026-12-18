@@ -192,36 +192,47 @@ impl<'a> Lowering<'a> {
     /// Whether `e` is typed as a scalar logic enum (`Logic`), whose read is
     /// its discriminant rather than one value bit.
     pub(super) fn is_logic_scalar(&self, e: &ast::Expr) -> bool {
+        self.logic_scalar(e).is_some()
+    }
+
+    /// The logic enum `e` is a scalar of, if it is one.
+    pub(super) fn logic_scalar(&self, e: &ast::Expr) -> Option<&str> {
         let logic = |name: &str| {
             self.logic_encodings
                 .keys()
-                .any(|key| key.rsplit("::").next() == name.rsplit("::").next())
+                .find(|key| key.rsplit("::").next() == name.rsplit("::").next())
+                .map(String::as_str)
         };
         // Hardware bodies carry no checked types: a signal says it itself.
         if let Some(id) = expr_path(e).and_then(|path| self.locals.get(&path)) {
             let signal = &self.out.signals[id.0 as usize];
             if !self.out.meta_of.contains_key(&id.0)
                 && !self.out.array_element_enums.contains_key(&id.0)
-                && signal.enum_type.as_deref().is_some_and(logic)
             {
-                return true;
+                if let Some(element) = signal.enum_type.as_deref().and_then(logic) {
+                    return Some(element);
+                }
             }
         }
-        matches!(
-            self.expr_types.get(&ast::expr_span(e)),
-            Some(crate::types::Ty::Named(definition, ..))
-                if self.resolved.def(*definition).is_some_and(|definition| {
-                    self.logic_encodings
-                        .keys()
-                        .any(|key| key.rsplit("::").next() == Some(definition.name.as_str()))
-                })
-        )
+        match self.expr_types.get(&ast::expr_span(e)) {
+            Some(crate::types::Ty::Named(definition, ..)) => {
+                let definition = self.resolved.def(*definition)?;
+                logic(definition.name.as_str())
+            }
+            _ => None,
+        }
     }
 
-    /// A logic discriminant's value-plane bit: the encoding's for it (`'X'`
-    /// reads 0, as a literal's does), not its low bit.
-    pub(super) fn logic_value_bit(&self, discriminant: &Expr, span: crate::diag::Span) -> Expr {
-        let Some(encoding) = self.logic_encoding(DEFAULT_LOGIC_TYPE) else {
+    /// A discriminant of the logic enum `element`'s value-plane bit: the
+    /// encoding's for it (`'X'` reads 0, as a literal's does), not its low
+    /// bit.
+    pub(super) fn logic_value_bit(
+        &self,
+        element: &str,
+        discriminant: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let Some(encoding) = self.logic_encoding(element) else {
             return discriminant.clone();
         };
         let mut ones = encoding
@@ -261,13 +272,6 @@ impl<'a> Lowering<'a> {
     /// rather than the backend.
     pub(super) fn logic_encoding(&self, ty: &str) -> Option<&LogicEncoding> {
         self.logic_encodings.get(ty)
-    }
-
-    /// The discriminant of `'X'`, from std's encoding rather than a constant.
-    pub(super) fn x_disc(&self) -> u64 {
-        self.logic_encoding(DEFAULT_LOGIC_TYPE)
-            .and_then(LogicEncoding::canonical_unknown)
-            .unwrap_or(0)
     }
 
     /// Rewrite every `Expr::Logic(c)` left in the design — those a typed context

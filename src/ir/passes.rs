@@ -643,6 +643,9 @@ pub(super) struct MetaTemps {
     /// operand, by (old state, companion, element count): built once per
     /// driver instead of once per operation reading it.
     pub(super) unknown_tests: HashMap<(bool, u32, u32), Expr>,
+    /// The enum of the elements of the vector whose codes are being built:
+    /// its tables decide what an operator gives for each element.
+    pub(super) element: Option<String>,
 }
 
 /// The values both arms of a selection read, with its entry activity.
@@ -669,6 +672,7 @@ impl MetaTemps {
             bound: false,
             shared: Vec::new(),
             unknown_tests: HashMap::new(),
+            element: None,
         }
     }
 
@@ -690,6 +694,7 @@ impl MetaTemps {
             bound: false,
             shared: Vec::new(),
             unknown_tests: HashMap::new(),
+            element: None,
         }
     }
 }

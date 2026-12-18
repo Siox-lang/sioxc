@@ -440,8 +440,8 @@ impl<'a> Lowering<'a> {
                     let value = self.lower_expr(part);
                     // A `Logic` part joins as its value bit; the rest of its
                     // code is the element's companion.
-                    let value = if self.is_logic_scalar(part) {
-                        let bit = self.logic_value_bit(&value, ast::expr_span(part));
+                    let value = if let Some(element) = self.logic_scalar(part) {
+                        let bit = self.logic_value_bit(element, &value, ast::expr_span(part));
                         let mut arena = self.source_values.borrow_mut();
                         let id = arena.append(&bit, ast::expr_span(part), None);
                         let explicit = source_values::ExplicitMeta {

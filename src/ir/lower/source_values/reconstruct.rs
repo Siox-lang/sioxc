@@ -16,6 +16,7 @@ impl SourceValues {
         encodings: &HashMap<u32, LogicEncoding>,
         default_encoding: Option<&LogicEncoding>,
         computed: &HashMap<ProcessValueId, (u32, u32)>,
+        layouts: &HashMap<u32, SourceLayout>,
     ) -> Vec<ProcessValueId> {
         let SourceValues {
             ir: mut old,
@@ -170,24 +171,40 @@ impl SourceValues {
                 let (companion, meta) = self.meta_companion(signal, span, meta_of)?;
                 let (encoding, &elements) = (encodings.get(&companion)?, elems.get(&companion)?);
                 let read = (self.reference(original), self.reference(meta));
-                // A slice may reach past the elements there are.
-                let (width, meta) = match signal == original {
-                    true => (elements, read.1),
+                // A slice may reach past the elements there are, and reads
+                // zeros there (`integer(v)` is `v[63..0]`).
+                let (width, sliced, meta) = match signal == original {
+                    true => (elements, elements, read.1),
                     false => {
+                        let sliced = high.checked_sub(low)? + 1;
                         let high = high.min(elements.checked_sub(1)?);
                         let range = (high, low.min(high));
                         let meta = self.companion_slice(&read.1, GROUPS, elements, range, span);
-                        (high.checked_sub(low)? + 1, meta)
+                        (high.checked_sub(low)? + 1, sliced, meta)
                     }
                 };
                 let number = self.number_plane(&read.0, &meta, width, encoding, span);
+                let number = match sliced > width {
+                    true => self.at_width(&number, sliced, span),
+                    false => number,
+                };
                 Some(self.append(&number, span, None))
             });
             if let Some(number) = number {
                 self.ir.values[number.0 as usize].ty =
                     self.ir.values[original.0 as usize].ty.clone();
-                self.ir.value_layouts[number.0 as usize] =
-                    self.ir.value_layouts[original.0 as usize].clone();
+                // A read of a signal is the number its declaration says, signed
+                // or not; the read itself need not carry that.
+                let declared = match &self.ir.values[original.0 as usize].kind {
+                    ProcessValueKind::Signal { signals, .. } => {
+                        signals.first().and_then(|signal| layouts.get(&signal.0))
+                    }
+                    _ => None,
+                };
+                self.ir.value_layouts[number.0 as usize] = self.ir.value_layouts
+                    [original.0 as usize]
+                    .clone()
+                    .or_else(|| declared.cloned());
                 stored.insert(number, original);
                 mapped.push(number);
                 continue;
@@ -281,7 +298,8 @@ impl SourceValues {
                                 signals: vec![SignalId(companion)],
                                 state: ProcessSignalState::Current,
                             };
-                            (self.meta_kind(kind, span), elements)
+                            let encoding = encodings.get(&companion);
+                            (self.meta_kind(kind, span), elements, encoding)
                         });
                     let width = |companion| elems.get(&companion).copied();
                     let signal = stored.get(&signal).copied().unwrap_or(signal);
@@ -292,8 +310,10 @@ impl SourceValues {
                             Some((encodings.get(&companion)?, meta, width(companion)?, GROUPS))
                         })
                         .or_else(|| {
-                            let (meta, elements) = explicit_base.or(computed_base)?;
-                            Some((default_encoding?, meta, elements, CODE_GROUPS))
+                            let explicit =
+                                explicit_base.map(|(meta, elements)| (meta, elements, None));
+                            let (meta, elements, encoding) = explicit.or(computed_base)?;
+                            Some((encoding.or(default_encoding)?, meta, elements, CODE_GROUPS))
                         })
                         .map(|(encoding, meta, elements, groups)| {
                             let mut meta = self.reference(meta);
@@ -581,6 +601,7 @@ pub(super) mod tests {
                 &[(1, encoding.clone())].into(),
                 None,
                 &HashMap::new(),
+                &HashMap::new(),
             );
             for driver in &mut draft.drivers {
                 arena.remap_expression(&mut driver.expr, &mapped);
@@ -709,6 +730,7 @@ pub(super) mod tests {
                 &[(1, encoding.clone())].into(),
                 None,
                 &HashMap::new(),
+                &HashMap::new(),
             );
             let actual = crate::ir::derive::materialize_digital_expression(
                 &arena.ir,
@@ -814,8 +836,14 @@ pub(super) mod tests {
             .iter()
             .map(|expression| arena.import_test_fragment(expression, span, None))
             .collect::<Vec<_>>();
-        let mapped =
-            arena.reconstruct_metavalues(&meta_of, &elems, &encodings, None, &HashMap::new());
+        let mapped = arena.reconstruct_metavalues(
+            &meta_of,
+            &elems,
+            &encodings,
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert!(
             arena.ir.validate(3).is_empty(),
             "{:?}",
@@ -884,6 +912,7 @@ pub(super) mod tests {
             &HashMap::new(),
             &HashMap::new(),
             None,
+            &HashMap::new(),
             &HashMap::new(),
         );
         assert_eq!(arena.ir.values, before);
@@ -970,6 +999,7 @@ pub(super) mod tests {
             &[(1, 8)].into(),
             &[(1, encoding)].into(),
             None,
+            &HashMap::new(),
             &HashMap::new(),
         );
         for root in [first, second] {
