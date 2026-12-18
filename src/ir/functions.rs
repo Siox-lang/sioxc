@@ -808,6 +808,14 @@ impl<'a> FunctionIndex<'a> {
                 if let Some(function) = self.get_definition(id) {
                     return Some(function);
                 }
+                // An impl's own member called by its bare name from that
+                // impl's body (`double(x)` in `impl Top`), as the checker's
+                // `callee_declaration` selects it (#292, #391).
+                if path.segments.len() == 1 {
+                    if let Some(function) = self.impl_method(id) {
+                        return Some(function);
+                    }
+                }
             }
             if let Some(key) = self.associated_path_key(path) {
                 let (owner, name) = split_associated_key(&key);
