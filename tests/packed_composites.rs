@@ -538,6 +538,71 @@ impl T {
     assert_eq!(changes(&["all[1]", "inner"], "a"), ["10"]);
 }
 
+/// An array of vectors in a field of each element of an array of structs
+/// shows in a waveform by its elements, each by its digits, as it did when
+/// every element had signals of its own; stored in the element's field, it
+/// showed as one word of its value planes and codes.
+#[test]
+fn waveforms_show_arrays_in_fields_of_elements_by_element() {
+    let dir = build(
+        "nested_waves",
+        r#"module t;
+use std::bits::unsigned;
+struct P { pub x: unsigned<4>, pub arr: [unsigned<2>; 2] }
+entity E { p: [P; 2] in, all: [P; 2] out }
+impl E { all = p; }
+#[test] entity T {}
+impl T {
+    let p: [P; 2] = [{ .x = "1XZ0", .arr = ["1X", "Z0"] }, { .x = 0, .arr = [1, 2] }];
+    let all: [P; 2];
+    let e: E = { .p = p, .all = all };
+    run: process { await 1ns; p[1].arr[1] = "Z1"; await 1ns; }
+}
+"#,
+    );
+    let wave = dir.join("waves.vcd");
+    let status = Command::new(dir.join("test")).arg("-o").arg(&wave).output();
+    assert!(status.unwrap().status.success());
+    let text = std::fs::read_to_string(wave).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    // The changes of the variable `name` in the scope `scope`, its parents'
+    // `$scope module` lines in order.
+    let changes = |scopes: &[&str], name: &str| {
+        let mut open = Vec::new();
+        let mut id = None;
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.as_slice() {
+                ["$scope", "module", scope, "$end"] => open.push(*scope),
+                ["$upscope", "$end"] => {
+                    open.pop();
+                }
+                ["$var", "wire", _, code, var, "$end"]
+                    if *var == name && open.ends_with(scopes) =>
+                {
+                    assert!(id.replace(code.to_string()).is_none(), "two {name}: {text}");
+                }
+                _ => {}
+            }
+        }
+        let id = id.unwrap_or_else(|| panic!("no {name}: {text}"));
+        let values = text.lines().filter_map(|line| {
+            let (value, of) = line.split_once(' ')?;
+            (of == id).then(|| value.trim_start_matches('b').to_string())
+        });
+        values.collect::<Vec<_>>()
+    };
+    for scope in ["all[0]", "p[0]"] {
+        assert_eq!(changes(&[scope], "x"), ["1xz0"]);
+        assert_eq!(changes(&[scope], "arr[0]"), ["1x"]);
+        assert_eq!(changes(&[scope], "arr[1]"), ["z0"]);
+    }
+    for scope in ["all[1]", "p[1]"] {
+        assert_eq!(changes(&[scope], "arr[0]"), ["01"]);
+        assert_eq!(changes(&[scope], "arr[1]"), ["10", "z1"]);
+    }
+}
+
 /// Delayed writes of elements, of their fields and of digits of those keep
 /// each digit's codes with it, and each scalar has one waveform whichever
 /// statement writes it: a digit written to change sooner cancels the later

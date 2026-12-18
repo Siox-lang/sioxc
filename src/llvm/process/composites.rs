@@ -8,7 +8,7 @@
 //! a companion grouped over all of them. These convert one to the other.
 
 use super::*;
-use siox::ir::storage::{codes_held, stored_leaves, StoredLeaf};
+use siox::ir::storage::{codes_held, companion_spans, stored_leaves, StoredLeaf};
 
 /// The element of a packed `layout` of vectors or structs, and the bits each
 /// takes.
@@ -76,10 +76,12 @@ pub(super) fn element_leaves(design: &Design, element: &SourceLayout) -> Vec<Sto
     stored_leaves(element, &holds).unwrap_or_default()
 }
 
-/// Whether an element of the packed `layout` holds the codes of a vector.
+/// Whether an element of the packed `layout` holds the codes of a vector,
+/// one in an array in a field of it too, where seeding finds them.
 pub(super) fn composite_holds_codes(design: &Design, layout: &SourceLayout) -> bool {
+    let holds = codes_held(&design.logic_encodings);
     composite_element(layout)
-        .is_some_and(|(element, _)| (element_leaves(design, element).iter()).any(|leaf| leaf.codes))
+        .is_some_and(|(element, _)| !companion_spans(element, &holds).is_empty())
 }
 
 /// The value of an element, and its companion when its type has one, read

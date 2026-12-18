@@ -5946,3 +5946,74 @@ assert int(gdb.parse_and_eval('$_exitcode')) == 0
     );
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// An array of structs whose only metavalues are in an array of vectors in a
+/// field of each element shows by its symbols: the `$logic` view looked for
+/// codes in the element's own vectors alone and left this one out.
+#[test]
+fn logic_views_show_arrays_in_fields_of_elements() {
+    let directory =
+        std::env::temp_dir().join(format!("siox_dwarf_nested_logic_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("nested.siox");
+    let text = r#"module nested_logic;
+use std::bits::unsigned;
+struct Q { pub n: integer, pub arr: [unsigned<2>; 2] }
+#[test] entity T {}
+impl T {
+    let qs: [Q; 2] = [{ .n = 5, .arr = ["1X", "Z0"] }, { .n = 6, .arr = [1, 2] }];
+    stimulus: process {
+        let local: [Q; 2] = qs;
+        await 1ns;
+        assert!(local[0].n == 5 and qs[1].n == 6, "inspect");
+    }
+}"#;
+    std::fs::write(&source, text).unwrap();
+    let line = text
+        .lines()
+        .position(|line| line.contains("\"inspect\""))
+        .unwrap()
+        + 1;
+    let debug = directory.join("debug.bin");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
+    command.args([
+        "--std",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/std"),
+        "--test",
+        "--debug",
+    ]);
+    success(command.arg(&source).arg("-o").arg(&debug).output().unwrap());
+    if Command::new("gdb").arg("--version").output().is_ok() {
+        let python = format!(
+            r#"import gdb
+gdb.Breakpoint({source:?} + ':{line}')
+gdb.execute('run')
+def item(v, i): return v[i] if v.type.code == gdb.TYPE_CODE_ARRAY else v['[' + str(i) + ']']
+def symbols(v): return ''.join(str(item(v, i)).strip("'") for i in [1, 0])
+for name in ['T::qs$logic', 'local$logic']:
+    view = gdb.parse_and_eval(name)
+    seen = [(int(item(view, e)['n']), symbols(item(item(view, e)['arr'], 0)), symbols(item(item(view, e)['arr'], 1))) for e in [0, 1]]
+    assert seen == [(5, '1X', 'Z0'), (6, '01', '10')], (name, str(view))
+gdb.execute('continue')
+assert int(gdb.parse_and_eval('$_exitcode')) == 0
+"#,
+            source = source.to_string_lossy(),
+        );
+        success(
+            Command::new("gdb")
+                .args(["-nx", "-q", "--batch"])
+                .arg(&debug)
+                .args([
+                    "-ex",
+                    "set disable-randomization off",
+                    "-ex",
+                    &format!("python {python}"),
+                ])
+                .output()
+                .unwrap(),
+        );
+    } else {
+        eprintln!("GDB unavailable: nested logic view probe skipped");
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}

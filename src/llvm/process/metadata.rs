@@ -57,6 +57,22 @@ struct WaveLeaf {
 /// label first. A waveform shows each as a signal of its own.
 fn wave_composite(design: &Design, signal: &siox::ir::Signal) -> Option<Vec<WaveLeaf>> {
     let layout = design.source_layouts.get(&signal.path)?;
+    let mut out = Vec::new();
+    wave_composite_leaves(design, layout, "", 0, &mut out)?;
+    Some(out)
+}
+
+/// The leaves of every element of the packed `layout`, whose lowest bit is
+/// at `low`, named after `prefix`. An array of vectors or structs in a field
+/// of an element shows its own elements, each with its codes, as it did
+/// before the array was stored in that field.
+fn wave_composite_leaves(
+    design: &Design,
+    layout: &SourceLayout,
+    prefix: &str,
+    low: u32,
+    out: &mut Vec<WaveLeaf>,
+) -> Option<()> {
     let (element, field) = composite_element(layout)?;
     let LayoutKind::Packed {
         width,
@@ -67,24 +83,28 @@ fn wave_composite(design: &Design, signal: &siox::ir::Signal) -> Option<Vec<Wave
         return None;
     };
     let leaves = element_leaves(design, element);
-    let mut out = Vec::new();
     for position in (0..width / field).rev() {
-        let (_, low) = ElementSpan::one(position, field).bits();
+        let (_, lowest) = ElementSpan::one(position, field).bits();
+        let name = format!("{prefix}[{}]", range.label_at(position));
         for leaf in &leaves {
+            let at = low + lowest + leaf.offset;
+            let name = format!("{name}{}", leaf.path);
+            if wave_composite_leaves(design, &leaf.layout, &name, at, out).is_some() {
+                continue;
+            }
             let element_enum = match &leaf.layout.kind {
                 LayoutKind::Packed { element_enum, .. } => element_enum.clone(),
                 _ => None,
             };
-            let at = low + leaf.offset;
             out.push(WaveLeaf {
-                name: format!("[{}]{}", range.label_at(position), leaf.path),
+                name,
                 bits: (at, leaf.value),
                 codes: leaf.codes.then_some(at + leaf.value),
                 element_enum,
             });
         }
     }
-    Some(out)
+    Some(())
 }
 
 /// Translate a std-defined logic encoding to the four VCD states. Weak values

@@ -199,9 +199,11 @@ as the signal, so binding one to the other copies the bits. The runtime reads a
 leaf's codes from the same signal: `sx_wave_signal_companions` names the signal
 itself and `sx_wave_signal_companion_fields` the bit its companion starts at.
 Waveforms and the debugger show each element as a separate signal did: a
-vector of digits, or a struct by its fields. The debugger's `name$logic` view
-of such an array, or of a struct with one in a field, reads each element's codes
-out of its field; no companion is needed.
+vector of digits, or a struct by its fields, an array in a field by its
+elements. The debugger's `name$logic` view of such an array, or of a struct
+with one in a field, reads each element's codes out of its field; no companion
+is needed. Both follow an array in a field of an element into its elements'
+fields for their codes, as `storage::companion_spans` does.
 
 Contested elements resolve one by one: where drivers of the array write the
 same element, each of its leaves resolves digit by digit through its enum's
