@@ -724,3 +724,14 @@ local mask costs what the loop does. Left for whoever takes it: merging element
 loops whose result feeds an expression, and one masked write of the grouped
 companion for an element write of a signal up to two words (40 instructions
 over a copy at 8 elements, IR lowering).
+
+### 2026-12-19 — Claude — element loops into expressions, bit methods, unsigned sums (wip/std-words)
+
+Next on wip/std-words: (1) the compile time of `leading_zeros`/`trailing_zeros`
+at 64 bits (over 10 minutes), wherever it goes; (2) `src/ir/element_loops.rs`
+merging element loops whose result feeds an expression, then std's
+`count_ones`/`leading_zeros`/`trailing_zeros` log-step over that mask;
+(3) hardware's `integer(m + m)` of an `unsigned<8>` not wrapping, and the two
+engines' disagreement on arithmetic over metavalues, with differential tests.
+Still away from `src/ir/lower/{metavalue,resolution,logic_planes}.rs` and
+composites/constant tables where I can.
