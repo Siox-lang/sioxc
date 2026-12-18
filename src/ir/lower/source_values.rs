@@ -102,6 +102,9 @@ pub(super) struct SourceValues {
     /// is the parts' together, not the logic `or` table's (`'Z' or '0'` is
     /// `'X'`). Consumed by metavalue propagation, before any remap.
     pub(super) disjoint_joins: HashSet<ProcessValueId>,
+    /// `xor`s against all-ones that are a vector's `not`: each element is
+    /// what its enum's `not` gives, which `xor` with `'1'` need not be.
+    pub(super) complements: HashSet<ProcessValueId>,
     /// Physical bit projections used to compute companion planes, not source
     /// element reads. Keep this intent until read reconstruction has finished.
     raw_bits: HashSet<ProcessValueId>,
@@ -191,6 +194,21 @@ impl SourceValues {
     pub(super) fn node(&self, id: ProcessValueId) -> Expr {
         super::super::derive::digital_node(&self.ir, id, |child| self.child(child))
             .expect("source hardware values use digital arena operations")
+    }
+
+    /// The operation `id` is, as its elements see it: a vector's `not` is the
+    /// `not` it was written as, whatever it is computed as.
+    pub(super) fn operation(&self, id: ProcessValueId) -> Expr {
+        match self.node(id) {
+            Expr::Binary { lhs, rhs, .. } if self.complements.contains(&id) => {
+                let rhs = match *lhs {
+                    Expr::Const(_) | Expr::WideConst(_) => rhs,
+                    _ => lhs,
+                };
+                Expr::Unary { op: UnOp::Not, rhs }
+            }
+            node => node,
+        }
     }
 
     pub(super) fn may_have_meta(
@@ -1492,6 +1510,7 @@ mod tests {
             &HashMap::new(),
             None,
             &HashMap::new(),
+            &HashMap::new(),
         );
         let mut draft = HardwareDraft::default();
         draft.drivers.push(Driver {
@@ -1653,6 +1672,7 @@ mod tests {
             &HashMap::new(),
             None,
             &HashMap::new(),
+            &HashMap::new(),
         );
         let mut draft = HardwareDraft::default();
         draft.drivers.push(Driver {
@@ -1727,6 +1747,7 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             None,
+            &HashMap::new(),
             &HashMap::new(),
         );
         let value = mapped[value.0 as usize];

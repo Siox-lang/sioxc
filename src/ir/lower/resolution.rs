@@ -673,10 +673,12 @@ impl<'a> Lowering<'a> {
                     let mut temps = self.meta_temps.borrow_mut();
                     let outer = temps.cond.clone();
                     let outer_guard = temps.guard;
+                    let outer_element = temps.element.replace(element.to_string());
                     self.set_meta_guard(&mut temps, driver.cond.clone());
                     let metadata = self.codes(&driver.expr, width, &mut temps);
                     temps.cond = outer;
                     temps.guard = outer_guard;
+                    temps.element = outer_element;
                     metadata
                 };
                 match &driver.cond {

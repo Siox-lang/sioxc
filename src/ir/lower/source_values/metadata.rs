@@ -221,6 +221,23 @@ impl SourceValues {
         }
     }
 
+    /// The codes of `elements` that have the value plane of `value` and the
+    /// companion of `codes`.
+    pub(in crate::ir::lower) fn with_plane(
+        &mut self,
+        value: &Expr,
+        codes: &Expr,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        if !GROUPED {
+            return codes.clone();
+        }
+        let (_, meta) = self.stored_of(&Expr::Const(0), codes, elements, span);
+        let plane = self.stored_plane(value, elements, span);
+        self.paired(plane, meta, elements, span)
+    }
+
     /// Codes of `elements` put together from a value plane as it is stored
     /// and a companion. What moves or cuts their elements does so to each
     /// of the two, so that a part of the codes of a signal is a part of the

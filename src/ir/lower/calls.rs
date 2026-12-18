@@ -2480,12 +2480,15 @@ impl<'a> Lowering<'a> {
                     });
                     // A logic enum read is its discriminant; its low bit is the
                     // value plane's for '0'/'1', and the nibble decides the rest.
-                    let discriminant = literal.is_none() && self.is_logic_scalar(value);
+                    let scalar = match literal {
+                        None => self.logic_scalar(value),
+                        Some(_) => None,
+                    };
+                    let discriminant = scalar.is_some();
                     let raw = element.clone();
-                    let element = if discriminant {
-                        self.logic_value_bit(&element, *span)
-                    } else {
-                        element
+                    let element = match scalar {
+                        Some(scalar) => self.logic_value_bit(scalar, &element, *span),
+                        None => element,
                     };
                     let merged = self.merge_slice(
                         current.clone(),

@@ -381,6 +381,8 @@ struct Lowering<'a> {
     /// operand's canonical value -> (companion signal, elements). The
     /// metavalue rule reads only signal companions when it is resolved.
     compare_companions: HashMap<ProcessValueId, (u32, u32)>,
+    /// The enum of the elements of such a companion, by its signal.
+    compare_elements: HashMap<u32, String>,
     /// Value names that resolved to nothing while lowering. Name
     /// resolution deliberately leaves plain value identifiers to later
     /// stages, and this is the stage that knows every signal, constant

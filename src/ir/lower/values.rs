@@ -64,9 +64,12 @@ impl<'a> Lowering<'a> {
             // all `'X'` where `std_logic_1164` inverts per element and leaves
             // `1111X011`.
             let value = lower(rhs);
-            self.source_values
-                .borrow_mut()
-                .binary(BinOp::Xor, &value, &mask, ast::expr_span(rhs))
+            let mut arena = self.source_values.borrow_mut();
+            let complement = arena.binary(BinOp::Xor, &value, &mask, ast::expr_span(rhs));
+            if let Expr::Canonical { value, .. } = &complement {
+                arena.complements.insert(*value);
+            }
+            complement
         })
     }
 

@@ -620,7 +620,7 @@ impl<'a> Lowering<'a> {
                         }
                     }
                     None => {
-                        let node = self.source_node(*value);
+                        let node = self.source_values.borrow().operation(*value);
                         guarded = matches!(node, Expr::Select { .. });
                         self.lower_meta_ir(&node, width, temps)
                     }
@@ -696,7 +696,7 @@ impl<'a> Lowering<'a> {
                 ]
                 .into_iter()
                 .filter_map(|(meta, operand_width)| {
-                    let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+                    let encoding = self.element_encoding(temps.element.as_deref())?;
                     // `any_unknown` reads the operand once per element, so an
                     // inline operand is deep-copied `operand_width` times.
                     // Bind it once and let the unroll read a leaf.
@@ -729,10 +729,14 @@ impl<'a> Lowering<'a> {
                     })
                 })
                 .reduce(|a, b| self.source_binary(BinOp::Or, &a, &b, anchor))?;
-                let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
-                let all_x = vec![self.x_disc(); width as usize];
-                let all_x = source_values::ExplicitMeta::of(&all_x, encoding).meta;
+                let encoding = self.element_encoding(temps.element.as_deref())?;
                 let known = self.clean_codes(e, width, temps);
+                // Of elements that are never unknown, none is unknown now.
+                let Some(unknown) = encoding.canonical_unknown() else {
+                    return Some(known);
+                };
+                let all_x = vec![unknown; width as usize];
+                let all_x = source_values::ExplicitMeta::of(&all_x, encoding).meta;
                 Some(self.source_select(&cond, &all_x, &known, temps.anchor))
             }
             Expr::Select { cond, then, els } => {
@@ -811,9 +815,39 @@ impl<'a> Lowering<'a> {
                     rhs,
                     temps.anchor,
                 );
-                Some(self.resized(&shifted, elements, width, temps))
+                let shifted = self.resized(&shifted, elements, width, temps);
+                if !self.is_number(lhs) {
+                    return Some(shifted);
+                }
+                // A number has bits above its elements, which a right shift
+                // brings down: the value plane is what the shift gives.
+                let value = self.source_binary(*op, lhs, rhs, temps.anchor);
+                let mut arena = self.source_values.borrow_mut();
+                Some(arena.with_plane(&value, &shifted, width, temps.anchor))
             }
             _ => None,
+        }
+    }
+
+    /// Whether `e` is the result of arithmetic, a number rather than
+    /// elements: its value has bits above the elements it is stored in.
+    fn is_number(&self, e: &Expr) -> bool {
+        let node = match e {
+            Expr::Canonical { value, .. } => self.source_node(*value),
+            e => e.clone(),
+        };
+        match node {
+            Expr::Binary {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                ..
+            }
+            | Expr::Unary { op: UnOp::Neg, .. } => true,
+            Expr::Binary {
+                op: BinOp::Shl | BinOp::Shr | BinOp::AShr,
+                lhs,
+                ..
+            } => self.is_number(&lhs),
+            _ => false,
         }
     }
 
@@ -1055,7 +1089,7 @@ impl<'a> Lowering<'a> {
                 if let Some(known) = arena.known_elementwise(*value, elements, encoding) {
                     return Some(known);
                 }
-                arena.node(*value)
+                arena.operation(*value)
             }
             expression => expression.clone(),
         };
@@ -1106,10 +1140,35 @@ impl<'a> Lowering<'a> {
         Some(found)
     }
 
-    /// The companion of a bitwise expression, each element the one std's
-    /// tables give for its operands' (`0 and X = 0`, `1 or X = 1`).
+    /// The encoding and operator tables of the elements `element` names, or
+    /// std's default logic type's where nothing names them.
+    fn element_encoding(&self, element: Option<&str>) -> Option<&LogicEncoding> {
+        element
+            .and_then(|element| self.logic_encoding(element))
+            .or_else(|| self.logic_encoding(DEFAULT_LOGIC_TYPE))
+    }
+
+    /// The enum of the elements of the vectors `expression` reads, where all
+    /// of them have the same one.
+    fn read_element(&self, expression: &Expr) -> Option<String> {
+        let reads = match expression {
+            Expr::Current(signal) | Expr::Old(signal) => vec![*signal],
+            Expr::Canonical { reads, .. } => reads.to_vec(),
+            _ => return None,
+        };
+        let mut elements = reads
+            .iter()
+            .filter_map(|signal| self.out.array_element_enums.get(&signal.0));
+        let first = elements.next()?;
+        elements
+            .all(|element| element == first)
+            .then(|| first.clone())
+    }
+
+    /// The companion of a bitwise expression, each element the one its
+    /// element's tables give for its operands' (`0 and X = 0`, `1 or X = 1`).
     fn elementwise_meta(&self, e: &Expr, width: u32, temps: &mut MetaTemps) -> Option<Expr> {
-        let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+        let encoding = self.element_encoding(temps.element.as_deref())?;
         let expression = self.elementwise(e, width, encoding)?;
         let mut clean = true;
         let inputs = expression
@@ -1390,6 +1449,7 @@ impl<'a> Lowering<'a> {
             let companion = self.out.meta_of.get(&driver.target.0).copied();
             temps.ctx = driver.ctx;
             temps.anchor = self.out.signals[driver.target.0 as usize].declaration_span;
+            temps.element = self.out.array_element_enums.get(&driver.target.0).cloned();
             self.set_meta_guard(&mut temps, driver.cond.clone());
             let elements = self.element_count(driver.target);
             // A driver of some elements has the whole value all the same: its
@@ -1434,6 +1494,7 @@ impl<'a> Lowering<'a> {
                 let companion = self.out.meta_of.get(&update.target.0).copied();
                 temps.ctx = block_ctx;
                 temps.anchor = self.out.signals[update.target.0 as usize].declaration_span;
+                temps.element = self.out.array_element_enums.get(&update.target.0).cloned();
                 let guard = match &update.cond {
                     Some(condition) => self.source_write_guard(
                         &Some(block_condition.clone()),
@@ -1525,11 +1586,15 @@ impl<'a> Lowering<'a> {
             if width == 0 {
                 continue;
             }
+            temps.element = self.read_element(&expression);
             let Some(meta) = self.lower_meta_ir(&expression, width, &mut temps) else {
                 continue;
             };
             if let Expr::Current(signal) = materialize(meta, self.code_bits(width), &mut temps) {
                 self.compare_companions.insert(operand, (signal.0, width));
+                if let Some(element) = temps.element.clone() {
+                    self.compare_elements.insert(signal.0, element);
+                }
             }
         }
 
@@ -1639,13 +1704,21 @@ impl<'a> Lowering<'a> {
         let mut encodings = encodings;
         for &(companion, width) in self.compare_companions.values() {
             elems.insert(companion, width);
-            if let Some(encoding) = &default_encoding {
+            let element = self.compare_elements.get(&companion).map(String::as_str);
+            if let Some(encoding) = self.element_encoding(element) {
                 encodings
                     .entry(companion)
                     .or_insert_with(|| encoding.clone());
             }
         }
         let computed = self.compare_companions.clone();
+        let layouts: HashMap<u32, SourceLayout> = meta_of
+            .keys()
+            .filter_map(|&base| {
+                let path = &self.out.signals[base as usize].path;
+                Some((base, self.out.source_layouts.get(path)?.clone()))
+            })
+            .collect();
         let arena = self.source_values.get_mut();
         let mapped = arena.reconstruct_metavalues(
             &meta_of,
@@ -1653,6 +1726,7 @@ impl<'a> Lowering<'a> {
             &encodings,
             default_encoding.as_ref(),
             &computed,
+            &layouts,
         );
         for expression in self.hardware.expressions_mut() {
             arena.remap_expression(expression, &mapped);
