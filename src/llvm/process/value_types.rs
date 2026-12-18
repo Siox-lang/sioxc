@@ -791,6 +791,12 @@ fn process_value_signed_here(
     let Some(value) = design.process_ir.values.get(id.0 as usize) else {
         return Ok(false);
     };
+    // A checked index is its index, passed on unchanged: an `integer<0..2>`
+    // holding 2 in two bits is no -2 because the check is typed `integer`.
+    // Read as one, `vs[i] = 6` wrote `vs[1]`.
+    if let ProcessValueKind::CheckedIndex { index, .. } = value.kind {
+        return Err(vec![index]);
+    }
     let event = matches!(
         value.kind,
         ProcessValueKind::Signal {

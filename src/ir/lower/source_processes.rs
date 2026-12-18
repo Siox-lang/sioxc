@@ -6843,10 +6843,17 @@ fn checked_process_index(
     let mut valid = None;
     let mut label = range.left;
     loop {
+        // A kernel integer label reads as signed: in the two bits of an
+        // `integer<0..2>` index, `2` was -2 and matched no value the index
+        // can hold, so `vs[i]` with `i == 2` failed its range check.
+        let label_width = match ty {
+            Some(crate::types::Ty::Integer) => width.max(signed_bits(label)),
+            _ => width,
+        };
         let literal = push_value(
             span,
             ty.clone(),
-            Some(width),
+            Some(label_width),
             ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
             context,
         );
@@ -6903,6 +6910,12 @@ fn checked_process_index(
     )
 }
 
+/// The bits `value` takes as a signed number, its sign among them.
+fn signed_bits(value: i64) -> u32 {
+    let magnitude = if value < 0 { !value } else { value };
+    u64::BITS + 1 - magnitude.leading_zeros()
+}
+
 fn process_display_kind(
     expression: &ast::Expr,
     value: ProcessValueId,
@@ -6933,6 +6946,19 @@ fn process_display_kind(
         if natural && matches!(ty, Some(crate::types::Ty::Integer)) {
             return Some(ProcessDisplayKind::Unsigned);
         }
+    }
+    // So does a testbench variable or element of such a type, which its
+    // layout says: `i: integer<0..2>` holding 2 printed -2.
+    let natural = matches!(
+        process_value_source_layout(value, context.process_ir).map(|layout| &layout.kind),
+        Some(LayoutKind::Scalar {
+            domain: crate::ir::ScalarDomain::Integer,
+            value_range: Some((left, right)),
+            ..
+        }) if *left.min(right) >= 0
+    );
+    if natural && matches!(ty, Some(crate::types::Ty::Integer)) {
+        return Some(ProcessDisplayKind::Unsigned);
     }
     match ty.as_ref() {
         Some(ty) => process_display_kind_for_type(ty, context).or_else(|| {

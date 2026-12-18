@@ -102,3 +102,47 @@ fn issues_150_162_structural_trait_targets_are_rejected_at_the_impl() {
         );
     }
 }
+
+/// A testbench variable of `integer<0..2>` keeps 2 in its two bits. As an
+/// index it was compared with labels built in those two bits as signed
+/// numbers, where 2 is -2, so `vs[i]` with `i == 2` failed "index 2 is
+/// outside declared range 0..2"; the checked index, typed `integer`, read as
+/// -2 too, and `vs[i] = 6` on an array in one signal wrote `vs[1]`. Each got
+/// by only while no other integer variable had another width, whose layout
+/// then stood in for the type's. Printed, the variable showed -2.
+#[test]
+fn ranged_integer_variables_index_and_print_as_their_values() {
+    let out = compile(
+        "ranged_index",
+        r#"module m;
+use std::bits::unsigned;
+#[test] entity T {}
+impl T {
+    let i: integer<0..2> = 0;
+    let k: integer<0..3> = 0;
+    let n: integer<-2..1> = 0;
+    process {
+        let vs: [unsigned<4>; 3] = [1, 2, 3];
+        let xs: [integer; 3] = [1, 2, 3];
+        let ws: [integer; -2..1] = [10, 11, 12, 13];
+        i = 2; k = 3; n = -2;
+        await 1ns;
+        vs[i] = 6; xs[i] = 6; ws[n] = 20;
+        print!("|a {} {} {} {} {} {}", i, k, n, vs[i], xs[i], ws[n]);
+        let j: integer<0..2> = 2;
+        vs[j] = 7; xs[j] = 7;
+        print!("|b {} {} {} {} {} {}", vs[0], vs[1], vs[2], xs[0], xs[1], xs[2]);
+        n = 1;
+        await 1ns;
+        ws[n] = 21;
+        print!("|c {} {} {} {}", ws[-2], ws[-1], ws[0], ws[1]);
+    }
+}
+"#,
+        true,
+    );
+    assert!(out.contains("|a 2 3 -2 6 6 20"), "{out}");
+    assert!(out.contains("|b 1 2 7 1 2 7"), "{out}");
+    assert!(out.contains("|c 20 11 12 21"), "{out}");
+    assert!(!out.contains("outside declared range"), "{out}");
+}
