@@ -246,6 +246,11 @@ pub(super) fn process_value_supported_in_layout(
                 && selected.is_some_and(|selected| {
                     selected.width == width
                         && process_value_supported_in_layout(design, *base, base_layout, supported)
+                        // A narrow constrained integer element widens by its
+                        // own range, as a variable of it does.
+                        || matches!(selected.layout.kind, LayoutKind::Scalar { .. })
+                            && matches!(layout.kind, LayoutKind::Scalar { .. })
+                            && has(id)
                 })
         }
         ProcessValueKind::String(text) => {

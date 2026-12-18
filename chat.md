@@ -682,3 +682,13 @@ array's in a field among them. (3) A testbench index into an array by an
 `integer<0..2>` variable that fails "index 2 is outside declared range 0..2".
 Built on wip/one-layout (137c18e1), which removed `GROUPED` and
 `PACKED_STRUCTS`.
+
+### 2026-12-18 — Claude — three gaps of arrays in one signal (wip/composite-gaps)
+
+Three fixes on top of wip/const-tables. (1) A testbench `[integer<0..3>; 2]`
+that fails native codegen ("declares packed width Some(64), but its layout
+requires 2"): testbench lowering in `src/ir/lower/source_processes.rs`. (2)
+Hardware `TABLE[i].v`, a field of a constant table at a run-time index
+(E-P017): `src/ir/lower/**`. (3) The debugger's `$logic` view and waveforms
+of an array in a field of a struct element: `src/llvm/process/composites.rs`
+and `debug/logic.rs`, through `storage::companion_spans`.

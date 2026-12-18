@@ -146,3 +146,36 @@ impl T {
     assert!(out.contains("|c 20 11 12 21"), "{out}");
     assert!(!out.contains("outside declared range"), "{out}");
 }
+
+/// An element of a testbench array of ranged integers is read in the array's
+/// frame, 2 bits for `integer<0..3>`, and widens by its own range: as the 64
+/// bits of its type it contradicted its layout, and the test did not build.
+#[test]
+fn ranged_integer_array_elements_read_in_their_frame() {
+    let out = compile(
+        "ranged_elements",
+        r#"module m;
+#[test] entity T {}
+impl T {
+    let u: [integer<0..3>; 2] = [3, 2];
+    let s: [integer<-4..3>; 2] = [-3, 3];
+    process {
+        await 1ns;
+        print!("|a {} {} {} {}", u[0], u[1], s[0], s[1]);
+        let k: integer<0..1> = 1;
+        let a: integer = u[k];
+        let b: integer = s[0];
+        let c: integer<0..3> = u[0];
+        print!("|b {} {} {} {} {}", a, b, c, u[k] + 1, s[k - 1] - 1);
+        u[k] = 1;
+        for i in 0..1 { print!("|c {} {}", u[i], s[i]); }
+    }
+}
+"#,
+        true,
+    );
+    assert!(out.contains("|a 3 2 -3 3"), "{out}");
+    assert!(out.contains("|b 2 -3 3 3 -4"), "{out}");
+    assert!(out.contains("|c 3 -3"), "{out}");
+    assert!(out.contains("|c 1 3"), "{out}");
+}

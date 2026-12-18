@@ -415,6 +415,35 @@ pub(super) fn process_value_in_layout<'ctx>(
                     index_sites,
                     cache,
                 )?
+            } else if matches!(layout.kind, LayoutKind::Scalar { .. })
+                && match process_constant_i64(design, *index) {
+                    Some(index) => array_slice(base_layout, index)
+                        .map(|selected| (selected.layout, selected.width)),
+                    None => match &base_layout.kind {
+                        LayoutKind::Array { element, .. } => {
+                            Some((&**element, layout_width(element).unwrap_or(0)))
+                        }
+                        _ => None,
+                    },
+                }
+                .is_some_and(|(element, element_width)| {
+                    element_width != width && matches!(element.kind, LayoutKind::Scalar { .. })
+                })
+            {
+                // A narrow constrained integer element widens by its own
+                // range, as a variable of it does.
+                plane_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    (layout, width),
+                    integer_scalar(layout),
+                    active,
+                    index_sites,
+                    cache,
+                )?
             } else if let Some(index) = process_constant_i64(design, *index) {
                 let selected = array_slice(base_layout, index)?;
                 if selected.width != width {

@@ -17716,7 +17716,15 @@ fn value_ref_with_type_inner(
                 // takes its element layout's, and that layout for the field
                 // read after it (#309, #312).
                 let element = base_layout.as_ref().and_then(array_element_layout);
-                let width = source_value_width(&kind, ty.as_ref(), process, context)
+                // A scalar element is a place in its declaration's frame, as a
+                // variable is: an element of a testbench `[integer<0..3>; 2]`
+                // is 2 bits, not the 64 of its type, which its layout then
+                // contradicted.
+                let scalar = (element.as_ref())
+                    .filter(|element| matches!(element.kind, LayoutKind::Scalar { .. }))
+                    .and_then(SourceLayout::packed_width);
+                let width = scalar
+                    .or_else(|| source_value_width(&kind, ty.as_ref(), process, context))
                     .or_else(|| base_layout.as_ref().filter(|_| packed).map(SourceLayout::field))
                     .or_else(|| {
                         element
