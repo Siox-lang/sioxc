@@ -96,6 +96,8 @@ use std::bits::unsigned;
 
 const UP: [unsigned<8>; 1..4] = [10, 20, 30, 40];
 const DOWN: [unsigned<8>; 3..0] = [10, 20, 30, 40];
+const COPY: [unsigned<8>; 8..5] = UP;
+const TAIL: [unsigned<8>; 7..5] = DOWN[2..];
 
 entity Top {
     sel: integer in,
@@ -106,10 +108,10 @@ entity Top {
 }
 
 impl Top {
-    a = UP[1];
-    b = DOWN[3];
-    c = UP[sel];
-    d = DOWN[sel];
+    a = UP[1] + COPY[8];
+    b = DOWN[3] + TAIL[7];
+    c = UP[sel] + COPY[10 - sel];
+    d = DOWN[sel] + TAIL[sel + 5];
 }
 
 #[test]
@@ -124,8 +126,8 @@ impl TB {
     process {
         sel = 2;
         await 1ns;
-        assert!(a == 10 and b == 10, "static {} {}", a, b);
-        assert!(c == 20 and d == 20, "dynamic {} {}", c, d);
+        assert!(a == 20 and b == 30, "static {} {}", a, b);
+        assert!(c == 30 and d == 40, "dynamic {} {}", c, d);
         assert!(UP[4] == 40 and DOWN[0] == 40, "testbench {} {}", UP[4], DOWN[0]);
         print!("done\n");
     }

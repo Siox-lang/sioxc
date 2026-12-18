@@ -448,3 +448,123 @@ fn a_renamed_library_is_mounted_under_its_alias() {
     assert!(!own_name.succeeded());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn renamed_mounts_keep_definitions_and_generic_argument_binders_portable() {
+    use siox::compiler::Compilation;
+    use siox::resolve::{CrateIdentity, PersistentDefId};
+    use siox::syntax::ast::{expr_span, ImplItem, Item, Stmt};
+    use siox::types::{Ty, TypeImportContext, TypeImportError};
+
+    fn returned_type(compilation: &Compilation) -> &Ty {
+        let value = compilation
+            .entry()
+            .unwrap()
+            .items
+            .iter()
+            .find_map(|item| {
+                let Item::Fn(function) = item else {
+                    return None;
+                };
+                let Stmt::Return {
+                    value: Some(value), ..
+                } = function.body.as_ref()?.stmts.first()?
+                else {
+                    return None;
+                };
+                Some(value)
+            })
+            .expect("fixture return expression");
+        compilation
+            .typed
+            .as_ref()
+            .unwrap()
+            .expr_type(expr_span(value))
+            .unwrap()
+    }
+
+    fn method_identity(compilation: &Compilation) -> &PersistentDefId {
+        let resolved = compilation.resolved.as_ref().unwrap();
+        let method = compilation
+            .modules
+            .iter()
+            .flat_map(|module| &module.items)
+            .filter_map(|item| match item {
+                Item::Impl(implementation) => Some(implementation),
+                _ => None,
+            })
+            .flat_map(|implementation| &implementation.items)
+            .find_map(|member| match member {
+                ImplItem::Fn(method) if method.name.text == "first_word" => Some(method),
+                _ => None,
+            })
+            .expect("fixture method");
+        let definition = resolved.declared(method.name.span).unwrap();
+        resolved.persistent_id(definition).unwrap()
+    }
+
+    let owner = |version| CrateIdentity::new("vendor_uart", version);
+    let library = "module uart;
+        pub struct Packet<N: integer> { pub data: [integer; N] }
+        impl<N: integer> Packet<N> {
+            pub fn first_word() -> integer { return self.data[0]; }
+        }
+        pub fn echo(x: Packet<3>) -> Packet<3> { return x; }";
+    let original = compiler().compile(
+        CompileRequest::new(
+            SourceInput::memory("/library/src/lib.siox", library),
+            Emit::Metadata,
+        )
+        .with_crate_identity(owner("v1")),
+    );
+    assert!(original.succeeded(), "{}", original.render_diagnostics());
+    let portable = original
+        .typed
+        .as_ref()
+        .unwrap()
+        .persistent_type(
+            returned_type(&original),
+            original.resolved.as_ref().unwrap(),
+        )
+        .unwrap();
+
+    let consume = |alias, version| {
+        let source = format!(
+            "module app; use {alias}::Packet;
+            fn echo(x: Packet<3>) -> Packet<3> {{ return x; }}"
+        );
+        compiler().compile(
+            request(&source)
+                .with_module_sources([module(alias, library).with_crate_identity(owner(version))]),
+        )
+    };
+    for alias in ["serial", "peripheral"] {
+        let consumer = consume(alias, "v1");
+        assert!(consumer.succeeded(), "{}", consumer.render_diagnostics());
+        let typed = consumer.typed.as_ref().unwrap();
+        let resolved = consumer.resolved.as_ref().unwrap();
+        let context = TypeImportContext::new(typed, resolved).unwrap();
+        assert_eq!(
+            &context.restore(&portable).unwrap(),
+            returned_type(&consumer)
+        );
+        assert_eq!(
+            typed
+                .persistent_type(returned_type(&consumer), resolved)
+                .unwrap(),
+            portable
+        );
+        assert_eq!(method_identity(&consumer), method_identity(&original));
+    }
+    let updated = consume("serial", "v2");
+    assert!(updated.succeeded(), "{}", updated.render_diagnostics());
+    let context = TypeImportContext::new(
+        updated.typed.as_ref().unwrap(),
+        updated.resolved.as_ref().unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        context.restore(&portable),
+        Err(TypeImportError::MissingDefinition(_))
+    ));
+}
