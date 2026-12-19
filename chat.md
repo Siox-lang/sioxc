@@ -766,3 +766,43 @@ with metavalues reads them clean: seeding in `src/ir/lower/initializers.rs`
 and `composites.rs`. (5) A constant table at a run-time index lowered as a
 select per entry, to be one lookup. Not touching operators over arrays,
 resolution, `$metatmp`, std bit methods, element writes or wide shifts.
+
+### 2026-12-19 — Claude — testbench array tables, masked element writes, spread literals (wip/op-tables)
+
+Three more on wip/op-tables. (1) The testbench engine applies an array
+operator through the element enum's table over all elements at once, from the
+same `LogicEncoding` as hardware: `src/ir/lower/source_processes.rs` and the
+array-operator helpers. (2) An element write at a run-time position on a
+signal of up to two words becomes one masked write of the grouped companion,
+where it wrote each plane apart: the write lowering in `src/ir/lower/**`. The
+std-words agent's word-wise path for signals over 128 bits,
+`src/llvm/process/words.rs`, stays as it is, and I do not touch
+`src/llvm/process/{words,state}.rs`. (3) Arrays of vectors with a spread
+literal operand (`masked`, `flipped`, `literal_meta`) take the table path
+where that is general.
+(4) The compile time of `logic_planes::cover` (`src/ir/logic_planes.rs`):
+a cheaper minimization, the tables it gives the same or smaller.
+(2, also) `src/llvm/process/binary.rs`: a shift by a run-time amount whose own
+bits cannot reach the shifted width (a position zero-extended from an index)
+shifts at that width with no range check. Nothing else in that file changes.
+
+Done (2026-12-19), on wip/op-tables, not pushed: testbench array tables
+(9a7b9c6d); run-time element writes as one masked write of the codes,
+and shifts by a bounded run-time amount without a range check (f069daee);
+IR-value bounds on the array tables (95f9a5a7); `cover` weighs prime
+implicants only (2cb5eb6f, emitted LLVM unchanged over the corpus); and a
+literal operand of an array of vectors stored with its codes for the table
+(`src/ir/lower/source_array_ops.rs`). Found, not fixed: a testbench
+`m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` fails to compile ("process
+value is invalid"), already before this branch.
+
+### 2026-12-19 — Claude — testbench literal operands, ranged integer initial values (wip/op-tables)
+
+Two bugs on wip/op-tables. (1) A testbench `m and ["1111", "1XZ0"]` on
+`[unsigned<4>; 2]` fails to compile ("process value is invalid"): the
+root cause, for every operator and literal shape that takes that path. (2)
+An `integer<2..5> in` port starts at 0 and fails its own range check at
+time 0: the initial value of a ranged integer (port, signal, local, struct
+field) in both engines and both layouts. The IR-arena agent rewrites the
+arena constructors in `src/ir/lower/{source_values,source_processes}.rs` and
+`canonical.rs`; my edits there stay minimal and are named here when made.

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::design::LogicEncoding;
+use super::layout::{LayoutKind, SourceLayout};
 use super::storage::CODE_BITS;
 
 /// Operations on values of one width, that of a companion.
@@ -49,11 +50,18 @@ pub(crate) struct Packed<'v, V> {
 /// (`care`) and the values they must have (`value`).
 type Products = Vec<(u16, u16)>;
 
+/// The points of a function of at most eight bits, one bit each.
+type Points = [u64; 4];
+
+thread_local! {
+    static COVERS: RefCell<HashMap<(Points, Points, u32), Products>> = RefCell::default();
+}
+
 /// A small sum of products for `on`, excluding every point in `off`; the rest
 /// are free. Greedy prime cover: the largest implicant first, which is minimal
-/// or close to it for the functions of one or two codes here.
+/// or close to it for the functions of one or two codes here. The same
+/// function, for another operator or encoding, is covered once.
 fn cover(on: &[bool], off: &[bool], vars: u32) -> Products {
-    type Points = [u64; 4];
     let points = 1usize << vars;
     let set = |test: &dyn Fn(usize) -> bool| {
         let mut set: Points = [0; 4];
@@ -62,27 +70,49 @@ fn cover(on: &[bool], off: &[bool], vars: u32) -> Products {
         }
         set
     };
-    let off = set(&|point| off[point]);
-    let mut implicants = Vec::new();
-    for care in 0..points {
-        // Every subset of `care` as the value its tested bits must have.
-        let mut value = care;
-        loop {
-            let covered = set(&|point| point & care == value);
-            if covered
-                .iter()
-                .zip(&off)
-                .all(|(covered, off)| covered & off == 0)
-            {
-                implicants.push((care as u16, value as u16, covered));
-            }
-            if value == 0 {
-                break;
-            }
-            value = (value - 1) & care;
-        }
+    let key = (set(&|point| on[point]), set(&|point| off[point]), vars);
+    if let Some(products) = COVERS.with(|covers| covers.borrow().get(&key).cloned()) {
+        return products;
     }
-    let mut uncovered = set(&|point| on[point]);
+    let (mut uncovered, off, _) = key;
+    // Every cube, each bit tested for 0, for 1 or not at all, with the points
+    // it covers: those of a wider one and a bit's plane.
+    let mut cubes: Vec<(u16, u16, Points)> = vec![(0, 0, set(&|_| true))];
+    for var in 0..vars {
+        let ones = set(&|point| point >> var & 1 == 1);
+        let zeros: Points = std::array::from_fn(|word| !ones[word]);
+        let bit = 1 << var;
+        let mut narrowed = Vec::with_capacity(cubes.len() * 3);
+        for (care, value, covered) in cubes {
+            let within = |plane: &Points| -> Points {
+                std::array::from_fn(|word| covered[word] & plane[word])
+            };
+            narrowed.push((care | bit, value, within(&zeros)));
+            narrowed.push((care | bit, value | bit, within(&ones)));
+            narrowed.push((care, value, covered));
+        }
+        cubes = narrowed;
+    }
+    // Which cubes are implicants, by what they test and for which values.
+    let mut implicant = vec![false; points * points];
+    for (care, value, covered) in &cubes {
+        let disjoint = covered.iter().zip(&off).all(|(set, off)| set & off == 0);
+        implicant[usize::from(*care) * points + usize::from(*value)] = disjoint;
+    }
+    let implicant =
+        |care: u16, value: u16| implicant[usize::from(care) * points + usize::from(value)];
+    // The largest implicant is a prime one: any that tests a bit less covers
+    // as much with fewer tests. So only primes are weighed, as many as the
+    // function has, not the 3^8 cubes.
+    let prime = |(care, value): (u16, u16)| {
+        let mut tested = (0..vars)
+            .map(|var| 1u16 << var)
+            .filter(|bit| care & bit != 0);
+        implicant(care, value) && tested.all(|bit| !implicant(care & !bit, value & !bit))
+    };
+    let primes: Vec<_> = (cubes.into_iter())
+        .filter(|(care, value, _)| prime((*care, *value)))
+        .collect();
     let mut products = Products::new();
     while uncovered.iter().any(|word| *word != 0) {
         let gain = |covered: &Points| -> u32 {
@@ -92,7 +122,7 @@ fn cover(on: &[bool], off: &[bool], vars: u32) -> Products {
                 .map(|(a, b)| (a & b).count_ones())
                 .sum()
         };
-        let best = implicants
+        let best = primes
             .iter()
             .max_by_key(|(care, value, covered)| {
                 // Fewer tested bits, then the lowest bits, for a stable choice.
@@ -108,6 +138,7 @@ fn cover(on: &[bool], off: &[bool], vars: u32) -> Products {
         }
         products.push((best.0, best.1));
     }
+    COVERS.with(|covers| covers.borrow_mut().insert(key, products.clone()));
     products
 }
 
@@ -536,6 +567,96 @@ pub(crate) fn companion<O: PlaneOps, L: Clone + PartialEq>(
     companion
 }
 
+/// Where an array in one signal keeps the bits of its elements' codes, and
+/// of which enum they are: what an operator on all its elements at once
+/// reads and writes, in either engine.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ArrayCodes {
+    /// The enum of the elements.
+    pub(crate) element: String,
+    /// The bits of the array.
+    pub(crate) width: u32,
+    /// A one where each element's code has its lowest bit.
+    pub(crate) starts: Vec<u64>,
+    /// How far apart the bits of one code are.
+    pub(crate) stride: u32,
+    /// The bits of a code that are stored.
+    pub(crate) bits: u32,
+}
+
+impl ArrayCodes {
+    /// Where `layout` keeps the codes of its elements: an array of an enum
+    /// each code in a field, its bits side by side; an array of vectors of
+    /// one each vector in a field, its elements' bits a group apart.
+    pub(crate) fn of(
+        layout: &SourceLayout,
+        encodings: &HashMap<String, LogicEncoding>,
+    ) -> Option<Self> {
+        let LayoutKind::Packed {
+            width,
+            field,
+            family,
+            element_enum,
+            element,
+            ..
+        } = &layout.kind
+        else {
+            return None;
+        };
+        if !family.is_empty() || *field == 0 {
+            return None;
+        }
+        let count = width / field;
+        let mut starts = vec![0u64; (*width as usize).div_ceil(64).max(1)];
+        let mut start = |at: u32| starts[at as usize / 64] |= 1 << (at % 64);
+        let (name, stride, bits) = match (element_enum, element.as_deref()) {
+            (Some(name), None) => {
+                (0..count).for_each(|position| start(position * field));
+                (name.clone(), 1, *field)
+            }
+            (
+                None,
+                Some(SourceLayout {
+                    kind:
+                        LayoutKind::Packed {
+                            width: length,
+                            family: vector,
+                            element_enum: Some(name),
+                            element: None,
+                            ..
+                        },
+                    ..
+                }),
+            ) if !vector.is_empty() => {
+                for position in 0..count {
+                    (0..*length).for_each(|at| start(position * field + at));
+                }
+                // A vector that holds no more than the binary values keeps its
+                // value plane alone.
+                let holds = super::storage::codes_held(encodings)(name);
+                (name.clone(), *length, if holds { CODE_BITS } else { 1 })
+            }
+            _ => return None,
+        };
+        Some(Self {
+            element: name,
+            width: *width,
+            starts,
+            stride,
+            bits,
+        })
+    }
+
+    /// Its codes as [`interleaved_codes`] reads and writes them.
+    pub(crate) fn interleaved(&self) -> Interleaved<'_> {
+        Interleaved {
+            starts: &self.starts,
+            stride: self.stride,
+            bits: self.bits,
+        }
+    }
+}
+
 /// Codes side by side, each element's bits `stride` apart from its lowest,
 /// which `starts` has a one for: the fields of an array of a logic enum
 /// (stride 1), or the planes of arrays of vectors in fields (stride the
@@ -671,6 +792,90 @@ pub(crate) fn number_plane<O: PlaneOps>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every implicant weighed, as `cover` did before it weighed the primes
+    /// only and kept what it found.
+    fn every_implicant_cover(on: &[bool], off: &[bool], vars: u32) -> Products {
+        let points = 1usize << vars;
+        let set = |test: &dyn Fn(usize) -> bool| {
+            let mut set: Points = [0; 4];
+            for point in (0..points).filter(|&point| test(point)) {
+                set[point / 64] |= 1 << (point % 64);
+            }
+            set
+        };
+        let off = set(&|point| off[point]);
+        let mut implicants = Vec::new();
+        for care in 0..points {
+            let mut value = care;
+            loop {
+                let covered = set(&|point| point & care == value);
+                if covered
+                    .iter()
+                    .zip(&off)
+                    .all(|(covered, off)| covered & off == 0)
+                {
+                    implicants.push((care as u16, value as u16, covered));
+                }
+                if value == 0 {
+                    break;
+                }
+                value = (value - 1) & care;
+            }
+        }
+        let mut uncovered = set(&|point| on[point]);
+        let mut products = Products::new();
+        while uncovered.iter().any(|word| *word != 0) {
+            let gain = |covered: &Points| -> u32 {
+                (covered.iter().zip(&uncovered))
+                    .map(|(a, b)| (a & b).count_ones())
+                    .sum()
+            };
+            let best = (implicants.iter())
+                .max_by_key(|(care, value, covered)| {
+                    (
+                        gain(covered),
+                        std::cmp::Reverse(care.count_ones()),
+                        std::cmp::Reverse((*care, *value)),
+                    )
+                })
+                .unwrap();
+            for (word, covered) in uncovered.iter_mut().zip(&best.2) {
+                *word &= !covered;
+            }
+            products.push((best.0, best.1));
+        }
+        products
+    }
+
+    /// Weighing the prime implicants only gives the products weighing every
+    /// one gave, over functions of one to eight bits of every density.
+    #[test]
+    fn a_cover_weighs_the_primes_only_and_finds_the_same() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..240 {
+            let vars = 1 + round % 8;
+            let points = 1usize << vars;
+            let (on_below, off_below) = [(3, 6), (1, 2), (5, 8), (2, 4)][round as usize / 8 % 4];
+            let (mut on, mut off) = (vec![false; points], vec![false; points]);
+            for point in 0..points {
+                let draw = next() % 8;
+                on[point] = draw < on_below;
+                off[point] = (on_below..off_below).contains(&draw);
+            }
+            assert_eq!(
+                cover(&on, &off, vars),
+                every_implicant_cover(&on, &off, vars),
+                "round {round}, {vars} bits"
+            );
+        }
+    }
 
     /// Planes as numbers of one width.
     struct Numbers(u32);

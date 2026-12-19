@@ -526,6 +526,13 @@ impl<'a> FunctionIndex<'a> {
         }
     }
 
+    /// The impl of `symbol` for `owner` that its logic table is folded from
+    /// (`LogicEncoding::binary_ops`, `unary_ops`): the first declared.
+    pub fn tabled_operator(&self, symbol: &str, owner: &str) -> Option<&'a ast::FnDecl> {
+        let candidates = self.operators.get(symbol, owner)?;
+        candidates.first().map(|(function, _)| *function)
+    }
+
     /// Select the receiver-only `apply(self)` implementation of a unary
     /// operator. Input/output trait parameters describe its contract but do
     /// not add a runtime argument.

@@ -396,7 +396,17 @@ pub(super) fn process_binary<'ctx>(
         operation,
         ProcessBinaryOp::Shl | ProcessBinaryOp::Shr | ProcessBinaryOp::ArithmeticShr
     ) {
-        let shift_width = operand_width.max(right_width);
+        // An amount that cannot reach the width, as the position an index
+        // gives, shifts at the width with no range check: checked at the
+        // amount's 64 bits, a run-time element write took six instructions
+        // a shift.
+        let reach =
+            largest(design, right_id).is_some_and(|amount| amount < u64::from(operand_width));
+        let shift_width = if reach {
+            operand_width
+        } else {
+            operand_width.max(right_width)
+        };
         let left = process_value_at(
             context,
             module,
@@ -422,6 +432,21 @@ pub(super) fn process_binary<'ctx>(
             cache,
         )?;
         let ty = left.get_type();
+        if reach {
+            let shifted = if matches!(operation, ProcessBinaryOp::Shl) {
+                builder.build_left_shift(left, right, "pv.shl").ok()?
+            } else {
+                builder
+                    .build_right_shift(
+                        left,
+                        right,
+                        matches!(operation, ProcessBinaryOp::ArithmeticShr),
+                        "pv.shr",
+                    )
+                    .ok()?
+            };
+            return fit(builder, shifted, result_width);
+        }
         // A constant amount inside the width needs no range check: the
         // checked form cost five instructions more per shift, 1,700 of them
         // in one unrolled square root.
@@ -804,6 +829,40 @@ pub(super) fn process_binary<'ctx>(
         | ProcessBinaryOp::Custom(_) => return None,
     };
     fit(builder, result, result_width)
+}
+
+/// The largest value `id` has, read at any width, where its operations show
+/// one: a constant, a value resized from a narrower one, or their product.
+fn largest(design: &Design, id: ProcessValueId) -> Option<u64> {
+    let value = design.process_ir.values.get(id.0 as usize)?;
+    let ones = |width: u32| u64::MAX.checked_shr(64 - width.min(64)).unwrap_or(0);
+    match &value.kind {
+        ProcessValueKind::Number(ProcessNumber::Integer(words)) => match words.as_slice() {
+            [] => Some(0),
+            [word, rest @ ..] => rest.iter().all(|word| *word == 0).then_some(*word),
+        },
+        // Resized from its operand as that is, cut or zero-extended; a
+        // vector of an integer may be sign-extended instead.
+        ProcessValueKind::RawResize { operand }
+            if !matches!(value.ty, Some(siox::types::Ty::Array { .. })) =>
+        {
+            let operand_width = design
+                .process_ir
+                .values
+                .get(operand.0 as usize)?
+                .bit_width?;
+            let natural = largest(design, *operand).map_or(ones(operand_width), |largest| {
+                largest.min(ones(operand_width))
+            });
+            Some(natural.min(ones(value.bit_width?)))
+        }
+        ProcessValueKind::Binary {
+            operation: ProcessBinaryOp::Mul,
+            left,
+            right,
+        } => largest(design, *left)?.checked_mul(largest(design, *right)?),
+        _ => None,
+    }
 }
 
 /// Width of the packed-vector domain governing a comparison. Integer

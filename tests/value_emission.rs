@@ -325,6 +325,76 @@ fn the_cheapest_operators_stay_cheap() {
     }
 }
 
+/// What the compiler emits for the hardware process `body` of an entity with
+/// `ports` beyond `copy`: IR values, and LLVM instructions before LLVM's
+/// passes.
+fn process_cost(ports: &str, body: &str, copy: &str) -> [usize; 2] {
+    let cost = |body: &str| {
+        let name =
+            format!("process_{ports}_{body}").replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let source = format!(
+            "module cost;\n\
+             use std::bits::unsigned;\n\
+             use std::logic::{{Bit, Logic, ClockLike}};\n\
+             entity E {{ clk: Bit in, i: integer<0..7> in, v: Logic in, {ports} }}\n\
+             impl E {{ process {{ {body} }} }}\n"
+        );
+        let design = compile(&name, &source, Emit::Ir);
+        let ir = siox::llvm::emit_module_ir(&design).unwrap();
+        let start = ir.find("define internal i8 @sx.process.0(").unwrap();
+        let body = &ir[start..];
+        let instructions = instructions(&body[..body.find("\n}").unwrap()]);
+        [design.process_ir.values.len(), instructions]
+    };
+    let ([values, instructions], [copy_values, copy_instructions]) = (cost(body), cost(copy));
+    [values - copy_values, instructions - copy_instructions]
+}
+
+/// An element write at a run-time position (`y[i] = v`) on a vector whose
+/// codes fit two words is one masked write of the codes: an element's bits
+/// lie a group apart, so one mask moved to the position and one placed code
+/// cover all four groups. Each plane written apart, with the companion split
+/// into its groups and joined again, it emitted 73 IR values and 104 LLVM
+/// instructions beyond a copy, which LLVM's passes left at 40 machine
+/// instructions; now 14 of them, and of the IR values and LLVM instructions
+/// left, about half check the index.
+#[test]
+fn a_run_time_element_write_is_one_masked_write_of_the_codes() {
+    for (ports, body, copy, [values, instructions]) in [
+        (
+            "a: unsigned<8> in, y: unsigned<8> out",
+            "y = a; y[i] = v;",
+            "y = a;",
+            [44, 50],
+        ),
+        (
+            "a: unsigned<32> in, y: unsigned<32> out",
+            "y = a; y[i] = v;",
+            "y = a;",
+            [44, 50],
+        ),
+        (
+            "y: unsigned<8> out",
+            "if clk.rising() { y[i] = v; }",
+            "if clk.rising() { y = y; }",
+            [40, 52],
+        ),
+        (
+            "a: [Logic; 8] in, y: [Logic; 8] out",
+            "y = a; y[i] = v;",
+            "y = a;",
+            [32, 42],
+        ),
+    ] {
+        let [value_cost, cost] = process_cost(ports, body, copy);
+        assert!(
+            value_cost <= values && cost <= instructions,
+            "`{body}` on {ports} takes {value_cost} IR values and {cost} instructions \
+             beyond a copy, over {values} and {instructions}"
+        );
+    }
+}
+
 /// A logic type of the source's own, with tables unlike std's: `'Z'`
 /// dominates `and`, `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
 const OWN_LOGIC: &str = "use core::ops::LogicEncoding;\n\
@@ -360,9 +430,10 @@ const OWN_LOGIC: &str = "use core::ops::LogicEncoding;\n\
     \x20   }\n\
     }\n";
 
-/// LLVM instructions of the hardware driver `y = operation` over values of
-/// the array type `ty`, beyond those of a copy.
-fn array_cost(ty: &str, operation: &str) -> usize {
+/// What the compiler emits for the hardware driver `y = operation` over
+/// values of the array type `ty` beyond a copy: IR values, and LLVM
+/// instructions before LLVM's passes.
+fn array_cost(ty: &str, operation: &str) -> [usize; 2] {
     let cost = |operation: &str| {
         let name = format!(
             "array_{}_{}",
@@ -393,9 +464,11 @@ fn array_cost(ty: &str, operation: &str) -> usize {
             Some(instructions(&body[..body.find("\n}").unwrap()]))
         };
         // The stimulus is one process; every other one drives hardware.
-        (0..).map_while(body).sum::<usize>() - body(0).unwrap()
+        let instructions = (0..).map_while(body).sum::<usize>() - body(0).unwrap();
+        [design.process_ir.values.len(), instructions]
     };
-    cost(operation) - cost("x")
+    let ([values, instructions], [copy_values, copy_instructions]) = (cost(operation), cost("x"));
+    [values - copy_values, instructions - copy_instructions]
 }
 
 /// An operator on an array of a logic enum, whose elements keep their codes
@@ -404,27 +477,137 @@ fn array_cost(ty: &str, operation: &str) -> usize {
 /// which lie side by side at the field's stride, or a group apart in arrays
 /// of vectors. Its cost does not grow with the elements. Inlined element by
 /// element, std's scalar `xnor` took 99 machine instructions beyond a copy
-/// over three elements and 603 over sixteen, `not` of a `[[Logic; 3]; 2]` 78,
-/// and an array of a user's own logic type had std's tables, not its own.
+/// over three elements and 603 over sixteen (1,134 IR values, 71 an
+/// element; the table is 39), `not` of a `[[Logic; 3]; 2]` 78, and an array
+/// of a user's own logic type had std's tables, not its own.
 #[test]
 fn an_operator_on_an_array_of_a_logic_enum_is_one_table() {
-    for (ty, operation, budget) in [
-        ("[Logic; 3]", "x xnor z", 30),
-        ("[Logic; 3]", "not x", 16),
-        ("[Logic; 3]", "(not x) and z", 40),
-        ("[Logic; 16]", "x xnor z", 30),
-        ("[Logic; 16]", "x nand z", 30),
-        ("[Logic; 16]", "not x", 16),
-        ("[[Logic; 4]; 2]", "not x", 30),
-        ("[Q; 8]", "x and z", 24),
-        ("[Q; 8]", "not (x or z)", 42),
-        ("[unsigned<4>; 4]", "x xor z", 28),
-        ("[unsigned<4>; 4]", "not x", 16),
+    for (ty, operation, [values, instructions]) in [
+        ("[Logic; 3]", "x xnor z", [45, 30]),
+        ("[Logic; 3]", "not x", [28, 16]),
+        ("[Logic; 3]", "(not x) and z", [62, 40]),
+        ("[Logic; 16]", "x xnor z", [45, 30]),
+        ("[Logic; 16]", "x nand z", [48, 30]),
+        ("[Logic; 16]", "not x", [28, 16]),
+        ("[[Logic; 4]; 2]", "not x", [50, 30]),
+        ("[Q; 8]", "x and z", [32, 24]),
+        ("[Q; 8]", "not (x or z)", [70, 42]),
+        ("[unsigned<4>; 4]", "x xor z", [44, 28]),
+        ("[unsigned<4>; 4]", "not x", [28, 16]),
     ] {
-        let cost = array_cost(ty, operation);
+        let [value_cost, cost] = array_cost(ty, operation);
         assert!(
-            cost <= budget,
-            "{operation} over {ty} takes {cost} instructions, over {budget}"
+            value_cost <= values && cost <= instructions,
+            "{operation} over {ty} takes {value_cost} IR values and {cost} instructions, \
+             over {values} and {instructions}"
+        );
+    }
+}
+
+/// What the compiler emits for a testbench's `y = operation` over values of
+/// the array type `ty` beyond a copy: IR values, and LLVM instructions
+/// before LLVM's passes.
+fn testbench_array_cost(ty: &str, operation: &str) -> [usize; 2] {
+    let cost = |operation: &str| {
+        let name = format!(
+            "testbench_{}_{}",
+            ty.replace(|c: char| !c.is_ascii_alphanumeric(), "_"),
+            operation.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        );
+        let source = format!(
+            "module cost;\n\
+             use std::bits::unsigned;\n\
+             {OWN_LOGIC}\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n\
+             \x20   let x: {ty};\n\
+             \x20   let z: {ty};\n\
+             \x20   let y: {ty};\n\
+             \x20   check: process {{ await 1ns; y = {operation}; await 1ns; }}\n\
+             }}\n"
+        );
+        let design = compile(&name, &source, Emit::TestExecutable);
+        let ir = siox::llvm::emit_module_ir(&design).unwrap();
+        let start = ir.find("define internal i8 @sx.process.0(").unwrap();
+        let body = &ir[start..];
+        let instructions = instructions(&body[..body.find("\n}").unwrap()]);
+        [design.process_ir.values.len(), instructions]
+    };
+    let ([values, instructions], [copy_values, copy_instructions]) = (cost(operation), cost("x"));
+    [values - copy_values, instructions - copy_instructions]
+}
+
+/// A testbench applies an operator on an array of a logic enum through the
+/// same table as hardware, from the same `LogicEncoding`: one sum of products
+/// per code bit over all elements at once. Element by element, std's scalar
+/// `xnor` over sixteen `Logic` took 1,547 IR values beyond a copy, 128 LLVM
+/// instructions and 747 machine instructions (now 29, 20 and 21), `not`
+/// 417 IR values (now 16), and `not` of an array of vectors failed to
+/// compile.
+#[test]
+fn a_testbench_operator_on_an_array_of_a_logic_enum_is_one_table() {
+    for (ty, operation, [values, instructions]) in [
+        ("[Logic; 3]", "x xnor z", [34, 36]),
+        ("[Logic; 16]", "x xnor z", [34, 30]),
+        ("[Logic; 16]", "not x", [20, 16]),
+        ("[Logic; 16]", "(not x) and z", [48, 36]),
+        ("[Q; 8]", "not (x or z)", [50, 52]),
+        ("[unsigned<4>; 3]", "not x", [20, 20]),
+        ("[unsigned<4>; 3]", "x xor z", [32, 34]),
+    ] {
+        let [value_cost, cost] = testbench_array_cost(ty, operation);
+        assert!(
+            value_cost <= values && cost <= instructions,
+            "a testbench's `{operation}` on {ty} takes {value_cost} IR values and {cost} \
+             instructions beyond a copy, over {values} and {instructions}"
+        );
+    }
+}
+
+/// What an operator on an array of a logic enum emits grows with the bits
+/// of a code and the planes they make, not with the elements: the IR values
+/// of sixty-four elements are those of four, in either engine. Element by
+/// element, a testbench's `xnor` took 455, 1,547 and 5,915 over 4, 16 and
+/// 64 elements; the table takes 29 (39 in hardware) at any count.
+#[test]
+fn an_array_operator_emits_as_much_for_any_number_of_elements() {
+    for operation in ["x xnor z", "not x", "(not x) and z"] {
+        for cost in [array_cost, testbench_array_cost] {
+            let [few, some, many] = [4, 16, 64].map(|n| cost(&format!("[Logic; {n}]"), operation));
+            assert_eq!(few[0], some[0], "IR values of `{operation}` over 4 and 16");
+            assert_eq!(
+                some[0], many[0],
+                "IR values of `{operation}` over 16 and 64"
+            );
+        }
+    }
+}
+
+/// A literal operand of an operator on an array of vectors (`m and ["1111",
+/// "1XZ0"]`) is stored as the array keeps it, one constant of their codes,
+/// and the operator is one table over all elements: what it emits does not
+/// grow with them. Element by element, `and` with a literal of strings
+/// emitted 55 IR values beyond a copy over two `unsigned<4>` and 226 over
+/// eight, and `xor` with numbers 38 and 158.
+#[test]
+fn a_literal_operand_of_an_array_of_vectors_is_one_table() {
+    let literal = |elements: &[&str], count: usize| {
+        let elements = elements.iter().cycle().take(count).copied();
+        format!("[{}]", elements.collect::<Vec<_>>().join(", "))
+    };
+    for (operator, spelled, [values, instructions]) in [
+        ("and", &["\"1111\"", "\"1XZ0\""][..], [34, 18]),
+        ("xor", &["unsigned<4>(15)", "unsigned<4>(5)"][..], [34, 18]),
+    ] {
+        let [few, many] = [2, 8].map(|count| {
+            let ty = format!("[unsigned<4>; {count}]");
+            array_cost(&ty, &format!("x {operator} {}", literal(spelled, count)))
+        });
+        assert_eq!(few[0], many[0], "IR values of `{operator}` on {spelled:?}");
+        assert!(
+            many[0] <= values && many[1] <= instructions,
+            "`{operator}` on {spelled:?} takes {many:?}, over {values} and {instructions}"
         );
     }
 }

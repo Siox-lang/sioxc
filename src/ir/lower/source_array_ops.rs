@@ -3,8 +3,7 @@
 use super::source_operators::OperatorOperand;
 use super::source_values::ElementInput;
 use super::*;
-use crate::ir::logic_planes::{self, every_code, Elementwise};
-use crate::ir::storage::CODE_BITS;
+use crate::ir::logic_planes::{every_code, ArrayCodes, Elementwise};
 
 #[derive(Clone, Copy)]
 enum ArrayOperator<'a> {
@@ -214,77 +213,7 @@ impl Lowering<'_> {
     }
 }
 
-/// Where an array in one signal keeps the bits of its elements' codes, and
-/// of which enum they are.
-#[derive(PartialEq)]
-struct CodeLayout {
-    element: String,
-    width: u32,
-    starts: Vec<u64>,
-    stride: u32,
-    bits: u32,
-}
-
 impl Lowering<'_> {
-    /// Where `layout` keeps the codes of its elements: an array of an enum
-    /// each code in a field, its bits side by side; an array of vectors of
-    /// one each vector in a field, its elements' bits a group apart.
-    fn code_layout(&self, layout: &SourceLayout) -> Option<CodeLayout> {
-        let LayoutKind::Packed {
-            width,
-            field,
-            family,
-            element_enum,
-            element,
-            ..
-        } = &layout.kind
-        else {
-            return None;
-        };
-        if !family.is_empty() || *field == 0 {
-            return None;
-        }
-        let count = width / field;
-        let mut starts = vec![0u64; (*width as usize).div_ceil(64).max(1)];
-        let mut start = |at: u32| starts[at as usize / 64] |= 1 << (at % 64);
-        let (name, stride, bits) = match (element_enum, element.as_deref()) {
-            (Some(name), None) => {
-                (0..count).for_each(|position| start(position * field));
-                (name.clone(), 1, *field)
-            }
-            (
-                None,
-                Some(SourceLayout {
-                    kind:
-                        LayoutKind::Packed {
-                            width: length,
-                            family: vector,
-                            element_enum: Some(name),
-                            element: None,
-                            ..
-                        },
-                    ..
-                }),
-            ) if !vector.is_empty() => {
-                for position in 0..count {
-                    (0..*length).for_each(|at| start(position * field + at));
-                }
-                // A vector that holds no more than the binary values keeps its
-                // value plane alone.
-                let holds = crate::ir::storage::codes_held(&self.logic_encodings)(name);
-                (name.clone(), *length, if holds { CODE_BITS } else { 1 })
-            }
-            _ => return None,
-        };
-        Some(CodeLayout {
-            element: name,
-            width: *width,
-            starts,
-            stride,
-            bits,
-        })
-    }
-
     /// `operator` on all elements of arrays in one signal at once, through
     /// the table their enum's impl of it folds to: each bit of a result's
     /// code is a sum of products over the bits of its operands' codes,
@@ -300,7 +229,7 @@ impl Lowering<'_> {
         target: &SourceLayout,
         span: crate::diag::Span,
     ) -> Option<Val> {
-        let layout = self.code_layout(target)?;
+        let layout = ArrayCodes::of(target, &self.logic_encodings)?;
         let encoding = self.logic_encoding(&layout.element)?;
         let element = layout.element.as_str();
         // The table is of the impl the operator selects.
@@ -310,14 +239,17 @@ impl Lowering<'_> {
                 .zip(first(name))
                 .is_some_and(|(chosen, first)| std::ptr::eq(chosen, first))
         };
-        // Operands kept as the target is, whose values hold their codes.
+        // Operands kept as the target is, whose values hold their codes, or
+        // a literal of vectors whose codes are known, stored so.
         let operand = |value: &Val, kept: &SourceLayout| {
-            let Val::Scalar(value) = value else {
-                return None;
+            let value = match value {
+                Val::Scalar(value) => {
+                    let codes = ArrayCodes::of(kept, &self.logic_encodings);
+                    (codes.as_ref() == Some(&layout)).then(|| value.clone())?
+                }
+                Val::Fields(_) => self.stored_literal(value, kept, target, span)?,
             };
-            if self.code_layout(kept).as_ref() != Some(&layout) {
-                return None;
-            }
+            let value = &value;
             let arena = self.source_values.borrow();
             // The codes of a vector computed into an element go there later.
             let ids = arena.reachable(value);
@@ -353,12 +285,8 @@ impl Lowering<'_> {
             _ => return None,
         };
         let inputs: Vec<Expr> = expression.inputs().map(|input| input.0.clone()).collect();
-        let interleaved = logic_planes::Interleaved {
-            starts: &layout.starts,
-            stride: layout.stride,
-            bits: layout.bits,
-        };
         let mut arena = self.source_values.borrow_mut();
+        let interleaved = layout.interleaved();
         let codes =
             arena.interleaved_codes(&expression, &inputs, layout.width, &interleaved, span)?;
         if let Expr::Canonical { value, .. } = &codes {
@@ -366,6 +294,93 @@ impl Lowering<'_> {
         }
         drop(arena);
         Some(self.bind_value_layout(Val::Scalar(codes), target.clone(), span))
+    }
+}
+
+impl Lowering<'_> {
+    /// The literal `value` of vectors, its elements laid out as `kept`, as
+    /// the array of them `target` stores it: each element's codes in its
+    /// field. `None` where the codes of an element are known only once
+    /// metavalues are propagated, as those of a signal it reads.
+    fn stored_literal(
+        &self,
+        value: &Val,
+        kept: &SourceLayout,
+        target: &SourceLayout,
+        span: crate::diag::Span,
+    ) -> Option<Expr> {
+        let LayoutKind::Array {
+            range: Some(range),
+            element,
+        } = &kept.kind
+        else {
+            return None;
+        };
+        let vector = target.composite_element()?;
+        let same = |layout: &SourceLayout| (layout.bit_width(), Self::source_layout_family(layout));
+        if same(element) != same(vector) || range.len()? != target.index_range()?.len()? {
+            return None;
+        }
+        let [leaf] = <[_; 1]>::try_from(self.element_leaves(vector)).ok()?;
+        if leaf.offset != 0 {
+            return None;
+        }
+        let elements = array_elements(value.clone(), *range)?;
+        let stored = (elements.into_iter())
+            .map(|element| {
+                let Val::Scalar(element) = element else {
+                    return None;
+                };
+                // A literal's codes, or a number's, which has no metavalues.
+                let explicit = match &element {
+                    Expr::Canonical { value: id, .. } => (self.source_values.borrow())
+                        .explicit_meta
+                        .get(id)
+                        .filter(|explicit| explicit.elements == leaf.value)
+                        .map(|explicit| explicit.meta.clone()),
+                    _ => None,
+                };
+                let codes = match explicit {
+                    Some(codes) => codes,
+                    None => {
+                        let arena = self.source_values.borrow();
+                        let ids = arena.reachable(&element);
+                        let meta = |id| {
+                            arena.explicit_meta.contains_key(id)
+                                || arena.merge_meta.contains_key(id)
+                        };
+                        if ids.iter().any(meta) {
+                            return None;
+                        }
+                        drop(arena);
+                        words_const(self.constant_bits(&element, leaf.value)?)
+                    }
+                };
+                Some(codes)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // Constant codes, as a literal's mostly are, make one constant.
+        let constant: Option<Vec<_>> = (stored.iter())
+            .map(|codes| self.constant_bits(codes, leaf.bits()))
+            .collect();
+        if let Some(constant) = constant {
+            let field = target.field();
+            let mut words = vec![0u64; (stored.len() as u32 * field).div_ceil(64) as usize];
+            // The first element is the highest.
+            for (position, codes) in constant.iter().rev().enumerate() {
+                for bit in
+                    (0..leaf.bits()).filter(|bit| codes[*bit as usize / 64] >> (bit % 64) & 1 == 1)
+                {
+                    let at = position as u32 * field + bit;
+                    words[at as usize / 64] |= 1 << (at % 64);
+                }
+            }
+            return Some(words_const(words));
+        }
+        let stored = (stored.iter())
+            .map(|codes| (self.source_values.borrow_mut()).at_width(codes, leaf.bits(), span))
+            .collect();
+        Some(self.join_stored(stored, target.field(), span))
     }
 }
 

@@ -9,6 +9,42 @@
 #[cfg(feature = "llvm")]
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
+/// A user's logic type whose tables are unlike std's: `'Z'` dominates
+/// `and`, `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
+#[cfg(feature = "llvm")]
+const OWN_LOGIC: &str = r#"enum Q { 'X' = 7, '0' = 3, '1' = 10, 'Z' = 12 }
+impl LogicEncoding for Q {
+    fn to_bool() -> Bool { return self == '1'; }
+    fn is_binary() -> Bool { return self == '0' or self == '1'; }
+    fn is_high_impedance() -> Bool { return self == 'Z'; }
+    fn to_x01() -> Q { if self == 'Z' { return 'X'; } return self; }
+}
+impl And<Q, Q> for Q {
+    fn and(rhs: Q) -> Q {
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' and rhs == '1' { return '1'; }
+        return '0';
+    }
+}
+impl Or<Q, Q> for Q {
+    fn or(rhs: Q) -> Q {
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' or rhs == '1' { return '1'; }
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        return '0';
+    }
+}
+impl Not<Q> for Q {
+    fn not() -> Q {
+        if self == '0' { return '1'; }
+        if self == '1' { return '0'; }
+        if self == 'X' { return 'Z'; }
+        return 'X';
+    }
+}
+"#;
+
 #[cfg(feature = "llvm")]
 fn run(name: &str, source: &str) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("siox_packed_{name}_{}", std::process::id()));
@@ -345,6 +381,124 @@ impl T {
     let first = "0X0Z 0X11 1Z0X 1Z1X";
     let second = "ZZ0Z 111X X01Z XX1X";
     assert_eq!(lines, [first, first, second, second]);
+}
+
+/// A testbench applies an operator on an array of a logic enum through the
+/// table hardware applies, the one its enum's impl folds to: both give the
+/// same, for a user's logic type too. Element by element, a testbench `not`
+/// of an array of vectors failed to compile.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_operator_on_an_array_gives_the_same_in_either_engine() {
+    let lines = run(
+        "array_tables",
+        &format!(
+            r#"module array_tables;
+use core::ops::LogicEncoding;
+use std::bits::unsigned;
+{own}entity E {{
+    a: [Q; 4] in, b: [Q; 4] in, l: [Logic; 5] in, m: [Logic; 5] in,
+    v: [unsigned<4>; 2] in, w: [unsigned<4>; 2] in,
+    y: [Q; 4] out, n: [Q; 4] out, x: [Logic; 5] out, o: [Logic; 5] out,
+    p: [unsigned<4>; 2] out, q: [unsigned<4>; 2] out
+}}
+impl E {{ y = a and b; n = not (a or b); x = l xnor m; o = (not l) and m; p = v xor w; q = not v; }}
+#[test] entity T {{}}
+impl T {{
+    let a: [Q; 4] = ['0', 'X', '1', 'Z']; let b: [Q; 4] = ['1', '1', 'Z', '0'];
+    let l: [Logic; 5] = ['0', 'X', '1', 'Z', 'W']; let m: [Logic; 5] = ['1', '1', 'U', 'H', '0'];
+    let v: [unsigned<4>; 2] = ["01XZ", "LH-U"]; let w: [unsigned<4>; 2] = ["1100", "0X1Z"];
+    let y: [Q; 4]; let n: [Q; 4]; let x: [Logic; 5]; let o: [Logic; 5];
+    let p: [unsigned<4>; 2]; let q: [unsigned<4>; 2];
+    let dut: E = {{ .a = a, .b = b, .l = l, .m = m, .v = v, .w = w,
+                   .y = y, .n = n, .x = x, .o = o, .p = p, .q = q }};
+    run: process {{
+        await 1ns;
+        print!("| {{}} {{}} {{}} {{}}", y, n, x, o);
+        let ly: [Q; 4] = a and b; let ln: [Q; 4] = not (a or b);
+        let lx: [Logic; 5] = l xnor m; let lo: [Logic; 5] = (not l) and m;
+        print!("| {{}} {{}} {{}} {{}}", ly, ln, lx, lo);
+        let lp: [unsigned<4>; 2] = v xor w; let lq: [unsigned<4>; 2] = not v;
+        for i in 0..1 {{
+            for j in 0..3 {{
+                print!("| {{}} {{}} {{}} {{}}", p[i][j], lp[i][j], q[i][j], lq[i][j]);
+            }}
+        }}
+    }}
+}}
+"#,
+            own = OWN_LOGIC,
+        ),
+    );
+    // `'Z'` dominates the user's `and`, `'X'` its `or`; `not` swaps them.
+    let first = "0XZZ 0Z0X 0XUXX 1X0X0";
+    assert_eq!(lines[..2], [first, first]);
+    let vectors = [
+        "'X' 'X' 'X' 'X'",
+        "'X' 'X' 'X' 'X'",
+        "'0' '0' '0' '0'",
+        "'1' '1' '1' '1'",
+        "'U' 'U' 'U' 'U'",
+        "'X' 'X' 'X' 'X'",
+        "'X' 'X' '0' '0'",
+        "'0' '0' '1' '1'",
+    ];
+    assert_eq!(lines[2..], vectors);
+}
+
+/// A literal operand of an operator on an array of vectors is stored as the
+/// array keeps it, each element's codes in its field, and the operator is
+/// the element enum's table over all of them: the metavalues the literal
+/// spells, `'X'` and `'Z'`, are kept, and a number has none. Element by
+/// element, each was inlined on its own.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_literal_operand_of_an_array_of_vectors_keeps_its_codes() {
+    let lines = run(
+        "literal_operands",
+        r#"module literal_operands;
+use std::bits::unsigned;
+entity E {
+    m: [unsigned<4>; 2] in,
+    p: [unsigned<4>; 2] out, q: [unsigned<4>; 2] out, r: [unsigned<4>; 2] out
+}
+impl E {
+    p = m and ["1111", "1XZ0"];
+    q = m xor [unsigned<4>(15), unsigned<4>(5)];
+    r = [unsigned<4>(3), unsigned<4>(12)] or m;
+}
+#[test] entity T {}
+impl T {
+    let m: [unsigned<4>; 2] = ["01XZ", "UWLH"];
+    let p: [unsigned<4>; 2]; let q: [unsigned<4>; 2]; let r: [unsigned<4>; 2];
+    let dut: E = { .m = m, .p = p, .q = q, .r = r };
+    run: process {
+        await 1ns;
+        let lq: [unsigned<4>; 2] = m xor [unsigned<4>(15), unsigned<4>(5)];
+        let lr: [unsigned<4>; 2] = [unsigned<4>(3), unsigned<4>(12)] or m;
+        for i in 0..1 {
+            for j in 0..3 {
+                print!("| {} {} {} {} {}", p[i][j], q[i][j], lq[i][j], r[i][j], lr[i][j]);
+            }
+        }
+    }
+}
+"#,
+    );
+    // Each bit of each element, lowest first: `p`, then `q` and `r` in
+    // hardware and in the testbench. "01XZ" and "1111" is "01XX", "UWLH" and
+    // "1XZ0" is "UX00".
+    let expected = [
+        "'X' 'X' 'X' '1' '1'",
+        "'X' 'X' 'X' '1' '1'",
+        "'1' '0' '0' '1' '1'",
+        "'0' '1' '1' '0' '0'",
+        "'0' '0' '0' '1' '1'",
+        "'0' '0' '0' '0' '0'",
+        "'X' 'X' 'X' '1' '1'",
+        "'U' 'U' 'U' '1' '1'",
+    ];
+    assert_eq!(lines, expected);
 }
 
 /// A clocked register reads, at its edge, what it computes from the values

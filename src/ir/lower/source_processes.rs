@@ -14930,14 +14930,22 @@ fn inline_process_array_binary_operator(
     if left_len != right_len {
         return None;
     }
+    let span = ast::expr_span(lhs);
+    let left = value_ref_with_type(lhs, process, context, Some(left_type));
+    let right = value_ref_with_type(rhs, process, context, Some(right_type));
+    let result_type = return_type
+        .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
+        .unwrap_or(left_type);
+    if let Some(table) =
+        process_array_operator_table(symbol, &[left, right], result_type, span, context)
+    {
+        return Some(table);
+    }
     let owner = process_type_key(left_element, context)?;
     let input = process_type_key(right_element, context)?;
     let function = context
         .functions
         .get_binary_operator(symbol, &owner, Some(&input))?;
-    let span = ast::expr_span(lhs);
-    let left = value_ref_with_type(lhs, process, context, Some(left_type));
-    let right = value_ref_with_type(rhs, process, context, Some(right_type));
     let left = process_array_elements(left, left_type, span, context)?;
     let right = process_array_elements(right, right_type, ast::expr_span(rhs), context)?;
     let elements = left
@@ -14980,10 +14988,18 @@ fn inline_process_array_unary_operator(
     else {
         return None;
     };
-    let owner = process_type_key(elem, context)?;
-    let function = context.functions.get_unary_operator(symbol, &owner)?;
     let span = ast::expr_span(rhs);
     let operand = value_ref_with_type(rhs, process, context, Some(operand_type));
+    let result_type = return_type
+        .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
+        .unwrap_or(operand_type);
+    if let Some(table) =
+        process_array_operator_table(symbol, &[operand], result_type, span, context)
+    {
+        return Some(table);
+    }
+    let owner = process_type_key(elem, context)?;
+    let function = context.functions.get_unary_operator(symbol, &owner)?;
     let operands = process_array_elements(operand, operand_type, span, context)?;
     let elements = operands
         .into_iter()
@@ -15004,6 +15020,157 @@ fn inline_process_array_unary_operator(
         .cloned()
         .unwrap_or_else(|| operand_type.clone());
     push_process_array(span, result_type, elements, context)
+}
+
+/// Plane operations as process values of `width` bits: the testbench
+/// engine's side of [`logic_planes`](crate::ir::logic_planes), as the value
+/// arena's is hardware's.
+struct ProcessPlanes<'c, 'a> {
+    context: &'c mut LoweringContext<'a>,
+    width: u32,
+    span: crate::diag::Span,
+}
+
+impl ProcessPlanes<'_, '_> {
+    fn push(&mut self, width: u32, kind: ProcessValueKind) -> ProcessValueId {
+        let ty = Some(crate::types::Ty::Integer);
+        push_value(self.span, ty, Some(width), kind, self.context)
+    }
+
+    fn binary(
+        &mut self,
+        operation: ProcessBinaryOp,
+        left: ProcessValueId,
+        right: ProcessValueId,
+    ) -> ProcessValueId {
+        let kind = ProcessValueKind::Binary {
+            operation,
+            left,
+            right,
+        };
+        self.push(self.width, kind)
+    }
+
+    fn shift(
+        &mut self,
+        operation: ProcessBinaryOp,
+        value: ProcessValueId,
+        amount: u32,
+    ) -> ProcessValueId {
+        let amount = ProcessNumber::Integer(vec![u64::from(amount)]);
+        let amount = self.push(64, ProcessValueKind::Number(amount));
+        self.binary(operation, value, amount)
+    }
+}
+
+impl crate::ir::logic_planes::PlaneOps for ProcessPlanes<'_, '_> {
+    type Value = ProcessValueId;
+
+    fn fit(&mut self, value: &ProcessValueId) -> ProcessValueId {
+        let node = &self.context.process_ir.values[value.0 as usize];
+        if node.bit_width == Some(self.width) && node.ty == Some(crate::types::Ty::Integer) {
+            return *value;
+        }
+        self.push(self.width, ProcessValueKind::RawResize { operand: *value })
+    }
+
+    fn constant(&mut self, words: Vec<u64>) -> ProcessValueId {
+        let words = ProcessNumber::Integer(words);
+        self.push(self.width, ProcessValueKind::Number(words))
+    }
+
+    fn words(&self, value: &ProcessValueId) -> Option<Vec<u64>> {
+        match &self.context.process_ir.values.get(value.0 as usize)?.kind {
+            ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
+            _ => None,
+        }
+    }
+
+    fn and(&mut self, left: &ProcessValueId, right: &ProcessValueId) -> ProcessValueId {
+        self.binary(ProcessBinaryOp::And, *left, *right)
+    }
+
+    fn or(&mut self, left: &ProcessValueId, right: &ProcessValueId) -> ProcessValueId {
+        self.binary(ProcessBinaryOp::Or, *left, *right)
+    }
+
+    fn xor(&mut self, left: &ProcessValueId, right: &ProcessValueId) -> ProcessValueId {
+        self.binary(ProcessBinaryOp::Xor, *left, *right)
+    }
+
+    fn shl(&mut self, value: &ProcessValueId, amount: u32) -> ProcessValueId {
+        let value = self.fit(value);
+        self.shift(ProcessBinaryOp::Shl, value, amount)
+    }
+
+    fn shr(&mut self, value: &ProcessValueId, amount: u32) -> ProcessValueId {
+        self.shift(ProcessBinaryOp::Shr, *value, amount)
+    }
+}
+
+/// `symbol` on all elements of arrays at once, through the table their
+/// enum's impl of it folds to, as hardware applies it: each bit of a
+/// result's code is one sum of products over the bits of its operands'
+/// codes, interleaved as the array keeps them. `None` where the enum has no
+/// table for it, the impl it selects is not the one the table comes from,
+/// or an operand keeps its codes otherwise.
+fn process_array_operator_table(
+    symbol: &str,
+    operands: &[ProcessValueId],
+    result_type: &crate::types::Ty,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    use crate::ir::logic_planes::{self, every_code, ArrayCodes, Elementwise};
+    let design = context.design;
+    let target = process_layout_for_type(result_type, span, context)?;
+    let layout = ArrayCodes::of(&target, &design.logic_encodings)?;
+    let encoding = design.logic_encodings.get(&layout.element)?;
+    let element = layout.element.as_str();
+    let chosen = match operands.len() {
+        1 => context.functions.get_unary_operator(symbol, element),
+        _ => (context.functions).get_binary_operator(symbol, element, Some(element)),
+    };
+    let tabled = context.functions.tabled_operator(symbol, element);
+    let same = chosen
+        .zip(tabled)
+        .is_some_and(|(chosen, tabled)| std::ptr::eq(chosen, tabled));
+    if symbol == "resolve" || !same {
+        return None;
+    }
+    for &operand in operands {
+        let kept = process_value_source_layout(operand, context.process_ir)?;
+        if ArrayCodes::of(kept, &design.logic_encodings).as_ref() != Some(&layout) {
+            return None;
+        }
+    }
+    let input = |operand: ProcessValueId| Elementwise::input(operand, every_code(encoding));
+    let expression = match *operands {
+        [operand] => Elementwise::unary(encoding.unary_ops.get(symbol)?, &input(operand)),
+        [left, right] => {
+            let table = encoding.binary_ops.get(symbol)?;
+            let operands = [&input(left), &input(right)];
+            Elementwise::binary(table, operands, [left, right], encoding)
+        }
+        _ => return None,
+    };
+    let inputs: Vec<ProcessValueId> = expression.inputs().copied().collect();
+    let inputs: Vec<&ProcessValueId> = inputs.iter().collect();
+    let mut planes = ProcessPlanes {
+        context,
+        width: layout.width,
+        span,
+    };
+    let codes =
+        logic_planes::interleaved_codes(&mut planes, &expression, &inputs, &layout.interleaved())?;
+    let codes = ProcessValueKind::RawResize { operand: codes };
+    let result = Some(result_type.clone());
+    let result = push_value(span, result, Some(layout.width), codes, context);
+    // Kept as its type lays it out, for what reads its elements.
+    if let Some(kept) = context.process_ir.value_layouts.get_mut(result.0 as usize) {
+        *kept = Some(target);
+    }
+    Some(result)
 }
 
 /// Inline a binary operator's selected source trait-method body. Symbols remain
