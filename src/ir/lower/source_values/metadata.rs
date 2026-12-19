@@ -496,6 +496,56 @@ impl SourceValues {
         self.replace_groups(base, meta, CODE_GROUPS, (width, elements, low), span)
     }
 
+    /// `base`, the codes of `elements`, with those of the `width` elements
+    /// from `position` on, which only a run knows, replaced by `codes`: one
+    /// masked write over every group at once, for an element's bits are a
+    /// group apart in each. A position past the last element fails its
+    /// bounds check, which ends the run.
+    pub(in crate::ir::lower) fn codes_write(
+        &mut self,
+        base: &Expr,
+        codes: &Expr,
+        position: &Expr,
+        (width, elements): (u32, u32),
+        span: crate::diag::Span,
+    ) -> Expr {
+        let bits = elements.saturating_mul(CODE_GROUPS);
+        let written = words_const(group_mask(CODE_GROUPS, elements, 0, width));
+        let written = self.at_width(&written, bits, span);
+        let written = self.binary(BinOp::Shl, &written, position, span);
+        let kept = self.unary(ProcessUnaryOp::Not, &written, span);
+        let kept = self.binary(BinOp::And, base, &kept, span);
+        let placed = self.codes_spread(codes, width, elements, span);
+        let placed = self.at_width(&placed, bits, span);
+        let placed = self.binary(BinOp::Shl, &placed, position, span);
+        self.binary(BinOp::Or, &kept, &placed, span)
+    }
+
+    /// The codes of `width` elements in the groups of `elements`, from the
+    /// lowest element on.
+    fn codes_spread(
+        &mut self,
+        codes: &Expr,
+        width: u32,
+        elements: u32,
+        span: crate::diag::Span,
+    ) -> Expr {
+        // One code, times a bit for each of its own: its bit `k` lands `k`
+        // groups up, and where a group is wider than a code, no two
+        // products meet.
+        if width == 1 && elements > CODE_BITS && self.words(codes).is_none() {
+            let code = self.at_width(codes, CODE_BITS, span);
+            let mut multiple = vec![0u64; (elements * CODE_GROUPS).div_ceil(64) as usize];
+            for bit in (0..CODE_BITS).map(|bit| bit * (elements - 1)) {
+                multiple[bit as usize / 64] |= 1 << (bit % 64);
+            }
+            let product = self.binary(BinOp::Mul, &code, &words_const(multiple), span);
+            let groups = words_const(group_mask(CODE_GROUPS, elements, 0, 1));
+            return self.binary(BinOp::And, &product, &groups, span);
+        }
+        self.companion_place(codes, CODE_GROUPS, width, elements, 0, span)
+    }
+
     /// [`Self::companion_replace`] of what `elements` have in `groups`.
     fn replace_groups(
         &mut self,

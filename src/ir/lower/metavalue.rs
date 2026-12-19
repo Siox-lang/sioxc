@@ -8,6 +8,10 @@ use crate::ir::storage::{
     logic_codes, stored_as, CODE_GROUPS, GROUPS,
 };
 
+/// The widest codes an element write at a run-time position changes in one
+/// masked write: two words, as wide as the backend shifts a whole value.
+const WHOLE_CODES_WRITE: u32 = 128;
+
 /// A guarded companion graph larger than this binds to a temporary. Lower
 /// limits bind many large but unchained companions (aggregate writes), whose
 /// extra temporaries cost more than they save: 2048 compiled
@@ -894,6 +898,12 @@ impl<'a> Lowering<'a> {
         let base = self.codes(&merge.base, merge.width, temps);
         let value = self.codes(&merge.value, merge.region_width, temps);
         let mut arena = self.source_values.borrow_mut();
+        // Codes of up to two words are written whole; wider ones a group at
+        // a time, each of which the backend writes a word at a time.
+        if self.code_bits(merge.width) <= WHOLE_CODES_WRITE {
+            let place = (merge.region_width, merge.width);
+            return arena.codes_write(&base, &value, &merge.position, place, anchor);
+        }
         let base = arena.companion_groups(&base, CODE_GROUPS, merge.width, anchor);
         let value = arena.companion_groups(&value, CODE_GROUPS, merge.region_width, anchor);
         drop(arena);

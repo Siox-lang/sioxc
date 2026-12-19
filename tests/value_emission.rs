@@ -325,6 +325,77 @@ fn the_cheapest_operators_stay_cheap() {
     }
 }
 
+/// What the compiler emits for the hardware process `body` of an entity with
+/// `ports` beyond `copy`: IR values, and LLVM instructions before LLVM's
+/// passes.
+fn process_cost(ports: &str, body: &str, copy: &str) -> [usize; 2] {
+    let cost = |body: &str| {
+        let name =
+            format!("process_{ports}_{body}").replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let source = format!(
+            "module cost;\n\
+             use std::bits::unsigned;\n\
+             use std::logic::{{Bit, Logic, ClockLike}};\n\
+             entity E {{ clk: Bit in, i: integer<0..7> in, v: Logic in, {ports} }}\n\
+             impl E {{ process {{ {body} }} }}\n"
+        );
+        let design = compile(&name, &source, Emit::Ir);
+        let ir = siox::llvm::emit_module_ir(&design).unwrap();
+        let start = ir.find("define internal i8 @sx.process.0(").unwrap();
+        let body = &ir[start..];
+        let instructions = instructions(&body[..body.find("\n}").unwrap()]);
+        [design.process_ir.values.len(), instructions]
+    };
+    let ([values, instructions], [copy_values, copy_instructions]) = (cost(body), cost(copy));
+    [values - copy_values, instructions - copy_instructions]
+}
+
+/// An element write at a run-time position (`y[i] = v`) on a vector whose
+/// codes fit two words is one masked write of the codes: an element's bits
+/// lie a group apart, so one mask moved to the position and one placed code
+/// cover all four groups. Each plane written apart, with the companion split
+/// into its groups and joined again, it emitted 73 IR values and 104 LLVM
+/// instructions beyond a copy, which LLVM's passes left at 40 machine
+/// instructions; now 14 of them, and of the IR values and LLVM instructions
+/// left, about half check the index.
+#[test]
+fn a_run_time_element_write_is_one_masked_write_of_the_codes() {
+    for (ports, body, copy, [values, instructions]) in [
+        (
+            "a: unsigned<8> in, y: unsigned<8> out",
+            "y = a; y[i] = v;",
+            "y = a;",
+            [44, 50],
+        ),
+        (
+            "a: unsigned<32> in, y: unsigned<32> out",
+            "y = a; y[i] = v;",
+            "y = a;",
+            [44, 50],
+        ),
+        (
+            "y: unsigned<8> out",
+            "if clk.rising() { y[i] = v; }",
+            "if clk.rising() { y = y; }",
+            [40, 52],
+        ),
+        (
+            "a: [Logic; 8] in, y: [Logic; 8] out",
+            "y = a; y[i] = v;",
+            "y = a;",
+            [32, 42],
+        ),
+    ] {
+        let [value_cost, cost] = process_cost(ports, body, copy);
+        eprintln!("write `{body}` ({ports}): {value_cost} values, {cost} instructions");
+        assert!(
+            value_cost <= values && cost <= instructions,
+            "`{body}` on {ports} takes {value_cost} IR values and {cost} instructions \
+             beyond a copy, over {values} and {instructions}"
+        );
+    }
+}
+
 /// A logic type of the source's own, with tables unlike std's: `'Z'`
 /// dominates `and`, `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
 const OWN_LOGIC: &str = "use core::ops::LogicEncoding;\n\

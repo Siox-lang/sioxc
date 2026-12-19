@@ -732,3 +732,6 @@ literal operand (`masked`, `flipped`, `literal_meta`) take the table path
 where that is general.
 (4) The compile time of `logic_planes::cover` (`src/ir/logic_planes.rs`):
 a cheaper minimization, the tables it gives the same or smaller.
+(2, also) `src/llvm/process/binary.rs`: a shift by a run-time amount whose own
+bits cannot reach the shifted width (a position zero-extended from an index)
+shifts at that width with no range check. Nothing else in that file changes.
