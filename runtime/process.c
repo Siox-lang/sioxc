@@ -1376,6 +1376,15 @@ void sx_runtime_format_signed(const uint64_t *words, uint32_t word_count,
     sx_runtime_format_integer(words, word_count, width, 1);
 }
 
+/* An integer of at most one word, by value: no array to pass. */
+void sx_runtime_format_unsigned_word(uint64_t word, uint32_t width) {
+    sx_runtime_format_integer(&word, 1, width, 0);
+}
+
+void sx_runtime_format_signed_word(uint64_t word, uint32_t width) {
+    sx_runtime_format_integer(&word, 1, width, 1);
+}
+
 /* Rust's `{}` of a float: the fewest digits that read back as the same
  * double, positional, never an exponent (`166.21484375`, `0.30000000000000004`,
  * `1e20` as `100000000000000000000`). `%g` kept six digits. */

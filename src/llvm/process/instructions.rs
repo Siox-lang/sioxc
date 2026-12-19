@@ -28,6 +28,32 @@ pub(super) fn emit_format_integer<'ctx>(
     )?;
     let i32 = context.i32_type();
     let i64 = context.i64_type();
+    // One word goes by value.
+    if width <= super::super::ABI_WORD_BITS {
+        let name = if signed {
+            "sx_runtime_format_signed_word"
+        } else {
+            "sx_runtime_format_unsigned_word"
+        };
+        let runtime = module.get_function(name).unwrap_or_else(|| {
+            module.add_function(
+                name,
+                context
+                    .void_type()
+                    .fn_type(&[i64.into(), i32.into()], false),
+                Some(Linkage::External),
+            )
+        });
+        let word = fit(builder, emitted, super::super::ABI_WORD_BITS)?;
+        builder
+            .build_call(
+                runtime,
+                &[word.into(), i32.const_int(u64::from(width), false).into()],
+                "",
+            )
+            .ok()?;
+        return Some(());
+    }
     let pointer = context.ptr_type(AddressSpace::default());
     let word_count = super::super::words_for(width);
     let array = i64.array_type(word_count);
@@ -206,7 +232,50 @@ pub(super) fn emit_process_format<'ctx>(
         })
     };
     let i32 = context.i32_type();
+    // Adjacent constant parts, text and constant strings, are one append:
+    // the index of the first and their text.
+    let mut pending: Option<(usize, String)> = None;
+    let flush = |pending: &mut Option<(usize, String)>| -> Option<()> {
+        let Some((first, text)) = pending.take().filter(|(_, text)| !text.is_empty()) else {
+            return Some(());
+        };
+        let global = private_string(
+            context,
+            module,
+            &format!(
+                "sx.process.format.{}.{}.{}.{}",
+                process.0, block.0, instruction, first
+            ),
+            &text,
+        );
+        // By length: a `\0` in the text is a character (#908).
+        let length = context.i64_type().const_int(text.len() as u64, false);
+        builder
+            .build_call(append_bytes, &[global.into(), length.into()], "")
+            .ok()?;
+        Some(())
+    };
     for (part_index, part) in format.iter().enumerate() {
+        let text = match part {
+            ProcessFormatPart::Text(text) => Some(text.as_str()),
+            ProcessFormatPart::Value {
+                value,
+                kind: ProcessDisplayKind::String,
+                ..
+            } => process_string(design, *value),
+            _ => None,
+        };
+        if let Some(text) = text {
+            if let ProcessFormatPart::Value { value, .. } = part {
+                debug::literal_value(module, builder, design, *value, index_sites, cache)?;
+            }
+            pending
+                .get_or_insert_with(|| (part_index, String::new()))
+                .1
+                .push_str(text);
+            continue;
+        }
+        flush(&mut pending)?;
         match part {
             ProcessFormatPart::Open {
                 fill,
@@ -272,36 +341,6 @@ pub(super) fn emit_process_format<'ctx>(
                 builder.build_call(notation, &arguments, "").ok()?;
             }
             _ => {}
-        }
-        let text = match part {
-            ProcessFormatPart::Text(text) => Some(text.as_str()),
-            ProcessFormatPart::Value {
-                value,
-                kind: ProcessDisplayKind::String,
-                ..
-            } => process_string(design, *value),
-            _ => None,
-        };
-        if let Some(text) = text {
-            let text_length = text.len();
-            if let ProcessFormatPart::Value { value, .. } = part {
-                debug::literal_value(module, builder, design, *value, index_sites, cache)?;
-            }
-            let text = private_string(
-                context,
-                module,
-                &format!(
-                    "sx.process.format.{}.{}.{}.{}",
-                    process.0, block.0, instruction, part_index
-                ),
-                text,
-            );
-            // By length: a `\0` in the text is a character (#908).
-            let length = context.i64_type().const_int(text_length as u64, false);
-            builder
-                .build_call(append_bytes, &[text.into(), length.into()], "")
-                .ok()?;
-            continue;
         }
         let ProcessFormatPart::Value { value, kind, .. } = part else {
             return None;
@@ -470,6 +509,7 @@ pub(super) fn emit_process_format<'ctx>(
             }
         }
     }
+    flush(&mut pending)?;
     let end = module
         .get_function("sx_runtime_format_end")
         .unwrap_or_else(|| {
@@ -609,7 +649,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
 ) -> Option<()> {
     if matches!(operation, ProcessRuntimeOp::Print) {
         let message = match format {
-            Some(format) => emit_process_format(
+            Some(format) => runtime_message(
                 context,
                 module,
                 builder,

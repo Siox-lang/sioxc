@@ -773,3 +773,13 @@ I keep away from the index and arith error latches in `state.rs`, the resume
 switch in `entry.rs`, the signal read cache in `value_types.rs` and `emit.rs`
 (wip/llvm-overhead), and from `inline_process_array_binary_operator`
 (wip/op-tables).
+
+### 2026-12-19 — Claude — testbench overhead: shared files beyond the plan (wip/tb-overhead)
+
+- `runtime/process.c` and `runtime/process.h`: two new entry points,
+  `sx_runtime_format_unsigned_word` and `sx_runtime_format_signed_word`, an
+  integer of at most one word by value (the print item). Nothing else in the
+  runtime changes.
+- `src/llvm/aot.rs`: one unit test's design now reads its storage's
+  `::event`, since only an observed storage keeps a snapshot and a changed
+  flag.

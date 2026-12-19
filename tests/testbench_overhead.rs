@@ -312,3 +312,80 @@ fn observed_storages_keep_their_changes() {
         "{stdout}"
     );
 }
+
+/// A print of one integer formats it by value: no array of words on the
+/// stack, and no begin and end around a message that is all text.
+#[test]
+fn a_print_of_one_integer_is_formatted_by_value() {
+    let ir = process_ir(
+        "print_one",
+        &testbench("print_one", "print!(\"{}\", a);"),
+        "check",
+    );
+    assert!(
+        ir.contains("call void @sx_runtime_format_signed_word(i64"),
+        "{ir}"
+    );
+    assert!(!ir.contains("alloca"), "{ir}");
+    assert!(cost("print_one_cost", "print!(\"{}\", a);") <= 5, "{ir}");
+
+    let ir = process_ir(
+        "print_text",
+        &testbench("print_text", "print!(\"text and {}\", \"a literal\");"),
+        "check",
+    );
+    assert!(!ir.contains("sx_runtime_format"), "{ir}");
+    assert_eq!(
+        cost("print_text_cost", "print!(\"text and {}\", \"a literal\");"),
+        1,
+        "{ir}"
+    );
+}
+
+/// Adjacent constant parts are appended as one, and every form prints as
+/// before.
+#[test]
+fn prints_merge_their_constant_parts_and_print_as_before() {
+    let source = "module prints;\n\
+                  use std::bits::unsigned;\n\
+                  #[test]\n\
+                  entity Prints {}\n\
+                  impl Prints {\n\
+                  \x20   let a: integer = 3;\n\
+                  \x20   let n: integer = -5;\n\
+                  \x20   let u: unsigned<8> = 200;\n\
+                  \x20   let w: unsigned<100> = 5;\n\
+                  \x20   check: process {\n\
+                  \x20       await 1ns;\n\
+                  \x20       print!(\"plain text\");\n\
+                  \x20       print!(\"a = {} and {} and {}\", a, \"a literal\", 7);\n\
+                  \x20       print!(\"{}\", n);\n\
+                  \x20       print!(\"[{:>6}] [{:<4}] [{:x}]\", a, n, u);\n\
+                  \x20       print!(\"u = {} w = {}\", u, w);\n\
+                  \x20       print!(\"tab\\tand \\\"quote\\\" and {}\", 'c');\n\
+                  \x20       print!(\"\");\n\
+                  \x20   }\n\
+                  }\n";
+    let ir = process_ir("prints", source, "check");
+    assert!(
+        ir.contains("@sx_runtime_format_bytes(ptr @sx.process.format.1.1.1.2, i64 19)"),
+        "` and a literal and ` is one append: {ir}"
+    );
+    let output = std::process::Command::new(directory("prints").join("prints"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "plain text\n\
+             a = 3 and a literal and 7\n\
+             -5\n\
+             [     3] [-5  ] [c8]\n\
+             u = 200 w = 5\n\
+             tab\tand \"quote\" and c\n\
+             \n\
+             test prints::Prints ... ok\n"
+        ),
+        "{stdout}"
+    );
+}

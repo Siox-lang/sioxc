@@ -87,6 +87,8 @@ void sx_runtime_format_unsigned(const uint64_t *words, uint32_t word_count,
                                 uint32_t width);
 void sx_runtime_format_signed(const uint64_t *words, uint32_t word_count,
                               uint32_t width);
+void sx_runtime_format_unsigned_word(uint64_t word, uint32_t width);
+void sx_runtime_format_signed_word(uint64_t word, uint32_t width);
 void sx_runtime_format_real(uint64_t bits);
 void sx_runtime_format_char(uint32_t value);
 /* How the next number is written: form 0 decimal, 1/2 scientific (e/E),
