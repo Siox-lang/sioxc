@@ -951,7 +951,6 @@ pub(super) fn dynamic_index_position<'ctx>(
     index: ProcessValueId,
     range: LayoutRange,
     source_order: bool,
-    arithmetic_width: u32,
     active: Option<IntValue<'ctx>>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
@@ -963,13 +962,22 @@ pub(super) fn dynamic_index_position<'ctx>(
     // A signed index sign-extends: `arr[i]` with `i: signed<4> = -2` on
     // `[T; -2..0]` read the element two past it (#345).
     let signed = process_value_is_signed(design, index);
+    // At the index's own width, at least a word's: a valid index's position
+    // is below `count` there too. It was the width of the whole array, so an
+    // `i640` urem found an element of ten words.
+    let width = design
+        .process_ir
+        .values
+        .get(index.0 as usize)?
+        .bit_width?
+        .max(super::super::ABI_WORD_BITS);
     let index = process_value_at(
         context,
         module,
         builder,
         design,
         index,
-        arithmetic_width,
+        width,
         signed,
         active,
         index_sites,
@@ -984,7 +992,9 @@ pub(super) fn dynamic_index_position<'ctx>(
         (range.right, range.ascending())
     };
     let origin = ty.const_int(origin as u64, true);
-    let position = if down {
+    let position = if !down && origin.get_zero_extended_constant() == Some(0) {
+        index
+    } else if down {
         builder
             .build_int_sub(origin, index, "pv.index.position")
             .ok()?
@@ -1041,22 +1051,24 @@ pub(super) fn dynamic_index_region<'ctx>(
         index,
         range,
         source_order,
-        base_width,
         active,
         index_sites,
         cache,
     )?;
-    let ty = safe_position.get_type();
-    let offset = if element_width == 1 {
-        safe_position
-    } else {
+    // The element's first bit.
+    let offset = || {
+        if element_width == 1 {
+            return Some(safe_position);
+        }
         builder
             .build_int_mul(
                 safe_position,
-                ty.const_int(u64::from(element_width), false),
+                safe_position
+                    .get_type()
+                    .const_int(u64::from(element_width), false),
                 "pv.index.offset",
             )
-            .ok()?
+            .ok()
     };
     let aligned = element_width.trailing_zeros();
     // An element of a wide signal is read from the words that hold it.
@@ -1066,11 +1078,28 @@ pub(super) fn dynamic_index_region<'ctx>(
             && cache.debug.is_none()
             && !cache.parameters.contains_key(&base)
     });
-    if let Some(words) = signal {
+    // So is one of a wide local or storage, from memory.
+    let words = signal.or_else(|| {
+        memory_words(module, design, base, layout, base_width).filter(|_| {
+            base_width > NARROW_BITS
+                && element_width <= super::super::ABI_WORD_BITS
+                && cache.debug.is_none()
+                && !cache.parameters.contains_key(&base)
+        })
+    });
+    if let Some(words) = words {
+        // An element of a whole word is the word at its position.
+        if element_width == super::super::ABI_WORD_BITS {
+            let index = builder
+                .build_int_truncate(safe_position, context.i32_type(), "pv.word.index")
+                .ok()?;
+            return fit(builder, words.word(builder, index)?, result_width);
+        }
         let straddle = can_straddle(element_width, aligned);
-        let element = read_window(builder, &words, offset, element_width, straddle, true)?;
+        let element = read_window(builder, &words, offset()?, element_width, straddle, true)?;
         return fit(builder, element, result_width);
     }
+    let offset = offset()?;
     let base = process_value_in_layout(
         context,
         module,
@@ -1149,7 +1178,6 @@ pub(super) fn packed_index_discriminant<'ctx>(
         index,
         range,
         false,
-        base_width,
         active,
         index_sites,
         cache,

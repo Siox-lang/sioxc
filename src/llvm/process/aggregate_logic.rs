@@ -331,7 +331,7 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                     let part = self.emit(*base, source, active)?;
                     extract_companion(self.builder, part, selected.offset, width)
                 } else {
-                    let source_width = layout_width(source)?;
+                    layout_width(source)?;
                     let position = dynamic_index_position(
                         self.context,
                         self.module,
@@ -340,7 +340,6 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                         *index,
                         *range,
                         true,
-                        source_width,
                         active,
                         self.index_sites,
                         self.cache,

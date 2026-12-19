@@ -6799,10 +6799,12 @@ fn packed_slice_layout(
     })
 }
 
-/// Preserve the declared domain on a source-level runtime index. The digital
-/// lowering uses the same equality-set predicate: it works for negative
-/// labels, unsigned index values, and either range direction without making a
-/// backend reinterpret the source type as signed or unsigned.
+/// Preserve the declared domain on a source-level runtime index: the index
+/// lies between the lowest and the highest label. The compare is ordered by
+/// the values' own signs (a signed compare one bit wider than both), so it
+/// holds for negative labels, unsigned index values and either range
+/// direction. It was one equality per label, so an index into an array of a
+/// thousand elements was checked with three thousand instructions.
 fn checked_process_index(
     index: ProcessValueId,
     span: crate::diag::Span,
@@ -6849,9 +6851,7 @@ fn checked_process_index(
         return index;
     };
 
-    let mut valid = None;
-    let mut label = range.left;
-    loop {
+    let label = |label: i64, context: &mut LoweringContext<'_>| {
         // A kernel integer label reads as signed: in the two bits of an
         // `integer<0..2>` index, `2` was -2 and matched no value the index
         // can hold, so `vs[i]` with `i == 2` failed its range check.
@@ -6859,50 +6859,59 @@ fn checked_process_index(
             Some(crate::types::Ty::Integer) => width.max(signed_bits(label)),
             _ => width,
         };
-        let literal = push_value(
+        push_value(
             span,
             ty.clone(),
             Some(label_width),
             ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
             context,
-        );
-        let equal = push_value(
+        )
+    };
+    let (low, high) = (range.left.min(range.right), range.left.max(range.right));
+    // A bound the index cannot pass needs no compare. A sized index holds
+    // the values of its own bits, and a label past them did not fit them:
+    // `"hello"[idx]` with `idx: unsigned<2>` compared with 4 in two bits.
+    let (least, most) = match ty {
+        Some(crate::types::Ty::Integer) => (i128::MIN, i128::MAX),
+        _ if width >= 126 => (i128::MIN, i128::MAX),
+        Some(ref ty) if process_type_is_signed(ty) => {
+            (-(1i128 << (width - 1)), (1i128 << (width - 1)) - 1)
+        }
+        _ => (0, (1i128 << width) - 1),
+    };
+    let compare = |operation, bound: i64, context: &mut LoweringContext<'_>| {
+        let bound = label(bound, context);
+        push_value(
             span,
             None,
             Some(1),
             ProcessValueKind::Binary {
-                operation: ProcessBinaryOp::Eq,
+                operation,
                 left: index,
-                right: literal,
+                right: bound,
             },
             context,
-        );
-        valid = Some(match valid {
-            None => equal,
-            Some(previous) => push_value(
-                span,
-                None,
-                Some(1),
-                ProcessValueKind::Binary {
-                    operation: ProcessBinaryOp::Or,
-                    left: previous,
-                    right: equal,
-                },
-                context,
-            ),
-        });
-        if label == range.right {
-            break;
-        }
-        let Some(next) = (if range.ascending() {
-            label.checked_add(1)
-        } else {
-            label.checked_sub(1)
-        }) else {
-            return index;
-        };
-        label = next;
-    }
+        )
+    };
+    let above = (i128::from(low) > least).then(|| compare(ProcessBinaryOp::SignedGe, low, context));
+    let below =
+        (i128::from(high) < most).then(|| compare(ProcessBinaryOp::SignedLe, high, context));
+    let valid = match (above, below) {
+        (Some(above), Some(below)) => push_value(
+            span,
+            None,
+            Some(1),
+            ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::And,
+                left: above,
+                right: below,
+            },
+            context,
+        ),
+        (Some(check), None) | (None, Some(check)) => check,
+        // Every value of the index is a label.
+        (None, None) => return index,
+    };
 
     push_value(
         span,
@@ -6910,7 +6919,7 @@ fn checked_process_index(
         Some(width),
         ProcessValueKind::CheckedIndex {
             index,
-            valid: valid.expect("a layout range contains at least one label"),
+            valid,
             left: range.left,
             right: range.right,
             span,
