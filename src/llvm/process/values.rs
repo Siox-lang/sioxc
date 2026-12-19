@@ -147,6 +147,35 @@ pub(super) fn process_value_in_layout<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_value_in_layout_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        layout,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_value_in_layout`] once its request is recorded.
+#[allow(clippy::too_many_arguments)]
+fn process_value_in_layout_built<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
     // A place in another frame of the same shape converts element by element.
     if let Some(own) = reframed_from(design, id, layout) {
         let value = process_value_in_layout(
@@ -706,21 +735,13 @@ pub(super) fn process_value_in_layout<'ctx>(
                     && (cache.requires_activity(*then_value)
                         || cache.requires_activity(*else_value));
                 let (then_active, else_active) = if checked_arms {
-                    let then_active = match active {
-                        Some(outer) => builder
-                            .build_and(outer, condition, "pv.aggregate.then.active")
-                            .ok()?,
-                        None => condition,
-                    };
+                    let then_active =
+                        cache.narrow(builder, active, condition, "pv.aggregate.then.active")?;
                     let not_condition = builder
                         .build_not(condition, "pv.aggregate.else.condition")
                         .ok()?;
-                    let else_active = match active {
-                        Some(outer) => builder
-                            .build_and(outer, not_condition, "pv.aggregate.else.active")
-                            .ok()?,
-                        None => not_condition,
-                    };
+                    let else_active =
+                        cache.narrow(builder, active, not_condition, "pv.aggregate.else.active")?;
                     (Some(then_active), Some(else_active))
                 } else {
                     (None, None)
@@ -775,12 +796,12 @@ pub(super) fn process_value_in_layout<'ctx>(
             let mut result = None;
             for (arm, eligible) in arms.iter().zip(eligible).rev() {
                 let arm_active = if cache.requires_activity(arm.value) {
-                    Some(match active {
-                        Some(outer) => builder
-                            .build_and(outer, eligible, "pv.aggregate.match.arm.active")
-                            .ok()?,
-                        None => eligible,
-                    })
+                    Some(cache.narrow(
+                        builder,
+                        active,
+                        eligible,
+                        "pv.aggregate.match.arm.active",
+                    )?)
                 } else {
                     None
                 };
@@ -831,7 +852,7 @@ pub(super) fn process_value_in_layout<'ctx>(
             )?,
         },
     };
-    cache.emitted.insert(cache_key, emitted);
+    cache.insert_emitted(cache_key, emitted);
     debug::capture_plane(builder, design, cache, id, emitted);
     Some(emitted)
 }
@@ -895,6 +916,33 @@ pub(super) fn process_value<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_value_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_value`] once its request is recorded.
+#[allow(clippy::too_many_arguments)]
+fn process_value_built<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
     if let Some(parameter) = debug::argument_value(
         builder,
         design,
@@ -938,6 +986,8 @@ pub(super) fn process_value<'ctx>(
         let function = previous.get_parent()?;
         let execute = context.append_basic_block(function, "pv.effect.execute");
         let join = context.append_basic_block(function, "pv.effect.join");
+        // The checks built so far latch before the branch they dominate.
+        flush_checks(context, module, builder, design, cache)?;
         builder
             .build_conditional_branch(active, execute, join)
             .ok()?;
@@ -975,8 +1025,10 @@ pub(super) fn process_value<'ctx>(
                 let _ = execute.delete();
             }
             builder.position_at_end(previous);
+            cache.discard_checks();
             return None;
         };
+        flush_checks(context, module, builder, design, cache)?;
         let exit = builder.get_insert_block()?;
         builder.build_unconditional_branch(join).ok()?;
         builder.position_at_end(join);
@@ -988,7 +1040,7 @@ pub(super) fn process_value<'ctx>(
         result.add_incoming(&[(&ty.const_zero(), previous), (&returned, exit)]);
         let result = result.as_basic_value().into_int_value();
         cache.evaluated_calls.insert((id, Some(active)), result);
-        cache.emitted.insert(cache_key, result);
+        cache.insert_emitted(cache_key, result);
         return Some(result);
     }
     // A large function body, expanded here, may call its shared copy; a
@@ -1005,7 +1057,7 @@ pub(super) fn process_value<'ctx>(
             index_sites,
             cache,
         ) {
-            cache.emitted.insert(cache_key, result);
+            cache.insert_emitted(cache_key, result);
             debug::capture_value(builder, design, cache, id, result);
             return Some(result);
         }
@@ -1301,7 +1353,19 @@ pub(super) fn process_value<'ctx>(
             } else {
                 fit(builder, index_value, 64)?
             };
-            latch_index_failure(context, module, builder, valid, offending, active, *site)?;
+            cache.check(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                Check::Index {
+                    valid,
+                    offending,
+                    site: *site,
+                },
+                active,
+            )?;
             fit(builder, index_value, width)?
         }
         ProcessValueKind::TableLookup { table, index } => {
@@ -1518,15 +1582,18 @@ pub(super) fn process_value<'ctx>(
                     .ok()?;
                 let fits = builder.build_and(low, high, "pv.real.integer.fits").ok()?;
                 let failed = builder.build_not(fits, "pv.real.integer.failed").ok()?;
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    failed,
-                    ArithmeticFailure::Overflow,
+                    id,
+                    Check::Arithmetic {
+                        failed,
+                        kind: ArithmeticFailure::Overflow,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
                 let real = builder
                     .build_select(fits, real, float.const_zero(), "pv.real.integer.safe")
@@ -1567,8 +1634,14 @@ pub(super) fn process_value<'ctx>(
                     ArithmeticFailure::Overflow
                 };
                 let span = design.process_ir.values.get(id.0 as usize)?.span;
-                latch_arithmetic_failure(
-                    context, module, builder, design, failed, kind, active, span,
+                cache.check(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    Check::Arithmetic { failed, kind, span },
+                    active,
                 )?;
                 fit(builder, word, width)?
             }
@@ -1609,15 +1682,18 @@ pub(super) fn process_value<'ctx>(
                 let fits = builder.build_and(low, high, "pv.real.natural.fits").ok()?;
                 let failed = builder.build_not(fits, "pv.real.natural.failed").ok()?;
                 let span = design.process_ir.values.get(id.0 as usize)?.span;
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    failed,
-                    ArithmeticFailure::NaturalRange,
+                    id,
+                    Check::Arithmetic {
+                        failed,
+                        kind: ArithmeticFailure::NaturalRange,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
                 let real = builder
                     .build_select(fits, real, float.const_zero(), "pv.real.natural.safe")
@@ -1871,12 +1947,7 @@ pub(super) fn process_value<'ctx>(
             let mut result = None;
             for (arm, eligible) in arms.iter().zip(eligible).rev() {
                 let arm_active = if cache.requires_activity(arm.value) {
-                    Some(match active {
-                        Some(outer) => builder
-                            .build_and(outer, eligible, "pv.match.arm.active")
-                            .ok()?,
-                        None => eligible,
-                    })
+                    Some(cache.narrow(builder, active, eligible, "pv.match.arm.active")?)
                 } else {
                     None
                 };
@@ -2084,7 +2155,7 @@ pub(super) fn process_value<'ctx>(
         )?,
         false => emitted,
     };
-    cache.emitted.insert(cache_key, emitted);
+    cache.insert_emitted(cache_key, emitted);
     debug::capture_value(builder, design, cache, id, emitted);
     Some(emitted)
 }
@@ -2971,6 +3042,7 @@ fn foreign_call_value<'ctx>(
                 (crate::llvm::foreign::CReturn::Indirect, None) => return None,
             };
             write_back(builder)?;
+            flush_checks(context, module, builder, design, cache)?;
             cache.clear();
             let packed =
                 crate::llvm::foreign::c_aggregate_load(context, builder, aggregate, buffer, width)?;
@@ -2981,6 +3053,7 @@ fn foreign_call_value<'ctx>(
         if *void_result {
             builder.build_call(function, &argument_values, "").ok()?;
             write_back(builder)?;
+            flush_checks(context, module, builder, design, cache)?;
             cache.clear();
             let zero = context.i64_type().const_zero();
             cache.evaluated_calls.insert((id, active), zero);
@@ -3001,6 +3074,7 @@ fn foreign_call_value<'ctx>(
         };
         // Foreign code may call public signal accessors. Later arena reads
         // must observe that mutation rather than reuse an earlier load.
+        flush_checks(context, module, builder, design, cache)?;
         cache.clear();
         let returned = if *float_result {
             builder

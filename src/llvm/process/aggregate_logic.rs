@@ -19,12 +19,16 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         active: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
         let key = (id, self.cache.key(id, active, None).1, layout.clone());
+        let request = self.cache.request(id, active);
         if let Some(value) = self.cache.metadata_value(&key) {
+            self.cache.finish(request, id, None);
             debug::capture_metadata(self.builder, self.design, self.cache, id, layout);
             return Some(value);
         }
-        let value = self.emit_uncached(id, layout, active)?;
-        self.cache.metadata.insert(key, value);
+        let value = self.emit_uncached(id, layout, active);
+        self.cache.finish(request, id, value);
+        let value = value?;
+        self.cache.insert_metadata(key, value);
         debug::capture_metadata(self.builder, self.design, self.cache, id, layout);
         Some(value)
     }
@@ -287,13 +291,8 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         arm: IntValue<'ctx>,
         outer: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
-        match outer {
-            Some(outer) => self
-                .builder
-                .build_and(outer, arm, "pv.meta.arm.active")
-                .ok(),
-            None => Some(arm),
-        }
+        self.cache
+            .narrow(self.builder, outer, arm, "pv.meta.arm.active")
     }
 
     fn projection(

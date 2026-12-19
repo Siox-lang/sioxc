@@ -215,7 +215,7 @@ pub(super) fn process_entry<'ctx>(
     process: &ProcessCfg,
     index_sites: &HashMap<IndexSite, u32>,
     range_sites: &HashMap<siox::diag::Span, u32>,
-    activity_values: &[bool],
+    (activity_values, effect_values): (&[bool], &[bool]),
     place_free: &[bool],
     supported_values: &ProcessValueSupport,
     schedule_sites: &HashMap<(ProcessId, siox::ir::ProcessBlockId, usize), ScheduleSite>,
@@ -322,6 +322,10 @@ pub(super) fn process_entry<'ctx>(
         }
 
         let mut cache = ProcessValueCache::new(activity_values, &supported_values.meta_free);
+        // A debugger reads each value where its source selects it.
+        if debug.is_none() {
+            cache.deferred = Some(Deferred::new(effect_values));
+        }
         // Hardware lowering writes each plane of a vector out in the IR.
         cache.plain_planes = !matches!(process.region, siox::ir::ProcessRegion::Procedural);
         cache.debug = debug;
@@ -666,7 +670,9 @@ pub(super) fn process_entry<'ctx>(
                     &mut cache,
                 ),
             };
-            if emitted.is_none() {
+            if emitted.is_none()
+                || flush_checks(context, module, &builder, design, &cache).is_none()
+            {
                 failed = true;
                 break;
             }
@@ -751,6 +757,7 @@ pub(super) fn process_entry<'ctx>(
             ),
             _ => None,
         };
+        let failed = failed || flush_checks(context, module, &builder, design, &cache).is_none();
         // A loop test that faulted (`while 10 / z == 0`) leaves, not loops.
         if !failed && LATCHES.load(std::sync::atomic::Ordering::Relaxed) != latches {
             exit_on_latched_failure(context, module, &builder, runtime_failed);
@@ -1315,6 +1322,7 @@ pub(super) fn process_entry_table<'ctx>(
         .collect::<HashMap<_, _>>();
     emit_scheduled_apply(context, module, design, &schedule_sites, &range_sites);
     let place_free = place_free_process_values(design);
+    let effect_values = effect_sensitive_process_values(design);
     let values = design
         .process_ir
         .processes
@@ -1327,7 +1335,7 @@ pub(super) fn process_entry_table<'ctx>(
                 process,
                 &index_sites,
                 &range_sites,
-                activity_values,
+                (activity_values, &effect_values),
                 &place_free,
                 supported_values,
                 &schedule_by_location,

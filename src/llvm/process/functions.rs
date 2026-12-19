@@ -287,6 +287,7 @@ fn shared_function<'ctx>(
     let mut body = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
     body.debug = cache.debug;
     body.debug_root = cache.debug_root;
+    body.deferred = (cache.deferred.as_ref()).map(|deferred| Deferred::new(deferred.keyed));
     for (index, parameter) in shared.parameters.iter().enumerate() {
         let argument = function
             .get_nth_param(index as u32 + result.parameter_offset())?
@@ -388,7 +389,10 @@ fn shared_function<'ctx>(
             &mut body,
         )
     }
-    .and_then(|value| result.emit_return(body.debug, &builder, value));
+    .and_then(|value| {
+        flush_checks(context, module, &builder, design, &body)?;
+        result.emit_return(body.debug, &builder, value)
+    });
     if returned.is_none() {
         // SAFETY: the function was created above and nothing calls it yet.
         unsafe { function.delete() };

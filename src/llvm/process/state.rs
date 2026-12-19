@@ -1335,9 +1335,6 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             // its check needs no activity. Keyed by activity, each loop
             // iteration that read the previous one's result (`if r == 255 {
             // r = k; }` over `v[k]`) doubled LLVM lowering: eight took 7 GB.
-            // ponytail: an index that can fail still keys by activity, so
-            // such a chain stays exponential; computing each check's activity
-            // once over the value graph would end that.
             ProcessValueKind::CheckedIndex {
                 index, left, right, ..
             } => !index_never_fails(design, *index, (*left).min(*right), (*left).max(*right)),
@@ -1410,6 +1407,54 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
         checked.push(contains);
     }
     checked
+}
+
+/// The arena nodes that hold an effect: a host or foreign call, a format or
+/// a call runs only where it is selected, so a node holding one is built per
+/// activity. A node that holds only checks is built once ([`super::checks`]).
+pub(super) fn effect_sensitive_process_values(design: &Design) -> Vec<bool> {
+    let values = &design.process_ir.values;
+    // `None` until known; operands may follow the nodes that read them.
+    let mut effects: Vec<Option<bool>> = vec![None; values.len()];
+    for root in 0..values.len() {
+        let mut pending = vec![(root, false)];
+        while let Some((index, ready)) = pending.pop() {
+            if effects[index].is_some() {
+                continue;
+            }
+            let kind = &values[index].kind;
+            let mut operands = Vec::new();
+            crate::ir::process::for_each_process_value_dependency(kind, |id| {
+                operands.push(id.0 as usize)
+            });
+            if !ready {
+                pending.push((index, true));
+                pending.extend(
+                    (operands.iter())
+                        .filter(|&&operand| operand < values.len() && effects[operand].is_none())
+                        .map(|&operand| (operand, false)),
+                );
+                continue;
+            }
+            // An operand still unknown here lies on a cycle: assume the worst.
+            let effect = matches!(
+                kind,
+                ProcessValueKind::ForeignCall { .. }
+                    | ProcessValueKind::HostCall { .. }
+                    | ProcessValueKind::Format { .. }
+                    | ProcessValueKind::Call { .. }
+            ) || operands.iter().any(|&operand| {
+                effects
+                    .get(operand)
+                    .is_none_or(|effect| effect != &Some(false))
+            });
+            effects[index] = Some(effect);
+        }
+    }
+    effects
+        .into_iter()
+        .map(|effect| effect != Some(false))
+        .collect()
 }
 
 /// Whether each arena node reads no local, storage or call result, computed

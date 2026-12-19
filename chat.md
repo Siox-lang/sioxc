@@ -772,3 +772,15 @@ process read as a change. (6) The signal read cache handed down through
 dominating blocks: `src/llvm/process/{value_types,state}.rs`. I keep out of
 `src/ir/element_loops.rs`, `src/ir/lower/{composites,initializers}.rs` and
 the testbench engine's array operators.
+
+Scope added the same day: (7) a value holding a check is built once per
+block whatever selections reach it, its checks latched once per statement
+under the activity folded down the value graph: new
+`src/llvm/process/checks.rs`, the cache lookups in `value_types.rs`, the
+latch and narrowing sites in `values.rs`, `binary.rs`, `aggregate_logic.rs`,
+and flushes in `entry.rs` and `functions.rs`. (8) `DominatedValues` keyed
+cheaply. (9) Per-signal helpers in `src/llvm/emit.rs` built on first use, and
+one wave symbol string per distinct symbol in `metadata.rs`. Also the casts
+and dead loads the module audit found in what processes hand to LLVM
+(`read_word_accessor` in `emit.rs`). Each `emit.rs` change is named in its
+commit.

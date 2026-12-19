@@ -93,3 +93,56 @@ fn a_copy_has_no_dispatch() {
         "a copy tests its resume block: {copy:#?}"
     );
 }
+
+/// A remainder that can fail, read by `levels` nested selections: each
+/// selection reads it under its own condition, as std's float helpers do.
+fn selected_remainder(levels: usize) -> String {
+    let mut source = String::from(
+        "module picks;\n\
+         use std::bits::unsigned;\n\
+         fn low(x: integer, n: integer) -> integer {\n\
+         \x20   let r: integer = x % (1 << n);\n\
+         \x20   return if r < 0 { r + (1 << n) } else { r };\n\
+         }\n\
+         fn pick(x: integer, n: integer, k: integer) -> integer {\n\
+         \x20   let r: integer = low(x, n);\n\
+         \x20   let v0: integer = 0;\n",
+    );
+    for level in 1..=levels {
+        source.push_str(&format!(
+            "    let v{level}: integer = if k == {level} {{ r + {level} }} else {{ v{} }};\n",
+            level - 1
+        ));
+    }
+    source.push_str(&format!(
+        "    return v{levels};\n\
+         }}\n\
+         entity E {{ x: unsigned<8> in, n: unsigned<3> in, k: unsigned<4> in, y: unsigned<8> out }}\n\
+         impl E {{ y = unsigned<8>(pick(integer(x), integer(n), integer(k))); }}\n"
+    ));
+    process_ir(&format!("picks{levels}"), &source).remove(0)
+}
+
+/// A value holding a check is built once, whatever selections reach it; its
+/// check latches once, under any of them. Keyed by the selection that read
+/// it, the remainder was built once per selection (12 times for 4, 36 for
+/// 12), and std's float `add_words` was 87,342 instructions, with one
+/// `srem` built 1,469 times.
+#[test]
+fn a_checked_value_is_built_once_under_every_selection() {
+    let (few, many) = (selected_remainder(4), selected_remainder(12));
+    for ir in [&few, &many] {
+        // Once at each width it is read at: `r < 0` and `r + 1` read it wider.
+        assert!(ir.matches(" srem ").count() <= 2, "{ir}");
+        assert_eq!(
+            ir.matches(" srem ").count() * 2,
+            ir.matches("store i32 %pv.arith.next").count(),
+            "one latch per remainder:\n{ir}"
+        );
+    }
+    let (few, many) = (instructions(&few), instructions(&many));
+    assert!(
+        many < few + 10 * 8,
+        "{few} instructions for 4 selections, {many} for 12"
+    );
+}
