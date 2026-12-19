@@ -506,14 +506,16 @@ impl Lowering<'_> {
     /// layout as a stored value is: its leaves by suffix (`[1][0]`, `.arr[1]`).
     /// `leaves` are the port's `(name, signal, direction)`, named from `port`.
     /// Only one level of struct or array literal was matched, and a nested
-    /// one drove nothing (#355).
+    /// one drove nothing (#355). Any other value that is not a signal path
+    /// (`.x = a.transpose().apply(v)`) is shaped the same way; only literals
+    /// were, and a call result left the port at its default.
     pub(super) fn port_literal_leaves(
         &self,
         value: &ast::Expr,
         leaves: &[(String, SignalId, Option<ast::Direction>)],
         port: &str,
     ) -> Option<HashMap<String, Expr>> {
-        if !matches!(value, ast::Expr::Construct { .. } | ast::Expr::Array { .. }) {
+        if matches!(value, ast::Expr::Path(_)) {
             return None;
         }
         let (name, signal, _) = leaves.first()?;

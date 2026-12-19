@@ -528,10 +528,14 @@ impl Lowering<'_> {
                     if function.ret.as_ref().and_then(type_head_name) == Some("Self") {
                         return self.source_operand_layout(base, env);
                     }
-                    let declared = function
-                        .ret
-                        .as_ref()
-                        .map(|ty| self.source_layout(ty, &self.cur_env));
+                    // The result as written for this receiver: a generic
+                    // impl's `-> Matrix<T, C, R>` with its parameters bound
+                    // from the receiver's and arguments' types. Laid out
+                    // unbound it was opaque, and a method on the result
+                    // (`a.transpose().apply(v)`) could not index `self`.
+                    let declared = self
+                        .argument_written_type(expression)
+                        .map(|ty| self.source_layout(&ty, &self.cur_env));
                     if declared
                         .as_ref()
                         .is_some_and(|layout| layout.bit_width().is_some())
