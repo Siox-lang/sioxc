@@ -754,3 +754,21 @@ a local whose element frames differ (`let v: [integer<0..3>; 2] = u` gave 11
 and 0) converts element by element, in both directions: Process IR lowering
 in `src/ir/lower/source_processes.rs` and `src/llvm/process/**`. (2) Hardware
 `TABLE[1].arr[1]` and a whole `TABLE[i]` (E-P017): `src/ir/lower/**`.
+
+### 2026-12-19 — Claude — process overhead that reaches machine code (wip/llvm-overhead)
+
+Six costs of the LLVM audit of hardware processes, on top of 924e55b4, one
+commit each. (1) The one-case resume switch and an unused `runtime.failed`
+block: `src/llvm/process/entry.rs`. (2) Masks after slot loads: the slot
+loads in `src/llvm/emit.rs` (`load`, both layouts) get the facts LLVM lost.
+(3) One valid flag per staged group, a signal with its companions:
+`process_staging` and the commit loop in `src/llvm/emit.rs`, the stage calls
+in `src/llvm/process/**`. (4) Index and arithmetic latches as a cold branch,
+and the runtime's per-activation failure check: `src/llvm/process/state.rs`,
+`entry.rs`, `runtime/process.c` (with `PROCESS_ABI_VERSION` if the contract
+changes). (5) Sensitivity of clocked processes from their event conditions:
+`src/ir/lower/hardware.rs` (and an IR helper beside it), and `::event` in a
+process read as a change. (6) The signal read cache handed down through
+dominating blocks: `src/llvm/process/{value_types,state}.rs`. I keep out of
+`src/ir/element_loops.rs`, `src/ir/lower/{composites,initializers}.rs` and
+the testbench engine's array operators.

@@ -264,7 +264,18 @@ pub(super) fn process_entry<'ctx>(
         .filter(|(block, _)| block.id == process.entry || resumes.contains(&block.id))
         .map(|(block, llvm)| (i32.const_int(u64::from(block.id.0), false), *llvm))
         .collect::<Vec<_>>();
-    builder.build_switch(resume, invalid, &cases).unwrap();
+    // A process that cannot suspend is entered at its initial block alone:
+    // the runtime passes nothing else, so there is nothing to dispatch on.
+    // The one-case switch survived into machine code as three instructions
+    // run on every activation.
+    match cases.as_slice() {
+        [(_, entry)] if resumes.is_empty() => {
+            builder.build_unconditional_branch(*entry).unwrap();
+        }
+        _ => {
+            builder.build_switch(resume, invalid, &cases).unwrap();
+        }
+    }
 
     builder.position_at_end(invalid);
     builder
@@ -1039,6 +1050,14 @@ pub(super) fn process_entry<'ctx>(
                     .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
                     .unwrap();
             }
+        }
+    }
+    // The shared exits exist before the blocks that may branch to them.
+    // Nothing reaching them leaves them out of the function.
+    for exit in [invalid, runtime_failed] {
+        if exit.get_first_use().is_none() {
+            // SAFETY: the block has no uses, and nothing refers to it after.
+            unsafe { exit.delete() }.expect("an unused block is deleted");
         }
     }
     function

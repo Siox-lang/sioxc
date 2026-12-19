@@ -1760,7 +1760,8 @@ fn fixed_and_empty_strings_are_executable_process_values() {
 /// Resume dispatch preserves CFG block identity and emits the stable
 /// control-only status values before executable instruction coverage. It
 /// enters only at the initial block or a suspension's resume block, so a
-/// block reached by branching (or not at all) is no entry of its own.
+/// block reached by branching (or not at all) is no entry of its own. A
+/// process that cannot suspend has one entry, which it branches to.
 #[test]
 fn process_entries_dispatch_control_only_cfgs() {
     let process_ir = ProcessIr {
@@ -1814,8 +1815,13 @@ fn process_entries_dispatch_control_only_cfgs() {
         ..Design::default()
     })
     .unwrap();
-    assert!(llvm.contains("i32 0, label %bb0"), "{llvm}");
-    assert!(!llvm.contains("i32 3, label %bb3"), "{llvm}");
+    let process = llvm
+        .split_once("@sx.process.0(")
+        .map(|(_, rest)| rest.split_once("\n}").map_or(rest, |(body, _)| body))
+        .expect("emitted process");
+    assert!(process.contains("dispatch:\n  br label %bb0"), "{llvm}");
+    assert!(!process.contains("switch"), "{llvm}");
+    assert!(!process.contains("runtime.failed"), "{llvm}");
     let body = |label: &str| {
         llvm.split_once(label)
             .map(|(_, rest)| rest.split_once("\n\n").map_or(rest, |(block, _)| block))
