@@ -126,9 +126,11 @@ fn a_passing_assert_is_a_compare_and_a_branch() {
     );
     assert!(report.contains("br label %runtime.failed"), "{report}");
     // Two loads, their sign extensions, the compare and the branch; the
-    // report's call and branch.
+    // report's call and branch; and the `ret` of the failure exit, which a
+    // process with no check no longer has, so the empty one does not cancel
+    // it.
     let cost = cost("assert_cost", "assert!(a == b, \"a equals b\");");
-    assert!(cost <= 8, "an assert costs {cost} instructions:\n{ir}");
+    assert!(cost <= 9, "an assert costs {cost} instructions:\n{ir}");
 }
 
 /// An assert without a message calls the runtime only when it fails.

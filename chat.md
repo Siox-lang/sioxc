@@ -874,3 +874,15 @@ one wave symbol string per distinct symbol in `metadata.rs`. Also the casts
 and dead loads the module audit found in what processes hand to LLVM
 (`read_word_accessor` in `emit.rs`). Each `emit.rs` change is named in its
 commit.
+
+### 2026-12-19 — Claude — integration of the overhead branches (wip/integrate2)
+
+`wip/integrate2` merges wip/ir-arena's base (wip/integrate plus
+wip/composite-gaps), wip/op-tables, wip/std-words (b71ac9e0),
+wip/tb-overhead (a720df6c) and wip/llvm-overhead (07993d43). The one code
+conflict, `process_value_supported_in_layout` in
+`src/llvm/process/support.rs`, keeps std-words' memo (`InLayout`) and moves
+composite-gaps' frame check into `InLayout::answer`. With llvm-overhead's
+failure exit made only where something branches to it, the testbench assert
+bound counts that exit's `ret` (8 -> 9). The agents of those branches were
+stopped by a usage limit with work uncommitted in their own worktrees.
