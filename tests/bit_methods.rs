@@ -1218,3 +1218,102 @@ impl T {{
         );
     }
 }
+
+/// What the compiler emits for one bit count of `unsigned<width>`: the
+/// values the design computes it from, and the instructions of its hardware
+/// processes as emitted for LLVM, before LLVM's own passes.
+#[cfg(feature = "llvm")]
+fn emitted(width: u32, method: &'static str) -> (usize, usize) {
+    // Lowering a vector's unknown elements recurses per element.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || emitted_on_this_thread(width, method))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[cfg(feature = "llvm")]
+fn emitted_on_this_thread(width: u32, method: &str) -> (usize, usize) {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    // The testbench gives `a` unknown elements, which the count must skip.
+    let source = format!(
+        "module counts;\nuse std::bits::unsigned;\nuse std::logic::Logic;\n\
+         entity E {{ a: unsigned<{width}> in, n: integer out }}\n\
+         impl E {{ n = a.{method}(); }}\n\
+         #[test] entity T {{}}\n\
+         impl T {{ let a: unsigned<{width}>; let n: integer; let e: E = {{ .a = a, .n = n }};\n\
+         run: process {{ a[0] = 'X'; await 1ns; }} }}\n"
+    );
+    let name = format!("{method}{width}");
+    let dir = std::env::temp_dir().join(format!("siox_bit_counts_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let request = CompileRequest::new(
+        SourceInput::memory(dir.join(format!("{name}.siox")), &source),
+        Emit::LlvmIr,
+    )
+    .with_output(dir.join(&name));
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(request);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let design = compilation.design.expect("a design");
+    let mut seen = std::collections::HashSet::new();
+    let mut pending: Vec<_> = design
+        .drivers
+        .iter()
+        .map(|driver| match &driver.expr {
+            siox::ir::Expr::Canonical { value, .. } => *value,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    while let Some(value) = pending.pop() {
+        if seen.insert(value) {
+            let kind = &design.process_ir.values[value.0 as usize].kind;
+            siox::ir::for_each_process_value_dependency(kind, |value| pending.push(value));
+        }
+    }
+    let ir = siox::llvm::emit_module_ir(&design).unwrap();
+    let mut inside = false;
+    let mut instructions = 0;
+    for line in ir.lines() {
+        if line.starts_with("define") {
+            inside = line.contains("@sx.process.") && !line.contains("@sx.process.stage");
+        } else if line.starts_with('}') {
+            inside = false;
+        } else if inside && line.starts_with("  ") {
+            instructions += 1;
+        }
+    }
+    (seen.len(), instructions)
+}
+
+/// Each bit count is a few operations on the vector's words, as emitted
+/// and not only once LLVM is done: its elements are found in one loop that
+/// becomes word operations, and counted in as many steps as the length has
+/// bits.
+#[cfg(feature = "llvm")]
+#[test]
+fn bit_counts_emit_a_few_word_operations() {
+    for method in [
+        "count_ones",
+        "leading_zeros",
+        "trailing_zeros",
+        "leading_ones",
+        "trailing_ones",
+    ] {
+        let narrow = emitted(8, method);
+        let wide = emitted(64, method);
+        eprintln!("{method}: {narrow:?} {wide:?}");
+        // Eight times the elements, under twice the size: what grows is the
+        // constant masks, one doubling step per bit of the length.
+        assert!(wide.0 <= 200 && wide.1 <= 70, "{method}: {wide:?}");
+        assert!(
+            wide.0 < 2 * narrow.0 && wide.1 < 2 * narrow.1,
+            "{method}: {narrow:?} at 8 bits, {wide:?} at 64"
+        );
+    }
+}

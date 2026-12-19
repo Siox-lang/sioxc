@@ -304,4 +304,120 @@ impl T {{
             assert!(few < 10, "{few} values");
         }
     }
+
+    /// A function that builds a vector element by element, read by
+    /// expressions rather than written to a signal: `integer`s of it, one
+    /// added to another.
+    fn read_by_expressions(length: usize) -> String {
+        format!(
+            r#"module g;
+use std::logic::Logic;
+use std::bits::unsigned;
+fn strong(v: unsigned) -> unsigned {{
+    let m: unsigned<v::length> = 0;
+    for k in 0..v::length - 1 {{ if v[k] == '1' or v[k] == 'H' {{ m[k] = '1'; }} }}
+    return m;
+}}
+entity E {{ a: unsigned<{length}> in, n: integer out, p: integer out }}
+impl E {{ n = integer(strong(a) >> 1); p = integer(strong(a) >> 2) + integer(strong(a) >> 3); }}
+#[test] entity T {{}}
+impl T {{
+    let a: unsigned<{length}>; let n: integer; let p: integer;
+    let e: E = {{ .a = a, .n = n, .p = p }};
+    check: process {{
+        let wrong: integer = 0;
+        let codes: [Logic; 9] = ['0', '1', 'L', 'H', 'X', 'U', 'Z', 'W', '-'];
+        for round in 0..20 {{
+            for k in 0..{last} {{ a[k] = codes[(7 * k + 3 * round + k * k) % 9]; }}
+            await 1ns;
+            let q: integer = integer(strong(a) >> 2) + integer(strong(a) >> 3);
+            if n != integer(strong(a) >> 1) or p != q {{ wrong = wrong + 1; }}
+        }}
+        print!("| {{}}", wrong);
+    }}
+}}
+"#,
+            last = length - 1,
+        )
+    }
+
+    /// Such a loop is computed on whole words as well, and gives what the
+    /// testbench does for every element, metavalues included. What the
+    /// compiler emits for it does not grow with the vector: the values the
+    /// design computes its outputs from, and LLVM's instructions before its
+    /// own passes.
+    #[test]
+    fn a_loop_read_by_an_expression() {
+        // Lowering a vector's unknown elements recurses per element.
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(loop_read_by_an_expression)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn loop_read_by_an_expression() {
+        let mut sizes = Vec::new();
+        for length in [8, 64] {
+            let name = format!("expression{length}");
+            let source = read_by_expressions(length);
+            let (dir, _) = compile(&name, &source, Emit::TestExecutable);
+            let output = std::process::Command::new(dir.join("out"))
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains("| 0\n"), "{length}: {text}");
+            let (dir, design) = compile(&format!("{name}_ir"), &source, Emit::LlvmIr);
+            let _ = std::fs::remove_dir_all(dir);
+            sizes.push((values(&design), instructions(&design)));
+        }
+        let [narrow, wide] = sizes[..] else {
+            unreachable!()
+        };
+        assert!(wide.0 <= 60 && wide.1 <= 90, "{wide:?} at 64 elements");
+        assert!(
+            wide.0 <= narrow.0 + 10 && wide.1 <= narrow.1 + 20,
+            "{narrow:?} at 8 elements, {wide:?} at 64"
+        );
+    }
+
+    /// The values a design's signals are computed from.
+    fn values(design: &siox::ir::Design) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut pending: Vec<_> = design
+            .drivers
+            .iter()
+            .map(|driver| match &driver.expr {
+                siox::ir::Expr::Canonical { value, .. } => *value,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        while let Some(value) = pending.pop() {
+            if seen.insert(value) {
+                let kind = &design.process_ir.values[value.0 as usize].kind;
+                siox::ir::for_each_process_value_dependency(kind, |value| pending.push(value));
+            }
+        }
+        seen.len()
+    }
+
+    /// The instructions of a design's hardware processes, as emitted for
+    /// LLVM.
+    fn instructions(design: &siox::ir::Design) -> usize {
+        let ir = siox::llvm::emit_module_ir(design).unwrap();
+        let mut inside = false;
+        let mut count = 0;
+        for line in ir.lines() {
+            if line.starts_with("define") {
+                inside = line.contains("@sx.process.") && !line.contains("@sx.process.stage");
+            } else if line.starts_with('}') {
+                inside = false;
+            } else if inside && line.starts_with("  ") {
+                count += 1;
+            }
+        }
+        count
+    }
 }
