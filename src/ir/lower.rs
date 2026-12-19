@@ -213,6 +213,7 @@ pub fn lower_in(
     // in std's default logic type, so the IR the backends consume carries only
     // `Const`s — no raw chars, no compiler-side value table.
     l.normalize_logic_literals();
+    l.start_ranges_in_range();
     l.compact_source_lookups();
     l.source_values.get_mut().retain_reachable(&mut l.hardware);
     l.out.process_ir = hardware::lower(

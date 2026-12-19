@@ -14964,6 +14964,19 @@ fn push_process_array(
     ))
 }
 
+/// A literal with no type of its own, the elements of an array literal
+/// included: it takes the type its context gives it.
+fn literal_expression(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Int { .. }
+        | ast::Expr::BitStrLit { .. }
+        | ast::Expr::CharLit { .. }
+        | ast::Expr::StrLit { .. } => true,
+        ast::Expr::Array { elems, .. } => elems.iter().all(literal_expression),
+        _ => false,
+    }
+}
+
 /// Retain a failed source-declared lowering as an explicit unsupported value
 /// rather than silently falling back to a packed primitive with different
 /// semantics.
@@ -15288,7 +15301,16 @@ fn inline_process_binary_operator(
         _ if char_left => right_type.clone()?,
         left => left?,
     };
-    let right_type = if matches!(rhs, ast::Expr::CharLit { .. }) && named(&Some(left_type.clone()))
+    // So does a string or array literal beside an array or vector, as in
+    // hardware. `m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` kept the
+    // checker's `[[Char; 4]; 2]`, found no element operator, and did not
+    // lower; `u == "1010"` on `unsigned<4>` compared characters and was false.
+    let text_literal_right = matches!(rhs, ast::Expr::Array { .. } | ast::Expr::StrLit { .. })
+        && literal_expression(rhs)
+        && matches!(left_type, crate::types::Ty::Array { .. });
+    let right_type = if (matches!(rhs, ast::Expr::CharLit { .. })
+        && named(&Some(left_type.clone())))
+        || text_literal_right
     {
         Some(left_type.clone())
     } else {
@@ -15985,8 +16007,10 @@ fn narrow_to_type(
     let Some(ty @ crate::types::Ty::Array { len, .. }) = ty else {
         return value;
     };
-    // A stored value already has its width; a computed one is evaluated in
-    // whatever width its consumer asks for, so it is masked here.
+    // A stored value already has its width, and so does a text literal, one
+    // character a bit (a resize lost the metavalues of `"10X0"`); a computed
+    // one is evaluated in whatever width its consumer asks for, so it is
+    // masked here.
     let stored = matches!(
         context
             .process_ir
@@ -15998,6 +16022,7 @@ fn narrow_to_type(
                 | ProcessValueKind::StorageState { .. }
                 | ProcessValueKind::Local { .. }
                 | ProcessValueKind::Signal { .. }
+                | ProcessValueKind::String(_)
         )
     );
     if *len == 0 || stored {

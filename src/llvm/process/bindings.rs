@@ -449,6 +449,17 @@ pub(super) fn local_meta_width(
 
 pub(super) fn layout_default(design: &Design, layout: Option<&siox::ir::SourceLayout>) -> u64 {
     let Some(layout) = layout else { return 0 };
+    // A ranged number starts in its range.
+    if let LayoutKind::Scalar {
+        width,
+        value_range: Some(range),
+        ..
+    } = &layout.kind
+    {
+        if let Some(start) = siox::ir::range_start(*range, *width) {
+            return start;
+        }
+    }
     let key = match &layout.kind {
         LayoutKind::Scalar {
             nominal: Some(name),

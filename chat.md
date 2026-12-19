@@ -912,3 +912,25 @@ methods (825 -> 4,154 machine instructions):
 One `count_ones` on `unsigned<8>` in a testbench: 558 -> 200 instructions;
 `bit_methods_test` 4,154 -> 2,337. Corpus (244 test programs, default
 layout): testbench 61,084 -> 52,546 (-14%), hardware 36,504 -> 35,129.
+
+### 2026-12-19 — Claude — the operator branch's two open bugs (wip/integrate2)
+
+Taking over the two bugs wip/op-tables noted and left open (its agent is
+stopped by a usage limit; the branch holds no fix for them):
+
+- A testbench `m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` did not lower:
+  the right literal kept the checker's `[[Char; 4]; 2]`. In
+  `source_processes.rs` a string or array literal on the right of a vector
+  or array takes the left's type, as a character literal already did. The
+  same rule fixes `u == "1010"` on `unsigned<4>`, which compared characters
+  and was false in a testbench (true in hardware). `narrow_to_type` leaves a
+  text literal unresized, and `llvm/process/{values,support}.rs` emit a
+  vector's text literal with metavalues (`"10X0"`) as an operand through its
+  layout, which already read its codes.
+- An `integer<2..5> in` port started at 0 and failed its own range check:
+  `ir::range_start` is the start of a range without zero (its value nearest
+  zero), used for signals, storage and locals without an initializer and for
+  hardware defaults; the reset's staging of a bound port also latches the
+  value the commit checks, which it checked as zero.
+
+Tests: `tests/range_start.rs`, and one in `tests/operator_literals.rs`.

@@ -97,6 +97,12 @@ pub(super) fn emit_state_helpers<'ctx>(
         .enumerate()
         .map(|(index, site)| (site, index as u32 + 1))
         .collect::<HashMap<_, _>>();
+    let range_sites = design
+        .range_sites()
+        .into_iter()
+        .enumerate()
+        .map(|(index, span)| (span, index as u32 + 1))
+        .collect::<HashMap<_, _>>();
 
     let reset = module
         .get_function("sx.process.reset")
@@ -547,6 +553,32 @@ pub(super) fn emit_state_helpers<'ctx>(
                     .expect("validated writable signal layout");
                 staged = adapt_binding_value(context, &builder, design, source, target, staged)
                     .expect("validated writable logic conversion");
+            }
+            // The commit checks a ranged signal against the value its write
+            // latched; one staged here without it was checked as zero.
+            if let Some(signal) = design
+                .signals
+                .get(binding.signal.0 as usize)
+                .filter(|signal| signal.range.is_some())
+            {
+                let width = staged.get_type().get_bit_width().max(64);
+                let checked = if signal.integer {
+                    fit_signed(&builder, staged, width)
+                } else {
+                    fit(&builder, staged, width)
+                }
+                .expect("validated ranged binding value");
+                latch_range_failure(
+                    context,
+                    module,
+                    &builder,
+                    design,
+                    binding.signal,
+                    checked,
+                    storage.span,
+                    &range_sites,
+                )
+                .expect("declared range stage helper");
             }
             stage_signal(module, &builder, binding.signal, staged)
                 .expect("validated storage binding signal");

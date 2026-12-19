@@ -228,6 +228,23 @@ pub enum LayoutKind {
     },
 }
 
+/// Where a ranged number nothing initializes starts, stored in `width` bits:
+/// the value of its range nearest zero, when zero is outside it
+/// (`integer<2..5>` at 2, `integer<-5..-2>` at -2). `None` when the range
+/// holds zero, which is then the start, as for any number. Zero outside the
+/// range failed the value's own range check before anything wrote it.
+pub fn range_start((left, right): (i64, i64), width: u32) -> Option<u64> {
+    let (low, high) = (left.min(right), left.max(right));
+    let start = if low > 0 {
+        low
+    } else if high < 0 {
+        high
+    } else {
+        return None;
+    };
+    Some(start as u64 & (u64::MAX >> (64 - width.clamp(1, 64))))
+}
+
 impl SourceLayout {
     /// An array of `element`s. Values of an enum share one register, each in a
     /// field of it, and so do vectors and structs, each in its stored form

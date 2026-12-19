@@ -289,3 +289,69 @@ fn constants_and_loop_variables_are_not_assignable_out_of_range() {
     );
     assert!(!shadowed.contains("error"), "{shadowed}");
 }
+
+/// A string or array literal on the right of a vector or an array of them
+/// takes that type in a testbench, as in hardware. `m and ["1111", "1XZ0"]`
+/// on `[unsigned<4>; 2]` kept the checker's `[[Char; 4]; 2]` and did not
+/// lower ("process value is invalid"); `u == "1010"` compared characters and
+/// was false; a literal with a metavalue (`u == "10X0"`) did not lower as an
+/// operand once typed. Each agrees with the hardware computing the same.
+#[cfg(feature = "llvm")]
+#[test]
+fn text_literal_operands_take_the_vector_type() {
+    let report = run(
+        "text",
+        r#"module m;
+use std::bits::unsigned;
+entity D {
+    m: [unsigned<4>; 2] in,
+    u: unsigned<4> in,
+    r: [unsigned<4>; 2] out,
+    o: [unsigned<4>; 2] out,
+    e: Bit out,
+    x: Bit out,
+    n: Bit out
+}
+impl D {
+    r = m and ["1111", "1XZ0"];
+    o = m or ["1111", "1XZ0"];
+    e = if u == "1010" { '1' } else { '0' };
+    x = if u == "10X0" { '1' } else { '0' };
+    n = if u != "10X0" { '1' } else { '0' };
+}
+#[test] entity T {}
+impl T {
+    let m: [unsigned<4>; 2] = ["1010", "0110"];
+    let u: unsigned<4> = "1010";
+    let r: [unsigned<4>; 2];
+    let o: [unsigned<4>; 2];
+    let e: Bit;
+    let x: Bit;
+    let n: Bit;
+    let dut: D = { .m = m, .u = u, .r = r, .o = o, .e = e, .x = x, .n = n };
+    check: process {
+        await 1ns;
+        let tr: [unsigned<4>; 2] = m and ["1111", "1XZ0"];
+        let to: [unsigned<4>; 2] = m or ["1111", "1XZ0"];
+        let te: Bit = if u == "1010" { '1' } else { '0' };
+        let tx: Bit = if u == "10X0" { '1' } else { '0' };
+        let tn: Bit = if u != "10X0" { '1' } else { '0' };
+        print!("|hw {} {} {} {} {} {} {}\n", r[0], r[1] == r[1], o[0], o[1], e, x, n);
+        print!("|tb {} {} {} {} {} {} {}\n", tr[0], tr[1] == tr[1], to[0], to[1], te, tx, tn);
+        print!("|same {} {}\n", tr == r, to == o);
+    }
+}
+"#,
+    );
+    // `0110 and 1XZ0` is `0XX0`, which as a vector equals nothing, itself
+    // included; the arrays compare whole, bit for bit, the same.
+    assert!(
+        report.contains("|hw 10 false 15 14 '1' '0' '1'"),
+        "{report}"
+    );
+    assert!(
+        report.contains("|tb 10 false 15 14 '1' '0' '1'"),
+        "{report}"
+    );
+    assert!(report.contains("|same true true"), "{report}");
+}

@@ -932,6 +932,27 @@ pub(super) fn process_value<'ctx>(
 }
 
 /// [`process_value`] once its request is recorded.
+/// The packed vector layout a text literal of `width` bits fills: the
+/// characters are its elements' codes, metavalues included.
+pub(super) fn text_vector_layout(
+    design: &Design,
+    id: ProcessValueId,
+    width: u32,
+) -> Option<&SourceLayout> {
+    let value = design.process_ir.values.get(id.0 as usize)?;
+    process_value_layout(design, id)
+        .or_else(|| value.ty.as_ref().and_then(|ty| layout_for_type(design, ty)))
+        .filter(|layout| {
+            matches!(
+                layout.kind,
+                LayoutKind::Packed {
+                    element_enum: Some(_),
+                    ..
+                }
+            ) && layout_width(layout) == Some(width)
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_value_built<'ctx>(
     context: &'ctx Context,
@@ -1095,7 +1116,20 @@ fn process_value_built<'ctx>(
             let characters = text.chars().collect::<Vec<_>>();
             let expected = u32::try_from(characters.len()).ok()?.checked_mul(32)?;
             if expected != width || width == 0 {
-                return None;
+                // A vector's literal with metavalues (`"10X0"`) as an operand:
+                // its codes, as a place of that vector holds them.
+                let layout = text_vector_layout(design, id, width)?;
+                return process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    layout,
+                    active,
+                    index_sites,
+                    cache,
+                );
             }
             let character_ty = context.i32_type();
             let mut aggregate = ty.const_zero();

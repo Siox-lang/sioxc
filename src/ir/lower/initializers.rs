@@ -3,6 +3,23 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
+    /// A ranged signal nothing initializes starts in its range
+    /// ([`crate::ir::range_start`]): an `integer<2..5> in` port started at
+    /// zero and failed its own range check at time 0, before anything drove
+    /// it. An initializer of zero is out of range where this applies, so an
+    /// all-zero start is always the absent one.
+    pub(super) fn start_ranges_in_range(&mut self) {
+        for signal in &mut self.out.signals {
+            let start = signal
+                .range
+                .filter(|_| signal.width <= 64 && signal.init.iter().all(|&word| word == 0))
+                .and_then(|range| crate::ir::range_start(range, signal.width));
+            if let Some(start) = start {
+                signal.init = vec![start];
+            }
+        }
+    }
+
     /// A `read<T>("path")` initializer's requested type and literal path.
     pub(super) fn fs_read_call(e: &ast::Expr) -> Option<(&ast::Type, &str)> {
         let ast::Expr::Call {

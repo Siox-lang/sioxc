@@ -1072,10 +1072,17 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         width.checked_add(concat_part_width(design, *part, codes)?)
                     }) == value.bit_width
             }
-            ProcessValueKind::String(text) => u32::try_from(text.chars().count())
-                .ok()
-                .and_then(|length| length.checked_mul(32))
-                .is_some_and(|width| width != 0 && value.bit_width == Some(width)),
+            ProcessValueKind::String(text) => {
+                u32::try_from(text.chars().count())
+                    .ok()
+                    .and_then(|length| length.checked_mul(32))
+                    .is_some_and(|width| width != 0 && value.bit_width == Some(width))
+                    || value.bit_width.is_some_and(|width| {
+                        super::values::text_vector_layout(design, id, width).is_some_and(|layout| {
+                            process_value_supported_in_layout(design, id, layout, &supported)
+                        })
+                    })
+            }
             ProcessValueKind::Suffixed { .. }
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)

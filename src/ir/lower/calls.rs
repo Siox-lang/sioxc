@@ -2082,6 +2082,14 @@ impl<'a> Lowering<'a> {
                 element_enum: Some(_),
                 ..
             } => Val::Scalar(words_const(self.packed_default(layout))),
+            // A ranged number starts in its range.
+            LayoutKind::Scalar {
+                width,
+                value_range: Some(range),
+                ..
+            } => Val::Scalar(Expr::Const(
+                crate::ir::range_start(*range, *width).unwrap_or(0),
+            )),
             _ => Val::Scalar(Expr::Const(0)),
         }
     }
