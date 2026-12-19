@@ -446,6 +446,61 @@ impl T {{
     assert_eq!(lines[2..], vectors);
 }
 
+/// A literal operand of an operator on an array of vectors is stored as the
+/// array keeps it, each element's codes in its field, and the operator is
+/// the element enum's table over all of them: the metavalues the literal
+/// spells, `'X'` and `'Z'`, are kept, and a number has none. Element by
+/// element, each was inlined on its own.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_literal_operand_of_an_array_of_vectors_keeps_its_codes() {
+    let lines = run(
+        "literal_operands",
+        r#"module literal_operands;
+use std::bits::unsigned;
+entity E {
+    m: [unsigned<4>; 2] in,
+    p: [unsigned<4>; 2] out, q: [unsigned<4>; 2] out, r: [unsigned<4>; 2] out
+}
+impl E {
+    p = m and ["1111", "1XZ0"];
+    q = m xor [unsigned<4>(15), unsigned<4>(5)];
+    r = [unsigned<4>(3), unsigned<4>(12)] or m;
+}
+#[test] entity T {}
+impl T {
+    let m: [unsigned<4>; 2] = ["01XZ", "UWLH"];
+    let p: [unsigned<4>; 2]; let q: [unsigned<4>; 2]; let r: [unsigned<4>; 2];
+    let dut: E = { .m = m, .p = p, .q = q, .r = r };
+    run: process {
+        await 1ns;
+        let lq: [unsigned<4>; 2] = m xor [unsigned<4>(15), unsigned<4>(5)];
+        let lr: [unsigned<4>; 2] = [unsigned<4>(3), unsigned<4>(12)] or m;
+        for i in 0..1 {
+            for j in 0..3 {
+                print!("| {} {} {} {} {}", p[i][j], q[i][j], lq[i][j], r[i][j], lr[i][j]);
+            }
+        }
+    }
+}
+"#,
+    );
+    // Each bit of each element, lowest first: `p`, then `q` and `r` in
+    // hardware and in the testbench. "01XZ" and "1111" is "01XX", "UWLH" and
+    // "1XZ0" is "UX00".
+    let expected = [
+        "'X' 'X' 'X' '1' '1'",
+        "'X' 'X' 'X' '1' '1'",
+        "'1' '0' '0' '1' '1'",
+        "'0' '1' '1' '0' '0'",
+        "'0' '0' '0' '1' '1'",
+        "'0' '0' '0' '0' '0'",
+        "'X' 'X' 'X' '1' '1'",
+        "'U' 'U' 'U' '1' '1'",
+    ];
+    assert_eq!(lines, expected);
+}
+
 /// A clocked register reads, at its edge, what it computes from the values
 /// before it. An operand of `or` that lowering bound to a signal of its own,
 /// driven at the edge, was read a clock late: the SPI loopback of the corpus

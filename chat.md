@@ -735,3 +735,13 @@ a cheaper minimization, the tables it gives the same or smaller.
 (2, also) `src/llvm/process/binary.rs`: a shift by a run-time amount whose own
 bits cannot reach the shifted width (a position zero-extended from an index)
 shifts at that width with no range check. Nothing else in that file changes.
+
+Done (2026-12-19), on wip/op-tables, not pushed: testbench array tables
+(9a7b9c6d); run-time element writes as one masked write of the codes,
+and shifts by a bounded run-time amount without a range check (f069daee);
+IR-value bounds on the array tables (95f9a5a7); `cover` weighs prime
+implicants only (2cb5eb6f, emitted LLVM unchanged over the corpus); and a
+literal operand of an array of vectors stored with its codes for the table
+(`src/ir/lower/source_array_ops.rs`). Found, not fixed: a testbench
+`m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` fails to compile ("process
+value is invalid"), already before this branch.

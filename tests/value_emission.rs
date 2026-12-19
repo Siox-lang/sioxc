@@ -584,6 +584,34 @@ fn an_array_operator_emits_as_much_for_any_number_of_elements() {
     }
 }
 
+/// A literal operand of an operator on an array of vectors (`m and ["1111",
+/// "1XZ0"]`) is stored as the array keeps it, one constant of their codes,
+/// and the operator is one table over all elements: what it emits does not
+/// grow with them. Element by element, `and` with a literal of strings
+/// emitted 55 IR values beyond a copy over two `unsigned<4>` and 226 over
+/// eight, and `xor` with numbers 38 and 158.
+#[test]
+fn a_literal_operand_of_an_array_of_vectors_is_one_table() {
+    let literal = |elements: &[&str], count: usize| {
+        let elements = elements.iter().cycle().take(count).copied();
+        format!("[{}]", elements.collect::<Vec<_>>().join(", "))
+    };
+    for (operator, spelled, [values, instructions]) in [
+        ("and", &["\"1111\"", "\"1XZ0\""][..], [34, 18]),
+        ("xor", &["unsigned<4>(15)", "unsigned<4>(5)"][..], [34, 18]),
+    ] {
+        let [few, many] = [2, 8].map(|count| {
+            let ty = format!("[unsigned<4>; {count}]");
+            array_cost(&ty, &format!("x {operator} {}", literal(spelled, count)))
+        });
+        assert_eq!(few[0], many[0], "IR values of `{operator}` on {spelled:?}");
+        assert!(
+            many[0] <= values && many[1] <= instructions,
+            "`{operator}` on {spelled:?} takes {many:?}, over {values} and {instructions}"
+        );
+    }
+}
+
 /// LLVM instructions of the hardware processes of `y: unsigned<width>` with
 /// `drivers` concurrent drivers, each `if e { x } else { "ZZ..Z" }`, beyond
 /// those of one.
