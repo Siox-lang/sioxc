@@ -159,220 +159,241 @@ pub(super) fn process_value_supported_in_layout(
     layout: &SourceLayout,
     supported: &ProcessValueSupport,
 ) -> bool {
-    // A place in another frame of the same shape converts element by element.
-    if let Some(own) = reframed_from(design, id, layout) {
-        return process_value_supported_in_layout(design, id, own, supported);
+    InLayout {
+        design,
+        supported,
+        seen: HashMap::new(),
     }
-    let Some(width) = process_value_width_in_layout(design, id, layout) else {
-        return false;
-    };
-    if width > super::super::emit::LLVM_MAX_INT_BITS {
-        return false;
-    }
-    let Some(value) = design.process_ir.values.get(id.0 as usize) else {
-        return false;
-    };
-    let has = |id: ProcessValueId| supported.get(id.0 as usize).copied().unwrap_or(false);
-    match &value.kind {
-        ProcessValueKind::Default => true,
-        ProcessValueKind::Storage(storage) => {
-            storage_state_width(design, *storage).is_some_and(|storage_width| {
-                storage_width == width
-                    || matches!(
-                        layout.kind,
-                        LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
-                    ) && has(id)
-            })
+    .check(id, layout)
+}
+
+/// One question of [`process_value_supported_in_layout`], each value and
+/// layout answered once: both sides of a `select` can lead to the same
+/// value, and a loop's chain of them (`leading_zeros` of 64 bits) was walked
+/// once per path through it, twice as often for each step.
+struct InLayout<'a> {
+    design: &'a Design,
+    supported: &'a ProcessValueSupport,
+    /// By the layout's address: the same layout is the same question.
+    seen: HashMap<(ProcessValueId, *const SourceLayout), bool>,
+}
+
+impl InLayout<'_> {
+    fn check(&mut self, id: ProcessValueId, layout: &SourceLayout) -> bool {
+        let key = (id, std::ptr::from_ref(layout));
+        if let Some(&known) = self.seen.get(&key) {
+            return known;
         }
-        ProcessValueKind::StorageState {
-            storage,
-            state: ProcessSignalState::Old,
-        } => storage_state_width(design, *storage) == Some(width),
-        ProcessValueKind::StorageState { .. } => false,
-        ProcessValueKind::Local { process, local } => local_width(design, *process, *local)
-            .is_some_and(|local_width| {
-                local_width == width
-                    || matches!(
-                        layout.kind,
-                        LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
-                    ) && has(id)
-            }),
-        ProcessValueKind::Signal { signals, state } => {
-            if matches!(state, ProcessSignalState::Event) {
-                width == 1 && !signals.is_empty()
-            } else {
-                let stored_width = signals.iter().try_fold(0u32, |total, signal| {
-                    total.checked_add(design.signal_width(*signal)?)
-                });
-                stored_width == Some(width)
-                    || signals.len() == 1
-                        && stored_width.is_some()
-                        && matches!(
+        let answer = self.answer(id, layout);
+        self.seen.insert(key, answer);
+        answer
+    }
+
+    fn answer(&mut self, id: ProcessValueId, layout: &SourceLayout) -> bool {
+        let (design, supported) = (self.design, self.supported);
+        // A place in another frame of the same shape converts element by
+        // element.
+        if let Some(own) = reframed_from(design, id, layout) {
+            return self.check(id, own);
+        }
+        let Some(width) = process_value_width_in_layout(design, id, layout) else {
+            return false;
+        };
+        if width > super::super::emit::LLVM_MAX_INT_BITS {
+            return false;
+        }
+        let Some(value) = design.process_ir.values.get(id.0 as usize) else {
+            return false;
+        };
+        let has = |id: ProcessValueId| supported.get(id.0 as usize).copied().unwrap_or(false);
+        match &value.kind {
+            ProcessValueKind::Default => true,
+            ProcessValueKind::Storage(storage) => storage_state_width(design, *storage)
+                .is_some_and(|storage_width| {
+                    storage_width == width
+                        || matches!(
                             layout.kind,
-                            LayoutKind::Scalar {
-                                domain: siox::ir::ScalarDomain::Integer,
-                                ..
-                            }
-                        )
-                        && has(id)
+                            LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
+                        ) && has(id)
+                }),
+            ProcessValueKind::StorageState {
+                storage,
+                state: ProcessSignalState::Old,
+            } => storage_state_width(design, *storage) == Some(width),
+            ProcessValueKind::StorageState { .. } => false,
+            ProcessValueKind::Local { process, local } => local_width(design, *process, *local)
+                .is_some_and(|local_width| {
+                    local_width == width
+                        || matches!(
+                            layout.kind,
+                            LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
+                        ) && has(id)
+                }),
+            ProcessValueKind::Signal { signals, state } => {
+                if matches!(state, ProcessSignalState::Event) {
+                    width == 1 && !signals.is_empty()
+                } else {
+                    let stored_width = signals.iter().try_fold(0u32, |total, signal| {
+                        total.checked_add(design.signal_width(*signal)?)
+                    });
+                    stored_width == Some(width)
+                        || signals.len() == 1
+                            && stored_width.is_some()
+                            && matches!(
+                                layout.kind,
+                                LayoutKind::Scalar {
+                                    domain: siox::ir::ScalarDomain::Integer,
+                                    ..
+                                }
+                            )
+                            && has(id)
+                }
             }
-        }
-        ProcessValueKind::Field { base, field } => {
-            let Some(base_layout) = process_value_layout(design, *base) else {
-                return false;
-            };
-            field_slice(base_layout, field).is_some_and(|selected| {
-                selected.width == width
-                    && process_value_supported_in_layout(design, *base, base_layout, supported)
-            })
-        }
-        ProcessValueKind::Index { base, index } => {
-            let Some(base_layout) = process_value_layout(design, *base) else {
-                return false;
-            };
-            if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
-                // Scalar packed projections use the ordinary source enum
-                // decoder, not the array-layout slicing path below.
-                return has(id);
+            ProcessValueKind::Field { base, field } => {
+                let Some(base_layout) = process_value_layout(design, *base) else {
+                    return false;
+                };
+                field_slice(base_layout, field).is_some_and(|selected| {
+                    selected.width == width && self.check(*base, base_layout)
+                })
             }
-            let selected = match process_constant_i64(design, *index) {
-                Some(index) => array_slice(base_layout, index),
-                None => match &base_layout.kind {
-                    LayoutKind::Array { element, .. } => Some(LayoutSlice {
-                        layout: element,
-                        offset: 0,
-                        width: layout_width(element).unwrap_or(0),
-                    }),
-                    _ => None,
-                },
-            };
-            has(*index)
-                && selected.is_some_and(|selected| {
-                    selected.width == width
-                        && process_value_supported_in_layout(design, *base, base_layout, supported)
+            ProcessValueKind::Index { base, index } => {
+                let Some(base_layout) = process_value_layout(design, *base) else {
+                    return false;
+                };
+                if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
+                    // Scalar packed projections use the ordinary source enum
+                    // decoder, not the array-layout slicing path below.
+                    return has(id);
+                }
+                let selected = match process_constant_i64(design, *index) {
+                    Some(index) => array_slice(base_layout, index),
+                    None => match &base_layout.kind {
+                        LayoutKind::Array { element, .. } => Some(LayoutSlice {
+                            layout: element,
+                            offset: 0,
+                            width: layout_width(element).unwrap_or(0),
+                        }),
+                        _ => None,
+                    },
+                };
+                has(*index)
+                    && selected.is_some_and(|selected| {
+                        selected.width == width
+                        && self.check(*base, base_layout)
                         // A narrow constrained integer element widens by its
                         // own range, as a variable of it does.
                         || matches!(selected.layout.kind, LayoutKind::Scalar { .. })
                             && matches!(layout.kind, LayoutKind::Scalar { .. })
                             && has(id)
-                })
-        }
-        ProcessValueKind::String(text) => {
-            if let LayoutKind::Packed {
-                width,
-                field,
-                element_enum: Some(element),
-                ..
-            } = &layout.kind
-            {
-                return u32::try_from(text.chars().count()).ok() == width.checked_div(*field)
-                    && (*field > 1 || design.logic_encodings.contains_key(element))
-                    && (text.chars())
-                        .all(|character| character_code(design, element, character).is_some());
-            }
-            let LayoutKind::Array {
-                range: Some(range),
-                element,
-            } = &layout.kind
-            else {
-                return false;
-            };
-            range.len().and_then(|length| usize::try_from(length).ok())
-                == Some(text.chars().count())
-                && matches!(
-                    element.kind,
-                    LayoutKind::Scalar {
-                        domain: siox::ir::ScalarDomain::Character,
-                        ..
-                    }
-                )
-                && layout_width(element).is_some()
-        }
-        ProcessValueKind::Construct { fields, spread, .. } => {
-            let LayoutKind::Struct {
-                fields: layout_fields,
-                ..
-            } = &layout.kind
-            else {
-                return false;
-            };
-            if spread.is_some_and(|spread| {
-                !process_value_supported_in_layout(design, spread, layout, supported)
-            }) {
-                return false;
-            }
-            let mut positional = 0usize;
-            fields.iter().all(|field| {
-                let index = match &field.name {
-                    Some(name) => layout_fields
-                        .iter()
-                        .position(|candidate| candidate.name == *name),
-                    None => {
-                        let index = positional;
-                        positional = positional.saturating_add(1);
-                        Some(index)
-                    }
-                };
-                index
-                    .and_then(|index| layout_fields.get(index))
-                    .zip(field.value)
-                    .is_some_and(|(field_layout, value)| {
-                        process_value_supported_in_layout(
-                            design,
-                            value,
-                            &field_layout.layout,
-                            supported,
-                        )
                     })
-            })
-        }
-        // Elements apart into an array of vectors or structs, each into its
-        // field.
-        ProcessValueKind::Array(elements) | ProcessValueKind::Concat(elements)
-            if layout.composite_element().is_some() =>
-        {
-            composite_concat_supported(design, elements, layout, supported) == Some(true)
-        }
-        ProcessValueKind::Array(elements) => {
-            let LayoutKind::Array {
-                range: Some(range),
-                element,
-            } = &layout.kind
-            else {
-                return false;
-            };
-            range.len().and_then(|len| usize::try_from(len).ok()) == Some(elements.len())
-                && elements.iter().all(|element_value| {
-                    process_value_supported_in_layout(design, *element_value, element, supported)
+            }
+            ProcessValueKind::String(text) => {
+                if let LayoutKind::Packed {
+                    width,
+                    field,
+                    element_enum: Some(element),
+                    ..
+                } = &layout.kind
+                {
+                    return u32::try_from(text.chars().count()).ok() == width.checked_div(*field)
+                        && (*field > 1 || design.logic_encodings.contains_key(element))
+                        && (text.chars())
+                            .all(|character| character_code(design, element, character).is_some());
+                }
+                let LayoutKind::Array {
+                    range: Some(range),
+                    element,
+                } = &layout.kind
+                else {
+                    return false;
+                };
+                range.len().and_then(|length| usize::try_from(length).ok())
+                    == Some(text.chars().count())
+                    && matches!(
+                        element.kind,
+                        LayoutKind::Scalar {
+                            domain: siox::ir::ScalarDomain::Character,
+                            ..
+                        }
+                    )
+                    && layout_width(element).is_some()
+            }
+            ProcessValueKind::Construct { fields, spread, .. } => {
+                let LayoutKind::Struct {
+                    fields: layout_fields,
+                    ..
+                } = &layout.kind
+                else {
+                    return false;
+                };
+                if spread.is_some_and(|spread| !self.check(spread, layout)) {
+                    return false;
+                }
+                let mut positional = 0usize;
+                fields.iter().all(|field| {
+                    let index = match &field.name {
+                        Some(name) => layout_fields
+                            .iter()
+                            .position(|candidate| candidate.name == *name),
+                        None => {
+                            let index = positional;
+                            positional = positional.saturating_add(1);
+                            Some(index)
+                        }
+                    };
+                    index
+                        .and_then(|index| layout_fields.get(index))
+                        .zip(field.value)
+                        .is_some_and(|(field_layout, value)| {
+                            self.check(value, &field_layout.layout)
+                        })
                 })
+            }
+            // Elements apart into an array of vectors or structs, each into its
+            // field.
+            ProcessValueKind::Array(elements) | ProcessValueKind::Concat(elements)
+                if layout.composite_element().is_some() =>
+            {
+                composite_concat_supported(design, elements, layout, supported) == Some(true)
+            }
+            ProcessValueKind::Array(elements) => {
+                let LayoutKind::Array {
+                    range: Some(range),
+                    element,
+                } = &layout.kind
+                else {
+                    return false;
+                };
+                range.len().and_then(|len| usize::try_from(len).ok()) == Some(elements.len())
+                    && elements
+                        .iter()
+                        .all(|element_value| self.check(*element_value, element))
+            }
+            ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                has(*condition)
+                    && self.check(*then_value, layout)
+                    && self.check(*else_value, layout)
+            }
+            ProcessValueKind::RawResize { operand } => {
+                has(*operand)
+                    || process_value_layout(design, *operand)
+                        .is_some_and(|source| self.check(*operand, source))
+            }
+            ProcessValueKind::InlineCall { operand, .. } => self.check(*operand, layout),
+            ProcessValueKind::Match { scrutinee, arms } => {
+                has(*scrutinee)
+                    && !arms.is_empty()
+                    && arms.iter().all(|arm| {
+                        process_pattern_supported(&arm.pattern) && self.check(arm.value, layout)
+                    })
+            }
+            _ => has(id),
         }
-        ProcessValueKind::Select {
-            condition,
-            then_value,
-            else_value,
-        } => {
-            has(*condition)
-                && process_value_supported_in_layout(design, *then_value, layout, supported)
-                && process_value_supported_in_layout(design, *else_value, layout, supported)
-        }
-        ProcessValueKind::RawResize { operand } => {
-            has(*operand)
-                || process_value_layout(design, *operand).is_some_and(|source| {
-                    process_value_supported_in_layout(design, *operand, source, supported)
-                })
-        }
-        ProcessValueKind::InlineCall { operand, .. } => {
-            process_value_supported_in_layout(design, *operand, layout, supported)
-        }
-        ProcessValueKind::Match { scrutinee, arms } => {
-            has(*scrutinee)
-                && !arms.is_empty()
-                && arms.iter().all(|arm| {
-                    process_pattern_supported(&arm.pattern)
-                        && process_value_supported_in_layout(design, arm.value, layout, supported)
-                })
-        }
-        _ => has(id),
     }
 }
 
