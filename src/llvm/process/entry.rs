@@ -215,7 +215,7 @@ pub(super) fn process_entry<'ctx>(
     process: &ProcessCfg,
     index_sites: &HashMap<IndexSite, u32>,
     range_sites: &HashMap<siox::diag::Span, u32>,
-    (activity_values, effect_values): (&[bool], &[bool]),
+    (activity_values, effect_values, planes): (&[bool], &[bool], &StatePlanes),
     place_free: &[bool],
     supported_values: &ProcessValueSupport,
     schedule_sites: &HashMap<(ProcessId, siox::ir::ProcessBlockId, usize), ScheduleSite>,
@@ -326,6 +326,7 @@ pub(super) fn process_entry<'ctx>(
         if debug.is_none() {
             cache.deferred = Some(Deferred::new(effect_values));
         }
+        cache.planes = Some(planes);
         // Hardware lowering writes each plane of a vector out in the IR.
         cache.plain_planes = !matches!(process.region, siox::ir::ProcessRegion::Procedural);
         cache.debug = debug;
@@ -1067,6 +1068,31 @@ pub(super) fn process_entry<'ctx>(
             unsafe { exit.delete() }.expect("an unused block is deleted");
         }
     }
+    // A process entered at one block that nothing else branches to starts
+    // there: the dispatch block was a jump and nothing more.
+    let jump = dispatch.get_first_instruction().filter(|jump| {
+        dispatch.get_last_instruction() == Some(*jump)
+            && jump.get_opcode() == inkwell::values::InstructionOpcode::UncondBr
+            && jump.get_num_operands() == 1
+    });
+    if let Some(jump) = jump {
+        if let Some(inkwell::values::Operand::Block(first)) = jump.get_operand(0) {
+            let alone = first
+                .get_first_use()
+                .is_some_and(|reached| reached.get_next_use().is_none());
+            let joins = first
+                .get_first_instruction()
+                .is_some_and(|at| at.get_opcode() == inkwell::values::InstructionOpcode::Phi);
+            if alone && !joins {
+                jump.erase_from_basic_block();
+                first
+                    .move_before(dispatch)
+                    .expect("a block of the process moves");
+                // SAFETY: the block is empty, and its only branch is gone.
+                unsafe { dispatch.delete() }.expect("an empty block is deleted");
+            }
+        }
+    }
     function
 }
 
@@ -1323,6 +1349,7 @@ pub(super) fn process_entry_table<'ctx>(
     emit_scheduled_apply(context, module, design, &schedule_sites, &range_sites);
     let place_free = place_free_process_values(design);
     let effect_values = effect_sensitive_process_values(design);
+    let planes = StatePlanes::new(design);
     let values = design
         .process_ir
         .processes
@@ -1335,7 +1362,7 @@ pub(super) fn process_entry_table<'ctx>(
                 process,
                 &index_sites,
                 &range_sites,
-                (activity_values, &effect_values),
+                (activity_values, &effect_values, &planes),
                 &place_free,
                 supported_values,
                 &schedule_by_location,

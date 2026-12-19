@@ -824,9 +824,138 @@ pub(super) fn signal_value<'ctx>(
     Some(value)
 }
 
+/// Where each signal's state lies in the state planes, for a process to read
+/// it in place rather than through the object ABI's word accessors.
+pub(in crate::llvm) struct StatePlanes {
+    /// Each signal's word and shift in the packed planes.
+    #[cfg(feature = "bitpack")]
+    slots: Vec<(u32, u32)>,
+}
+
+impl StatePlanes {
+    pub(in crate::llvm) fn new(#[allow(unused_variables)] design: &Design) -> Self {
+        Self {
+            #[cfg(feature = "bitpack")]
+            slots: super::super::emit::pack_layout(design).0,
+        }
+    }
+}
+
+/// Read `signal`'s `state` where it lies, as the integer of its own width.
+/// A slot wider than the signal holds zeros above it (every writer extends
+/// with zeros), which the load tells LLVM. Through `sx_read_word` it was a
+/// call, a round trip through `i64`, and a mask LLVM could not drop.
+fn signal_in_place<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    #[allow(unused_variables)] planes: &StatePlanes,
+    signal: SignalId,
+    state: ProcessSignalState,
+) -> Option<IntValue<'ctx>> {
+    let plane = module.get_global(match state {
+        ProcessSignalState::Current => "cur",
+        ProcessSignalState::Old => "old",
+        ProcessSignalState::Event => "event",
+    })?;
+    let bits = match state {
+        ProcessSignalState::Current | ProcessSignalState::Old => design.signal_width(signal)?,
+        ProcessSignalState::Event => 1,
+    };
+    #[cfg(not(feature = "bitpack"))]
+    {
+        let inkwell::types::AnyTypeEnum::StructType(planes) = plane.get_value_type() else {
+            return None;
+        };
+        let slot = planes.get_field_type_at_index(signal.0)?.into_int_type();
+        let pointer = builder
+            .build_struct_gep(planes, plane.as_pointer_value(), signal.0, "pv.slot")
+            .ok()?;
+        let value = builder
+            .build_load(slot, pointer, "pv.signal")
+            .ok()?
+            .into_int_value();
+        let load = value.as_instruction()?;
+        // Packed fields need not have their integer type's alignment.
+        load.set_alignment(1).ok()?;
+        if bits < slot.get_bit_width() {
+            let range = context.metadata_node(&[
+                slot.const_zero().into(),
+                slot.const_int(1 << bits, false).into(),
+            ]);
+            load.set_metadata(range, context.get_kind_id("range"))
+                .ok()?;
+        }
+        fit(builder, value, bits)
+    }
+    #[cfg(feature = "bitpack")]
+    {
+        let inkwell::types::AnyTypeEnum::ArrayType(words) = plane.get_value_type() else {
+            return None;
+        };
+        let (first, shift) = match state {
+            ProcessSignalState::Event => (signal.0 / 64, signal.0 % 64),
+            _ => *planes.slots.get(signal.0 as usize)?,
+        };
+        let i64 = context.i64_type();
+        let word = |index: u32| -> Option<IntValue<'ctx>> {
+            // SAFETY: the signal's words lie within the plane.
+            let pointer = unsafe {
+                builder.build_in_bounds_gep(
+                    words,
+                    plane.as_pointer_value(),
+                    &[i64.const_zero(), i64.const_int(u64::from(index), false)],
+                    "pv.word.ptr",
+                )
+            }
+            .ok()?;
+            Some(
+                builder
+                    .build_load(i64, pointer, "pv.word")
+                    .ok()?
+                    .into_int_value(),
+            )
+        };
+        let mut value = None;
+        for chunk in 0..bits.div_ceil(64) {
+            let part = fit(builder, word(first + chunk)?, bits.max(64))?;
+            let part = match chunk {
+                0 => part,
+                _ => builder
+                    .build_left_shift(
+                        part,
+                        part.get_type().const_int(u64::from(chunk) * 64, false),
+                        "pv.place",
+                    )
+                    .ok()?,
+            };
+            value = Some(match value {
+                Some(value) => builder.build_or(value, part, "pv.join").ok()?,
+                None => part,
+            });
+        }
+        let value = match shift {
+            0 => value?,
+            _ => builder
+                .build_right_shift(
+                    value?,
+                    i64.const_int(u64::from(shift), false),
+                    false,
+                    "pv.down",
+                )
+                .ok()?,
+        };
+        // The signal's bits alone: those above belong to its neighbours.
+        fit(builder, value, bits)
+    }
+}
+
 /// Read a signal once per state epoch, even when different canonical leaves
 /// name it. Reads contain no source checks; those stay at their expression
-/// sites and retain branch activity in the surrounding value cache.
+/// sites and retain branch activity in the surrounding value cache. Read in
+/// place, it is loaded once whatever widths it is read at; the entry of
+/// width 0 is the signal as loaded.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cached_signal_value<'ctx>(
     context: &'ctx Context,
@@ -845,7 +974,21 @@ pub(super) fn cached_signal_value<'ctx>(
     if let Some(value) = cache.signals.get(&key).copied() {
         return Some(value);
     }
-    let value = signal_value(context, module, builder, design, signals, state, width)?;
+    let value = match cache.planes {
+        Some(planes) => {
+            let loaded = match cache.signals.get(&(*signal, state, 0)).copied() {
+                Some(loaded) => loaded,
+                None => {
+                    let loaded =
+                        signal_in_place(context, module, builder, design, planes, *signal, state)?;
+                    cache.signals.insert((*signal, state, 0), loaded);
+                    loaded
+                }
+            };
+            fit(builder, loaded, width)?
+        }
+        None => signal_value(context, module, builder, design, signals, state, width)?,
+    };
     cache.signals.insert(key, value);
     Some(value)
 }

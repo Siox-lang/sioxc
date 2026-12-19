@@ -94,6 +94,50 @@ fn a_copy_has_no_dispatch() {
     );
 }
 
+/// A clocked register of `T`, and the copy that drives its output.
+const REGISTER: &str = "module register;\n\
+    use std::logic::Logic;\n\
+    use std::bits::unsigned;\n\
+    entity E { clk: Bit in, d: T in, q: T out }\n\
+    impl E {\n\
+    \x20   let s: T;\n\
+    \x20   reg: process { if clk.rising() { s = d; } }\n\
+    \x20   q = s;\n\
+    }\n";
+
+/// A process reads a signal where it lies, at its own width: it called the
+/// object ABI's `sx_read_word` for an `i64` and cut that down, and LLVM
+/// could not see that the bits above the signal were zero. A `Bit`
+/// register cost a mask more than an `unsigned<8>` one.
+#[test]
+fn a_signal_is_read_in_place() {
+    let bit = REGISTER.replace(": T", ": Bit");
+    let byte = REGISTER.replace(": T", ": unsigned<8>");
+    for (name, source) in [("register_bit", &bit), ("register_byte", &byte)] {
+        for ir in process_ir(name, source) {
+            assert!(!ir.contains("call i64"), "{ir}");
+            #[cfg(not(feature = "bitpack"))]
+            assert!(!ir.contains("i64"), "{ir}");
+        }
+    }
+    // Each read is a load and a cut to its width (with a shift to its bit
+    // where signals share words), the edge test, the branch, and the stage.
+    let register = &process_ir("register_bit_ir", &bit)[1];
+    assert!(instructions(register) <= 17, "{register}");
+    let (bit, byte) = (
+        process_code("register_bit_code", &bit),
+        process_code("register_byte_code", &byte),
+    );
+    for (bit, byte) in bit.iter().zip(&byte) {
+        assert!(
+            bit.len() <= byte.len(),
+            "a Bit register takes {}, an unsigned<8> one {}: {bit:#?}",
+            bit.len(),
+            byte.len()
+        );
+    }
+}
+
 /// A remainder that can fail, read by `levels` nested selections: each
 /// selection reads it under its own condition, as std's float helpers do.
 fn selected_remainder(levels: usize) -> String {
