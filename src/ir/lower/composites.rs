@@ -1075,7 +1075,7 @@ impl Lowering<'_> {
     /// leaves are folded (`TABLE[0].v`), and how many they are: its value
     /// plane, and where it keeps codes, its codes, which a read of it has
     /// as they are stored. `None` when it is not constant.
-    fn folded_leaf(&self, value: &Expr, leaf: &StoredLeaf) -> Option<(Vec<u64>, u32)> {
+    pub(super) fn folded_leaf(&self, value: &Expr, leaf: &StoredLeaf) -> Option<(Vec<u64>, u32)> {
         let codes = match value {
             Expr::Canonical { value: id, .. } if leaf.codes => self.leaf_codes_of(*id, leaf.value),
             _ => None,
@@ -1088,7 +1088,7 @@ impl Lowering<'_> {
 
     /// The codes of `id`, a vector of `elements` read from a leaf, where the
     /// read recorded them: on it, or on what it was fitted from at its width.
-    fn leaf_codes_of(&self, mut id: ProcessValueId, elements: u32) -> Option<Expr> {
+    pub(super) fn leaf_codes_of(&self, mut id: ProcessValueId, elements: u32) -> Option<Expr> {
         let arena = self.source_values.borrow();
         loop {
             let codes = (arena.explicit_meta.get(&id)).or_else(|| arena.leaf_reads.get(&id));
@@ -1155,24 +1155,31 @@ impl Lowering<'_> {
         value: &ast::Expr,
         values: Option<Vec<Expr>>,
     ) -> bool {
-        let Some(bits) = self.composite_vector_bits(id) else {
+        let Some(element) = self.signal_composite(id) else {
+            return false;
+        };
+        let leaves = self.element_leaves(element);
+        let [leaf] = leaves.as_slice() else {
             return false;
         };
         let key = self.free_fns.constant_expr_key(value);
         let table = (key.as_ref())
             .and_then(|key| self.const_arrays.get(key).cloned())
             .or(values);
+        // Each element as a table of structs' leaves are: its codes too, where
+        // it has metavalues (`["X1", 2]`), which its value plane alone lost.
         if let Some(table) = table {
             let count = table.len() as u32;
-            let planes: Option<Vec<(u32, Vec<u64>)>> = (table.iter().enumerate())
-                .map(|(k, element)| {
-                    Some((count - 1 - k as u32, self.constant_bits(element, bits)?))
-                })
-                .collect();
-            let Some(planes) = planes else {
-                return false;
-            };
-            self.seed_composite_planes(id, &planes);
+            let mut placed = Vec::new();
+            for (k, value) in (0..count).zip(&table) {
+                let Some((words, width)) = self.folded_leaf(value, leaf) else {
+                    return false;
+                };
+                let mut stored = vec![0; leaf.bits().div_ceil(64).max(1) as usize];
+                place_bits(&mut stored, leaf.offset, &words, width);
+                placed.push((count - 1 - k, stored));
+            }
+            self.seed_composite_words(id, &placed);
             return true;
         }
         let width = self.out.signals[id.0 as usize].width;
@@ -1302,7 +1309,7 @@ impl Lowering<'_> {
 }
 
 /// Put the low `width` bits of `bits` into `words` from bit `at` on.
-fn place_bits(words: &mut Vec<u64>, at: u32, bits: &[u64], width: u32) {
+pub(super) fn place_bits(words: &mut Vec<u64>, at: u32, bits: &[u64], width: u32) {
     for bit in 0..width {
         let set = bits
             .get(bit as usize / 64)

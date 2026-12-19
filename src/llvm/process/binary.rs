@@ -192,7 +192,13 @@ pub(super) fn process_binary<'ctx>(
                 cache,
             )
         };
-        let (left, right) = (operand(left)?, operand(right)?);
+        // An aggregate's own width may be more than the frame's: an array
+        // literal of 64-bit integers compared in a storage's 2-bit frame.
+        let width = layout_width(layout)?;
+        let (left, right) = (
+            fit(builder, operand(left)?, width)?,
+            fit(builder, operand(right)?, width)?,
+        );
         let predicate = match operation {
             ProcessBinaryOp::Eq => IntPredicate::EQ,
             _ => IntPredicate::NE,

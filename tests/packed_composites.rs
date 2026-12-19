@@ -911,3 +911,261 @@ impl T {
         ]
     );
 }
+
+/// A field of an element of an array of structs in a block local of a
+/// hardware process (`t.ps[j].a`), at a run-time index and a constant one,
+/// whatever the local holds: an array of structs is one value, so its element
+/// is the field the index selects, apart into its leaves, codes and all.
+#[test]
+fn block_locals_read_fields_of_elements_of_arrays_of_structs() {
+    let printed = run(
+        "block_local_elements",
+        r#"module t;
+use std::bits::unsigned;
+struct P { pub a: unsigned<2>, pub b: unsigned<2> }
+struct S { pub n: unsigned<4>, pub ps: [P; 2], pub xs: [unsigned<2>; 2] }
+const K: S = S { .n = 5, .ps = [P { .a = 1, .b = 2 }, P { .a = 3, .b = "Z0" }], .xs = [0, 1] };
+entity E {
+    j: integer<0..1> in, s: S in, o: unsigned<2> out, p: unsigned<2> out, q: unsigned<2> out,
+    r: unsigned<2> out, c: unsigned<2> out
+}
+impl E {
+    let w: S;
+    w = s;
+    process {
+        let t: S = w;
+        let u: S = K;
+        let arr: [P; 2] = s.ps;
+        o = t.ps[j].a;
+        p = u.ps[j].b;
+        q = arr[j].b;
+        r = t.xs[j];
+        c = t.ps[1].a;
+    }
+}
+#[test]
+entity T {}
+impl T {
+    let j: integer<0..1> = 0;
+    let s: S = S { .n = 1, .ps = [P { .a = 1, .b = "Z0" }, P { .a = "X1", .b = 2 }], .xs = ["1X", 3] };
+    let o: unsigned<2>; let p: unsigned<2>; let q: unsigned<2>; let r: unsigned<2>; let c: unsigned<2>;
+    let e: E = { .j = j, .s = s, .o = o, .p = p, .q = q, .r = r, .c = c };
+    process {
+        for z in 0..1 {
+            j = z;
+            await 1ns;
+            print!("| {}{} {}{} {}{} {}{} {}{}", o[1], o[0], p[1], p[0], q[1], q[0], r[1], r[0], c[1], c[0]);
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(printed, ["01 10 Z0 1X X1", "X1 Z0 10 11 X1"]);
+}
+
+/// A signal seeded from a constant keeps the constant's metavalues: an array
+/// of vectors (`R = ["X1", 2]`) its elements' codes, which only their value
+/// planes reached and read `01`, and a struct its vectors' codes and an array
+/// of vectors in a field, where a field with a metavalue was no number and
+/// the initializer was reported as not constant. A testbench storage and
+/// local seeded from the same constants read the same.
+#[test]
+fn signals_seeded_from_constants_keep_their_metavalues() {
+    let printed = run(
+        "seeded_codes",
+        r#"module t;
+use std::bits::unsigned;
+struct P { pub a: unsigned<2>, pub b: unsigned<2> }
+struct S { pub n: unsigned<2>, pub xs: [unsigned<2>; 2], pub p: P }
+const R: [unsigned<2>; 2] = ["X1", 2];
+const KP: P = P { .a = "X1", .b = "Z0" };
+const KS: S = S { .n = "1Z", .xs = ["X1", "0W"], .p = { .a = 2, .b = "-1" } };
+entity H { r: [unsigned<2>; 2] out, k: P out, ks: S out }
+impl H {
+    let sr: [unsigned<2>; 2] = R;
+    let sk: P = KP;
+    let sks: S = KS;
+    r = sr; k = sk; ks = sks;
+}
+#[test]
+entity T {}
+impl T {
+    let r: [unsigned<2>; 2]; let k: P; let ks: S;
+    let h: H = { .r = r, .k = k, .ks = ks };
+    let tr: [unsigned<2>; 2] = R;
+    let tks: S = KS;
+    process {
+        await 1ns;
+        print!("| {}{} {}{} {}{} {}{} {}{} {}{} {}{} {}{}", r[0][1], r[0][0], r[1][1], r[1][0],
+            k.a[1], k.a[0], k.b[1], k.b[0], ks.n[1], ks.n[0], ks.xs[0][1], ks.xs[0][0],
+            ks.xs[1][1], ks.xs[1][0], ks.p.b[1], ks.p.b[0]);
+        let l: S = KS;
+        print!("| {}{} {}{} {}{} {}{} {}{} {}{} {}{}", tr[0][1], tr[0][0], tks.n[1], tks.n[0],
+            tks.xs[0][1], tks.xs[0][0], tks.p.b[1], tks.p.b[0], l.n[1], l.n[0],
+            l.xs[1][1], l.xs[1][0], l.p.b[1], l.p.b[0]);
+    }
+}
+"#,
+    );
+    assert_eq!(printed, ["X1 10 X1 Z0 1Z X1 0W -1", "X1 1Z X1 -1 1Z 0W -1"]);
+}
+
+/// The digital IR of `source`, compiled for `emit`.
+fn design(name: &str, source: &str) -> siox::ir::Design {
+    let dir = std::env::temp_dir().join(format!("siox_composites_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join(format!("{name}.siox")), source),
+            Emit::Ir,
+        )
+        .with_output(dir.join(name)),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        compilation.succeeded(),
+        "{name}: {}",
+        compilation.render_diagnostics()
+    );
+    compilation.design.expect("digital IR")
+}
+
+/// LLVM instructions of each hardware process of an entity reading constant
+/// tables of `entries` elements at a run-time index: a field with metavalues,
+/// a whole element, a `Logic` field, and an element of a table of vectors.
+fn table_read_costs(entries: usize) -> Vec<usize> {
+    let codes = ["0", "1", "X", "Z"];
+    let rows: Vec<String> = (0..entries)
+        .map(|k| {
+            let (v, t) = ((k * 37 + 11) % 256, ["0", "1", "X"][k % 3]);
+            let a = format!("{}{}", codes[k % 4], codes[k / 4 % 4]);
+            format!("    Entry {{ .v = {v}, .t = '{t}', .a = \"{a}\" }}")
+        })
+        .collect();
+    let words: Vec<String> = (0..entries)
+        .map(|k| match k % 5 {
+            0 => "\"X1\"".to_owned(),
+            _ => (k % 4).to_string(),
+        })
+        .collect();
+    let source = format!(
+        "module t;\n\
+         use std::bits::unsigned;\n\
+         struct Entry {{ pub v: unsigned<8>, pub t: Logic, pub a: unsigned<2> }}\n\
+         const TABLE: [Entry; {entries}] = [\n{}\n];\n\
+         const WORDS: [unsigned<2>; {entries}] = [{}];\n\
+         entity E {{\n\
+         \x20   i: integer<0..{last}> in, v: unsigned<8> out, w: Entry out, t: Logic out,\n\
+         \x20   c: unsigned<2> out\n\
+         }}\n\
+         impl E {{\n\
+         \x20   process {{ v = TABLE[i].v; }}\n\
+         \x20   process {{ w = TABLE[i]; }}\n\
+         \x20   process {{ t = TABLE[i].t; }}\n\
+         \x20   process {{ c = WORDS[i]; }}\n\
+         }}\n",
+        rows.join(",\n"),
+        words.join(", "),
+        last = entries - 1
+    );
+    let ir = siox::llvm::emit_module_ir(&design(&format!("table{entries}"), &source)).unwrap();
+    let body = |process: usize| {
+        let start = ir.find(&format!("@sx.process.{process}("))?;
+        let body = &ir[start..];
+        let body = &body[..body.find("\n}").unwrap()];
+        Some(body.lines().filter(|line| line.starts_with("  ")).count())
+    };
+    (0..).map_while(body).collect()
+}
+
+/// A read of a constant table at a run-time index costs one lookup per leaf,
+/// whatever the table's size: a field with metavalues, a whole element, a
+/// `Logic`, a vector. A select per element took 226, 532, 124 and 258 LLVM
+/// instructions over 8 elements and 4,066, 10,132, 2,044 and 4,098 over 128.
+#[test]
+fn constant_table_reads_cost_one_lookup() {
+    let (few, many) = (table_read_costs(8), table_read_costs(128));
+    assert_eq!(few.len(), 4, "{few:?}");
+    for (read, (few, many)) in ["a field", "an element", "a Logic", "a vector"]
+        .into_iter()
+        .zip(few.into_iter().zip(many))
+    {
+        assert!(
+            many <= few + 2 && many <= 100,
+            "{read} of a table takes {few} instructions over 8 elements, {many} over 128"
+        );
+    }
+}
+
+/// Past three elements a constant table read at a run-time index is a lookup
+/// per leaf, and reads what the selects over its elements read: a vector's
+/// codes, a `Logic`, an enum, a field of a nested struct, an element of an
+/// array in it, a whole element in a process too, and a table of vectors
+/// over `3..0` and of `Logic` over `1..4`.
+#[test]
+fn constant_tables_of_more_elements_read_as_lookups() {
+    let printed = run(
+        "table_lookups",
+        r#"module t;
+use std::bits::unsigned;
+enum Mode { Idle, Run, Halt }
+struct P { pub a: unsigned<2>, pub m: Mode }
+struct Entry { pub val: unsigned<8>, pub t: Logic, pub p: P, pub arr: [unsigned<2>; 2] }
+const TABLE: [Entry; 4] = [
+    Entry { .val = 42, .t = '1', .p = { .a = "X1", .m = Mode::Halt }, .arr = ["1X", 2] },
+    Entry { .val = 99, .t = 'Z', .p = { .a = 2, .m = Mode::Run }, .arr = [3, "Z0"] },
+    Entry { .val = 7, .t = 'U', .p = { .a = "-W", .m = Mode::Idle }, .arr = [0, "W1"] },
+    Entry { .val = 255, .t = 'H', .p = { .a = 1, .m = Mode::Run }, .arr = ["LH", 1] },
+];
+const WORDS: [unsigned<2>; 4] = ["X1", 2, "Z0", 3];
+const DOWN: [unsigned<2>; 3..0] = [1, "0X", 2, "LH"];
+const FROM1: [Logic; 1..4] = ['W', '1', 'X', 'L'];
+entity E {
+    i: integer<0..7> in, val: unsigned<8> out, t: Logic out, a: unsigned<2> out, m: Mode out,
+    r: unsigned<2> out, e: Entry out, q: Entry out, w: unsigned<2> out, d: unsigned<2> out,
+    l: Logic out
+}
+impl E {
+    val = TABLE[i].val;
+    t = TABLE[i].t;
+    a = TABLE[i].p.a;
+    m = TABLE[i].p.m;
+    r = TABLE[i].arr[1];
+    e = TABLE[i];
+    process {
+        q = TABLE[i];
+    }
+    w = WORDS[i];
+    d = DOWN[i];
+    l = FROM1[i + 1];
+}
+#[test]
+entity T {}
+impl T {
+    let i: integer<0..7> = 0;
+    let val: unsigned<8>; let t: Logic; let a: unsigned<2>; let m: Mode; let r: unsigned<2>;
+    let e: Entry; let q: Entry; let w: unsigned<2>; let d: unsigned<2>; let l: Logic;
+    let dut: E = { .i = i, .val = val, .t = t, .a = a, .m = m, .r = r, .e = e, .q = q, .w = w,
+        .d = d, .l = l };
+    process {
+        for k in 0..3 {
+            i = k;
+            await 1ns;
+            print!("| {} {} {} {}{} {} {}{} {} {}{} {}{} {} {} {}{} {}{} {}", k, val, t, a[1], a[0],
+                m, r[1], r[0], e.val, e.arr[0][1], e.arr[0][0], e.p.a[1], e.p.a[0], q.val, q.t,
+                w[1], w[0], d[1], d[0], l);
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "0 42 1 X1 Halt 10 42 1X X1 42 1 X1 LH W",
+            "1 99 Z 10 Run Z0 99 11 10 99 Z 10 10 1",
+            "2 7 U -W Idle W1 7 00 -W 7 U Z0 0X X",
+            "3 255 H 01 Run 01 255 LH 01 255 H 11 01 L"
+        ]
+    );
+}

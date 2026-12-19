@@ -1193,32 +1193,61 @@ impl Lowering<'_> {
             }
             words
         };
-        // `words` moved up by `by` bits, or down where it is negative.
+        // `words` moved up by `by` bits, or down where it is negative, a
+        // word at a time.
         let moved = |words: &[u64], by: i64| {
-            let bit = |at: i64| {
-                let word = usize::try_from(at.div_euclid(64)).ok()?;
-                Some(words.get(word)? >> at.rem_euclid(64) & 1)
-            };
-            let mut out = vec![0; count];
-            for at in 0..i64::from(width) {
-                out[at as usize / 64] |= bit(at - by).unwrap_or(0) << (at % 64);
-            }
-            out
+            let (whole, part) = (by.div_euclid(64), by.rem_euclid(64) as u32);
+            let word = |at: i64| (usize::try_from(at).ok()).and_then(|at| words.get(at).copied());
+            let out = (0..count as i64)
+                .map(|at| {
+                    let low = word(at - whole).unwrap_or(0) << part;
+                    let high = match part {
+                        0 => 0,
+                        _ => word(at - whole - 1).unwrap_or(0) >> (64 - part),
+                    };
+                    low | high
+                })
+                .collect();
+            fit(out)
         };
         match value {
             Expr::Const(word) => Some(fit(vec![*word])),
             Expr::WideConst(words) => Some(fit(words.clone())),
             Expr::Canonical { value: id, .. } => {
+                let known = (self.folded_bits.borrow().as_ref())
+                    .and_then(|folded| folded.get(&(*id, width)).cloned());
+                if let Some(known) = known {
+                    return known;
+                }
                 let node = self.source_node(*id);
-                self.constant_bits(&node, width).or_else(|| {
+                let bits = self.constant_bits(&node, width).or_else(|| {
                     let values = &self.source_values.borrow().ir.values;
                     let number = crate::ir::arena_constant_integer(*id, values)?;
                     (width <= 64).then(|| fit(vec![number as u64]))
-                })
+                });
+                if let Some(folded) = self.folded_bits.borrow_mut().as_mut() {
+                    folded.insert((*id, width), bits.clone());
+                }
+                bits
             }
             Expr::Slice { base, hi, lo } => {
-                let base = self.constant_bits(base, hi.checked_add(1)?)?;
-                Some(moved(&base, -i64::from(*lo)))
+                // A slice of a value of a known width folds all of it, so the
+                // slices of one value fold it once where folds are kept.
+                let whole = match base.as_ref() {
+                    Expr::Canonical { value: id, .. } => {
+                        (self.source_values.borrow().ir.values[id.0 as usize].bit_width)
+                            .filter(|whole| whole > hi && self.folded_bits.borrow().is_some())
+                    }
+                    _ => None,
+                };
+                let base = (whole.and_then(|whole| self.constant_bits(base, whole)))
+                    .or_else(|| self.constant_bits(base, hi.checked_add(1)?))?;
+                let mut out = moved(&base, -i64::from(*lo));
+                // Nothing above the slice's own bits.
+                for at in hi.checked_sub(*lo).map_or(0, |bits| bits + 1)..width {
+                    out[at as usize / 64] &= !(1 << (at % 64));
+                }
+                Some(out)
             }
             Expr::Select { cond, then, els } => {
                 let taken = self.constant_condition(cond)?;
