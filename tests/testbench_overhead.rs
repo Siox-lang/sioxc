@@ -490,3 +490,60 @@ fn sized_indexes_check_the_bounds_they_can_pass() {
         "{stdout}"
     );
 }
+
+/// A local no `await` crosses lives in the activation, where LLVM keeps it in
+/// registers; one an `await` crosses keeps its value in the process's global.
+#[test]
+fn only_a_local_an_await_crosses_stays_a_global() {
+    let ir = process_ir(
+        "crossing",
+        &testbench(
+            "crossing",
+            "let t: integer = a + 1;\n\
+             assert!(t == 4, \"t\");\n\
+             let u: integer = b;\n\
+             await 1ns;\n\
+             assert!(u == 3, \"u\");",
+        ),
+        "check",
+    );
+    assert!(
+        ir.contains("= alloca i64"),
+        "no local kept in the activation:\n{ir}"
+    );
+    assert!(
+        ir.contains("@sx.process.local."),
+        "the local the await crosses lost its global:\n{ir}"
+    );
+}
+
+/// A loop whose bounds are constants steps one way: LLVM counts it and
+/// unrolls it. Its cursor stepped up or down by a compare made each time.
+#[test]
+fn a_constant_range_loop_steps_one_way() {
+    let ir = process_ir(
+        "steps",
+        &testbench(
+            "steps",
+            "let t: integer = 0;\n\
+             for i in 0..3 { t = t + i; }\n\
+             assert!(t == 6, \"t\");",
+        ),
+        "check",
+    );
+    assert!(!ir.contains("process.loop.ascending"), "{ir}");
+    assert!(ir.contains("%process.loop.next = add i64"), "{ir}");
+    // Nothing goes through the header's test any more, and it is gone.
+    assert!(!ir.contains("No predecessors"), "{ir}");
+    // No `await` is in the loop: its state is the activation's.
+    assert!(!ir.contains("@sx.process.loop."), "{ir}");
+}
+
+/// A function of integers called on constants is its value: `clog2` was a
+/// recursive call made on every activation.
+#[test]
+fn a_function_of_constants_is_its_value() {
+    let source = testbench("folded", "assert!(std::numeric::clog2(8) == 3, \"clog2\");");
+    let ir = process_ir("folded", &source, "check");
+    assert!(!ir.contains("call i64 @sx.fn."), "{ir}");
+}

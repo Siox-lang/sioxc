@@ -408,6 +408,11 @@ fn build_module_for<'ctx>(
         }
     }
     remove_unused_internal_functions(&cg.module);
+    // The debugger reads a local through its global; without it, a local
+    // no activation hands on is kept in the activation.
+    if !debug {
+        super::process::promote_activation_locals(&cg.module, design);
+    }
     // LLVM's own verifier — a well-formedness net beyond textual checks.
     if let Err(e) = cg.module.verify() {
         return Err(format!(

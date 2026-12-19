@@ -42,6 +42,9 @@ enum SuffixDomain {
 }
 
 struct LoweringContext<'a> {
+    /// A debug build keeps each source call a call: a debugger stops in it,
+    /// even where its arguments are constants.
+    keep_calls: bool,
     modules: &'a [Module],
     resolved: &'a Resolved,
     typed: &'a Typed,
@@ -2075,6 +2078,10 @@ fn normalized_suffix(
 /// remain one implicit foreground process so their existing sequential/`await`
 /// behavior is preserved until the syntax is retired. Hardware CFGs retain
 /// their existing values, control flow, and ownership for every compiler output.
+///
+/// With `keep_calls`, for a debug build, each source call stays a call a
+/// debugger stops in, even of a function of constants.
+#[allow(clippy::too_many_arguments)]
 pub fn lower(
     modules: &[Module],
     resolved: &Resolved,
@@ -2083,6 +2090,7 @@ pub fn lower(
     plan: Option<&TestPlan>,
     design: &mut Design,
     sink: &mut crate::diag::DiagnosticSink,
+    keep_calls: bool,
 ) -> Result<(), String> {
     // Hardware CFGs already exist from source hardware lowering. Retain their
     // arena and ownership; lowering stimulus must never reconstruct hardware
@@ -2182,6 +2190,7 @@ pub fn lower(
             .collect::<Vec<_>>();
         {
             let mut context = LoweringContext {
+                keep_calls,
                 modules,
                 resolved,
                 typed,
@@ -2258,6 +2267,7 @@ pub fn lower(
                     );
                     let lowered = {
                         let mut context = LoweringContext {
+                            keep_calls,
                             modules,
                             resolved,
                             typed,
@@ -2327,6 +2337,7 @@ pub fn lower(
                     );
                     let lowered = {
                         let mut context = LoweringContext {
+                            keep_calls,
                             modules,
                             resolved,
                             typed,
@@ -2415,6 +2426,7 @@ pub fn lower(
                 .unwrap_or(test.span);
             let lowered = {
                 let mut context = LoweringContext {
+                    keep_calls,
                     modules,
                     resolved,
                     typed,
@@ -2520,6 +2532,7 @@ pub fn lower(
         }
         let mut process = {
             let mut context = LoweringContext {
+                keep_calls,
                 modules,
                 resolved,
                 typed,
@@ -13774,6 +13787,62 @@ fn same_type_argument(
         .map(|(_, argument)| *argument)
 }
 
+/// A function of integers called on constants, run while lowering: what a
+/// width position already does. `clog2(x::length)` as a loop's bound was a
+/// recursive call made on every activation, and its loop never unrolled.
+/// Arithmetic that overflows or divides by zero is left to run, which
+/// reports it.
+fn constant_call(
+    function: &ast::FnDecl,
+    call: crate::diag::Span,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    return_type: Option<&crate::types::Ty>,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let integer = |ty: Option<&ast::Type>| {
+        ty.and_then(|ty| declared_process_type(ty, context.resolved))
+            .is_some_and(|ty| matches!(ty, crate::types::Ty::Integer))
+    };
+    if context.keep_calls
+        || receiver.is_some()
+        || !integer(function.ret.as_ref())
+        || !return_type.is_none_or(|ty| matches!(ty, crate::types::Ty::Integer))
+        || !context.functions.runs_on_integers(function)
+    {
+        return None;
+    }
+    let parameters = function
+        .params
+        .iter()
+        .filter(|parameter| !parameter.is_self);
+    let mut environment = std::collections::HashMap::new();
+    let mut count = 0;
+    for (parameter, argument) in parameters.zip(arguments) {
+        if !integer(parameter.ty.as_ref()) {
+            return None;
+        }
+        let value = constant_integer(*argument, context)?;
+        environment.insert(parameter.name.as_ref()?.text.clone(), value);
+        count += 1;
+    }
+    if count != arguments.len() {
+        return None;
+    }
+    let value = crate::ir::eval_const_stmts(
+        &function.body.as_ref()?.stmts,
+        &environment,
+        context.functions,
+    )?;
+    Some(push_value(
+        call,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        ProcessValueKind::Number(ProcessNumber::Integer(vec![value as u64])),
+        context,
+    ))
+}
+
 /// Inline one already-selected Siox function over already-lowered operands,
 /// and, when the function is large or `#[inline(never)]`, record that the
 /// result is also a call of one shared copy (`ProcessIr::calls`). The
@@ -13789,6 +13858,9 @@ fn inline_process_function(
     context: &mut LoweringContext<'_>,
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
+    if let Some(value) = constant_call(function, call, receiver, arguments, return_type, context) {
+        return Some(value);
+    }
     let first_value = context.process_ir.values.len();
     let result = expand_process_function(
         function,
@@ -20255,6 +20327,7 @@ mod tests {
         };
         let resolved = Resolved::default();
         let mut context = LoweringContext {
+            keep_calls: false,
             modules: &[],
             resolved: &resolved,
             typed: &Typed::default(),
@@ -20406,6 +20479,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
         assert!(design
@@ -20803,6 +20877,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
 
@@ -20908,6 +20983,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
         let link = design
@@ -20974,6 +21050,7 @@ mod tests {
             None,
             &mut design,
             &mut DiagnosticSink::new(),
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
         assert_eq!(design.process_ir, hardware);
@@ -21046,6 +21123,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
 
@@ -21124,6 +21202,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
 

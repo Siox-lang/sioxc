@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Where a loop's header goes: to start the loop over, or to take its next
+/// element. An edge that knows which can go there itself.
+#[derive(Clone, Copy)]
+pub(super) struct LoopEntries<'ctx> {
+    pub(super) initialize: BasicBlock<'ctx>,
+    pub(super) advance: BasicBlock<'ctx>,
+}
+
 /// Emit one inclusive, directional range-loop header. Cursor and end state
 /// live in the design object because the body may suspend and resume through a
 /// later call to the process entry. The range operands are evaluated only on
@@ -21,7 +29,7 @@ pub(super) fn emit_range_loop<'ctx>(
     exit: BasicBlock<'ctx>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
-) -> Option<()> {
+) -> Option<LoopEntries<'ctx>> {
     let (left, right) = range_loop_bounds(design, iterable)?;
     let active_name = loop_active_name(process, block);
     let cursor_name = loop_cursor_name(process, block);
@@ -60,6 +68,12 @@ pub(super) fn emit_range_loop<'ctx>(
         index_sites,
         cache,
     )?;
+    // Bounds known here fix the direction: the cursor steps one way, which
+    // LLVM counts and unrolls. Chosen per step, it could do neither.
+    let direction = left
+        .get_sign_extended_constant()
+        .zip(right.get_sign_extended_constant())
+        .map(|(left, right)| left <= right);
     store_state(module, builder, &cursor_name, 64, left)?;
     store_state(module, builder, &end_name, 64, right)?;
     store_state(
@@ -93,20 +107,30 @@ pub(super) fn emit_range_loop<'ctx>(
     builder.build_unconditional_branch(exit).ok()?;
 
     builder.position_at_end(next);
-    let ascending = builder
-        .build_int_compare(IntPredicate::SLT, cursor, end, "process.loop.ascending")
-        .ok()?;
     let one = context.i64_type().const_int(1, false);
-    let incremented = builder
-        .build_int_add(cursor, one, "process.loop.incremented")
-        .ok()?;
-    let decremented = builder
-        .build_int_sub(cursor, one, "process.loop.decremented")
-        .ok()?;
-    let cursor = builder
-        .build_select(ascending, incremented, decremented, "process.loop.next")
-        .ok()?
-        .into_int_value();
+    let cursor = match direction {
+        Some(true) => builder
+            .build_int_add(cursor, one, "process.loop.next")
+            .ok()?,
+        Some(false) => builder
+            .build_int_sub(cursor, one, "process.loop.next")
+            .ok()?,
+        None => {
+            let ascending = builder
+                .build_int_compare(IntPredicate::SLT, cursor, end, "process.loop.ascending")
+                .ok()?;
+            let incremented = builder
+                .build_int_add(cursor, one, "process.loop.incremented")
+                .ok()?;
+            let decremented = builder
+                .build_int_sub(cursor, one, "process.loop.decremented")
+                .ok()?;
+            builder
+                .build_select(ascending, incremented, decremented, "process.loop.next")
+                .ok()?
+                .into_int_value()
+        }
+    };
     store_state(module, builder, &cursor_name, 64, cursor)?;
     store_state(
         module,
@@ -116,7 +140,10 @@ pub(super) fn emit_range_loop<'ctx>(
         cursor,
     )?;
     builder.build_unconditional_branch(body).ok()?;
-    Some(())
+    Some(LoopEntries {
+        initialize,
+        advance,
+    })
 }
 
 /// Emit an array loop over a snapshot of the source-order packed value. The
@@ -137,7 +164,7 @@ pub(super) fn emit_array_loop<'ctx>(
     exit: BasicBlock<'ctx>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
-) -> Option<()> {
+) -> Option<LoopEntries<'ctx>> {
     let ArrayLoop {
         layout,
         element_width,
@@ -339,7 +366,10 @@ pub(super) fn emit_array_loop<'ctx>(
         )?;
     }
     builder.build_unconditional_branch(body).ok()?;
-    Some(())
+    Some(LoopEntries {
+        initialize,
+        advance,
+    })
 }
 
 /// Iterate a runtime-owned UTF-8 string handle by Unicode scalar value. The
@@ -360,7 +390,7 @@ pub(super) fn emit_dynamic_string_loop<'ctx>(
     exit: BasicBlock<'ctx>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
-) -> Option<()> {
+) -> Option<LoopEntries<'ctx>> {
     // The loop variable has the element's width: 32 for a string's code
     // points, the packed width for an array's elements.
     if !dynamic_string_value(design, iterable)
@@ -527,7 +557,10 @@ pub(super) fn emit_dynamic_string_loop<'ctx>(
         fit(builder, character, element_width)?,
     )?;
     builder.build_unconditional_branch(body).ok()?;
-    Some(())
+    Some(LoopEntries {
+        initialize,
+        advance,
+    })
 }
 
 pub(super) fn process_pattern_condition<'ctx>(

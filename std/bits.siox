@@ -1,6 +1,7 @@
 module std::bits;
 
 use std::logic::Logic;
+use std::numeric::clog2;
 
 // `unsigned` and `signed` are ordinary library types, not compiler-magic
 // names. Deriving from `Logic[]` supplies their array representation. The
@@ -372,7 +373,9 @@ impl From<unsigned> for signed {
 //
 // Each count is of the elements that are `'1'` (`ones_of`), a vector of
 // `'0'`s and `'1'`s, in steps that each double what one step covers: as
-// many steps as the length has bits, not one per element.
+// many steps as the length has bits, not one per element. A loop over the
+// steps runs `clog2` of the length and once more, each step guarded, so a
+// testbench runs a handful of them and hardware unrolls as many.
 
 // A `'1'` where an element of `v` is `'1'`, else `'0'`, the left element the
 // most significant. Comparing elements is the one test that tells `'1'` from
@@ -392,7 +395,7 @@ fn alternating(x: unsigned, k: integer) -> unsigned {
     let m: unsigned<x::length> = 1;
     m = (m << k) - 1;
     let span: integer = 2 * k;
-    for step in 0..31 {
+    for step in 0..clog2(x::length) {
         if span < x::length {
             m = m or (m << span);
             span = 2 * span;
@@ -408,7 +411,7 @@ fn alternating(x: unsigned, k: integer) -> unsigned {
 fn ones_in(x: unsigned) -> integer {
     let s: unsigned<x::length> = x;
     let k: integer = 1;
-    for step in 0..31 {
+    for step in 0..clog2(x::length) {
         if k < x::length and (1 << k) <= x::length {
             let m: unsigned<x::length> = alternating(x, k);
             if k == 1 {
@@ -425,7 +428,7 @@ fn ones_in(x: unsigned) -> integer {
     }
     let field: unsigned<x::length> = 1;
     field = (field << k) - 1;
-    for step in 0..31 {
+    for step in 0..clog2(x::length) {
         if k < x::length {
             s = s + (s >> k);
             k = 2 * k;
@@ -438,7 +441,7 @@ fn ones_in(x: unsigned) -> integer {
 fn filled_down(x: unsigned) -> unsigned {
     let s: unsigned<x::length> = x;
     let k: integer = 1;
-    for step in 0..31 {
+    for step in 0..clog2(x::length) {
         if k < x::length {
             s = s or (s >> k);
             k = 2 * k;

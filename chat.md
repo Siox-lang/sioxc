@@ -886,3 +886,29 @@ composite-gaps' frame check into `InLayout::answer`. With llvm-overhead's
 failure exit made only where something branches to it, the testbench assert
 bound counts that exit's `ret` (8 -> 9). The agents of those branches were
 stopped by a usage limit with work uncommitted in their own worktrees.
+
+### 2026-12-19 — Claude — testbench loops and locals (wip/integrate2)
+
+For the `bit_methods_test` testbench regression after std's log-step bit
+methods (825 -> 4,154 machine instructions):
+
+- `src/llvm/process/activation_locals.rs`: after emission, without `-g`, a
+  process local or `for` loop state whose global only plain loads and stores
+  touch, and which no activation reads before writing, becomes an `alloca`
+  of its process function; the reset's stores to it go. State an `await`
+  crosses stays a global.
+- `entry.rs`/`loops.rs`: a `Goto` into a loop header that has no
+  instructions goes straight to the loop's start (entering) or next element
+  (back edge), not through the header's test of its `active` flag; a header
+  nothing reaches any more is deleted. A range loop with constant bounds
+  steps one way instead of choosing per step. LLVM now counts and unrolls
+  such loops.
+- `source_processes.rs`: a function of integers called on constants is
+  evaluated while lowering (`constant_call`), as width positions already
+  are: `clog2(8)` in a testbench was a recursive call per activation. A
+  debug build (`-g`) keeps such calls, so a debugger still stops in them.
+- `std/bits.siox`: the step loops run `0..clog2(x::length)`, not `0..31`.
+
+One `count_ones` on `unsigned<8>` in a testbench: 558 -> 200 instructions;
+`bit_methods_test` 4,154 -> 2,337. Corpus (244 test programs, default
+layout): testbench 61,084 -> 52,546 (-14%), hardware 36,504 -> 35,129.

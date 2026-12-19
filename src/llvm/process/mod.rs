@@ -25,6 +25,7 @@ use siox::ir::{
     ProcessTerminator, ProcessUnaryOp, ProcessValueId, ProcessValueKind, SignalId, SourceLayout,
 };
 
+mod activation_locals;
 mod aggregate_logic;
 mod binary;
 mod bindings;
@@ -53,6 +54,7 @@ mod values;
 mod words;
 mod writes;
 
+pub(super) use activation_locals::promote_activation_locals;
 use aggregate_logic::*;
 use binary::*;
 use bindings::*;

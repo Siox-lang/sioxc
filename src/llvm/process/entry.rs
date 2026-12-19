@@ -307,6 +307,13 @@ pub(super) fn process_entry<'ctx>(
         .collect::<std::collections::HashSet<_>>();
     // Which `Goto`s into a loop header enter it rather than iterate.
     let loop_dominators = immediate_dominators(process);
+    // Each loop's entries, and the `Goto`s into its header: an edge that
+    // enters the loop goes to its start, one that iterates to its next
+    // element. Through the header, both tested a flag the loop kept, and
+    // LLVM could neither count the loop nor unroll it. A debugger stops at
+    // the header, so a debug build keeps going through it.
+    let mut loop_entries = HashMap::new();
+    let mut loop_edges = Vec::new();
     let dominated = std::rc::Rc::new(std::cell::RefCell::new(DominatedValues::new(&dominators)));
     for (block, llvm) in process.blocks.iter().zip(&blocks) {
         let inline = debug.and_then(|_| process.block_inline_call(block.id));
@@ -807,9 +814,21 @@ pub(super) fn process_entry<'ctx>(
                     )
                     .expect("a declared loop flag stores");
                 }
-                builder
+                let branch = builder
                     .build_unconditional_branch(blocks[target.0 as usize])
                     .unwrap();
+                // An edge from the loop's body iterates: the loop is active
+                // there. One from after its exit that comes back keeps the
+                // header's test, which finds the loop done and starts over.
+                let header = &process.blocks[target.0 as usize];
+                if let ProcessTerminator::For { body, .. } = header.terminator {
+                    let from = block.id.0 as usize;
+                    let enters = !dominates(&loop_dominators, target.0 as usize, from);
+                    let iterates = dominates(&loop_dominators, body.0 as usize, from);
+                    if debug.is_none() && header.instructions.is_empty() && (enters || iterates) {
+                        loop_edges.push((branch, *target, iterates));
+                    }
+                }
             }
             ProcessTerminator::Stop { .. } => {
                 builder
@@ -1023,10 +1042,17 @@ pub(super) fn process_entry<'ctx>(
                         &mut cache,
                     )
                 };
-                if emitted.is_none() {
-                    builder
-                        .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
-                        .unwrap();
+                match emitted {
+                    Some(entries) => {
+                        loop_entries.insert(block.id, entries);
+                    }
+                    None => {
+                        builder
+                            .build_return(Some(
+                                &i8.const_int(u64::from(PROCESS_UNSUPPORTED), false),
+                            ))
+                            .unwrap();
+                    }
                 }
             }
             ProcessTerminator::Match {
@@ -1058,6 +1084,40 @@ pub(super) fn process_entry<'ctx>(
                     .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
                     .unwrap();
             }
+        }
+    }
+    for (branch, header, iterates) in loop_edges {
+        let Some(entries) = loop_entries.get(&header) else {
+            continue;
+        };
+        let Some(from) = branch.get_parent() else {
+            continue;
+        };
+        branch.erase_from_basic_block();
+        builder.position_at_end(from);
+        let to = if iterates {
+            entries.advance
+        } else {
+            entries.initialize
+        };
+        builder.build_unconditional_branch(to).unwrap();
+    }
+    // A header every edge now passes by holds its flag's test alone.
+    for header in loop_entries.keys() {
+        let llvm = blocks[header.0 as usize];
+        let test = llvm.get_first_instruction();
+        let alone = llvm.get_first_use().is_none()
+            && test.and_then(|test| test.get_next_instruction()) == llvm.get_terminator()
+            && test.is_some_and(|test| {
+                test.get_opcode() == inkwell::values::InstructionOpcode::Load
+                    && test
+                        .get_first_use()
+                        .is_some_and(|only| only.get_next_use().is_none())
+            });
+        if alone {
+            // SAFETY: nothing branches to the block, and its load is read by
+            // its own branch alone.
+            unsafe { llvm.delete() }.expect("an unreached header is deleted");
         }
     }
     // The shared exits exist before the blocks that may branch to them.

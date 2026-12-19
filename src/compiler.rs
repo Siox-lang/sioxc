@@ -1045,6 +1045,7 @@ impl Compiler {
             result.test_plan.as_ref(),
             &mut design,
             &mut result.diagnostics,
+            request.debug,
         );
         result.stats.signals = Some(design.signals.len());
         result.stats.drivers = Some(design.drivers.len());
