@@ -695,3 +695,122 @@ int main(void) {{
     assert_eq!(status.code(), Some(0), "10+n: design, 40+n: read back");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A value takes the smallest field of 1, 2, 4, 8, ... bits that holds as many
+/// values as its enum has; an array is its elements' fields side by side, in
+/// whole 8-, 16-, 32- and 64-bit words; and a declared number comes back from
+/// the stored index through one constant table of the enum's numbers.
+#[cfg(feature = "llvm")]
+#[test]
+fn storage_follows_the_number_of_values() {
+    let variants = |count: usize| {
+        (0..count)
+            .map(|index| format!("V{index}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let counts = [2, 3, 4, 5, 16, 17, 256, 257];
+    let mut source = String::from("module counts;\nuse std::logic::Logic;\n");
+    for count in counts {
+        source.push_str(&format!("enum E{count} {{ {} }}\n", variants(count)));
+    }
+    source.push_str("enum Num { P = 1, Q = -5, R = 100 }\nentity M {\n");
+    for count in counts {
+        source.push_str(&format!("    s{count}: E{count} in,\n"));
+    }
+    let arrays = [
+        ("E2", 8),
+        ("E3", 8),
+        ("E5", 8),
+        ("E17", 8),
+        ("Logic", 64),
+        ("E3", 64),
+    ];
+    for (element, length) in arrays {
+        source.push_str(&format!(
+            "    a_{element}_{length}: [{element}; {length}] in,\n"
+        ));
+    }
+    source.push_str(
+        "    num: Num in,\n    number: integer out\n}\nimpl M {\n    number = integer(num);\n}\n",
+    );
+
+    let dir = std::env::temp_dir().join(format!("siox_counts_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("counts.siox"), source),
+            Emit::Ir,
+        )
+        .with_output(dir.join("counts")),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let design = compilation.design.expect("digital IR");
+    let width = |name: &str| {
+        design
+            .signals
+            .iter()
+            .find(|signal| signal.path == format!("M.{name}"))
+            .unwrap_or_else(|| panic!("no signal {name}"))
+            .width
+    };
+    for (count, field) in [
+        (2, 1),
+        (3, 2),
+        (4, 2),
+        (5, 4),
+        (16, 4),
+        (17, 8),
+        (256, 8),
+        (257, 16),
+    ] {
+        assert_eq!(
+            width(&format!("s{count}")),
+            field,
+            "an enum of {count} values"
+        );
+    }
+    // `Logic` has 9 values, so 4 bits; `E2` 1, `E3` 2, `E5` 4, `E17` 8.
+    for (element, length, bits) in [
+        ("E2", 8, 8),
+        ("E3", 8, 16),
+        ("E5", 8, 32),
+        ("E17", 8, 64),
+        ("Logic", 64, 256),
+        ("E3", 64, 128),
+    ] {
+        assert_eq!(
+            width(&format!("a_{element}_{length}")),
+            bits,
+            "[{element}; {length}]"
+        );
+    }
+    // Three values: an index of 2 bits, not the numbers 1, -5 and 100.
+    assert_eq!(width("num"), 2);
+
+    let module = siox::llvm::emit_module_ir(&design).unwrap();
+    // The state keeps whole words: a field of i8 to i256 for each signal, or,
+    // with signals packed together (`bitpack`), one array of 64-bit words.
+    let words = match module
+        .lines()
+        .find(|line| line.starts_with("%sx.state = type"))
+    {
+        Some(state) => ["i16", "i32", "i64", "i128", "i256"]
+            .iter()
+            .all(|word| state.contains(word)),
+        None => module
+            .lines()
+            .any(|line| line.starts_with("@cur = internal global [") && line.contains(" x i64]")),
+    };
+    assert!(words, "{module}");
+    // The numbers in the order of their codes, read by the index.
+    assert!(
+        module.contains("constant [3 x i64] [i64 -5, i64 1, i64 100]"),
+        "{module}"
+    );
+}
