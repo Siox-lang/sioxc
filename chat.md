@@ -745,3 +745,14 @@ literal operand of an array of vectors stored with its codes for the table
 (`src/ir/lower/source_array_ops.rs`). Found, not fixed: a testbench
 `m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` fails to compile ("process
 value is invalid"), already before this branch.
+
+### 2026-12-19 — Claude — testbench literal operands, ranged integer initial values (wip/op-tables)
+
+Two bugs on wip/op-tables. (1) A testbench `m and ["1111", "1XZ0"]` on
+`[unsigned<4>; 2]` fails to compile ("process value is invalid"): the
+root cause, for every operator and literal shape that takes that path. (2)
+An `integer<2..5> in` port starts at 0 and fails its own range check at
+time 0: the initial value of a ranged integer (port, signal, local, struct
+field) in both engines and both layouts. The IR-arena agent rewrites the
+arena constructors in `src/ir/lower/{source_values,source_processes}.rs` and
+`canonical.rs`; my edits there stay minimal and are named here when made.
