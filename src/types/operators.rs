@@ -232,6 +232,52 @@ impl<'a> Checker<'a> {
                 };
                 try_operand(right).or_else(|| coerces_to_owner.then(|| try_operand(left)).flatten())
             })
+            // No exact overload: an `integer` adopts an overload's operand
+            // that is the impl's own type parameter, bound from the receiver
+            // to a sized number (`m * 2` on a `Matrix<unsigned<8>, ..>` is its
+            // `Mul<T, ..>`). A concrete operand type still needs that type
+            // (`Vec2 * 3` against `Mul<unsigned<8>, Vec2>` stays an error).
+            .or_else(|| {
+                if !matches!(right, Ty::Integer) {
+                    return None;
+                }
+                self.operator_contracts(symbol, left)
+                    .iter()
+                    .filter(|implementation| {
+                        // The operand argument: first for the named traits,
+                        // after the symbol for `BinaryOperator<"op", Rhs, ..>`.
+                        let index = usize::from(matches!(
+                            implementation.trait_args.first(),
+                            Some(GenericArg::Positional(Expr::StrLit { .. }))
+                        ));
+                        let path = match implementation.trait_args.get(index) {
+                            Some(GenericArg::PositionalType(Type::Path(path))) => path,
+                            Some(GenericArg::Positional(Expr::Path(path))) => path,
+                            _ => return false,
+                        };
+                        matches!(path.segments.as_slice(), [only] if implementation
+                            .params
+                            .params
+                            .iter()
+                            .any(|parameter| parameter.name.text == only.text && !parameter.is_value()))
+                    })
+                    .find_map(|implementation| {
+                        // Bound from the receiver alone: the `integer` binds no
+                        // parameter of the operand pattern.
+                        let (input, output) =
+                            self.operator_operand_signature(implementation, left, None)?;
+                        let input = input?;
+                        let numeric = matches!(&input, Ty::Array { len, family: Some(family), .. }
+                            if *len > 0
+                                && matches!(
+                                    self.key_leaf(family),
+                                    "unsigned" | "signed" | "ufixed" | "sfixed" | "float"
+                                ));
+                        numeric.then(|| {
+                            output.map(|output| self.operator_result_type(output, left, &input))
+                        })
+                    })
+            })
             .or_else(|| {
                 let owner = self.checked_nominal_owner(left)?;
                 let same_domain =
