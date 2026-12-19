@@ -409,7 +409,6 @@ pub(super) fn composite_part_assignment<'ctx>(
                         index,
                         layout.index_range()?,
                         false,
-                        elements,
                         None,
                         index_sites,
                         cache,
@@ -629,7 +628,7 @@ pub(super) fn composite_event_offset<'ctx>(
                     false,
                 ),
                 None => {
-                    let (elements, _) = packed_logic_layout(design, vector)?;
+                    packed_logic_layout(design, vector)?;
                     let position = dynamic_index_position(
                         context,
                         module,
@@ -638,7 +637,6 @@ pub(super) fn composite_event_offset<'ctx>(
                         index,
                         vector.index_range()?,
                         false,
-                        elements,
                         None,
                         index_sites,
                         cache,

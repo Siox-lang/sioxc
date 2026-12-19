@@ -409,11 +409,11 @@ pub(super) fn dynamic_place_offset<'ctx>(
             projection.value,
             projection.range,
             projection.source_order,
-            place.root_width,
             None,
             index_sites,
             cache,
         )?;
+        let position = fit(builder, position, place.root_width)?;
         let contribution = if projection.stride == 1 {
             position
         } else {

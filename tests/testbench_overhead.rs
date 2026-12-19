@@ -389,3 +389,102 @@ fn prints_merge_their_constant_parts_and_print_as_before() {
         "{stdout}"
     );
 }
+
+/// An element at a run-time index: the index checked against the lowest and
+/// the highest label, its position at the index's width, and the element
+/// read from the words that hold it. The check was one compare per label,
+/// and the position an `i640` remainder over the whole array.
+#[test]
+fn an_element_at_a_run_time_index_is_read_from_its_word() {
+    let statements = "let v: [integer; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];\n\
+                      let k: integer = a;\n\
+                      b = v[k];";
+    let ir = process_ir("index", &testbench("index", statements), "check");
+    assert!(!ir.contains("i640 %"), "nothing at the array's width: {ir}");
+    assert!(!ir.contains("urem i640"), "{ir}");
+    assert!(ir.contains("getelementptr inbounds i64"), "{ir}");
+    let index = cost("index_cost", statements);
+    let wider = cost(
+        "index_wider_cost",
+        "let v: [integer; 40];\n\
+         let k: integer = a;\n\
+         b = v[k];",
+    );
+    assert!(index <= 32, "{index}: {ir}");
+    assert!(
+        wider <= index,
+        "an array four times as long checks and reads the same way: {wider} > {index}"
+    );
+}
+
+/// Reads at valid run-time indexes, of both directions of range and of a
+/// negative label, find their element; an index outside still fails.
+#[test]
+fn run_time_indexes_read_their_elements() {
+    let source = "module indexes;\n\
+                  #[test]\n\
+                  entity Indexes {}\n\
+                  impl Indexes {\n\
+                  \x20   let i: integer = 2;\n\
+                  \x20   let j: integer = -1;\n\
+                  \x20   check: process {\n\
+                  \x20       let v: [integer; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];\n\
+                  \x20       let w: [integer; 3..7] = [30, 40, 50, 60, 70];\n\
+                  \x20       let d: [integer; 7..3] = [70, 60, 50, 40, 30];\n\
+                  \x20       let n: [integer; -2..1] = [-20, -10, 0, 10];\n\
+                  \x20       let z: [integer; 40];\n\
+                  \x20       await 1ns;\n\
+                  \x20       let k: integer = i;\n\
+                  \x20       let m: integer = j;\n\
+                  \x20       print!(\"{} {} {} {} {}\", v[k], w[k + 2], d[k + 2], n[m], z[k]);\n\
+                  \x20       print!(\"{} {}\", v[k + 7], n[m - 1]);\n\
+                  \x20       print!(\"{}\", v[k + 8]);\n\
+                  \x20   }\n\
+                  }\n";
+    compile("indexes", source);
+    let output = std::process::Command::new(directory("indexes").join("indexes"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("3 40 40 -10 0\n10 -20\n"), "{stdout}");
+    assert!(
+        stdout.contains("index 10 is outside declared range 0..9"),
+        "{stdout}"
+    );
+}
+
+/// A sized index is checked only against the labels its bits can pass:
+/// an `unsigned<3>` into ten elements needs no check, a `signed<4>` into
+/// `-2..1` both bounds, as a signed compare.
+#[test]
+fn sized_indexes_check_the_bounds_they_can_pass() {
+    let source = "module sized;\n\
+                  use std::bits::{signed, unsigned};\n\
+                  #[test]\n\
+                  entity Sized {}\n\
+                  impl Sized {\n\
+                  \x20   let p: signed<4> = -2;\n\
+                  \x20   let q: unsigned<3> = 5;\n\
+                  \x20   let r: signed<4> = 3;\n\
+                  \x20   check: process {\n\
+                  \x20       let n: [integer; -2..1] = [-20, -10, 0, 10];\n\
+                  \x20       let v: [integer; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];\n\
+                  \x20       await 1ns;\n\
+                  \x20       let s: signed<4> = p;\n\
+                  \x20       let u: unsigned<3> = q;\n\
+                  \x20       print!(\"{} {}\", n[s], v[u]);\n\
+                  \x20       let t: signed<4> = r;\n\
+                  \x20       print!(\"{}\", n[t]);\n\
+                  \x20   }\n\
+                  }\n";
+    compile("sized", source);
+    let output = std::process::Command::new(directory("sized").join("sized"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("-20 6\n"), "{stdout}");
+    assert!(
+        stdout.contains("index 3 is outside declared range -2..1"),
+        "{stdout}"
+    );
+}

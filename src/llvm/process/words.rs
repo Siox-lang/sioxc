@@ -39,6 +39,13 @@ pub(super) enum Words<'ctx> {
     },
     /// The lanes of a value.
     Lanes(inkwell::values::VectorValue<'ctx>),
+    /// The `count` words of a value in memory, from `pointer` on. A word is
+    /// read at its own address; its index is below `count` by the caller's
+    /// bounded offset.
+    Memory {
+        pointer: PointerValue<'ctx>,
+        count: u32,
+    },
 }
 
 impl<'ctx> Words<'ctx> {
@@ -49,7 +56,7 @@ impl<'ctx> Words<'ctx> {
 
     fn count(&self) -> u32 {
         match self {
-            Self::Signal { count, .. } => *count,
+            Self::Signal { count, .. } | Self::Memory { count, .. } => *count,
             Self::Lanes(lanes) => lanes.get_type().get_size(),
         }
     }
@@ -83,7 +90,11 @@ impl<'ctx> Words<'ctx> {
     }
 
     /// Word `index`, an `i32` below [`Self::count`].
-    fn word(&self, builder: &Builder<'ctx>, index: IntValue<'ctx>) -> Option<IntValue<'ctx>> {
+    pub(super) fn word(
+        &self,
+        builder: &Builder<'ctx>,
+        index: IntValue<'ctx>,
+    ) -> Option<IntValue<'ctx>> {
         match *self {
             Self::Signal {
                 read,
@@ -162,8 +173,46 @@ impl<'ctx> Words<'ctx> {
                 let word = builder.build_extract_element(lanes, lane, "pv.word");
                 Some(word.ok()?.into_int_value())
             }
+            Self::Memory { pointer, .. } => {
+                let i64 = index.get_type().get_context().i64_type();
+                let at = unsafe {
+                    builder
+                        .build_in_bounds_gep(i64, pointer, &[index], "pv.word.at")
+                        .ok()?
+                };
+                let word = builder.build_load(i64, at, "pv.word").ok()?;
+                Some(word.into_int_value())
+            }
         }
     }
+}
+
+/// The words of `value` where it is a whole local or storage of `width`
+/// bits in `layout`, its own: read from its state in memory.
+pub(super) fn memory_words<'ctx>(
+    module: &Module<'ctx>,
+    design: &Design,
+    value: ProcessValueId,
+    layout: &SourceLayout,
+    width: u32,
+) -> Option<Words<'ctx>> {
+    let node = design.process_ir.values.get(value.0 as usize)?;
+    let name = match node.kind {
+        ProcessValueKind::Local { process, local } => (local_width(design, process, local)?
+            == width)
+            .then(|| local_state_name(process, local))?,
+        ProcessValueKind::Storage(storage) => {
+            (storage_state_width(design, storage)? == width).then(|| storage_state_name(storage))?
+        }
+        _ => return None,
+    };
+    if reframed_from(design, value, layout).is_some() {
+        return None;
+    }
+    Some(Words::Memory {
+        pointer: module.get_global(&name)?.as_pointer_value(),
+        count: super::super::words_for(width),
+    })
 }
 
 /// `value` as a vector of its 64-bit words, the low word first, above it
