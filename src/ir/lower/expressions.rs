@@ -214,6 +214,10 @@ impl<'a> Lowering<'a> {
                 let labels: Vec<i64> = (0..values.len())
                     .filter_map(|index| i64::try_from(index).ok().map(label))
                     .collect();
+                // Past a few elements, one lookup in a table of them.
+                if let Some(value) = self.const_array_lookup(&key, index, &labels) {
+                    return value;
+                }
                 let idx = self
                     .checked_runtime_index(index, &labels)
                     .unwrap_or_else(|| self.lower_expr(index));

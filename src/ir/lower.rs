@@ -255,6 +255,10 @@ struct HardwareDraft {
     context_paths: HashMap<u32, String>,
 }
 
+/// Stored bits folded from source values, by value and width: what
+/// `Lowering::constant_bits` gave, or `None` where it did not fold.
+type FoldedBits = HashMap<(ProcessValueId, u32), Option<Vec<u64>>>;
+
 /// Lowers one elaborated hierarchy to a [`Design`].
 ///
 /// Most fields are registries built before the walk so lowering can
@@ -474,6 +478,14 @@ struct Lowering<'a> {
     /// per name and has no room for a sequence, so an indexed read of a
     /// const array used to find nothing and lower to `Unknown`.
     const_arrays: HashMap<String, Vec<Expr>>,
+    /// The stored layout of each folded constant of an array or struct type,
+    /// by its key: what a read of a part of it at a run-time index is.
+    const_layouts: HashMap<String, SourceLayout>,
+    /// Stored bits folded from source values, by value and width, kept while
+    /// a constant table is folded into a lookup: its elements' leaves are
+    /// slices of one value joined from all of them, which a fold of each
+    /// leaf folded anew. `None` otherwise.
+    folded_bits: std::cell::RefCell<Option<FoldedBits>>,
     /// A literal constant table's left label and direction (`[1..4]` is
     /// `(1, true)`, `[3..0]` is `(3, false)`): its values are in written
     /// order, from `'left` (#619).

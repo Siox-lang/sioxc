@@ -1075,7 +1075,7 @@ impl Lowering<'_> {
     /// leaves are folded (`TABLE[0].v`), and how many they are: its value
     /// plane, and where it keeps codes, its codes, which a read of it has
     /// as they are stored. `None` when it is not constant.
-    fn folded_leaf(&self, value: &Expr, leaf: &StoredLeaf) -> Option<(Vec<u64>, u32)> {
+    pub(super) fn folded_leaf(&self, value: &Expr, leaf: &StoredLeaf) -> Option<(Vec<u64>, u32)> {
         let codes = match value {
             Expr::Canonical { value: id, .. } if leaf.codes => self.leaf_codes_of(*id, leaf.value),
             _ => None,
@@ -1309,7 +1309,7 @@ impl Lowering<'_> {
 }
 
 /// Put the low `width` bits of `bits` into `words` from bit `at` on.
-fn place_bits(words: &mut Vec<u64>, at: u32, bits: &[u64], width: u32) {
+pub(super) fn place_bits(words: &mut Vec<u64>, at: u32, bits: &[u64], width: u32) {
     for bit in 0..width {
         let set = bits
             .get(bit as usize / 64)

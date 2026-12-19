@@ -103,6 +103,8 @@ impl<'a> Lowering<'a> {
             consts: HashMap::new(),
             const_values: HashMap::new(),
             const_arrays: HashMap::new(),
+            const_layouts: HashMap::new(),
+            folded_bits: std::cell::RefCell::new(None),
             const_array_bounds: HashMap::new(),
             consts_real: HashMap::new(),
             const_ranges: HashMap::new(),
@@ -1054,6 +1056,7 @@ impl<'a> Lowering<'a> {
         let layout = self.source_layout(&constant.ty, scope);
         let mut found = Vec::new();
         arrays(&layout, String::new(), &mut found);
+        self.const_layouts.insert(name.to_owned(), layout.clone());
         let span = ast::expr_span(&constant.value);
         for (path, array) in found {
             let separator = if path.starts_with('[') { "" } else { "." };

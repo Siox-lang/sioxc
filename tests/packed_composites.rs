@@ -1009,3 +1009,163 @@ impl T {
     );
     assert_eq!(printed, ["X1 10 X1 Z0 1Z X1 0W -1", "X1 1Z X1 -1 1Z 0W -1"]);
 }
+
+/// The digital IR of `source`, compiled for `emit`.
+fn design(name: &str, source: &str) -> siox::ir::Design {
+    let dir = std::env::temp_dir().join(format!("siox_composites_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join(format!("{name}.siox")), source),
+            Emit::Ir,
+        )
+        .with_output(dir.join(name)),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        compilation.succeeded(),
+        "{name}: {}",
+        compilation.render_diagnostics()
+    );
+    compilation.design.expect("digital IR")
+}
+
+/// LLVM instructions of each hardware process of an entity reading constant
+/// tables of `entries` elements at a run-time index: a field with metavalues,
+/// a whole element, a `Logic` field, and an element of a table of vectors.
+fn table_read_costs(entries: usize) -> Vec<usize> {
+    let codes = ["0", "1", "X", "Z"];
+    let rows: Vec<String> = (0..entries)
+        .map(|k| {
+            let (v, t) = ((k * 37 + 11) % 256, ["0", "1", "X"][k % 3]);
+            let a = format!("{}{}", codes[k % 4], codes[k / 4 % 4]);
+            format!("    Entry {{ .v = {v}, .t = '{t}', .a = \"{a}\" }}")
+        })
+        .collect();
+    let words: Vec<String> = (0..entries)
+        .map(|k| match k % 5 {
+            0 => "\"X1\"".to_owned(),
+            _ => (k % 4).to_string(),
+        })
+        .collect();
+    let source = format!(
+        "module t;\n\
+         use std::bits::unsigned;\n\
+         struct Entry {{ pub v: unsigned<8>, pub t: Logic, pub a: unsigned<2> }}\n\
+         const TABLE: [Entry; {entries}] = [\n{}\n];\n\
+         const WORDS: [unsigned<2>; {entries}] = [{}];\n\
+         entity E {{\n\
+         \x20   i: integer<0..{last}> in, v: unsigned<8> out, w: Entry out, t: Logic out,\n\
+         \x20   c: unsigned<2> out\n\
+         }}\n\
+         impl E {{\n\
+         \x20   process {{ v = TABLE[i].v; }}\n\
+         \x20   process {{ w = TABLE[i]; }}\n\
+         \x20   process {{ t = TABLE[i].t; }}\n\
+         \x20   process {{ c = WORDS[i]; }}\n\
+         }}\n",
+        rows.join(",\n"),
+        words.join(", "),
+        last = entries - 1
+    );
+    let ir = siox::llvm::emit_module_ir(&design(&format!("table{entries}"), &source)).unwrap();
+    let body = |process: usize| {
+        let start = ir.find(&format!("@sx.process.{process}("))?;
+        let body = &ir[start..];
+        let body = &body[..body.find("\n}").unwrap()];
+        Some(body.lines().filter(|line| line.starts_with("  ")).count())
+    };
+    (0..).map_while(body).collect()
+}
+
+/// A read of a constant table at a run-time index costs one lookup per leaf,
+/// whatever the table's size: a field with metavalues, a whole element, a
+/// `Logic`, a vector. A select per element took 226, 532, 124 and 258 LLVM
+/// instructions over 8 elements and 4,066, 10,132, 2,044 and 4,098 over 128.
+#[test]
+fn constant_table_reads_cost_one_lookup() {
+    let (few, many) = (table_read_costs(8), table_read_costs(128));
+    assert_eq!(few.len(), 4, "{few:?}");
+    for (read, (few, many)) in ["a field", "an element", "a Logic", "a vector"]
+        .into_iter()
+        .zip(few.into_iter().zip(many))
+    {
+        assert!(
+            many <= few + 2 && many <= 100,
+            "{read} of a table takes {few} instructions over 8 elements, {many} over 128"
+        );
+    }
+}
+
+/// Past three elements a constant table read at a run-time index is a lookup
+/// per leaf, and reads what the selects over its elements read: a vector's
+/// codes, a `Logic`, an enum, a field of a nested struct, an element of an
+/// array in it, a whole element in a process too, and a table of vectors
+/// over `3..0` and of `Logic` over `1..4`.
+#[test]
+fn constant_tables_of_more_elements_read_as_lookups() {
+    let printed = run(
+        "table_lookups",
+        r#"module t;
+use std::bits::unsigned;
+enum Mode { Idle, Run, Halt }
+struct P { pub a: unsigned<2>, pub m: Mode }
+struct Entry { pub val: unsigned<8>, pub t: Logic, pub p: P, pub arr: [unsigned<2>; 2] }
+const TABLE: [Entry; 4] = [
+    Entry { .val = 42, .t = '1', .p = { .a = "X1", .m = Mode::Halt }, .arr = ["1X", 2] },
+    Entry { .val = 99, .t = 'Z', .p = { .a = 2, .m = Mode::Run }, .arr = [3, "Z0"] },
+    Entry { .val = 7, .t = 'U', .p = { .a = "-W", .m = Mode::Idle }, .arr = [0, "W1"] },
+    Entry { .val = 255, .t = 'H', .p = { .a = 1, .m = Mode::Run }, .arr = ["LH", 1] },
+];
+const WORDS: [unsigned<2>; 4] = ["X1", 2, "Z0", 3];
+const DOWN: [unsigned<2>; 3..0] = [1, "0X", 2, "LH"];
+const FROM1: [Logic; 1..4] = ['W', '1', 'X', 'L'];
+entity E {
+    i: integer<0..7> in, val: unsigned<8> out, t: Logic out, a: unsigned<2> out, m: Mode out,
+    r: unsigned<2> out, e: Entry out, q: Entry out, w: unsigned<2> out, d: unsigned<2> out,
+    l: Logic out
+}
+impl E {
+    val = TABLE[i].val;
+    t = TABLE[i].t;
+    a = TABLE[i].p.a;
+    m = TABLE[i].p.m;
+    r = TABLE[i].arr[1];
+    e = TABLE[i];
+    process {
+        q = TABLE[i];
+    }
+    w = WORDS[i];
+    d = DOWN[i];
+    l = FROM1[i + 1];
+}
+#[test]
+entity T {}
+impl T {
+    let i: integer<0..7> = 0;
+    let val: unsigned<8>; let t: Logic; let a: unsigned<2>; let m: Mode; let r: unsigned<2>;
+    let e: Entry; let q: Entry; let w: unsigned<2>; let d: unsigned<2>; let l: Logic;
+    let dut: E = { .i = i, .val = val, .t = t, .a = a, .m = m, .r = r, .e = e, .q = q, .w = w,
+        .d = d, .l = l };
+    process {
+        for k in 0..3 {
+            i = k;
+            await 1ns;
+            print!("| {} {} {} {}{} {} {}{} {} {}{} {}{} {} {} {}{} {}{} {}", k, val, t, a[1], a[0],
+                m, r[1], r[0], e.val, e.arr[0][1], e.arr[0][0], e.p.a[1], e.p.a[0], q.val, q.t,
+                w[1], w[0], d[1], d[0], l);
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "0 42 1 X1 Halt 10 42 1X X1 42 1 X1 LH W",
+            "1 99 Z 10 Run Z0 99 11 10 99 Z 10 10 1",
+            "2 7 U -W Idle W1 7 00 -W 7 U Z0 0X X",
+            "3 255 H 01 Run 01 255 LH 01 255 H 11 01 L"
+        ]
+    );
+}

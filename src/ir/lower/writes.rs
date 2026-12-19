@@ -1,6 +1,8 @@
 //! Dynamic, sliced, aggregate, and coverage-aware write lowering.
 
+use super::composites::place_bits;
 use super::*;
+use crate::ir::storage::StoredLeaf;
 
 impl<'a> Lowering<'a> {
     /// Lower a scalar leaf reached through one or more runtime array indices.
@@ -132,23 +134,53 @@ impl<'a> Lowering<'a> {
             }
         };
         steps.reverse();
-        self.lower_const_table_from(&key, &steps)
+        let layout = self.const_part_layout(base);
+        self.lower_const_table_from(&key, layout.as_ref(), &steps)
+    }
+
+    /// The stored layout of the constant part `access` names: the
+    /// constant's own, walked down the steps to it (`TABLE[1].arr`).
+    fn const_part_layout(&self, access: &ast::Expr) -> Option<SourceLayout> {
+        let mut steps = Vec::new();
+        let mut base = access;
+        while let ast::Expr::Field { base: inner, .. } | ast::Expr::Index { base: inner, .. } = base
+        {
+            steps.push(base);
+            base = inner;
+        }
+        let key = self.free_fns.constant_expr_key(base)?;
+        let mut layout = self.const_layouts.get(&key)?;
+        for step in steps.iter().rev() {
+            let step = match step {
+                ast::Expr::Field { field, .. } => AccessStep::Field(&field.text),
+                ast::Expr::Index { index, .. } => AccessStep::Index(index),
+                _ => return None,
+            };
+            layout = layout_step(layout, &step)?;
+        }
+        Some(layout.clone())
     }
 
     /// Read through a walked access path into the folded leaves of a
     /// constant, keyed as a constant read spells them (`TABLE[0].v`).
-    fn lower_const_table_from(&self, key: &str, steps: &[AccessStep<'_>]) -> Option<Val> {
+    fn lower_const_table_from(
+        &self,
+        key: &str,
+        layout: Option<&SourceLayout>,
+        steps: &[AccessStep<'_>],
+    ) -> Option<Val> {
         let Some((step, rest)) = steps.split_first() else {
             return (self.const_values.get(key).cloned().map(Val::Scalar))
                 .or_else(|| self.const_struct_value(key).map(Val::Fields));
         };
+        let inner = layout.and_then(|layout| layout_step(layout, step));
         match step {
             AccessStep::Field(field) => {
-                self.lower_const_table_from(&format!("{key}.{field}"), rest)
+                self.lower_const_table_from(&format!("{key}.{field}"), inner, rest)
             }
             AccessStep::Index(index) => {
                 if let Some(label) = self.eval_const(index, &self.cur_env) {
-                    return self.lower_const_table_from(&format!("{key}[{label}]"), rest);
+                    return self.lower_const_table_from(&format!("{key}[{label}]"), inner, rest);
                 }
                 let prefix = format!("{key}[");
                 let labels = (self.const_values.keys())
@@ -157,10 +189,19 @@ impl<'a> Lowering<'a> {
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .collect::<Vec<_>>();
+                // Past a few elements, one lookup in a table of them.
+                if labels.len() > SELECTED_ELEMENTS {
+                    if let Some(value) = inner.and_then(|element| {
+                        self.const_table_lookup(key, index, &labels, element, rest)
+                    }) {
+                        return Some(value);
+                    }
+                }
                 let (&last, earlier) = labels.split_last()?;
                 let lowered_index = self.checked_runtime_index(index, &labels)?;
-                let element =
-                    |label: i64| self.lower_const_table_from(&format!("{key}[{label}]"), rest);
+                let element = |label: i64| {
+                    self.lower_const_table_from(&format!("{key}[{label}]"), inner, rest)
+                };
                 let mut result = element(last)?;
                 for &label in earlier.iter().rev() {
                     let span = ast::expr_span(index);
@@ -194,6 +235,203 @@ impl<'a> Lowering<'a> {
                 }
                 Some(result)
             }
+        }
+    }
+
+    /// A part of a constant table at a run-time index as lookups: each leaf
+    /// of it, codes and all, the stored bits of that leaf of every element
+    /// side by side in a constant, at the index's place. A ROM read is one
+    /// indexed load; the select per element it was grew with the table.
+    /// `None` where it does not fit one: a run-time index further on, labels
+    /// that are not `0..`-based and contiguous, or a leaf wider than a word.
+    fn const_table_lookup(
+        &self,
+        key: &str,
+        index: &ast::Expr,
+        labels: &[i64],
+        element: &SourceLayout,
+        rest: &[AccessStep<'_>],
+    ) -> Option<Val> {
+        // Each fold kept while the table is folded, its leaves slices of one
+        // value: folded anew for each, the table's cost grew as its cube.
+        let outer = self.folded_bits.replace(Some(HashMap::new()));
+        let lookup = self.table_lookup(key, index, labels, element, rest);
+        self.folded_bits.replace(outer);
+        lookup
+    }
+
+    fn table_lookup(
+        &self,
+        key: &str,
+        index: &ast::Expr,
+        labels: &[i64],
+        element: &SourceLayout,
+        rest: &[AccessStep<'_>],
+    ) -> Option<Val> {
+        let mut part = element;
+        for step in rest {
+            if let AccessStep::Index(index) = step {
+                self.eval_const(index, &self.cur_env)?;
+            }
+            part = layout_step(part, step)?;
+        }
+        let &first = labels.first()?;
+        let contiguous = (0..).zip(labels).all(|(k, &label)| label == first + k);
+        if first < 0 || !contiguous {
+            return None;
+        }
+        let values = (labels.iter())
+            .map(|label| {
+                self.lower_const_table_from(&format!("{key}[{label}]"), Some(element), rest)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let span = ast::expr_span(index);
+        let checked = self.checked_runtime_index(index, labels)?;
+        let position = match first {
+            0 => checked,
+            first => self.source_binary(BinOp::Sub, &checked, &Expr::Const(first as u64), span),
+        };
+        self.element_lookup(&values, part, &position, span)
+    }
+
+    /// An element of the constant array `key` (`ROM[addr]`, `[unsigned<8>;
+    /// 64]`) at the run-time `index` as lookups, its values in order from
+    /// `'left`, each a label of `labels`. `None` where it is no larger than
+    /// the selects over its elements, or does not fit a lookup.
+    pub(super) fn const_array_lookup(
+        &self,
+        key: &str,
+        index: &ast::Expr,
+        labels: &[i64],
+    ) -> Option<Expr> {
+        let values = self.const_arrays.get(key)?;
+        if values.len() <= SELECTED_ELEMENTS || labels.iter().any(|&label| label < 0) {
+            return None;
+        }
+        let layout = self.const_layouts.get(key)?;
+        // An element of a plain array (`[Logic; 6]`, `[Bool; 4]`) is a scalar
+        // as wide as its field.
+        let plain;
+        let element = match (layout_step(layout, &AccessStep::Index(index)), &layout.kind) {
+            (Some(element), _) => element,
+            (
+                None,
+                LayoutKind::Packed {
+                    field,
+                    element_enum,
+                    element: None,
+                    ..
+                },
+            ) => {
+                let domain = (element_enum.clone())
+                    .map_or(crate::ir::ScalarDomain::Bits, crate::ir::ScalarDomain::Enum);
+                plain = SourceLayout {
+                    span: layout.span,
+                    kind: LayoutKind::Scalar {
+                        width: *field,
+                        domain,
+                        nominal: element_enum.clone(),
+                        value_range: None,
+                    },
+                };
+                &plain
+            }
+            _ => return None,
+        };
+        let values: Vec<Val> = values.iter().cloned().map(Val::Scalar).collect();
+        let span = ast::expr_span(index);
+        let checked = self.checked_runtime_index(index, labels)?;
+        // A position from `'left`, in the table's direction.
+        let (&left, ascending) = (
+            labels.first()?,
+            labels.windows(2).all(|pair| pair[0] < pair[1]),
+        );
+        let position = match (left, ascending) {
+            (0, true) => checked,
+            (left, true) => {
+                self.source_binary(BinOp::Sub, &checked, &Expr::Const(left as u64), span)
+            }
+            (left, false) => {
+                self.source_binary(BinOp::Sub, &Expr::Const(left as u64), &checked, span)
+            }
+        };
+        let outer = self.folded_bits.replace(Some(HashMap::new()));
+        let lookup = self.element_lookup(&values, element, &position, span);
+        self.folded_bits.replace(outer);
+        match lookup? {
+            Val::Scalar(value) => Some(value),
+            Val::Fields(_) => None,
+        }
+    }
+
+    /// The constant elements `values` of a table, each `part` as stored, at
+    /// `position` from the first: each leaf of it, codes and all, a lookup in
+    /// the stored bits of that leaf of every element side by side. `None`
+    /// where an element does not fold or a leaf is wider than a word.
+    fn element_lookup(
+        &self,
+        values: &[Val],
+        part: &SourceLayout,
+        position: &Expr,
+        span: crate::diag::Span,
+    ) -> Option<Val> {
+        // A leaf read from a lookup is its stored bits as they are: a signed
+        // one narrower than a word would not be sign-extended.
+        let signed = |leaf: &StoredLeaf| {
+            matches!(&leaf.layout.kind, crate::ir::LayoutKind::Scalar {
+                domain: crate::ir::ScalarDomain::Integer, width, value_range, ..
+            } if *width < 64 && value_range.is_none_or(|(low, _)| low < 0))
+        };
+        let leaves = self.element_leaves(part);
+        let fits = |leaf: &StoredLeaf| (1..=64).contains(&leaf.bits()) && !signed(leaf);
+        if leaves.is_empty() || !leaves.iter().all(fits) {
+            return None;
+        }
+        let mut tables = Vec::new();
+        for leaf in &leaves {
+            let name = leaf.path.trim_start_matches('.');
+            let bits = leaf.bits();
+            let mut table = Vec::new();
+            let mut coded = false;
+            for (k, value) in (0u32..).zip(values) {
+                let value = match value {
+                    Val::Scalar(value) if name.is_empty() => value,
+                    Val::Fields(fields) => &fields.iter().find(|(field, _)| field == name)?.1,
+                    Val::Scalar(_) => return None,
+                };
+                // A leaf without codes of its own has every element binary,
+                // its companion clear.
+                let (words, width) = self.folded_leaf(value, leaf)?;
+                coded |= leaf.codes && width == bits;
+                place_bits(&mut table, k * bits, &words, width);
+            }
+            tables.push((table, coded));
+        }
+        let mut fields = Vec::new();
+        for (leaf, (table, coded)) in leaves.iter().zip(tables) {
+            let bits = leaf.bits();
+            let stored = {
+                let mut arena = self.source_values.borrow_mut();
+                let offset =
+                    arena.binary(BinOp::Mul, position, &Expr::Const(u64::from(bits)), span);
+                let shifted = arena.binary(BinOp::Shr, &words_const(table), &offset, span);
+                let stored = arena.raw_slice(&shifted, bits - 1, 0, span);
+                // Codes a literal gave are known, as a literal's stored are.
+                if let (true, Expr::Canonical { value: id, .. }) = (coded, &stored) {
+                    arena.leaf_known.insert(*id);
+                }
+                stored
+            };
+            let alone = StoredLeaf {
+                offset: 0,
+                ..leaf.clone()
+            };
+            let name = leaf.path.trim_start_matches('.').to_owned();
+            fields.push((name, self.leaf_value(&stored, &alone, span)));
+        }
+        match fields.as_slice() {
+            [(name, value)] if name.is_empty() => Some(Val::Scalar(value.clone())),
+            _ => Some(Val::Fields(fields)),
         }
     }
 
@@ -1367,6 +1605,23 @@ impl<'a> Lowering<'a> {
             }
         }
         out
+    }
+}
+
+/// How many elements of a constant table a run-time index still selects
+/// among one by one: no more instructions than a lookup takes.
+const SELECTED_ELEMENTS: usize = 3;
+
+/// The layout one step of an access path takes `layout` to: a field of a
+/// struct, or an element of an array.
+fn layout_step<'l>(layout: &'l SourceLayout, step: &AccessStep<'_>) -> Option<&'l SourceLayout> {
+    match (step, &layout.kind) {
+        (AccessStep::Field(name), LayoutKind::Struct { fields, .. }) => (fields.iter())
+            .find(|field| field.name == *name)
+            .map(|field| &field.layout),
+        (AccessStep::Field(_), _) => None,
+        (AccessStep::Index(_), LayoutKind::Array { element, .. }) => Some(element),
+        (AccessStep::Index(_), _) => layout.composite_element(),
     }
 }
 
