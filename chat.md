@@ -754,3 +754,22 @@ a local whose element frames differ (`let v: [integer<0..3>; 2] = u` gave 11
 and 0) converts element by element, in both directions: Process IR lowering
 in `src/ir/lower/source_processes.rs` and `src/llvm/process/**`. (2) Hardware
 `TABLE[1].arr[1]` and a whole `TABLE[i]` (E-P017): `src/ir/lower/**`.
+
+### 2026-12-19 — Claude — testbench code overhead (wip/tb-overhead)
+
+The seven testbench findings of the machine-code audit, on top of 924e55b4,
+one commit each. Shared files: `src/llvm/process/{instructions,writes,flags,
+state,entry,functions,binary,words,values}.rs` and the debug info in
+`src/llvm/process/debug*`; the runtime declarations' attributes (no change to
+`runtime/*.c` planned); for statement-bodied functions
+`src/ir/lower/{cfg_calls,source_processes}.rs`. (1) An assert's constant
+message joined at compile time and its failure path cold; (2) `.old`
+snapshots only for storages whose change something observes; (3) locals no
+`await` crosses in allocas, runtime declarations with the attributes their C
+allows; (4) statement-bodied functions shared when they neither read state nor
+suspend; (5) calls with constant arguments inlined; (6) adjacent constant
+print parts merged; (7) a run-time index into a local array at index width.
+I keep away from the index and arith error latches in `state.rs`, the resume
+switch in `entry.rs`, the signal read cache in `value_types.rs` and `emit.rs`
+(wip/llvm-overhead), and from `inline_process_array_binary_operator`
+(wip/op-tables).
