@@ -1760,7 +1760,8 @@ fn fixed_and_empty_strings_are_executable_process_values() {
 /// Resume dispatch preserves CFG block identity and emits the stable
 /// control-only status values before executable instruction coverage. It
 /// enters only at the initial block or a suspension's resume block, so a
-/// block reached by branching (or not at all) is no entry of its own.
+/// block reached by branching (or not at all) is no entry of its own. A
+/// process that cannot suspend has one entry, where it starts.
 #[test]
 fn process_entries_dispatch_control_only_cfgs() {
     let process_ir = ProcessIr {
@@ -1814,8 +1815,14 @@ fn process_entries_dispatch_control_only_cfgs() {
         ..Design::default()
     })
     .unwrap();
-    assert!(llvm.contains("i32 0, label %bb0"), "{llvm}");
-    assert!(!llvm.contains("i32 3, label %bb3"), "{llvm}");
+    let process = llvm
+        .split_once("@sx.process.0(")
+        .map(|(_, rest)| rest.split_once("\n}").map_or(rest, |(body, _)| body))
+        .expect("emitted process");
+    assert!(process.starts_with("i32 %0) {\nbb0:"), "{llvm}");
+    assert!(!process.contains("dispatch"), "{llvm}");
+    assert!(!process.contains("switch"), "{llvm}");
+    assert!(!process.contains("runtime.failed"), "{llvm}");
     let body = |label: &str| {
         llvm.split_once(label)
             .map(|(_, rest)| rest.split_once("\n\n").map_or(rest, |(block, _)| block))
@@ -1827,9 +1834,9 @@ fn process_entries_dispatch_control_only_cfgs() {
     assert!(body("bb3:").contains("ret i8 -1"), "{llvm}");
 }
 
-/// Direct branch lowering reconstructs current/old state from as many ABI
-/// words as required, combines it with event state, and branches on a
-/// selected high bit.
+/// Direct branch lowering reads current/old state in place at the signal's
+/// own width, from as many words as it takes, combines it with event state,
+/// and branches on a selected high bit.
 #[test]
 fn process_branch_reads_exact_width_state_and_operations() {
     let process_ir = ProcessIr {
@@ -1953,22 +1960,14 @@ fn process_branch_reads_exact_width_state_and_operations() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(
-        llvm.contains("call i64 @sx_read_word(i32 0, i32 0)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx_read_word(i32 0, i32 1)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx.process.read.old(i32 0, i32 1)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx.process.read.event(i32 0, i32 0)"),
-        "{llvm}"
-    );
+    let process = llvm
+        .split_once("@sx.process.0(")
+        .map(|(_, rest)| rest.split_once("\n}").map_or(rest, |(body, _)| body))
+        .expect("emitted process");
+    assert!(!process.contains("call"), "{llvm}");
+    for plane in ["@cur", "@old", "@event"] {
+        assert!(process.contains(plane), "{llvm}");
+    }
     assert!(llvm.contains("lshr i65"), "{llvm}");
     assert!(llvm.contains("icmp ne i65"), "{llvm}");
     assert!(llvm.contains("and i1"), "{llvm}");

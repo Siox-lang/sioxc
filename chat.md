@@ -845,3 +845,32 @@ switch in `entry.rs`, the signal read cache in `value_types.rs` and `emit.rs`
 - `src/llvm/aot.rs`: one unit test's design now reads its storage's
   `::event`, since only an observed storage keeps a snapshot and a changed
   flag.
+### 2026-12-19 — Claude — process overhead that reaches machine code (wip/llvm-overhead)
+
+Six costs of the LLVM audit of hardware processes, on top of 924e55b4, one
+commit each. (1) The one-case resume switch and an unused `runtime.failed`
+block: `src/llvm/process/entry.rs`. (2) Masks after slot loads: the slot
+loads in `src/llvm/emit.rs` (`load`, both layouts) get the facts LLVM lost.
+(3) One valid flag per staged group, a signal with its companions:
+`process_staging` and the commit loop in `src/llvm/emit.rs`, the stage calls
+in `src/llvm/process/**`. (4) Index and arithmetic latches as a cold branch,
+and the runtime's per-activation failure check: `src/llvm/process/state.rs`,
+`entry.rs`, `runtime/process.c` (with `PROCESS_ABI_VERSION` if the contract
+changes). (5) Sensitivity of clocked processes from their event conditions:
+`src/ir/lower/hardware.rs` (and an IR helper beside it), and `::event` in a
+process read as a change. (6) The signal read cache handed down through
+dominating blocks: `src/llvm/process/{value_types,state}.rs`. I keep out of
+`src/ir/element_loops.rs`, `src/ir/lower/{composites,initializers}.rs` and
+the testbench engine's array operators.
+
+Scope added the same day: (7) a value holding a check is built once per
+block whatever selections reach it, its checks latched once per statement
+under the activity folded down the value graph: new
+`src/llvm/process/checks.rs`, the cache lookups in `value_types.rs`, the
+latch and narrowing sites in `values.rs`, `binary.rs`, `aggregate_logic.rs`,
+and flushes in `entry.rs` and `functions.rs`. (8) `DominatedValues` keyed
+cheaply. (9) Per-signal helpers in `src/llvm/emit.rs` built on first use, and
+one wave symbol string per distinct symbol in `metadata.rs`. Also the casts
+and dead loads the module audit found in what processes hand to LLVM
+(`read_word_accessor` in `emit.rs`). Each `emit.rs` change is named in its
+commit.

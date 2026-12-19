@@ -116,7 +116,7 @@ pub(super) fn process_bitwise_chain<'ctx>(
             } => builder.build_xor(left, right, "pv.xor").ok()?,
             _ => unreachable!("only equal-width bitwise nodes are scheduled"),
         };
-        cache.emitted.insert(key, value);
+        cache.insert_emitted(key, value);
         debug::capture_value(builder, design, cache, id, value);
         operands.push(value);
     }
@@ -144,12 +144,12 @@ fn binary_right_activity<'ctx>(
     } else {
         builder.build_not(left, "pv.or.right.active").ok()?
     };
-    Some(Some(match active {
-        Some(active) => builder
-            .build_and(active, required, "pv.logical.right.active")
-            .ok()?,
-        None => required,
-    }))
+    Some(Some(cache.narrow(
+        builder,
+        active,
+        required,
+        "pv.logical.right.active",
+    )?))
 }
 
 /// Emit a normalized scalar binary operation with the same defined corner
@@ -601,7 +601,15 @@ pub(super) fn process_binary<'ctx>(
     };
     let natural = natural_value(id) || natural_value(left_id) || natural_value(right_id);
     let fail = |failed: IntValue<'ctx>, kind: ArithmeticFailure| {
-        latch_arithmetic_failure(context, module, builder, design, failed, kind, active, span)
+        cache.check(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            Check::Arithmetic { failed, kind, span },
+            active,
+        )
     };
     // `natural` `+ - *`: LLVM's overflow intrinsics at 64 bits; a wider
     // operation is exact, and its result must keep the bits above 64 clear.
@@ -722,15 +730,18 @@ pub(super) fn process_binary<'ctx>(
             // `x % 1` and `x % -1` are both 0, so a divisor of 1 stands in
             // for -1 (dodging `MIN % -1`) and for zero.
             if integer {
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    is_zero,
-                    ArithmeticFailure::DivisionByZero,
+                    id,
+                    Check::Arithmetic {
+                        failed: is_zero,
+                        kind: ArithmeticFailure::DivisionByZero,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
             }
             let unsafe_divisor = builder
@@ -772,15 +783,18 @@ pub(super) fn process_binary<'ctx>(
                 .build_and(is_minimum, is_negative_one, "pv.sdiv.overflow")
                 .ok()?;
             if integer {
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    is_zero,
-                    ArithmeticFailure::DivisionByZero,
+                    id,
+                    Check::Arithmetic {
+                        failed: is_zero,
+                        kind: ArithmeticFailure::DivisionByZero,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
             }
             let unsafe_divisor = builder.build_or(is_zero, overflow, "pv.sdiv.unsafe").ok()?;

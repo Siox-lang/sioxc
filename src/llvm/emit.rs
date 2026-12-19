@@ -2455,11 +2455,13 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// signal reads another of its words, where the shift read poison.
     #[cfg(not(feature = "bitpack"))]
     fn wide_word(&self, state: &str, id: SignalId, word: IntValue<'ctx>) -> Option<IntValue<'ctx>> {
-        let v = self.load(state, id);
-        let width = v.get_type().get_bit_width();
+        // Asked before loading: a signal of one word is read by the caller,
+        // and a load here was left dead beside its own.
+        let width = self.value_ty(self.signal_width(id)).get_bit_width();
         if width <= super::ABI_WORD_BITS {
             return None;
         }
+        let v = self.load(state, id);
         let words = width.div_ceil(super::ABI_WORD_BITS);
         let padded = self.fit(v, self.value_ty(words * super::ABI_WORD_BITS));
         let vector = self

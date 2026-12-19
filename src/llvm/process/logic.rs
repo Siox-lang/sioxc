@@ -100,6 +100,35 @@ pub(super) fn process_packed_meta_in_layout<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_packed_meta_in_layout_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        layout,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_packed_meta_in_layout`] once its request is recorded.
+#[allow(clippy::too_many_arguments)]
+fn process_packed_meta_in_layout_built<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
     let key = (id, cache.key(id, active, None).1, layout.clone());
     if let Some(value) = cache.metadata_value(&key) {
         debug::capture_metadata(builder, design, cache, id, layout);
@@ -116,7 +145,7 @@ pub(super) fn process_packed_meta_in_layout<'ctx>(
         index_sites,
         cache,
     )?;
-    cache.metadata.insert(key, value);
+    cache.insert_metadata(key, value);
     if cache.debug.is_some() {
         // An inspected value shows its plane in this layout beside it.
         process_value_in_layout(

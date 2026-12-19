@@ -15,7 +15,9 @@ mod emit;
 mod foreign;
 mod process;
 
-pub use aot::{emit_object, emit_object_with_debug, emit_object_with_sources, emit_test_object};
+pub use aot::{
+    emit_assembly, emit_object, emit_object_with_debug, emit_object_with_sources, emit_test_object,
+};
 pub use emit::{emit_module_ir, emit_module_ir_with_debug};
 
 /// Width of one word in the native runtime ABI.

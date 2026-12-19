@@ -1060,7 +1060,7 @@ pub(super) fn sparse_chain<'ctx>(
         let left = operands.pop()?;
         let combined = combine(builder, operation, left, right, &placements, shape)?;
         if let Part::Whole(value, _) = combined {
-            cache.emitted.insert(cache.key(id, active, None), value);
+            cache.insert_emitted(cache.key(id, active, None), value);
         }
         operands.push(combined);
     }
@@ -1068,7 +1068,7 @@ pub(super) fn sparse_chain<'ctx>(
         return None;
     };
     let value = whole(builder, *part, &placements, shape)?;
-    cache.emitted.insert(cache.key(root, active, None), value);
+    cache.insert_emitted(cache.key(root, active, None), value);
     Some(Some(value))
 }
 
