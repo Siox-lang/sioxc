@@ -540,6 +540,15 @@ impl<'a> Checker<'a> {
                     // operators with their own array handling — which is why
                     // only the textual half of the logic family failed on
                     // arrays.
+                    // An array literal on the right is the left's array, as
+                    // under `and`/`or`: `m xor ["1100", "0011"]`.
+                    let rhs_ty = if matches!(rhs.as_ref(), Expr::Array { .. })
+                        && self.assignable(&lhs_ty, rhs, sym)
+                    {
+                        lhs_ty.clone()
+                    } else {
+                        rhs_ty
+                    };
                     let lifted = is_liftable_array_key(symbol)
                         && self
                             .array_operand_element(&lhs_ty)

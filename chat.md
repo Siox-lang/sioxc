@@ -934,3 +934,12 @@ stopped by a usage limit; the branch holds no fix for them):
   value the commit checks, which it checked as zero.
 
 Tests: `tests/range_start.rs`, and one in `tests/operator_literals.rs`.
+
+### 2026-12-19 — Claude — text literals under every bit operator (feat/enum-backend, #988)
+
+Checker (`src/types/operators.rs`, `expressions.rs`): a literal that
+coerces to an operator's owner is looked up as the owner, so `u and
+"1100"`, `u or "1100"` and `u xor "1100"` are accepted as `u + "0001"` and
+`u and 12` were; an array literal on the right of a custom operator is the
+left's array (`m xor ["1100", "0011"]`, as `m and [...]`). Both engines
+already lowered them once accepted. Test in `tests/operator_literals.rs`.
