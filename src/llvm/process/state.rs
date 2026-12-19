@@ -52,14 +52,20 @@ pub(in crate::llvm) fn declare_state<'ctx>(
         global.set_initializer(&ty.const_zero());
         global.set_linkage(Linkage::Internal);
     };
+    let observed = observed_storages(design);
     for storage in &design.process_ir.storages {
+        let snapshot = observed[storage.id.0 as usize];
         if let Some(width) = storage_state_width(design, storage.id) {
             add_state(&storage_state_name(storage.id), width);
-            add_state(&storage_old_name(storage.id), width);
+            if snapshot {
+                add_state(&storage_old_name(storage.id), width);
+            }
         }
         if let Some(width) = storage_meta_width(design, storage.id) {
             add_state(&storage_meta_name(storage.id), width);
-            add_state(&storage_meta_old_name(storage.id), width);
+            if snapshot {
+                add_state(&storage_meta_old_name(storage.id), width);
+            }
         }
     }
     for process in &design.process_ir.processes {

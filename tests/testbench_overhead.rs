@@ -236,3 +236,79 @@ fn failing_checks_print_their_messages_as_before() {
         "{stderr}"
     );
 }
+
+/// A write to a storage nothing observes is a store: it copied the whole
+/// storage into a snapshot (`.old`) for a commit compare nothing read.
+#[test]
+fn a_write_nothing_observes_is_a_store() {
+    let ir = process_ir("unobserved", &testbench("unobserved", "a = 5;"), "check");
+    assert!(
+        !ir.contains("storage.old") && !ir.contains("storage.dirty"),
+        "{ir}"
+    );
+    assert_eq!(cost("unobserved_cost", "a = 5;"), 1, "{ir}");
+    let module = {
+        let compilation = compile(
+            "unobserved_module",
+            &testbench("unobserved_module", "a = 5;"),
+        );
+        siox::llvm::emit_module_ir(compilation.design.as_ref().unwrap()).unwrap()
+    };
+    assert!(!module.contains("@sx.process.storage.old."), "{module}");
+}
+
+/// Each way a storage's change is seen keeps working: an `::event` and
+/// `::old` reader, a condition `await` on a storage another process writes,
+/// and a statement sensitive to a storage, which the commit wakes.
+#[test]
+fn observed_storages_keep_their_changes() {
+    let source = "module observed;\n\
+                  use std::logic::Bit;\n\
+                  #[test]\n\
+                  entity Observed {}\n\
+                  impl Observed {\n\
+                  \x20   let s: integer = 0;\n\
+                  \x20   let c: integer = 0;\n\
+                  \x20   let quiet: integer = 0;\n\
+                  \x20   let clk: Bit = '0';\n\
+                  \x20   clk = not clk after 5ns;\n\
+                  \x20   writer: process {\n\
+                  \x20       await 1ns;\n\
+                  \x20       quiet = 1;\n\
+                  \x20       s = 5;\n\
+                  \x20       await 1ns;\n\
+                  \x20       quiet = 2;\n\
+                  \x20       s = 7;\n\
+                  \x20       await 1ns;\n\
+                  \x20       c = 3;\n\
+                  \x20       quiet = 3;\n\
+                  \x20   }\n\
+                  \x20   watcher: process {\n\
+                  \x20       await s::event;\n\
+                  \x20       print!(\"event at s = {} old {}\", s, s::old);\n\
+                  \x20       await s::event;\n\
+                  \x20       print!(\"event at s = {} old {}\", s, s::old);\n\
+                  \x20       await c == 3;\n\
+                  \x20       print!(\"condition at c = {} quiet = {}\", c, quiet);\n\
+                  \x20       await clk.rising();\n\
+                  \x20       print!(\"rising clk, quiet = {}\", quiet);\n\
+                  \x20       await 3ns;\n\
+                  \x20       assert!(clk == '1', \"the clock toggles\");\n\
+                  \x20   }\n\
+                  }\n";
+    compile("observed", source);
+    let output = std::process::Command::new(directory("observed").join("observed"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "event at s = 5 old 5\n\
+             event at s = 7 old 7\n\
+             condition at c = 3 quiet = 3\n\
+             rising clk, quiet = 3\n\
+             test observed::Observed ... ok\n"
+        ),
+        "{stdout}"
+    );
+}

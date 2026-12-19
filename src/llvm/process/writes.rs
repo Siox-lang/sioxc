@@ -2,6 +2,50 @@
 
 use super::*;
 
+/// Before the first write of a delta to `storage`, keep `current`, its value
+/// then, as the snapshot the commit compares with: the dirty flag's pointer
+/// and whether it was already set. A storage nothing observes keeps none.
+#[allow(clippy::too_many_arguments)]
+fn keep_storage_snapshot<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+    current: IntValue<'ctx>,
+    width: u32,
+) -> Option<Option<(PointerValue<'ctx>, IntValue<'ctx>)>> {
+    if !storage_snapshot(module, storage) {
+        return Some(None);
+    }
+    let dirty_pointer = storage_dirty_ptr(
+        context,
+        module,
+        builder,
+        u32::try_from(design.process_ir.storages.len()).ok()?,
+        storage.0,
+    );
+    let dirty = builder
+        .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
+        .ok()?
+        .into_int_value();
+    let already_dirty = builder
+        .build_int_compare(
+            IntPredicate::NE,
+            dirty,
+            context.i8_type().const_zero(),
+            "process.storage.already.dirty",
+        )
+        .ok()?;
+    let old = state_value(context, module, builder, &storage_old_name(storage), width)?;
+    let snapshot = builder
+        .build_select(already_dirty, old, current, "process.storage.snapshot")
+        .ok()?
+        .into_int_value();
+    store_state(module, builder, &storage_old_name(storage), width, snapshot)?;
+    Some(Some((dirty_pointer, already_dirty)))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_static_place<'ctx>(
     context: &'ctx Context,
@@ -49,54 +93,43 @@ pub(super) fn write_static_place<'ctx>(
         }
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
-            let current = state_value(context, module, builder, &name, place.root_width)?;
-            let dirty_pointer = storage_dirty_ptr(
-                context,
-                module,
-                builder,
-                u32::try_from(design.process_ir.storages.len()).ok()?,
-                storage.0,
-            );
-            let dirty = builder
-                .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
-                .ok()?
-                .into_int_value();
-            let already_dirty = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    dirty,
-                    context.i8_type().const_zero(),
-                    "process.storage.already.dirty",
-                )
-                .ok()?;
-            let old = state_value(
-                context,
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-            )?;
-            let snapshot = builder
-                .build_select(already_dirty, old, current, "process.storage.snapshot")
-                .ok()?
-                .into_int_value();
-            store_state(
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-                snapshot,
-            )?;
+            // A whole write of a storage nothing observes reads nothing.
+            let whole = place.offset == 0 && place.width == place.root_width;
+            let current = if whole && !storage_snapshot(module, storage) {
+                None
+            } else {
+                Some(state_value(
+                    context,
+                    module,
+                    builder,
+                    &name,
+                    place.root_width,
+                )?)
+            };
+            let dirty = match current {
+                Some(current) => keep_storage_snapshot(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    storage,
+                    current,
+                    place.root_width,
+                )?,
+                None => None,
+            };
             let metadata = storage_meta_width(design, storage).and_then(|meta_width| {
                 let name = storage_meta_name(storage);
                 let old_name = storage_meta_old_name(storage);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let old = state_value(context, module, builder, &old_name, meta_width)?;
-                let snapshot = builder
-                    .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
-                    .ok()?
-                    .into_int_value();
-                store_state(module, builder, &old_name, meta_width, snapshot)?;
+                if let Some((_, already_dirty)) = dirty {
+                    let old = state_value(context, module, builder, &old_name, meta_width)?;
+                    let snapshot = builder
+                        .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
+                        .ok()?
+                        .into_int_value();
+                    store_state(module, builder, &old_name, meta_width, snapshot)?;
+                }
                 let region = place_companion(context, builder, metadata, place.width)?;
                 let region = match place.reverse {
                     Some(field) => reverse_companion(builder, region, field)?,
@@ -106,13 +139,15 @@ pub(super) fn write_static_place<'ctx>(
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });
-            builder
-                .build_store(dirty_pointer, context.i8_type().const_int(1, false))
-                .ok()?;
-            let value = if place.offset == 0 && place.width == place.root_width {
+            if let Some((dirty_pointer, _)) = dirty {
+                builder
+                    .build_store(dirty_pointer, context.i8_type().const_int(1, false))
+                    .ok()?;
+            }
+            let value = if whole {
                 value
             } else {
-                insert_region(builder, current, value, place.offset, place.width)?
+                insert_region(builder, current?, value, place.offset, place.width)?
             };
             store_state(module, builder, &name, place.root_width, value)?;
             stage_storage_value(
@@ -434,61 +469,37 @@ pub(super) fn write_dynamic_place<'ctx>(
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
             let current = state_value(context, module, builder, &name, place.root_width)?;
-            let dirty_pointer = storage_dirty_ptr(
+            let dirty = keep_storage_snapshot(
                 context,
                 module,
                 builder,
-                u32::try_from(design.process_ir.storages.len()).ok()?,
-                storage.0,
-            );
-            let dirty = builder
-                .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
-                .ok()?
-                .into_int_value();
-            let already_dirty = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    dirty,
-                    context.i8_type().const_zero(),
-                    "process.storage.already.dirty",
-                )
-                .ok()?;
-            let old = state_value(
-                context,
-                module,
-                builder,
-                &storage_old_name(storage),
+                design,
+                storage,
+                current,
                 place.root_width,
-            )?;
-            let snapshot = builder
-                .build_select(already_dirty, old, current, "process.storage.snapshot")
-                .ok()?
-                .into_int_value();
-            store_state(
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-                snapshot,
             )?;
             let metadata = storage_meta_width(design, storage).and_then(|meta_width| {
                 let name = storage_meta_name(storage);
                 let old_name = storage_meta_old_name(storage);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let old = state_value(context, module, builder, &old_name, meta_width)?;
-                let snapshot = builder
-                    .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
-                    .ok()?
-                    .into_int_value();
-                store_state(module, builder, &old_name, meta_width, snapshot)?;
+                if let Some((_, already_dirty)) = dirty {
+                    let old = state_value(context, module, builder, &old_name, meta_width)?;
+                    let snapshot = builder
+                        .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
+                        .ok()?
+                        .into_int_value();
+                    store_state(module, builder, &old_name, meta_width, snapshot)?;
+                }
                 let region = place_companion(context, builder, metadata, place.width)?;
                 let updated = insert_dynamic_companion(builder, current, region, offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });
-            builder
-                .build_store(dirty_pointer, context.i8_type().const_int(1, false))
-                .ok()?;
+            if let Some((dirty_pointer, _)) = dirty {
+                builder
+                    .build_store(dirty_pointer, context.i8_type().const_int(1, false))
+                    .ok()?;
+            }
             let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
             store_state(module, builder, &name, place.root_width, value)?;
             stage_storage_value(

@@ -804,6 +804,17 @@ signed main(void) {
                     right: ProcessValueId(6),
                 },
             },
+            // An `input::event` reader: only a storage something observes
+            // keeps the snapshot its changed flag is computed from.
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::StorageState {
+                    storage: ProcessStorageId(0),
+                    state: ProcessSignalState::Event,
+                },
+            },
         ];
         let process_ir = ProcessIr {
             functions: Vec::new(),

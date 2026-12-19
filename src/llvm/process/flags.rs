@@ -464,14 +464,17 @@ pub(super) fn emit_state_helpers<'ctx>(
             value,
         )
         .expect("declared process storage state");
-        store_state(
-            module,
-            &builder,
-            &storage_old_name(storage.id),
-            width,
-            value,
-        )
-        .expect("declared process storage snapshot");
+        let snapshot = storage_snapshot(module, storage.id);
+        if snapshot {
+            store_state(
+                module,
+                &builder,
+                &storage_old_name(storage.id),
+                width,
+                value,
+            )
+            .expect("declared process storage snapshot");
+        }
         if let (Some(meta_width), Some(metadata)) = (meta_width, metadata) {
             store_state(
                 module,
@@ -481,14 +484,16 @@ pub(super) fn emit_state_helpers<'ctx>(
                 metadata,
             )
             .expect("declared process storage metadata");
-            store_state(
-                module,
-                &builder,
-                &storage_meta_old_name(storage.id),
-                meta_width,
-                metadata,
-            )
-            .expect("declared process storage metadata snapshot");
+            if snapshot {
+                store_state(
+                    module,
+                    &builder,
+                    &storage_meta_old_name(storage.id),
+                    meta_width,
+                    metadata,
+                )
+                .expect("declared process storage metadata snapshot");
+            }
         }
         let drives = storage.bindings.iter().any(|binding| {
             matches!(
@@ -581,14 +586,6 @@ pub(super) fn emit_state_helpers<'ctx>(
         let Some(width) = storage_state_width(design, storage.id) else {
             continue;
         };
-        let previous = state_value(
-            context,
-            module,
-            &builder,
-            &storage_old_name(storage.id),
-            width,
-        )
-        .expect("declared storage snapshot");
         let mut current = state_value(
             context,
             module,
@@ -599,16 +596,6 @@ pub(super) fn emit_state_helpers<'ctx>(
         .expect("declared storage state");
         let before_observation = current;
         let meta_width = storage_meta_width(design, storage.id);
-        let meta_previous = meta_width.map(|meta_width| {
-            state_value(
-                context,
-                module,
-                &builder,
-                &storage_meta_old_name(storage.id),
-                meta_width,
-            )
-            .expect("declared storage metadata snapshot")
-        });
         let mut meta_current = meta_width.map(|meta_width| {
             state_value(
                 context,
@@ -738,6 +725,28 @@ pub(super) fn emit_state_helpers<'ctx>(
             )
             .expect("declared storage metadata");
         }
+        // A storage nothing observes has no snapshot to compare.
+        if !storage_snapshot(module, storage.id) {
+            continue;
+        }
+        let previous = state_value(
+            context,
+            module,
+            &builder,
+            &storage_old_name(storage.id),
+            width,
+        )
+        .expect("declared storage snapshot");
+        let meta_previous = meta_width.map(|meta_width| {
+            state_value(
+                context,
+                module,
+                &builder,
+                &storage_meta_old_name(storage.id),
+                meta_width,
+            )
+            .expect("declared storage metadata snapshot")
+        });
         let dirty_pointer =
             storage_dirty_ptr(context, module, &builder, storage_count, storage.id.0);
         let dirty = builder
@@ -884,6 +893,112 @@ pub(super) fn emit_state_helpers<'ctx>(
         .unwrap()
         .into_int_value();
     builder.build_return(Some(&result)).unwrap();
+}
+
+/// Which storages, by id, have a change that something can observe: a
+/// `::old` or `::event` reader, a process sensitive to the storage, or a
+/// condition `await` in a process that reads it, which the commit's change
+/// wakes to test again. Only these keep a snapshot (`.old`) of the value
+/// before the first write of a delta and a changed flag; a write to any
+/// other storage is a store, and the commit does not compare it.
+pub(in crate::llvm) fn observed_storages(design: &Design) -> Vec<bool> {
+    let ir = &design.process_ir;
+    let mut observed = vec![false; ir.storages.len()];
+    let mut mark = |storage: ProcessStorageId| {
+        if let Some(slot) = observed.get_mut(storage.0 as usize) {
+            *slot = true;
+        }
+    };
+    for value in &ir.values {
+        if let ProcessValueKind::StorageState { storage, .. } = value.kind {
+            mark(storage);
+        }
+    }
+    for process in &ir.processes {
+        if let ProcessActivation::Reactive { sensitivity } = &process.activation {
+            for item in sensitivity {
+                if let ProcessSensitivity::Storage(storage) = item {
+                    mark(*storage);
+                }
+            }
+        }
+        let waits = process.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                ProcessTerminator::Suspend {
+                    operation: siox::ir::ProcessSuspendOp::AwaitCondition
+                        | siox::ir::ProcessSuspendOp::AwaitConditionFor { .. },
+                    ..
+                }
+            )
+        });
+        if !waits {
+            continue;
+        }
+        let mut seen = vec![false; ir.values.len()];
+        let mut pending = process_value_roots(process);
+        while let Some(value) = pending.pop() {
+            let Some(slot) = seen.get_mut(value.0 as usize).filter(|seen| !**seen) else {
+                continue;
+            };
+            *slot = true;
+            let node = &ir.values[value.0 as usize];
+            if let ProcessValueKind::Storage(storage) = node.kind {
+                mark(storage);
+            }
+            siox::ir::for_each_process_value_dependency(&node.kind, |dependency| {
+                pending.push(dependency)
+            });
+        }
+    }
+    observed
+}
+
+/// Every value the instructions and terminators of `process` read or
+/// write through.
+pub(super) fn process_value_roots(process: &ProcessCfg) -> Vec<ProcessValueId> {
+    let mut roots = Vec::new();
+    for block in &process.blocks {
+        for instruction in &block.instructions {
+            match instruction {
+                ProcessInstruction::Declare { initializer, .. } => roots.extend(*initializer),
+                ProcessInstruction::Assign { target, value, .. } => roots.extend([*target, *value]),
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => roots.extend([*target, *value, *delay]),
+                ProcessInstruction::Runtime {
+                    arguments, format, ..
+                } => {
+                    roots.extend(arguments);
+                    for part in format.iter().flatten() {
+                        if let ProcessFormatPart::Value { value, .. } = part {
+                            roots.push(*value);
+                        }
+                    }
+                }
+            }
+        }
+        match &block.terminator {
+            ProcessTerminator::Return { value, .. } => roots.extend(*value),
+            ProcessTerminator::Branch { condition, .. } => roots.push(*condition),
+            ProcessTerminator::Match { scrutinee, .. } => roots.push(*scrutinee),
+            ProcessTerminator::For { iterable, .. } => roots.push(*iterable),
+            ProcessTerminator::Suspend { arguments, .. } => roots.extend(arguments),
+            ProcessTerminator::Goto(_)
+            | ProcessTerminator::Stop { .. }
+            | ProcessTerminator::Finish { .. } => {}
+        }
+    }
+    roots
+}
+
+/// Whether the commit keeps a snapshot of `storage`: see
+/// [`observed_storages`], which decides it when the state is declared.
+pub(super) fn storage_snapshot(module: &Module<'_>, storage: ProcessStorageId) -> bool {
+    module.get_global(&storage_old_name(storage)).is_some()
 }
 
 /// For a binding projection traversing one or more payload-enum overlays
