@@ -15,7 +15,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 16,
+    SX_PROCESS_ABI = 19,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -358,7 +358,32 @@ static sx_runtime_string *sx_runtime_array_for(uint64_t handle) {
 
 /* `read<T[]>(path)`: the whole file as little-endian elements of
  * `element_bytes` each (1..8); a trailing partial element is an error. */
+/* The bits `from` on of the little-endian `bytes`, `width` of them, put in
+ * `words` from bit `to` on. */
+static void sx_copy_bits(const unsigned char *bytes, uint64_t from, uint64_t *words,
+                         uint64_t to, uint64_t width) {
+    for (uint64_t bit = 0; bit < width; ++bit) {
+        uint64_t at = from + bit;
+        uint64_t set = (bytes[at / 8] >> (at % 8)) & 1;
+        words[(to + bit) / 64] |= set << ((to + bit) % 64);
+    }
+}
+
+uint64_t sx_runtime_read_array_fields(const char *path, uint64_t element_bytes,
+                                      uint64_t words, const uint32_t *segments,
+                                      uint64_t segment_count);
+
 uint64_t sx_runtime_read_array(const char *path, uint64_t element_bytes) {
+    return sx_runtime_read_array_fields(path, element_bytes, 0, 0, 0);
+}
+
+/* `read<T[]>(path)`: a binary file of elements of `element_bytes` each. An
+ * element of `words` words takes its bits as the (from, to, width) triples
+ * of `segments` place them, as an array of vectors stores each vector in a
+ * field of its own; with none, as they are. */
+uint64_t sx_runtime_read_array_fields(const char *path, uint64_t element_bytes,
+                                      uint64_t words, const uint32_t *segments,
+                                      uint64_t segment_count) {
     if (!path || element_bytes == 0 || element_bytes > (UINT64_C(1) << 20)) {
         sx_set_error("read<T[]>: invalid element size");
         return 0;
@@ -387,7 +412,12 @@ uint64_t sx_runtime_read_array(const char *path, uint64_t element_bytes) {
         return 0;
     }
     size_t count = length / element_bytes;
-    size_t words = (size_t)(element_bytes + 7) / 8;
+    if (!segments || words == 0) words = (element_bytes + 7) / 8;
+    if (words > (UINT64_C(1) << 20)) {
+        fclose(file);
+        sx_set_error("read<T[]>: invalid element size");
+        return 0;
+    }
     unsigned char *bytes = malloc(length ? length : 1);
     uint64_t *elements =
         count > SIZE_MAX / sizeof(uint64_t) / words
@@ -409,6 +439,14 @@ uint64_t sx_runtime_read_array(const char *path, uint64_t element_bytes) {
         return 0;
     }
     for (size_t element = 0; element < count; ++element) {
+        if (segments) {
+            for (uint64_t segment = 0; segment < segment_count; ++segment) {
+                const uint32_t *part = segments + 3 * segment;
+                sx_copy_bits(bytes + element * element_bytes, part[0],
+                             elements + element * words, part[1], part[2]);
+            }
+            continue;
+        }
         for (size_t byte = 0; byte < element_bytes; ++byte) {
             elements[element * words + byte / 8] |=
                 (uint64_t)bytes[element * element_bytes + byte] << (8 * (byte % 8));
@@ -1338,6 +1376,15 @@ void sx_runtime_format_signed(const uint64_t *words, uint32_t word_count,
     sx_runtime_format_integer(words, word_count, width, 1);
 }
 
+/* An integer of at most one word, by value: no array to pass. */
+void sx_runtime_format_unsigned_word(uint64_t word, uint32_t width) {
+    sx_runtime_format_integer(&word, 1, width, 0);
+}
+
+void sx_runtime_format_signed_word(uint64_t word, uint32_t width) {
+    sx_runtime_format_integer(&word, 1, width, 1);
+}
+
 /* Rust's `{}` of a float: the fewest digits that read back as the same
  * double, positional, never an exponent (`166.21484375`, `0.30000000000000004`,
  * `1e20` as `100000000000000000000`). `%g` kept six digits. */
@@ -1631,10 +1678,11 @@ static void sx_clear_lane(sx_event *event, uint32_t lane) {
             ~(UINT64_C(1) << ((offset + bit) % 64));
     uint32_t primary_words = event->width / 64 + (event->width % 64 != 0);
     if (event->word_count > primary_words) {
-        uint32_t begin = primary_words * 64 + offset * 4;
-        for (uint32_t bit = 0; bit < width * 4; ++bit)
-            masks[(begin + bit) / 64] &=
-                ~(UINT64_C(1) << ((begin + bit) % 64));
+        for (uint32_t bit = 0; bit < width; ++bit)
+            for (uint32_t index = 0; index < sx_companion_bits(); ++index) {
+                uint32_t at = sx_companion_bit(event->width, offset + bit, index);
+                masks[primary_words + at / 64] &= ~(UINT64_C(1) << (at % 64));
+            }
     }
 }
 
@@ -1686,10 +1734,13 @@ static int sx_lane_value_equals(const sx_event *event, uint32_t old_lane,
     int new_meta = incoming->word_count > new_primary;
     if (old_meta != new_meta) return 0;
     if (old_meta) {
-        for (uint32_t bit = 0; bit < width * 4; ++bit)
-            if (sx_bit(event->words, old_primary * 64 + old_offset * 4 + bit) !=
-                sx_bit(incoming->words, new_primary * 64 + offset * 4 + bit))
-                return 0;
+        for (uint32_t bit = 0; bit < width; ++bit)
+            for (uint32_t index = 0; index < sx_companion_bits(); ++index)
+                if (sx_bit(event->words + old_primary,
+                           sx_companion_bit(event->width, old_offset + bit, index)) !=
+                    sx_bit(incoming->words + new_primary,
+                           sx_companion_bit(incoming->width, offset + bit, index)))
+                    return 0;
     }
     return 1;
 }
@@ -1754,7 +1805,7 @@ void sx_runtime_schedule(uint32_t site, uint64_t delay, const uint64_t *words,
         return;
     }
     uint64_t primary_words = ((uint64_t)width + 63) / 64;
-    uint64_t meta_words = ((uint64_t)width * 4 + 63) / 64;
+    uint64_t meta_words = ((uint64_t)width * sx_companion_bits() + 63) / 64;
     if (!words || !width || !word_count || !lane_offsets ||
         !lane_widths || !lane_count || reverse > 1 ||
         (word_count != primary_words && word_count != primary_words + meta_words) ||
@@ -1793,9 +1844,9 @@ void sx_runtime_schedule(uint32_t site, uint64_t delay, const uint64_t *words,
             }
             sx_set_bit(sx_event_masks(event), at);
             if (word_count > primary_words) {
-                uint32_t meta_at = (uint32_t)primary_words * 64 + at * 4;
-                for (uint32_t bit = 0; bit < 4; ++bit)
-                    sx_set_bit(sx_event_masks(event), meta_at + bit);
+                uint64_t *meta = sx_event_masks(event) + primary_words;
+                for (uint32_t index = 0; index < sx_companion_bits(); ++index)
+                    sx_set_bit(meta, sx_companion_bit(width, at, index));
             }
         }
     }

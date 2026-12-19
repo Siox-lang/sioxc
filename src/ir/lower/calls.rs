@@ -262,6 +262,7 @@ impl<'a> Lowering<'a> {
                 family: target.to_string(),
                 range: Some(LayoutRange { left, right }),
                 element_enum: self.array_element_enum(target),
+                element: None,
             },
         });
         let mut source_values = self.source_values.borrow_mut();
@@ -418,6 +419,7 @@ impl<'a> Lowering<'a> {
                         family: target.clone(),
                         range: Some(LayoutRange { left, right }),
                         element_enum: self.array_element_enum(target),
+                        element: None,
                     },
                 })
             }),
@@ -2080,6 +2082,14 @@ impl<'a> Lowering<'a> {
                 element_enum: Some(_),
                 ..
             } => Val::Scalar(words_const(self.packed_default(layout))),
+            // A ranged number starts in its range.
+            LayoutKind::Scalar {
+                width,
+                value_range: Some(range),
+                ..
+            } => Val::Scalar(Expr::Const(
+                crate::ir::range_start(*range, *width).unwrap_or(0),
+            )),
             _ => Val::Scalar(Expr::Const(0)),
         }
     }
@@ -2094,6 +2104,50 @@ impl<'a> Lowering<'a> {
     /// replaces. Each shape was split at its first `.` as if that were the
     /// local's name, which none of these are (#456). `None` leaves the write
     /// to the other forms.
+    /// `pts[i].x = v` or `pts[i] = p` where `pts` is the function's own array
+    /// of structs, one value: that part of the element at `i` replaced.
+    fn composite_part_assign(
+        &self,
+        target: &ast::Expr,
+        value: &ast::Expr,
+        env: &mut HashMap<String, Val>,
+    ) -> Option<()> {
+        let mut fields = Vec::new();
+        let mut base = target;
+        while let ast::Expr::Field {
+            base: inner, field, ..
+        } = base
+        {
+            fields.push(AccessStep::Field(&field.text));
+            base = inner;
+        }
+        fields.reverse();
+        let ast::Expr::Index { base, index, span } = base else {
+            return None;
+        };
+        let ast::Expr::Path(path) = base.as_ref() else {
+            return None;
+        };
+        let [name] = path.segments.as_slice() else {
+            return None;
+        };
+        let Some(Val::Scalar(old)) = env.get(&name.text) else {
+            return None;
+        };
+        let layout = self.source_bound_layout(&name.text)?;
+        // A whole vector is written as a value of the array's elements is.
+        let structs = layout
+            .composite_element()
+            .is_some_and(|element| matches!(element.kind, LayoutKind::Struct { .. }));
+        if fields.is_empty() && !structs {
+            return None;
+        }
+        let new = self.composite_replace_part(old, &layout, index, &fields, value, env, *span)?;
+        let new = self.bind_source_expression(new, *span);
+        env.insert(name.text.clone(), Val::Scalar(new));
+        Some(())
+    }
+
     fn nested_leaf_assign(
         &self,
         target: &ast::Expr,
@@ -2211,6 +2265,9 @@ impl<'a> Lowering<'a> {
                 ..
             } = stmt
             {
+                if self.composite_part_assign(target, value, env).is_some() {
+                    continue;
+                }
                 if self.nested_leaf_assign(target, value, env).is_some() {
                     continue;
                 }
@@ -2250,7 +2307,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -2290,7 +2348,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -2326,7 +2385,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -2452,7 +2512,7 @@ impl<'a> Lowering<'a> {
                     let bit = part.left;
                     // The element holds whatever value is written, `'X'` as
                     // much as `'1'`: the value plane takes its bit, and the
-                    // companion its discriminant (`merge_meta`).
+                    // companion the rest of its code (`merge_meta`).
                     let element_enum = match &layout.kind {
                         LayoutKind::Packed {
                             element_enum: Some(element),
@@ -2478,14 +2538,17 @@ impl<'a> Lowering<'a> {
                     let metavalue = literal.is_some_and(|discriminant| {
                         encoding.is_some_and(|encoding| !encoding.binary.contains(&discriminant))
                     });
-                    // A logic enum read is its discriminant; its low bit is the
-                    // value plane's for '0'/'1', and the nibble decides the rest.
-                    let discriminant = literal.is_none() && self.is_logic_scalar(value);
+                    // A logic enum read is its code; its low bit is the value
+                    // plane's, and the companion has the bits above it.
+                    let scalar = match literal {
+                        None => self.logic_scalar(value),
+                        Some(_) => None,
+                    };
+                    let discriminant = scalar.is_some();
                     let raw = element.clone();
-                    let element = if discriminant {
-                        self.logic_value_bit(&element, *span)
-                    } else {
-                        element
+                    let element = match scalar {
+                        Some(scalar) => self.logic_value_bit(scalar, &element, *span),
+                        None => element,
                     };
                     let merged = self.merge_slice(
                         current.clone(),
@@ -3355,7 +3418,8 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(value, scoped.as_ref(), layout)
                     }
@@ -3457,7 +3521,8 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(v, env, &layout)
                     }

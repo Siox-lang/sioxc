@@ -9,6 +9,42 @@
 #[cfg(feature = "llvm")]
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
+/// A user's logic type whose tables are unlike std's: `'Z'` dominates
+/// `and`, `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
+#[cfg(feature = "llvm")]
+const OWN_LOGIC: &str = r#"enum Q { 'X' = 7, '0' = 3, '1' = 10, 'Z' = 12 }
+impl LogicEncoding for Q {
+    fn to_bool() -> Bool { return self == '1'; }
+    fn is_binary() -> Bool { return self == '0' or self == '1'; }
+    fn is_high_impedance() -> Bool { return self == 'Z'; }
+    fn to_x01() -> Q { if self == 'Z' { return 'X'; } return self; }
+}
+impl And<Q, Q> for Q {
+    fn and(rhs: Q) -> Q {
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' and rhs == '1' { return '1'; }
+        return '0';
+    }
+}
+impl Or<Q, Q> for Q {
+    fn or(rhs: Q) -> Q {
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' or rhs == '1' { return '1'; }
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        return '0';
+    }
+}
+impl Not<Q> for Q {
+    fn not() -> Q {
+        if self == '0' { return '1'; }
+        if self == '1' { return '0'; }
+        if self == 'X' { return 'Z'; }
+        return 'X';
+    }
+}
+"#;
+
 #[cfg(feature = "llvm")]
 fn run(name: &str, source: &str) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("siox_packed_{name}_{}", std::process::id()));
@@ -273,6 +309,248 @@ impl LogicEncoding for Level {
     }
 }
 
+/// A vector's operators are its elements' own: `and`, `or` and `not` of a
+/// vector of a user's logic type give, per element, what that type's impls
+/// give, in hardware as in a testbench. Hardware once took std's tables for
+/// every vector, so `'X' and '0'` was `'0'` here too, and `not 'X'` was
+/// `'X'`. The tables are unlike std's on purpose: `'Z'` dominates `and`,
+/// `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_vector_of_a_users_logic_type_uses_its_tables() {
+    let lines = run(
+        "own_tables",
+        r#"module own_tables;
+use core::ops::LogicEncoding;
+enum Q { 'X' = 7, '0' = 3, '1' = 10, 'Z' = 12 }
+impl LogicEncoding for Q {
+    fn to_bool() -> Bool { return self == '1'; }
+    fn is_binary() -> Bool { return self == '0' or self == '1'; }
+    fn is_high_impedance() -> Bool { return self == 'Z'; }
+    fn to_x01() -> Q { if self == 'Z' { return 'X'; } return self; }
+}
+impl And<Q, Q> for Q {
+    fn and(rhs: Q) -> Q {
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' and rhs == '1' { return '1'; }
+        return '0';
+    }
+}
+impl Or<Q, Q> for Q {
+    fn or(rhs: Q) -> Q {
+        if self == 'X' or rhs == 'X' { return 'X'; }
+        if self == '1' or rhs == '1' { return '1'; }
+        if self == 'Z' or rhs == 'Z' { return 'Z'; }
+        return '0';
+    }
+}
+impl Not<Q> for Q {
+    fn not() -> Q {
+        if self == '0' { return '1'; }
+        if self == '1' { return '0'; }
+        if self == 'X' { return 'Z'; }
+        return 'X';
+    }
+}
+struct Word([Q]);
+entity E {
+    a: Word<4> in, b: Word<4> in,
+    y: Word<4> out, z: Word<4> out, n: Word<4> out, m: Word<4> out
+}
+impl E { y = a and b; z = a or b; n = not a; m = not (a and b); }
+#[test] entity T {}
+impl T {
+    let a: Word<4> = "0X1Z"; let b: Word<4> = "0001";
+    let y: Word<4>; let z: Word<4>; let n: Word<4>; let m: Word<4>;
+    let dut: E = { .a = a, .b = b, .y = y, .z = z, .n = n, .m = m };
+    run: process {
+        for step in 0..1 {
+            if step == 1 { a = "Z10X"; b = "1Z1Z"; }
+            await 1ns;
+            print!("| {} {} {} {}", y, z, n, m);
+            let la: Word<4> = a; let lb: Word<4> = b;
+            let ly: Word<4> = la and lb; let lz: Word<4> = la or lb;
+            let ln: Word<4> = not la; let lm: Word<4> = not (la and lb);
+            print!("| {} {} {} {}", ly, lz, ln, lm);
+        }
+    }
+}
+"#,
+    );
+    let first = "0X0Z 0X11 1Z0X 1Z1X";
+    let second = "ZZ0Z 111X X01Z XX1X";
+    assert_eq!(lines, [first, first, second, second]);
+}
+
+/// A testbench applies an operator on an array of a logic enum through the
+/// table hardware applies, the one its enum's impl folds to: both give the
+/// same, for a user's logic type too. Element by element, a testbench `not`
+/// of an array of vectors failed to compile.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_operator_on_an_array_gives_the_same_in_either_engine() {
+    let lines = run(
+        "array_tables",
+        &format!(
+            r#"module array_tables;
+use core::ops::LogicEncoding;
+use std::bits::unsigned;
+{own}entity E {{
+    a: [Q; 4] in, b: [Q; 4] in, l: [Logic; 5] in, m: [Logic; 5] in,
+    v: [unsigned<4>; 2] in, w: [unsigned<4>; 2] in,
+    y: [Q; 4] out, n: [Q; 4] out, x: [Logic; 5] out, o: [Logic; 5] out,
+    p: [unsigned<4>; 2] out, q: [unsigned<4>; 2] out
+}}
+impl E {{ y = a and b; n = not (a or b); x = l xnor m; o = (not l) and m; p = v xor w; q = not v; }}
+#[test] entity T {{}}
+impl T {{
+    let a: [Q; 4] = ['0', 'X', '1', 'Z']; let b: [Q; 4] = ['1', '1', 'Z', '0'];
+    let l: [Logic; 5] = ['0', 'X', '1', 'Z', 'W']; let m: [Logic; 5] = ['1', '1', 'U', 'H', '0'];
+    let v: [unsigned<4>; 2] = ["01XZ", "LH-U"]; let w: [unsigned<4>; 2] = ["1100", "0X1Z"];
+    let y: [Q; 4]; let n: [Q; 4]; let x: [Logic; 5]; let o: [Logic; 5];
+    let p: [unsigned<4>; 2]; let q: [unsigned<4>; 2];
+    let dut: E = {{ .a = a, .b = b, .l = l, .m = m, .v = v, .w = w,
+                   .y = y, .n = n, .x = x, .o = o, .p = p, .q = q }};
+    run: process {{
+        await 1ns;
+        print!("| {{}} {{}} {{}} {{}}", y, n, x, o);
+        let ly: [Q; 4] = a and b; let ln: [Q; 4] = not (a or b);
+        let lx: [Logic; 5] = l xnor m; let lo: [Logic; 5] = (not l) and m;
+        print!("| {{}} {{}} {{}} {{}}", ly, ln, lx, lo);
+        let lp: [unsigned<4>; 2] = v xor w; let lq: [unsigned<4>; 2] = not v;
+        for i in 0..1 {{
+            for j in 0..3 {{
+                print!("| {{}} {{}} {{}} {{}}", p[i][j], lp[i][j], q[i][j], lq[i][j]);
+            }}
+        }}
+    }}
+}}
+"#,
+            own = OWN_LOGIC,
+        ),
+    );
+    // `'Z'` dominates the user's `and`, `'X'` its `or`; `not` swaps them.
+    let first = "0XZZ 0Z0X 0XUXX 1X0X0";
+    assert_eq!(lines[..2], [first, first]);
+    let vectors = [
+        "'X' 'X' 'X' 'X'",
+        "'X' 'X' 'X' 'X'",
+        "'0' '0' '0' '0'",
+        "'1' '1' '1' '1'",
+        "'U' 'U' 'U' 'U'",
+        "'X' 'X' 'X' 'X'",
+        "'X' 'X' '0' '0'",
+        "'0' '0' '1' '1'",
+    ];
+    assert_eq!(lines[2..], vectors);
+}
+
+/// A literal operand of an operator on an array of vectors is stored as the
+/// array keeps it, each element's codes in its field, and the operator is
+/// the element enum's table over all of them: the metavalues the literal
+/// spells, `'X'` and `'Z'`, are kept, and a number has none. Element by
+/// element, each was inlined on its own.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_literal_operand_of_an_array_of_vectors_keeps_its_codes() {
+    let lines = run(
+        "literal_operands",
+        r#"module literal_operands;
+use std::bits::unsigned;
+entity E {
+    m: [unsigned<4>; 2] in,
+    p: [unsigned<4>; 2] out, q: [unsigned<4>; 2] out, r: [unsigned<4>; 2] out
+}
+impl E {
+    p = m and ["1111", "1XZ0"];
+    q = m xor [unsigned<4>(15), unsigned<4>(5)];
+    r = [unsigned<4>(3), unsigned<4>(12)] or m;
+}
+#[test] entity T {}
+impl T {
+    let m: [unsigned<4>; 2] = ["01XZ", "UWLH"];
+    let p: [unsigned<4>; 2]; let q: [unsigned<4>; 2]; let r: [unsigned<4>; 2];
+    let dut: E = { .m = m, .p = p, .q = q, .r = r };
+    run: process {
+        await 1ns;
+        let lq: [unsigned<4>; 2] = m xor [unsigned<4>(15), unsigned<4>(5)];
+        let lr: [unsigned<4>; 2] = [unsigned<4>(3), unsigned<4>(12)] or m;
+        for i in 0..1 {
+            for j in 0..3 {
+                print!("| {} {} {} {} {}", p[i][j], q[i][j], lq[i][j], r[i][j], lr[i][j]);
+            }
+        }
+    }
+}
+"#,
+    );
+    // Each bit of each element, lowest first: `p`, then `q` and `r` in
+    // hardware and in the testbench. "01XZ" and "1111" is "01XX", "UWLH" and
+    // "1XZ0" is "UX00".
+    let expected = [
+        "'X' 'X' 'X' '1' '1'",
+        "'X' 'X' 'X' '1' '1'",
+        "'1' '0' '0' '1' '1'",
+        "'0' '1' '1' '0' '0'",
+        "'0' '0' '0' '1' '1'",
+        "'0' '0' '0' '0' '0'",
+        "'X' 'X' 'X' '1' '1'",
+        "'U' 'U' 'U' '1' '1'",
+    ];
+    assert_eq!(lines, expected);
+}
+
+/// A clocked register reads, at its edge, what it computes from the values
+/// before it. An operand of `or` that lowering bound to a signal of its own,
+/// driven at the edge, was read a clock late: the SPI loopback of the corpus
+/// shifted in a bit every second clock, and an `'X'` shifted in was gone the
+/// clock after. The testbench does the same shift each clock to compare.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_clocked_register_reads_its_operands_at_its_edge() {
+    let lines = run(
+        "clocked_operands",
+        r#"module clocked_operands;
+use std::bits::unsigned;
+entity R { clk: Bit in, m: unsigned<1> in, r: unsigned<8> out }
+impl R {
+    let a: unsigned<8> = 0;
+    if clk.rising() { a = (a << 1) or unsigned<8>(m); }
+    r = a;
+}
+#[test] entity T {}
+impl T {
+    let clk: Bit = '0';
+    let m: unsigned<1>;
+    let r: unsigned<8>;
+    let d: R = { .clk = clk, .m = m, .r = r };
+    clk = not clk after 5ns;
+    check: process {
+        let e: unsigned<8> = 0;
+        for k in 0..5 {
+            if k == 3 { m = "X"; } else { m = 1; }
+            await 10ns;
+            e = (e << 1) or unsigned<8>(m);
+            print!("| {}{}{}{}{}{}{}{} {}{}{}{}{}{}{}{}",
+                r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0],
+                e[7], e[6], e[5], e[4], e[3], e[2], e[1], e[0]);
+        }
+    }
+}
+"#,
+    );
+    let expected = [
+        "00000001", "00000011", "00000111", "0000111X", "000111X1", "00111X11",
+    ];
+    let expected = expected.map(|bits| bits.chars().map(|bit| format!("'{bit}'")).collect());
+    let expected: Vec<String> = expected
+        .iter()
+        .map(|bits: &String| format!("{bits} {bits}"))
+        .collect();
+    assert_eq!(lines, expected);
+}
+
 /// A character the element has no variant for is an error where it is written.
 /// `"1X10"` into a vector of `Bit` passed the checker, which knew only std's
 /// nine symbols, and failed when the test ran.
@@ -416,4 +694,123 @@ int main(void) {{
     let status = std::process::Command::new(&binary).status().unwrap();
     assert_eq!(status.code(), Some(0), "10+n: design, 40+n: read back");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A value takes the smallest field of 1, 2, 4, 8, ... bits that holds as many
+/// values as its enum has; an array is its elements' fields side by side, in
+/// whole 8-, 16-, 32- and 64-bit words; and a declared number comes back from
+/// the stored index through one constant table of the enum's numbers.
+#[cfg(feature = "llvm")]
+#[test]
+fn storage_follows_the_number_of_values() {
+    let variants = |count: usize| {
+        (0..count)
+            .map(|index| format!("V{index}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let counts = [2, 3, 4, 5, 16, 17, 256, 257];
+    let mut source = String::from("module counts;\nuse std::logic::Logic;\n");
+    for count in counts {
+        source.push_str(&format!("enum E{count} {{ {} }}\n", variants(count)));
+    }
+    source.push_str("enum Num { P = 1, Q = -5, R = 100 }\nentity M {\n");
+    for count in counts {
+        source.push_str(&format!("    s{count}: E{count} in,\n"));
+    }
+    let arrays = [
+        ("E2", 8),
+        ("E3", 8),
+        ("E5", 8),
+        ("E17", 8),
+        ("Logic", 64),
+        ("E3", 64),
+    ];
+    for (element, length) in arrays {
+        source.push_str(&format!(
+            "    a_{element}_{length}: [{element}; {length}] in,\n"
+        ));
+    }
+    source.push_str(
+        "    num: Num in,\n    number: integer out\n}\nimpl M {\n    number = integer(num);\n}\n",
+    );
+
+    let dir = std::env::temp_dir().join(format!("siox_counts_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("counts.siox"), source),
+            Emit::Ir,
+        )
+        .with_output(dir.join("counts")),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let design = compilation.design.expect("digital IR");
+    let width = |name: &str| {
+        design
+            .signals
+            .iter()
+            .find(|signal| signal.path == format!("M.{name}"))
+            .unwrap_or_else(|| panic!("no signal {name}"))
+            .width
+    };
+    for (count, field) in [
+        (2, 1),
+        (3, 2),
+        (4, 2),
+        (5, 4),
+        (16, 4),
+        (17, 8),
+        (256, 8),
+        (257, 16),
+    ] {
+        assert_eq!(
+            width(&format!("s{count}")),
+            field,
+            "an enum of {count} values"
+        );
+    }
+    // `Logic` has 9 values, so 4 bits; `E2` 1, `E3` 2, `E5` 4, `E17` 8.
+    for (element, length, bits) in [
+        ("E2", 8, 8),
+        ("E3", 8, 16),
+        ("E5", 8, 32),
+        ("E17", 8, 64),
+        ("Logic", 64, 256),
+        ("E3", 64, 128),
+    ] {
+        assert_eq!(
+            width(&format!("a_{element}_{length}")),
+            bits,
+            "[{element}; {length}]"
+        );
+    }
+    // Three values: an index of 2 bits, not the numbers 1, -5 and 100.
+    assert_eq!(width("num"), 2);
+
+    let module = siox::llvm::emit_module_ir(&design).unwrap();
+    // The state keeps whole words: a field of i8 to i256 for each signal, or,
+    // with signals packed together (`bitpack`), one array of 64-bit words.
+    let words = match module
+        .lines()
+        .find(|line| line.starts_with("%sx.state = type"))
+    {
+        Some(state) => ["i16", "i32", "i64", "i128", "i256"]
+            .iter()
+            .all(|word| state.contains(word)),
+        None => module
+            .lines()
+            .any(|line| line.starts_with("@cur = internal global [") && line.contains(" x i64]")),
+    };
+    assert!(words, "{module}");
+    // The numbers in the order of their codes, read by the index.
+    assert!(
+        module.contains("constant [3 x i64] [i64 -5, i64 1, i64 100]"),
+        "{module}"
+    );
 }

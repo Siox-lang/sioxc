@@ -3,6 +3,20 @@
 
 #include <stdint.h>
 
+/* How the compiler lays out a companion: so many groups after each other, one
+ * bit for every element in each. The value plane has the lowest bit of an
+ * element's code, and group `n` its bit `n + 1`. */
+extern const uint32_t sx_companion_groups;
+
+/* How many bits of a companion are one element's. */
+static inline uint32_t sx_companion_bits(void) { return sx_companion_groups; }
+
+/* Where the companion of `total` elements has bit `index` of `element`'s. */
+static inline uint32_t sx_companion_bit(uint32_t total, uint32_t element,
+                                        uint32_t index) {
+    return index * total + element;
+}
+
 /* Run one immutable Process IR test descriptor. Zero means success. */
 int sx_runtime_run_test(uint32_t test);
 
@@ -73,6 +87,8 @@ void sx_runtime_format_unsigned(const uint64_t *words, uint32_t word_count,
                                 uint32_t width);
 void sx_runtime_format_signed(const uint64_t *words, uint32_t word_count,
                               uint32_t width);
+void sx_runtime_format_unsigned_word(uint64_t word, uint32_t width);
+void sx_runtime_format_signed_word(uint64_t word, uint32_t width);
 void sx_runtime_format_real(uint64_t bits);
 void sx_runtime_format_char(uint32_t value);
 /* How the next number is written: form 0 decimal, 1/2 scientific (e/E),

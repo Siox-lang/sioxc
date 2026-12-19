@@ -19,6 +19,10 @@ struct Access {
     guard: Option<Expr>,
     /// Result bits, low first, mapped onto the underlying storage leaf.
     bits: Option<Vec<u32>>,
+    /// The leaf of an element of an array of vectors or structs that `bits`
+    /// hold as it is stored, from their lowest: a vector its value plane and
+    /// then its codes.
+    leaf: Option<crate::ir::storage::StoredLeaf>,
 }
 
 #[derive(Clone)]
@@ -210,6 +214,9 @@ impl Lowering<'_> {
                             }
                         }
                     }
+                    if let Some(leaf) = &access.leaf {
+                        value = self.leaf_value(&value, leaf, span);
+                    }
                     result = match &access.guard {
                         Some(guard) => self.source_select(guard, &value, &result, span),
                         None => value,
@@ -276,6 +283,7 @@ impl Lowering<'_> {
                         storage,
                         guard: None,
                         bits: None,
+                        leaf: None,
                     }],
                 ))
             })
@@ -407,33 +415,72 @@ impl Lowering<'_> {
                                 ));
                             }
                         }
-                        for (_, accesses) in &mut place.leaves {
-                            let mut projected = Vec::new();
-                            for access in accesses.iter() {
-                                for (bits, guard) in &projections {
-                                    let mut access = access.clone();
-                                    access.bits = Some(
-                                        bits.iter()
-                                            .map(|&bit| {
-                                                access.bits.as_ref().map_or(Some(bit), |mapping| {
-                                                    mapping.get(bit as usize).copied()
+                        // An element of an array of vectors or structs: each of
+                        // its leaves where its field holds it, as it is stored.
+                        let ranged = matches!(
+                            index,
+                            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                        );
+                        let leaves = match place.layout.composite_element() {
+                            Some(element) if !ranged => self
+                                .element_leaves(element)
+                                .into_iter()
+                                .map(|leaf| {
+                                    let name = leaf.path.trim_start_matches('.').to_owned();
+                                    (name, Some(leaf))
+                                })
+                                .collect(),
+                            _ => vec![(String::new(), None)],
+                        };
+                        let mut split = Vec::new();
+                        for (name, accesses) in &place.leaves {
+                            for (leaf_name, leaf) in &leaves {
+                                let mut projected = Vec::new();
+                                for access in accesses.iter() {
+                                    for (bits, guard) in &projections {
+                                        let bits = match leaf {
+                                            Some(leaf) => {
+                                                let from = leaf.offset as usize;
+                                                bits.get(from..from + leaf.bits() as usize)?
+                                            }
+                                            None => bits.as_slice(),
+                                        };
+                                        let mut access = access.clone();
+                                        access.bits = Some(
+                                            bits.iter()
+                                                .map(|&bit| {
+                                                    access.bits.as_ref().map_or(
+                                                        Some(bit),
+                                                        |mapping| {
+                                                            mapping.get(bit as usize).copied()
+                                                        },
+                                                    )
                                                 })
-                                            })
-                                            .collect::<Option<Vec<_>>>()?,
-                                    );
-                                    access.guard = match guard {
-                                        Some(guard) => Some(self.source_and(
-                                            access.guard,
-                                            guard.clone(),
-                                            ast::expr_span(index),
-                                        )),
-                                        None => access.guard,
-                                    };
-                                    projected.push(access);
+                                                .collect::<Option<Vec<_>>>()?,
+                                        );
+                                        access.leaf = leaf.clone().map(|leaf| {
+                                            crate::ir::storage::StoredLeaf { offset: 0, ..leaf }
+                                        });
+                                        access.guard = match guard {
+                                            Some(guard) => Some(self.source_and(
+                                                access.guard,
+                                                guard.clone(),
+                                                ast::expr_span(index),
+                                            )),
+                                            None => access.guard,
+                                        };
+                                        projected.push(access);
+                                    }
                                 }
+                                let joined = match (name.is_empty(), leaf_name.is_empty()) {
+                                    (_, true) => name.clone(),
+                                    (true, false) => leaf_name.clone(),
+                                    (false, false) => format!("{name}.{leaf_name}"),
+                                };
+                                split.push((joined, projected));
                             }
-                            *accesses = projected;
                         }
+                        place.leaves = split;
                         place.layout = layout;
                     }
                     _ => return None,
@@ -492,7 +539,10 @@ impl Lowering<'_> {
                 };
                 match &access.storage {
                     Storage::Signal(signal) => {
-                        let mut replacement = self.coerce_to_target(*signal, value.clone());
+                        let mut replacement = match &access.leaf {
+                            Some(leaf) => self.leaf_stored(value, leaf, ast::expr_span(target)),
+                            None => self.coerce_to_target(*signal, value.clone()),
+                        };
                         let mut part = Vec::new();
                         if let Some(bits) = &access.bits {
                             let width = self.out.signals[signal.0 as usize].width;
@@ -545,7 +595,10 @@ impl Lowering<'_> {
                                 ast::expr_span(target),
                             )
                             .unwrap_or(Expr::Unknown);
-                        let mut replacement = value.clone();
+                        let mut replacement = match &access.leaf {
+                            Some(leaf) => self.leaf_stored(value, leaf, ast::expr_span(target)),
+                            None => value.clone(),
+                        };
                         if let Some(bits) = &access.bits {
                             let width = self
                                 .source_evaluated_width(&old)

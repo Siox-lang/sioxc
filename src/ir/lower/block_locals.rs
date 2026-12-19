@@ -298,12 +298,12 @@ impl<'a> Lowering<'a> {
         }
         let (_, binding) = self.block_local_named(&root)?;
         match binding.value {
-            Val::Scalar(value) => {
-                let [AccessStep::Index(index)] = steps.as_slice() else {
-                    return None;
-                };
-                self.lower_block_packed_read(&binding.ty, value, index)
-            }
+            Val::Scalar(value) => self.lower_block_dynamic_access_from(
+                &binding.ty,
+                "",
+                &steps,
+                &[(String::new(), value)],
+            ),
             Val::Fields(fields) => {
                 self.lower_block_dynamic_access_from(&binding.ty, "", &steps, &fields)
             }
@@ -487,14 +487,31 @@ impl<'a> Lowering<'a> {
                     }
                     return Some(result);
                 }
-                if !rest.is_empty() {
-                    return None;
-                }
                 let value = fields
                     .iter()
                     .find(|(name, _)| name == prefix)
                     .map(|(_, value)| value.clone())?;
-                self.lower_block_packed_read(ty, value, index)
+                if rest.is_empty() {
+                    return self.lower_block_packed_read(ty, value, index);
+                }
+                // An array of vectors or structs in one value (`t.ps[j].a`):
+                // its element at the index, apart into its leaves, read on.
+                let layout = self.source_layout(ty, &self.cur_env);
+                let element = layout.composite_element()?;
+                let (element_ty, _) = array_of(
+                    ty,
+                    &self.cur_env,
+                    &self.const_ranges,
+                    &self.array_families,
+                    &self.free_fns,
+                )?;
+                let stored = self.composite_field_at(&value, &layout, index, &HashMap::new())?;
+                let Val::Fields(leaves) =
+                    self.element_value(&stored, element, ast::expr_span(index))
+                else {
+                    return None;
+                };
+                self.lower_block_dynamic_access_from(element_ty, "", rest, &leaves)
             }
         }
     }
@@ -802,6 +819,9 @@ impl<'a> Lowering<'a> {
         value: &ast::Expr,
         cond: &Option<Expr>,
     ) -> bool {
+        if self.assign_block_composite(target, value, cond) {
+            return true;
+        }
         if self.assign_block_dynamic_access(target, value, cond) {
             return true;
         }

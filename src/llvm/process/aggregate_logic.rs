@@ -19,12 +19,16 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         active: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
         let key = (id, self.cache.key(id, active, None).1, layout.clone());
+        let request = self.cache.request(id, active);
         if let Some(value) = self.cache.metadata_value(&key) {
+            self.cache.finish(request, id, None);
             debug::capture_metadata(self.builder, self.design, self.cache, id, layout);
             return Some(value);
         }
-        let value = self.emit_uncached(id, layout, active)?;
-        self.cache.metadata.insert(key, value);
+        let value = self.emit_uncached(id, layout, active);
+        self.cache.finish(request, id, value);
+        let value = value?;
+        self.cache.insert_metadata(key, value);
         debug::capture_metadata(self.builder, self.design, self.cache, id, layout);
         Some(value)
     }
@@ -35,11 +39,9 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         layout: &SourceLayout,
         active: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
-        let width = layout_width(layout)?.checked_mul(4)?;
-        let ty = self
-            .context
-            .custom_width_int_type(std::num::NonZeroU32::new(width)?)
-            .ok()?;
+        let elements = layout_width(layout)?;
+        let width = companion_width(elements)?;
+        let ty = companion_type(self.context, elements)?;
         if !layout_has_packed_metadata(self.design, layout) {
             return Some(ty.const_zero());
         }
@@ -64,6 +66,20 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
             .unwrap_or(false)
         {
             return Some(ty.const_zero());
+        }
+        // An element of an array of vectors or structs, read out of its field.
+        if composite_index(self.design, id).is_some() {
+            let (_, meta) = composite_read(
+                self.context,
+                self.module,
+                self.builder,
+                self.design,
+                id,
+                active,
+                self.index_sites,
+                self.cache,
+            )?;
+            return Some(meta.unwrap_or(ty.const_zero()));
         }
         if aggregate_metadata_projection(self.design, id) {
             return self.projection(id, layout, active);
@@ -111,7 +127,7 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                 let mut result = ty.const_zero();
                 let mut offset = 0u32;
                 for signal in signals {
-                    let signal_width = self.design.signal_width(*signal)?.checked_mul(4)?;
+                    let signal_width = self.design.signal_width(*signal)?;
                     if let Some(companion) = self.design.meta_of.get(&signal.0) {
                         let part = cached_signal_value(
                             self.context,
@@ -120,14 +136,14 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                             self.design,
                             &[SignalId(*companion)],
                             *state,
-                            signal_width,
+                            companion_width(signal_width)?,
                             self.cache,
                         )?;
-                        result = insert_region(self.builder, result, part, offset, signal_width)?;
+                        result = insert_companion(self.builder, result, part, offset)?;
                     }
                     offset = offset.checked_add(signal_width)?;
                 }
-                (offset == width).then_some(result)
+                (offset == elements).then_some(result)
             }
             ProcessValueKind::Array(elements) => {
                 let LayoutKind::Array {
@@ -140,17 +156,12 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                 if usize::try_from(range.len()?).ok()? != elements.len() {
                     return None;
                 }
-                let element_width = layout_width(element)?.checked_mul(4)?;
+                let element_width = layout_width(element)?;
                 let mut result = ty.const_zero();
                 for (position, value) in elements.iter().enumerate() {
                     let part = self.emit(*value, element, active)?;
-                    result = insert_region(
-                        self.builder,
-                        result,
-                        part,
-                        u32::try_from(position).ok()?.checked_mul(element_width)?,
-                        element_width,
-                    )?;
+                    let offset = u32::try_from(position).ok()?.checked_mul(element_width)?;
+                    result = insert_companion(self.builder, result, part, offset)?;
                 }
                 Some(result)
             }
@@ -181,13 +192,7 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                     let field_layout = layout_fields.get(index)?;
                     let selected = field_slice(layout, &field_layout.name)?;
                     let part = self.emit(field.value?, &field_layout.layout, active)?;
-                    result = insert_region(
-                        self.builder,
-                        result,
-                        part,
-                        selected.offset.checked_mul(4)?,
-                        selected.width.checked_mul(4)?,
-                    )?;
+                    result = insert_companion(self.builder, result, part, selected.offset)?;
                 }
                 Some(result)
             }
@@ -275,7 +280,7 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
             | ProcessValueKind::InlineCall { operand, .. } => {
                 let source = process_value_layout(self.design, *operand)?;
                 let part = self.emit(*operand, source, active)?;
-                fit(self.builder, part, width)
+                resize_companion(self.builder, part, elements)
             }
             _ => None,
         }
@@ -286,13 +291,8 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         arm: IntValue<'ctx>,
         outer: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
-        match outer {
-            Some(outer) => self
-                .builder
-                .build_and(outer, arm, "pv.meta.arm.active")
-                .ok(),
-            None => Some(arm),
-        }
+        self.cache
+            .narrow(self.builder, outer, arm, "pv.meta.arm.active")
     }
 
     fn projection(
@@ -302,16 +302,16 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
         active: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
         let value = self.design.process_ir.values.get(id.0 as usize)?;
-        let width = layout_width(layout)?.checked_mul(4)?;
+        let width = layout_width(layout)?;
         match &value.kind {
             ProcessValueKind::Field { base, field } => {
                 let source = process_value_layout(self.design, *base)?;
                 let selected = field_slice(source, field)?;
-                if selected.width.checked_mul(4)? != width {
+                if selected.width != width {
                     return None;
                 }
                 let part = self.emit(*base, source, active)?;
-                extract_region(self.builder, part, selected.offset.checked_mul(4)?, width)
+                extract_companion(self.builder, part, selected.offset, width)
             }
             ProcessValueKind::Index { base, index } => {
                 let source = process_value_layout(self.design, *base)?;
@@ -322,15 +322,15 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                 else {
                     return None;
                 };
-                if layout_width(element)?.checked_mul(4)? != width {
+                if layout_width(element)? != width {
                     return None;
                 }
                 if let Some(index) = process_constant_i64(self.design, *index) {
                     let selected = array_slice(source, index)?;
                     let part = self.emit(*base, source, active)?;
-                    extract_region(self.builder, part, selected.offset.checked_mul(4)?, width)
+                    extract_companion(self.builder, part, selected.offset, width)
                 } else {
-                    let source_width = layout_width(source)?.checked_mul(4)?;
+                    layout_width(source)?;
                     let position = dynamic_index_position(
                         self.context,
                         self.module,
@@ -339,7 +339,6 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                         *index,
                         *range,
                         true,
-                        source_width,
                         active,
                         self.index_sites,
                         self.cache,
@@ -353,7 +352,7 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                         )
                         .ok()?;
                     let part = self.emit(*base, source, active)?;
-                    extract_dynamic_region(self.builder, part, offset, width)
+                    extract_dynamic_companion(self.builder, part, offset, width)
                 }
             }
             _ => None,
@@ -429,7 +428,10 @@ pub(super) fn process_value_meta_supported(
     layout: &SourceLayout,
     supported: &ProcessValueSupport,
 ) -> bool {
-    let Some(width) = layout_width(layout).and_then(|width| width.checked_mul(4)) else {
+    let Some(elements) = layout_width(layout) else {
+        return false;
+    };
+    let Some(width) = companion_width(elements) else {
         return false;
     };
     if width > super::super::emit::LLVM_MAX_INT_BITS {
@@ -448,6 +450,10 @@ pub(super) fn process_value_meta_supported(
         .unwrap_or(false)
     {
         return true;
+    }
+    if let Some((_, index, _, element, _)) = composite_index(design, id) {
+        return layout_width(element) == Some(elements)
+            && supported.get(index.0 as usize).copied().unwrap_or(false);
     }
     if aggregate_metadata_projection(design, id) {
         return process_aggregate_projection_meta_supported(design, id, layout, supported);
@@ -469,7 +475,7 @@ pub(super) fn process_value_meta_supported(
             !matches!(state, ProcessSignalState::Event)
                 && signals.iter().try_fold(0u32, |total, signal| {
                     total.checked_add(design.signal_width(*signal)?)
-                }) == Some(width / 4)
+                }) == Some(elements)
         }
         ProcessValueKind::Array(elements) => match &layout.kind {
             LayoutKind::Array {

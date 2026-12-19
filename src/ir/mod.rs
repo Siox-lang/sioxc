@@ -66,6 +66,7 @@ pub use process::*;
 #[cfg(test)]
 use query::render;
 pub use query::{read_set, IndexSite, Process, ProcessKind};
+pub use storage::companion_width;
 
 /// `(operator trait, implementing type)` to the `fn` declarations that
 /// implement it, each paired with the impl's declared right-operand type

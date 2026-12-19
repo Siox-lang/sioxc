@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ir::logic_planes::{self, every_code, Elementwise, Packed, PlaneOps};
+use crate::ir::storage::companion_width;
 
 /// Plane operations as arena nodes, over `width` bits.
 struct ArenaPlanes<'a> {
@@ -31,15 +32,7 @@ impl PlaneOps for ArenaPlanes<'_> {
     }
 
     fn words(&self, value: &Expr) -> Option<Vec<u64>> {
-        match value {
-            Expr::Const(value) => Some(vec![*value]),
-            Expr::WideConst(words) => Some(words.clone()),
-            Expr::Canonical { value, .. } => match &self.values.ir.values[value.0 as usize].kind {
-                ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
-                _ => None,
-            },
-            _ => None,
-        }
+        self.values.words(value)
     }
 
     fn and(&mut self, left: &Expr, right: &Expr) -> Expr {
@@ -68,10 +61,23 @@ impl PlaneOps for ArenaPlanes<'_> {
 }
 
 impl SourceValues {
+    /// The words of a constant.
+    pub(in crate::ir::lower) fn words(&self, value: &Expr) -> Option<Vec<u64>> {
+        match value {
+            Expr::Const(value) => Some(vec![*value]),
+            Expr::WideConst(words) => Some(words.clone()),
+            Expr::Canonical { value, .. } => match &self.ir.values[value.0 as usize].kind {
+                ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn planes(&mut self, elements: u32, span: crate::diag::Span) -> ArenaPlanes<'_> {
         ArenaPlanes {
             values: self,
-            width: 4 * elements,
+            width: companion_width(elements).unwrap_or(u32::MAX),
             span,
         }
     }
@@ -97,8 +103,25 @@ impl SourceValues {
         }
     }
 
-    /// The companion of `expression` over `elements` elements, given each
-    /// input's value and companion.
+    /// The read as a number of `elements` with the value plane `value` and
+    /// the companion `meta`.
+    pub(in crate::ir::lower) fn number_plane(
+        &mut self,
+        value: &Expr,
+        meta: &Expr,
+        elements: u32,
+        encoding: &LogicEncoding,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let mut planes = self.planes(elements, span);
+        let input = Packed { value, meta };
+        let holds = every_code(encoding);
+        let number = logic_planes::number_plane(&mut planes, input, holds, elements, encoding);
+        self.at_width(&number, elements, span)
+    }
+
+    /// The codes of `expression` over `elements` elements, given each
+    /// input's value plane and companion.
     pub(in crate::ir::lower) fn elementwise_planes(
         &mut self,
         expression: &Elementwise<ElementInput>,
@@ -110,7 +133,33 @@ impl SourceValues {
         let inputs = inputs.iter().map(|(value, meta)| Packed { value, meta });
         let inputs = inputs.collect::<Vec<_>>();
         let mut planes = self.planes(elements, span);
-        logic_planes::companion(&mut planes, expression, &inputs, elements, encoding)
+        let meta = logic_planes::companion(&mut planes, expression, &inputs, elements, encoding)?;
+        let value = logic_planes::value_plane(&mut planes, expression, &inputs, elements, encoding);
+        Some(match value {
+            Some(value) => self.codes_of(&value, &meta, elements, span),
+            None => meta,
+        })
+    }
+
+    /// The codes `expression` gives where its `inputs`, values of `width`
+    /// bits, hold interleaved codes as `layout` places them: at the same
+    /// places. `None` when a result is no code the layout holds.
+    pub(in crate::ir::lower) fn interleaved_codes(
+        &mut self,
+        expression: &Elementwise<ElementInput>,
+        inputs: &[Expr],
+        width: u32,
+        layout: &logic_planes::Interleaved,
+        span: crate::diag::Span,
+    ) -> Option<Expr> {
+        let mut planes = ArenaPlanes {
+            values: self,
+            width,
+            span,
+        };
+        let inputs = inputs.iter().collect::<Vec<_>>();
+        let codes = logic_planes::interleaved_codes(&mut planes, expression, &inputs, layout)?;
+        Some(self.at_width(&codes, width, span))
     }
 
     /// What `value` is known to give per element; its own whole value if its
@@ -148,207 +197,6 @@ impl PartialEq for ElementInput {
             (Expr::Const(value), Expr::Const(other)) => value == other,
             (Expr::WideConst(words), Expr::WideConst(other)) => words == other,
             _ => false,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::reconstruct::tests::evaluate;
-    use super::*;
-
-    const ZERO: u64 = 0;
-    const ONE: u64 = 1;
-    const X: u64 = 3;
-    const U: u64 = 4;
-    const L: u64 = 6;
-    const H: u64 = 7;
-
-    /// std's `Logic`: `'0' '1' 'Z' 'X' 'U' 'W' 'L' 'H' '-'`.
-    fn logic() -> LogicEncoding {
-        LogicEncoding {
-            value_bits: (0..9)
-                .map(|code| (code, code == ONE || code == H))
-                .collect(),
-            binary: [ZERO, ONE].into(),
-            unknown: [2, X, U, 5, 8].into(),
-            ..Default::default()
-        }
-    }
-
-    fn std_table(op: BinOp) -> HashMap<(u64, u64), u64> {
-        let read = |code| match code {
-            ZERO | L => Some(ZERO),
-            ONE | H => Some(ONE),
-            _ => None,
-        };
-        let cell = |left: u64, right: u64| match (op, read(left), read(right)) {
-            (BinOp::And, Some(ZERO), _) | (BinOp::And, _, Some(ZERO)) => ZERO,
-            (BinOp::Or, Some(ONE), _) | (BinOp::Or, _, Some(ONE)) => ONE,
-            (BinOp::And, Some(a), Some(b)) => a & b,
-            (BinOp::Or, Some(a), Some(b)) => a | b,
-            (_, Some(a), Some(b)) => a ^ b,
-            _ if left == U || right == U => U,
-            _ => X,
-        };
-        (0..9)
-            .flat_map(|left| (0..9).map(move |right| (left, right)))
-            .map(|(left, right)| ((left, right), cell(left, right)))
-            .collect()
-    }
-
-    fn digital(arena: &SourceValues, expression: &Expr) -> Expr {
-        match expression {
-            Expr::Canonical { value, .. } => {
-                crate::ir::derive::materialize_digital_expression(&arena.ir, *value).unwrap()
-            }
-            other => other.clone(),
-        }
-    }
-
-    /// Codes as a value plane and a companion, a clean element's nibble zero.
-    /// An unknown's value bit is arbitrary: `noise` picks it.
-    fn packed(codes: &[u64], noise: bool) -> (u64, u64) {
-        codes
-            .iter()
-            .enumerate()
-            .fold((0, 0), |(value, meta), (index, &code)| {
-                let bit = match code {
-                    ZERO | L => 0,
-                    ONE | H => 1,
-                    _ => u64::from(noise),
-                };
-                let nibble = if code == ZERO || code == ONE { 0 } else { code };
-                (value | bit << index, meta | nibble << (4 * index))
-            })
-    }
-
-    /// The companion of `left op right`, `op` by its table.
-    fn table_planes(
-        arena: &mut SourceValues,
-        operands: [(Expr, Expr); 2],
-        elements: u32,
-        table: &HashMap<(u64, u64), u64>,
-    ) -> Expr {
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
-        let encoding = logic();
-        let inputs = [0, 1].map(|side| ElementInput(Expr::Current(SignalId(side))));
-        let [left, right] = inputs
-            .clone()
-            .map(|input| Elementwise::input(input, every_code(&encoding)));
-        let expression = Elementwise::binary(table, [&left, &right], inputs, &encoding);
-        let companion = arena
-            .elementwise_planes(&expression, &operands, elements, &encoding, span)
-            .expect("any four-bit encoding fits a plan");
-        digital(arena, &companion)
-    }
-
-    /// Every cell of every table, at each position of an odd element count,
-    /// against any operand and against ones the plan can fold.
-    #[test]
-    fn table_planes_give_every_cell_of_std_tables() {
-        const ELEMENTS: u32 = 5;
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
-        let signal = |id| Expr::Current(SignalId(id));
-        for op in [BinOp::And, BinOp::Or, BinOp::Xor] {
-            let table = std_table(op);
-            let check = |right: Option<u64>| {
-                let mut arena = SourceValues::default();
-                // Signal 2 carries the right value in bits 0..5, its companion
-                // from bit 8.
-                let shifted = arena.binary(BinOp::Shr, &signal(2), &Expr::Const(8), span);
-                let operand = match right {
-                    Some(bits) => (Expr::Const(bits), Expr::Const(0)),
-                    None => (signal(2), shifted),
-                };
-                let operands = [(signal(0), signal(1)), operand];
-                let companion = table_planes(&mut arena, operands, ELEMENTS, &table);
-                for left in 0..9 {
-                    for other in 0..9 {
-                        for noise in [false, true] {
-                            let codes = |start: u64| {
-                                (0..u64::from(ELEMENTS))
-                                    .map(|index| (start + index) % 9)
-                                    .collect::<Vec<_>>()
-                            };
-                            let lefts = codes(left);
-                            let rights = match right {
-                                Some(bits) => (0..ELEMENTS).map(|i| bits >> i & 1).collect(),
-                                None => codes(other),
-                            };
-                            let (value, meta) = packed(&lefts, noise);
-                            let (right_value, right_meta) = packed(&rights, !noise);
-                            let frame = [value, meta, right_value | right_meta << 8];
-                            let expected = (0..ELEMENTS as usize)
-                                .map(|index| {
-                                    let result = table[&(lefts[index], rights[index])];
-                                    let nibble = if result <= ONE { 0 } else { result };
-                                    nibble << (4 * index)
-                                })
-                                .sum::<u64>();
-                            assert_eq!(
-                                evaluate(&companion, &[frame; 2]),
-                                expected,
-                                "{op:?} {lefts:?} {rights:?}"
-                            );
-                        }
-                    }
-                }
-            };
-            for right in [None, Some(0), Some(0b11111), Some(0b01101)] {
-                check(right);
-            }
-        }
-    }
-
-    #[test]
-    fn unknown_elements_finds_each_unknown_code() {
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
-        let encoding = logic();
-        let mut arena = SourceValues::default();
-        let unknown = arena.unknown_elements(&Expr::Current(SignalId(1)), 5, &encoding, span);
-        let unknown = digital(&arena, &unknown);
-        for code in 0..9 {
-            for index in 0..5 {
-                let meta = 0x6_6666 & !(0xF << (4 * index)) | code << (4 * index);
-                assert_eq!(
-                    evaluate(&unknown, &[[0, meta, 0]; 2]),
-                    u64::from(encoding.unknown.contains(&code)),
-                    "{code} at {index}"
-                );
-            }
-        }
-    }
-
-    /// More groups than a minimal cover is searched for: every unknown code
-    /// is a case of its own.
-    #[test]
-    fn a_table_telling_every_code_apart_still_fits() {
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
-        let table = (0..9)
-            .flat_map(|left| (0..9).map(move |right| (left, right)))
-            .map(|(left, right)| ((left, right), if left <= ONE { right } else { left }))
-            .collect::<HashMap<_, _>>();
-        let mut arena = SourceValues::default();
-        let right_meta = arena.binary(
-            BinOp::Shr,
-            &Expr::Current(SignalId(2)),
-            &Expr::Const(8),
-            span,
-        );
-        let signal = |id| Expr::Current(SignalId(id));
-        let operands = [(signal(0), signal(1)), (signal(2), right_meta)];
-        let companion = table_planes(&mut arena, operands, 1, &table);
-        for (&(left, right), &result) in &table {
-            let (value, meta) = packed(&[left], false);
-            let (right_value, right_meta) = packed(&[right], true);
-            let frame = [value, meta, right_value | right_meta << 8];
-            let expected = if result <= ONE { 0 } else { result };
-            assert_eq!(
-                evaluate(&companion, &[frame; 2]),
-                expected,
-                "{left} {right}"
-            );
         }
     }
 }

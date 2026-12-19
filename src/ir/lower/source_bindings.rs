@@ -421,6 +421,7 @@ impl Lowering<'_> {
                         right: *low,
                     }),
                     element_enum: self.array_element_enum(&family),
+                    element: None,
                     family,
                 },
             });
@@ -478,6 +479,7 @@ impl Lowering<'_> {
                                 family,
                                 range,
                                 element_enum,
+                                ..
                             } = &mut layout.kind
                             {
                                 family.clone_from(&segment.text);
@@ -518,6 +520,7 @@ impl Lowering<'_> {
                                         field: 1,
                                         range: Some(crate::ir::LayoutRange { left, right }),
                                         element_enum: self.array_element_enum(&family),
+                                        element: None,
                                         family,
                                     },
                                 });
@@ -628,7 +631,8 @@ impl Lowering<'_> {
                     })
                     .collect();
                 if !bound.is_empty() {
-                    let substituted = substitute_opaque(declared.clone(), &bound);
+                    let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+                    let substituted = substitute_opaque(declared.clone(), &bound, &holds);
                     if substituted.bit_width().is_some() {
                         return Some(substituted);
                     }
@@ -704,7 +708,8 @@ impl Lowering<'_> {
                 if matches!(
                     layout.kind,
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                ) || (layout.field() > 1 && Self::reads_shape(expression, layout)) =>
+                ) || (layout.field() > 1 && Self::reads_shape(expression, layout))
+                    || layout.composite_element().is_some() =>
             {
                 self.lower_shaped_source(expression, env, layout)
             }
@@ -809,12 +814,14 @@ impl Lowering<'_> {
                 field,
                 family,
                 element_enum,
+                element,
                 ..
             } = &layout.kind
             else {
                 return None;
             };
             LayoutKind::Packed {
+                element: element.clone(),
                 width: count.checked_mul(*field)?,
                 field: *field,
                 family: family.clone(),
@@ -832,6 +839,9 @@ impl Lowering<'_> {
                 }),
                 element_enum: element_enum.clone(),
             }
+        } else if let Some(element) = layout.composite_element() {
+            // An element of an array of vectors or structs is one.
+            return Some(element.clone());
         } else {
             // An element of a plain array is its enum's value; one of a vector
             // is the bit its encoding gives.
@@ -939,10 +949,16 @@ impl Lowering<'_> {
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
         let span = ast::expr_span(index);
-        let result = if matches!(
+        let range = matches!(
             index,
             ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-        ) {
+        );
+        if let Some(element) = layout.composite_element().filter(|_| !range) {
+            let field = self.composite_field_at(&value, layout, index, env)?;
+            let value = self.element_value(&field, element, span);
+            return Some(self.bind_value_layout(value, element.clone(), span));
+        }
+        let result = if range {
             let part = self.source_packed_slice_bounds(layout, index, env)?;
             self.packed_elements(&value, part, span)
         } else if let Some(part) = self.constant_packed_index(layout, index, env) {
@@ -1061,6 +1077,61 @@ impl Lowering<'_> {
         &self,
         expression: &ast::Expr,
         env: &HashMap<String, Val>,
+        value: Val,
+        layout: Option<SourceLayout>,
+    ) -> Option<Val> {
+        let (_, steps) = access_steps(expression)?;
+        self.source_access_steps(&steps, env, value, layout)
+    }
+
+    /// A read through an element of an array of vectors or structs in one
+    /// signal (`ps[i].x`, `s.ps[i].v[3]`): that signal's value, then each
+    /// step from it.
+    pub(super) fn source_composite_access(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, Val>,
+    ) -> Option<Val> {
+        self.source_composite_read(expression, env, false)
+    }
+
+    /// [`Self::source_composite_access`], of the signal's previous value
+    /// where `old` (`ps[i]::old`).
+    pub(super) fn source_composite_read(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, Val>,
+        old: bool,
+    ) -> Option<Val> {
+        let (root, steps) = access_steps(expression)?;
+        if env.contains_key(&root) {
+            return None;
+        }
+        // A block local holds its value whole.
+        if let Some((_, binding)) = self.block_local_named(&root) {
+            let layout = self.source_layout(&binding.ty, &self.cur_env);
+            if old || steps.is_empty() || layout.composite_element().is_none() {
+                return None;
+            }
+            let value @ Val::Scalar(_) = binding.value else {
+                return None;
+            };
+            return self.source_access_steps(&steps, env, value, Some(layout));
+        }
+        let (signal, path, at) = self.composite_root(expression)?;
+        let layout = self.persisted_layout(&path)?.clone();
+        let value = Val::Scalar(match old {
+            true => Expr::Old(signal),
+            false => Expr::Current(signal),
+        });
+        self.source_access_steps(&steps[at..], env, value, Some(layout))
+    }
+
+    /// `value`, of `layout`, read through `steps`.
+    fn source_access_steps(
+        &self,
+        steps: &[AccessStep<'_>],
+        env: &HashMap<String, Val>,
         mut value: Val,
         mut layout: Option<SourceLayout>,
     ) -> Option<Val> {
@@ -1098,8 +1169,7 @@ impl Lowering<'_> {
                 ),
             }
         }
-        let (_, steps) = access_steps(expression)?;
-        for step in steps {
+        for &step in steps {
             match step {
                 AccessStep::Field(name) => {
                     value = project(&value, name)?;
@@ -1196,9 +1266,9 @@ impl Lowering<'_> {
                                 ),
                                 candidate,
                                 otherwise,
-                                ast::expr_span(expression),
+                                span,
                             ),
-                            ast::expr_span(expression),
+                            span,
                             None,
                         ));
                     }
@@ -1271,7 +1341,11 @@ pub(super) fn returned_shapes(function: &ast::FnDecl) -> Vec<(&str, Option<&ast:
 
 /// `layout` with each opaque leaf named by a bound type parameter replaced
 /// by that parameter's layout.
-fn substitute_opaque(layout: SourceLayout, bound: &HashMap<String, SourceLayout>) -> SourceLayout {
+fn substitute_opaque(
+    layout: SourceLayout,
+    bound: &HashMap<String, SourceLayout>,
+    holds: &dyn Fn(&str) -> bool,
+) -> SourceLayout {
     let kind = match layout.kind {
         LayoutKind::Opaque { name, .. } if bound.contains_key(&name) => {
             return bound[&name].clone()
@@ -1282,13 +1356,14 @@ fn substitute_opaque(layout: SourceLayout, bound: &HashMap<String, SourceLayout>
             fields: fields
                 .into_iter()
                 .map(|field| crate::ir::LayoutField {
-                    layout: substitute_opaque(field.layout, bound),
+                    layout: substitute_opaque(field.layout, bound, holds),
                     ..field
                 })
                 .collect(),
         },
         LayoutKind::Array { range, element } => {
-            return SourceLayout::array(layout.span, range, substitute_opaque(*element, bound));
+            let element = substitute_opaque(*element, bound, holds);
+            return SourceLayout::array(layout.span, range, element, holds);
         }
         other => other,
     };

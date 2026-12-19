@@ -709,7 +709,11 @@ impl<'a> Lowering<'a> {
             let (lo, hi) = (left.min(right), left.max(right));
             if v < lo || v > hi {
                 let len = (hi - lo + 1) as usize;
-                out.push((path.to_string(), v, lo, hi, len, "bit", span));
+                // An array of vectors or structs in one signal has elements.
+                let composite = (self.persisted_layout(path))
+                    .is_some_and(|layout| layout.composite_element().is_some());
+                let noun = if composite { "element" } else { "bit" };
+                out.push((path.to_string(), v, lo, hi, len, noun, span));
             }
         }
     }

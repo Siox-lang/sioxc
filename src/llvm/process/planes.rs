@@ -3,21 +3,68 @@
 use super::*;
 use siox::ir::logic_planes::{self, binary_codes, every_code, Elementwise, Packed, PlaneOps};
 
-/// Plane operations as instructions at the builder's position.
+/// Plane operations as instructions at the builder's position. An operation
+/// whose result one of its operands already is, `x | 0` or a mask over bits
+/// that are zero anyway, is no instruction.
 struct LlvmPlanes<'b, 'ctx> {
     builder: &'b Builder<'ctx>,
     ty: inkwell::types::IntType<'ctx>,
+    /// How many low bits of a value built here may be set; those above are
+    /// zero.
+    significant: HashMap<IntValue<'ctx>, u32>,
+    /// The words of each constant built here.
+    constants: HashMap<IntValue<'ctx>, Vec<u64>>,
 }
 
 impl<'b, 'ctx> LlvmPlanes<'b, 'ctx> {
     fn new(context: &'ctx Context, builder: &'b Builder<'ctx>, elements: u32) -> Option<Self> {
-        let width = std::num::NonZeroU32::new(elements.checked_mul(4)?)?;
-        let ty = context.custom_width_int_type(width).ok()?;
-        Some(Self { builder, ty })
+        let ty = companion_type(context, elements)?;
+        Some(Self {
+            builder,
+            ty,
+            significant: HashMap::new(),
+            constants: HashMap::new(),
+        })
     }
 
     fn amount(&self, amount: u32) -> IntValue<'ctx> {
         self.ty.const_int(u64::from(amount), false)
+    }
+
+    /// How many low bits of `value` may be set.
+    fn significant(&self, value: &IntValue<'ctx>) -> u32 {
+        let width = self.ty.get_bit_width();
+        match self.words(value) {
+            Some(words) => (0..).zip(&words).fold(0, |bits, (at, word)| match word {
+                0 => bits,
+                _ => 64 * at + u64::BITS - word.leading_zeros(),
+            }),
+            None => self.significant.get(value).copied().unwrap_or(width),
+        }
+        .min(width)
+    }
+
+    /// `value`, which has no bit set from `bits` on.
+    fn known(&mut self, value: IntValue<'ctx>, bits: u32) -> IntValue<'ctx> {
+        self.significant.insert(value, bits);
+        value
+    }
+
+    /// Whether `mask` is a constant with every bit set that `value` may have.
+    fn keeps_all(&self, mask: &IntValue<'ctx>, value: &IntValue<'ctx>) -> bool {
+        let Some(words) = self.words(mask) else {
+            return false;
+        };
+        let bits = self.significant(value) as usize;
+        (0..bits).all(|bit| {
+            words
+                .get(bit / 64)
+                .is_some_and(|word| word >> (bit % 64) & 1 == 1)
+        })
+    }
+
+    fn is_zero(&self, value: &IntValue<'ctx>) -> bool {
+        self.significant(value) == 0
     }
 }
 
@@ -29,16 +76,26 @@ impl<'ctx> PlaneOps for LlvmPlanes<'_, 'ctx> {
     type Value = IntValue<'ctx>;
 
     fn fit(&mut self, value: &Self::Value) -> Self::Value {
-        fit(self.builder, *value, self.ty.get_bit_width()).expect(BUILT)
+        let width = self.ty.get_bit_width();
+        let bits = match value.get_type().get_bit_width() {
+            from if from == width => self.significant(value),
+            from => from.min(width),
+        };
+        let fitted = fit(self.builder, *value, width).expect(BUILT);
+        self.known(fitted, bits)
     }
 
     fn constant(&mut self, words: Vec<u64>) -> Self::Value {
-        self.ty.const_int_arbitrary_precision(&words)
+        let constant = self.ty.const_int_arbitrary_precision(&words);
+        self.constants.insert(constant, words);
+        constant
     }
 
     fn words(&self, value: &Self::Value) -> Option<Vec<u64>> {
         let ty = value.get_type();
-        if value.is_null() {
+        if let Some(words) = self.constants.get(value) {
+            Some(words.clone())
+        } else if value.is_null() {
             Some(vec![0])
         } else if *value == ty.const_all_ones() {
             Some(vec![u64::MAX; ty.get_bit_width().div_ceil(64) as usize])
@@ -49,33 +106,61 @@ impl<'ctx> PlaneOps for LlvmPlanes<'_, 'ctx> {
     }
 
     fn and(&mut self, left: &Self::Value, right: &Self::Value) -> Self::Value {
-        self.builder
-            .build_and(*left, *right, "pv.plane.and")
-            .expect(BUILT)
+        if self.is_zero(left) || self.keeps_all(right, left) {
+            return *left;
+        }
+        if self.is_zero(right) || self.keeps_all(left, right) {
+            return *right;
+        }
+        let bits = self.significant(left).min(self.significant(right));
+        let and = self.builder.build_and(*left, *right, "pv.plane.and");
+        self.known(and.expect(BUILT), bits)
     }
 
     fn or(&mut self, left: &Self::Value, right: &Self::Value) -> Self::Value {
-        self.builder
-            .build_or(*left, *right, "pv.plane.or")
-            .expect(BUILT)
+        if self.is_zero(left) {
+            return *right;
+        }
+        if self.is_zero(right) {
+            return *left;
+        }
+        let bits = self.significant(left).max(self.significant(right));
+        let or = self.builder.build_or(*left, *right, "pv.plane.or");
+        self.known(or.expect(BUILT), bits)
     }
 
     fn xor(&mut self, left: &Self::Value, right: &Self::Value) -> Self::Value {
-        self.builder
-            .build_xor(*left, *right, "pv.plane.xor")
-            .expect(BUILT)
+        if self.is_zero(left) {
+            return *right;
+        }
+        if self.is_zero(right) {
+            return *left;
+        }
+        let bits = self.significant(left).max(self.significant(right));
+        let xor = self.builder.build_xor(*left, *right, "pv.plane.xor");
+        self.known(xor.expect(BUILT), bits)
     }
 
     fn shl(&mut self, value: &Self::Value, amount: u32) -> Self::Value {
-        self.builder
-            .build_left_shift(*value, self.amount(amount), "pv.plane.shl")
-            .expect(BUILT)
+        if self.is_zero(value) {
+            return *value;
+        }
+        let bits = self.significant(value).saturating_add(amount);
+        let shifted = self
+            .builder
+            .build_left_shift(*value, self.amount(amount), "pv.plane.shl");
+        self.known(shifted.expect(BUILT), bits.min(self.ty.get_bit_width()))
     }
 
     fn shr(&mut self, value: &Self::Value, amount: u32) -> Self::Value {
-        self.builder
-            .build_right_shift(*value, self.amount(amount), false, "pv.plane.shr")
-            .expect(BUILT)
+        if self.is_zero(value) {
+            return *value;
+        }
+        let bits = self.significant(value).saturating_sub(amount);
+        let shifted =
+            self.builder
+                .build_right_shift(*value, self.amount(amount), false, "pv.plane.shr");
+        self.known(shifted.expect(BUILT), bits)
     }
 }
 
@@ -211,10 +296,10 @@ fn elementwise(
     Some(found)
 }
 
-/// The companion of a bitwise value, each element the one std's tables give
-/// for its operands'.
+/// What `plan` gives for a bitwise value from its operands' planes and
+/// companions: each element what std's tables give for its operands'.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn elementwise_meta<'ctx>(
+fn elementwise_part<'ctx, T>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -224,7 +309,14 @@ pub(super) fn elementwise_meta<'ctx>(
     active: Option<IntValue<'ctx>>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
-) -> Option<IntValue<'ctx>> {
+    plan: impl FnOnce(
+        &mut LlvmPlanes<'_, 'ctx>,
+        &Elementwise<ElementInput>,
+        &[Packed<IntValue<'ctx>>],
+        u32,
+        &siox::ir::LogicEncoding,
+    ) -> Option<T>,
+) -> Option<T> {
     let (width, encoding) = packed_logic_layout(design, layout)?;
     let expression = elementwise(design, id, layout, cache)?;
     let mut inputs = Vec::new();
@@ -251,16 +343,97 @@ pub(super) fn elementwise_meta<'ctx>(
             index_sites,
             cache,
         )?;
-        let meta = fit(builder, meta, width.checked_mul(4)?)?;
+        let meta = resize_companion(builder, meta, width)?;
         inputs.push((fit(builder, value, width)?, meta));
     }
     let mut planes = LlvmPlanes::new(context, builder, width)?;
     let inputs = inputs.iter().map(|(value, meta)| Packed { value, meta });
     let inputs = inputs.collect::<Vec<_>>();
-    logic_planes::companion(&mut planes, &expression, &inputs, width, encoding)
+    plan(&mut planes, &expression, &inputs, width, encoding)
 }
 
-/// Whether any of the low `elements` nibbles of `metadata` is an unknown code.
+/// The companion of a bitwise value, each element the one std's tables give
+/// for its operands'.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn elementwise_meta<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    elementwise_part(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        layout,
+        active,
+        index_sites,
+        cache,
+        |planes, expression, inputs, width, encoding| {
+            logic_planes::companion(planes, expression, inputs, width, encoding)
+        },
+    )
+}
+
+/// The value plane of a bitwise value where that is the lowest bit of each
+/// code; `None` where the operation on its operands' planes gives it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn elementwise_plane<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    elementwise_part(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        layout,
+        active,
+        index_sites,
+        cache,
+        |planes, expression, inputs, width, encoding| {
+            let plane = logic_planes::value_plane(planes, expression, inputs, width, encoding)?;
+            fit(builder, plane, width)
+        },
+    )
+}
+
+/// The bits a vector counts for as a number: of each element its value bit,
+/// given its bit of the value `plane` and the `companion` beside it.
+pub(super) fn number_bits<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    plane: IntValue<'ctx>,
+    companion: IntValue<'ctx>,
+    encoding: &siox::ir::LogicEncoding,
+) -> Option<IntValue<'ctx>> {
+    let elements = plane.get_type().get_bit_width();
+    let mut planes = LlvmPlanes::new(context, builder, elements)?;
+    let input = Packed {
+        value: &plane,
+        meta: &companion,
+    };
+    let holds = every_code(encoding);
+    let number = logic_planes::number_plane(&mut planes, input, holds, elements, encoding);
+    fit(builder, number, elements)
+}
+
+/// Whether any of the `elements` of `metadata` is an unknown code.
 pub(super) fn packed_meta_unknown<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,

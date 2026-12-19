@@ -1,4 +1,4 @@
-//! Source-enum inspection of packed value/metadata planes; never raw nibbles.
+//! Source-enum inspection of packed value/metadata planes; never raw codes.
 
 use super::*;
 
@@ -39,9 +39,34 @@ pub(super) struct LogicMirror<'ctx> {
     buffer: GlobalValue<'ctx>,
 }
 
+/// Whether the debugger shows `layout` by its symbols: a vector beside a
+/// companion, or an array of vectors whose fields keep their codes.
+pub(super) fn shows_logic(design: &Design, layout: &SourceLayout) -> bool {
+    layout_has_packed_metadata(design, layout) || keeps_codes(design, layout)
+}
+
+/// Whether `layout` has an array of vectors that keeps its elements' codes in
+/// their fields: shown by its symbols without a companion.
+fn keeps_codes(design: &Design, layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Packed {
+            element: Some(_), ..
+        } => composite_holds_codes(design, layout),
+        LayoutKind::Array { element, .. } => keeps_codes(design, element),
+        LayoutKind::Struct { fields, .. } => {
+            (fields.iter()).any(|field| keeps_codes(design, &field.layout))
+        }
+        _ => false,
+    }
+}
+
 /// Replace only packed enum leaves; keep struct fields, array labels and all
 /// other scalar types. This layout belongs to debugger snapshots, not the IR.
 pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Option<SourceLayout> {
+    // An array of vectors or structs shows its elements, as any array does.
+    if layout.composite_element().is_some() {
+        return inspection_layout(design, &layout.spread());
+    }
     let mut result = layout.clone();
     match &mut result.kind {
         LayoutKind::Packed {
@@ -58,7 +83,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
                 element: Box::new(SourceLayout {
                     span: layout.span,
                     kind: LayoutKind::Scalar {
-                        width: 8, // Existing packed metadata ABI: four-bit enum discriminants.
+                        width: 8, // A byte for each element's code.
                         domain: ScalarDomain::Enum(name.clone()),
                         nominal: Some(name.clone()),
                         value_range: None,
@@ -130,7 +155,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         source: LogicSource,
         metadata: Option<LogicSource>,
     ) {
-        if !layout_has_packed_metadata(design, layout) {
+        if !shows_logic(design, layout) {
             return;
         }
         let Some(view) = inspection_layout(design, layout) else {
@@ -181,7 +206,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                     module,
                     builder,
                     design,
-                    width.checked_mul(4).unwrap(),
+                    companion_width(width).unwrap(),
                 )
             });
             self.copy_logic_fields(
@@ -322,6 +347,25 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         logical: &mut u32,
         byte: &mut u32,
     ) {
+        if let Some((elements, element)) =
+            shared_elements(layout).filter(|_| layout.composite_element().is_some())
+        {
+            // An array of vectors or structs: each element's value and codes
+            // are in its field.
+            let element = layout.composite_element().unwrap_or(&element);
+            for position in elements.positions() {
+                let (_, low) = ElementSpan::one(position, elements.field).bits();
+                let stored =
+                    extract_region(builder, value, *logical + low, elements.field).unwrap();
+                let (value, metadata) =
+                    element_from_stored(builder, design, element, stored).unwrap();
+                self.emit_logic_fields(
+                    builder, design, buffer, value, metadata, element, &mut 0, byte,
+                );
+            }
+            *logical += elements.width();
+            return;
+        }
         match &layout.kind {
             LayoutKind::Packed { width, range, .. }
                 if shared_elements(layout).is_none()
@@ -342,7 +386,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                     let position = *logical + position;
                     let bit = extract_region(builder, value, position, 1).unwrap();
                     let meta = metadata
-                        .map(|value| extract_region(builder, value, position * 4, 4).unwrap());
+                        .map(|value| extract_companion(builder, value, position, 1).unwrap());
                     let discriminant =
                         packed_discriminant(self.context, builder, encoding, bit, meta, 8).unwrap();
                     let pointer = unsafe {

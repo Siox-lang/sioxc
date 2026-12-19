@@ -289,3 +289,141 @@ fn constants_and_loop_variables_are_not_assignable_out_of_range() {
     );
     assert!(!shadowed.contains("error"), "{shadowed}");
 }
+
+/// A string or array literal on the right of a vector or an array of them
+/// takes that type in a testbench, as in hardware. `m and ["1111", "1XZ0"]`
+/// on `[unsigned<4>; 2]` kept the checker's `[[Char; 4]; 2]` and did not
+/// lower ("process value is invalid"); `u == "1010"` compared characters and
+/// was false; a literal with a metavalue (`u == "10X0"`) did not lower as an
+/// operand once typed. Each agrees with the hardware computing the same.
+#[cfg(feature = "llvm")]
+#[test]
+fn text_literal_operands_take_the_vector_type() {
+    let report = run(
+        "text",
+        r#"module m;
+use std::bits::unsigned;
+entity D {
+    m: [unsigned<4>; 2] in,
+    u: unsigned<4> in,
+    r: [unsigned<4>; 2] out,
+    o: [unsigned<4>; 2] out,
+    e: Bit out,
+    x: Bit out,
+    n: Bit out
+}
+impl D {
+    r = m and ["1111", "1XZ0"];
+    o = m or ["1111", "1XZ0"];
+    e = if u == "1010" { '1' } else { '0' };
+    x = if u == "10X0" { '1' } else { '0' };
+    n = if u != "10X0" { '1' } else { '0' };
+}
+#[test] entity T {}
+impl T {
+    let m: [unsigned<4>; 2] = ["1010", "0110"];
+    let u: unsigned<4> = "1010";
+    let r: [unsigned<4>; 2];
+    let o: [unsigned<4>; 2];
+    let e: Bit;
+    let x: Bit;
+    let n: Bit;
+    let dut: D = { .m = m, .u = u, .r = r, .o = o, .e = e, .x = x, .n = n };
+    check: process {
+        await 1ns;
+        let tr: [unsigned<4>; 2] = m and ["1111", "1XZ0"];
+        let to: [unsigned<4>; 2] = m or ["1111", "1XZ0"];
+        let te: Bit = if u == "1010" { '1' } else { '0' };
+        let tx: Bit = if u == "10X0" { '1' } else { '0' };
+        let tn: Bit = if u != "10X0" { '1' } else { '0' };
+        print!("|hw {} {} {} {} {} {} {}\n", r[0], r[1] == r[1], o[0], o[1], e, x, n);
+        print!("|tb {} {} {} {} {} {} {}\n", tr[0], tr[1] == tr[1], to[0], to[1], te, tx, tn);
+        print!("|same {} {}\n", tr == r, to == o);
+    }
+}
+"#,
+    );
+    // `0110 and 1XZ0` is `0XX0`, which as a vector equals nothing, itself
+    // included; the arrays compare whole, bit for bit, the same.
+    assert!(
+        report.contains("|hw 10 false 15 14 '1' '0' '1'"),
+        "{report}"
+    );
+    assert!(
+        report.contains("|tb 10 false 15 14 '1' '0' '1'"),
+        "{report}"
+    );
+    assert!(report.contains("|same true true"), "{report}");
+}
+
+/// A text literal is the left vector's under every bit operator: `u and
+/// "1100"`, `u or "1100"` and `u xor "1100"` were rejected where `u + "0001"`
+/// and `u and 12` were not (text has no type head to look an operator up
+/// by), and `m xor ["1100", "0011"]` where `m and [...]` was not.
+#[cfg(feature = "llvm")]
+#[test]
+fn text_literals_meet_every_bit_operator() {
+    let report = run(
+        "bits",
+        r#"module m;
+use std::bits::{signed, unsigned};
+entity D {
+    m: [unsigned<4>; 2] in,
+    u: unsigned<4> in,
+    s: signed<4> in,
+    a: unsigned<4> out,
+    o: unsigned<4> out,
+    x: unsigned<4> out,
+    am: unsigned<4> out,
+    om: unsigned<4> out,
+    mx: [unsigned<4>; 2] out,
+    sx: signed<4> out
+}
+impl D {
+    a = u and "1100";
+    o = u or "1100";
+    x = u xor "1100";
+    am = u and "1X00";
+    om = u or "1X00";
+    mx = m xor ["1100", "0011"];
+    sx = s xor "1111";
+}
+#[test] entity T {}
+impl T {
+    let m: [unsigned<4>; 2] = ["1010", "0110"];
+    let u: unsigned<4> = "1010";
+    let s: signed<4> = "1010";
+    let a: unsigned<4>;
+    let o: unsigned<4>;
+    let x: unsigned<4>;
+    let am: unsigned<4>;
+    let om: unsigned<4>;
+    let mx: [unsigned<4>; 2];
+    let sx: signed<4>;
+    let dut: D = {
+        .m = m, .u = u, .s = s, .a = a, .o = o, .x = x,
+        .am = am, .om = om, .mx = mx, .sx = sx
+    };
+    check: process {
+        await 1ns;
+        let ta: unsigned<4> = u and "1100";
+        let to: unsigned<4> = u or "1100";
+        let tx: unsigned<4> = u xor "1100";
+        let tam: unsigned<4> = u and "1X00";
+        let tom: unsigned<4> = u or "1X00";
+        let tmx: [unsigned<4>; 2] = m xor ["1100", "0011"];
+        let tsx: signed<4> = s xor "1111";
+        let hw: [unsigned<4>; 1] = [om];
+        let tb: [unsigned<4>; 1] = [tom];
+        let want: [unsigned<4>; 1] = ["1X10"];
+        print!("|hw {} {} {} {} {} {} {}\n", a, o, x, am, mx[0], mx[1], sx);
+        print!("|tb {} {} {} {} {} {} {}\n", ta, to, tx, tam, tmx[0], tmx[1], tsx);
+        print!("|meta {} {}\n", hw == tb, tb == want);
+    }
+}
+"#,
+    );
+    assert!(report.contains("|hw 8 14 6 8 6 5 5"), "{report}");
+    assert!(report.contains("|tb 8 14 6 8 6 5 5"), "{report}");
+    assert!(report.contains("|meta true true"), "{report}");
+}

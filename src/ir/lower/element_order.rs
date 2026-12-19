@@ -525,9 +525,12 @@ impl<'a> Lowering<'a> {
                     (id, hi, lo) = (base, low + hi, low + lo);
                     continue;
                 }
+                // Below the width it is cut to, a resize has its operand's
+                // bits, wherever they are decided.
                 ProcessValueKind::RawResize { operand }
                     if self.known_width(id).is_some_and(|width| hi < width)
-                        && self.known_width(operand).is_some_and(|width| hi < width) =>
+                        && (self.known_width(operand).is_some_and(|width| hi < width)
+                            || self.covers(operand, hi, 8)) =>
                 {
                     id = operand;
                     continue;
@@ -588,11 +591,24 @@ impl<'a> Lowering<'a> {
                                 }
                             }
                         }
+                        ProcessBinaryOp::Shr => {
+                            if let Some(by) = self.constant(right) {
+                                if self.covers(left, hi + by, 8) {
+                                    (id, hi, lo) = (left, hi + by, lo + by);
+                                    continue;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
                 _ => {}
             }
+            // What reaches above the bits of a value has zeros there.
+            let bits = self
+                .bits_width(id)
+                .filter(|&width| lo < width && width <= hi);
+            let hi = bits.map_or(hi, |width| width - 1);
             if lo == 0 && self.known_width(id) == Some(hi + 1) {
                 return Projection::Value(id);
             }
@@ -608,10 +624,36 @@ impl<'a> Lowering<'a> {
         self.source_evaluated_width(&value)
     }
 
+    /// The known width of a value that is bits, not a number: a wider reader
+    /// finds zeros above it, where it would extend a number's sign.
+    fn bits_width(&self, id: ProcessValueId) -> Option<u32> {
+        let width = self.known_width(id)?;
+        let arena = self.source_values.borrow();
+        let value = &arena.ir.values[id.0 as usize];
+        let typed = value.ty.is_some()
+            || (arena.ir.value_layouts.get(id.0 as usize)).is_some_and(Option::is_some);
+        let bits = match &value.kind {
+            ProcessValueKind::Number(_)
+            | ProcessValueKind::BitSlice { .. }
+            | ProcessValueKind::RawResize { .. } => true,
+            ProcessValueKind::Binary { operation, .. } => matches!(
+                operation,
+                ProcessBinaryOp::And
+                    | ProcessBinaryOp::Or
+                    | ProcessBinaryOp::Xor
+                    | ProcessBinaryOp::Shl
+                    | ProcessBinaryOp::Shr
+            ),
+            _ => false,
+        };
+        (bits && !typed).then_some(width)
+    }
+
     /// Whether bit `hi` of a value means the same wherever it is used: it is
-    /// one of the value's own, or a constant or a mask decides it.
+    /// one of the value's own, or a constant or a mask decides it, or it is
+    /// above the bits a value is.
     fn covers(&self, id: ProcessValueId, hi: u32, depth: u32) -> bool {
-        if self.known_width(id).is_some_and(|width| hi < width) {
+        if self.known_width(id).is_some_and(|width| hi < width) || self.bits_width(id).is_some() {
             return true;
         }
         let kind = self.source_values.borrow().ir.values[id.0 as usize]
@@ -668,7 +710,13 @@ impl<'a> Lowering<'a> {
             let bit = |at: u32| words.get(at as usize / 64).copied().unwrap_or(0) >> (at % 64) & 1;
             return (lo..=hi).all(|at| bit(at) == u64::from(ones));
         }
-        if ones || depth == 0 {
+        if ones {
+            return false;
+        }
+        if self.bits_width(id).is_some_and(|width| lo >= width) {
+            return true;
+        }
+        if depth == 0 {
             return false;
         }
         let kind = self.source_values.borrow().ir.values[id.0 as usize]
@@ -833,7 +881,7 @@ fn shifted_up(words: &[u64], by: u32) -> Vec<u64> {
 }
 
 /// The bits `hi..=lo` of little-endian words.
-fn bits_of(words: &[u64], hi: u32, lo: u32) -> Vec<u64> {
+pub(super) fn bits_of(words: &[u64], hi: u32, lo: u32) -> Vec<u64> {
     let word = |at: usize| words.get(at).copied().unwrap_or(0);
     let width = hi - lo + 1;
     (0..width.div_ceil(64))

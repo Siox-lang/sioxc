@@ -164,7 +164,13 @@ impl<'a> Checker<'a> {
         coerces_to_owner: bool,
     ) -> Option<Option<OperatorOutput>> {
         let owner = self.ty_head(left)?;
-        let input = self.ty_head(right).or_else(|| self.tuple_key(right))?;
+        // A literal that coerces to the owner is the owner's, whatever its
+        // own type: text (`[Char; 4]`) has no head, and `u and "1100"` found
+        // no operator where `u + "0001"` and `u and 12` did.
+        let input = self
+            .ty_head(right)
+            .or_else(|| self.tuple_key(right))
+            .or_else(|| coerces_to_owner.then(|| owner.clone()))?;
         self.operator_sigs
             .get(&(symbol.to_string(), owner.clone()))
             .and_then(|signatures| {

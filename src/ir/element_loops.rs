@@ -17,12 +17,17 @@
 //! result is never wrong, only no cheaper, and it is used only where it costs
 //! less than the writes it replaces. Elements that depend on each other give an
 //! expression each and so keep their own writes.
+//!
+//! A loop's result need not go to a signal: a local written by element and
+//! then read by an expression (`integer(m)`, `m + k`, a function's return) is
+//! the same chain of writes, and becomes the same words in its place.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::Discriminant;
 
 use super::process::{
     any_process_value_dependency, for_each_process_value_dependency, integer_words_width,
+    process_instruction_values, process_terminator_values, remap_process_value_dependencies,
 };
 use super::*;
 use crate::types::Ty;
@@ -38,7 +43,8 @@ use gates::{Bit, Functions, Gates};
 /// view of them.
 pub(crate) fn merge_element_loops(design: &mut Design) -> Result<(), derive::SchedulerError> {
     let loops = written_by_element(design);
-    if loops.is_empty() {
+    let ir = &design.process_ir;
+    if loops.is_empty() && read_by_expressions(ir, &ir.processes).0.is_empty() {
         return Ok(());
     }
     let writers = writers(&design.process_ir);
@@ -57,6 +63,38 @@ pub(crate) fn merge_element_loops(design: &mut Design) -> Result<(), derive::Sch
             writes.replace(&mut processes[writes.process], value, guarded);
             changed = true;
         }
+    }
+    // The values each of those writes now reads are known; what is left is
+    // read by expressions.
+    let start = arena.ir.values.len();
+    let (roots, read) = read_by_expressions(arena.ir, &processes);
+    let mut merged = HashMap::new();
+    let mut replaced = HashMap::new();
+    for root in roots {
+        let name = arena.name(root);
+        let operand = match merged.get(&name) {
+            Some(operand) => *operand,
+            None => {
+                let operand = arena.in_place(name);
+                merged.insert(name, operand);
+                operand
+            }
+        };
+        let Some(operand) = operand else { continue };
+        let mut value = arena.ir.values[root.0 as usize].clone();
+        value.kind = Kind::RawResize { operand };
+        let layout = arena.ir.value_layouts.get(root.0 as usize).cloned();
+        replaced.insert(root, arena.append(value, layout.flatten()));
+    }
+    if let Some(first) = replaced.keys().min_by_key(|root| root.0).copied() {
+        let read = |value: ProcessValueId| read.contains(&value) || value.0 as usize >= start;
+        let moved = arena.rebuild(replaced, first, read);
+        for process in &mut processes {
+            if !matches!(process.region, ProcessRegion::Procedural) {
+                remap_reads(process, &moved);
+            }
+        }
+        changed = true;
     }
     design.process_ir.processes = processes;
     if changed {
@@ -181,6 +219,178 @@ fn written_by_element(design: &Design) -> Vec<Writes> {
         }
     }
     loops
+}
+
+/// The results of element loops that hardware processes read other than by
+/// writing them to a signal: each element write that follows another
+/// ([`written_over`]) and is read by more than the write after it, the
+/// latest first, so that a loop is tried before the loops it reads. With
+/// them, every value those processes read.
+fn read_by_expressions(
+    ir: &ProcessIr,
+    processes: &[ProcessCfg],
+) -> (Vec<ProcessValueId>, HashSet<ProcessValueId>) {
+    let kind = |id: ProcessValueId| &ir.values[id.0 as usize].kind;
+    let mut seen = HashSet::new();
+    let mut whole = HashSet::new();
+    for process in processes {
+        if matches!(process.region, ProcessRegion::Procedural) {
+            continue;
+        }
+        let mut pending: Vec<_> = process
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                let read = block
+                    .instructions
+                    .iter()
+                    .flat_map(process_instruction_values);
+                read.chain(process_terminator_values(&block.terminator))
+            })
+            .collect();
+        whole.extend(pending.iter().copied());
+        while let Some(value) = pending.pop() {
+            if seen.insert(value) {
+                for_each_process_value_dependency(kind(value), |operand| pending.push(operand));
+            }
+        }
+    }
+    // Operands first: a value is computed only from those before it.
+    let mut order: Vec<_> = seen.iter().copied().collect();
+    order.sort_unstable_by_key(|value| value.0);
+    let mut prior = HashMap::new();
+    // The values that read the one a write starts from as part of it.
+    let mut within = HashSet::new();
+    let mut nodes = Vec::new();
+    for &value in &order {
+        nodes.clear();
+        if let Some(over) = written_over(ir, value, &prior, &mut nodes) {
+            prior.insert(value, over);
+            within.extend(nodes.iter().map(|node| (*node, over)));
+        }
+    }
+    for &value in &order {
+        for_each_process_value_dependency(kind(value), |operand| {
+            if !within.contains(&(value, operand)) {
+                whole.insert(operand);
+            }
+        });
+    }
+    let mut roots: Vec<_> = whole
+        .into_iter()
+        .filter(|value| {
+            prior
+                .get(value)
+                .is_some_and(|over| prior.contains_key(over))
+        })
+        .collect();
+    roots.sort_unstable_by_key(|value| std::cmp::Reverse(value.0));
+    (roots, seen)
+}
+
+/// The value an element write changes part of, if `value` is one:
+/// `(prior and clear) or (part << at)`, or that or `prior` as a guard
+/// chooses. `prior` has the writes among the values before; `nodes` gets
+/// the values of this one that may read what it changes, but for those of
+/// a write it chooses, which are known already.
+fn written_over(
+    ir: &ProcessIr,
+    value: ProcessValueId,
+    prior: &HashMap<ProcessValueId, ProcessValueId>,
+    nodes: &mut Vec<ProcessValueId>,
+) -> Option<ProcessValueId> {
+    let kind = |id: ProcessValueId| &ir.values[id.0 as usize].kind;
+    let over = match *kind(value) {
+        Kind::Select {
+            then_value,
+            else_value,
+            ..
+        } => {
+            if prior.get(&then_value) == Some(&else_value) {
+                else_value
+            } else if prior.get(&else_value) == Some(&then_value) {
+                then_value
+            } else {
+                return None;
+            }
+        }
+        Kind::Binary {
+            operation: Op::Or,
+            left,
+            right,
+        } if matches!(
+            kind(right),
+            Kind::Binary {
+                operation: Op::Shl,
+                ..
+            }
+        ) =>
+        {
+            nodes.push(right);
+            match *kind(left) {
+                Kind::Binary {
+                    operation: Op::And,
+                    left: over,
+                    right: clear,
+                } if matches!(kind(clear), Kind::Number(_)) => {
+                    nodes.push(left);
+                    over
+                }
+                _ => left,
+            }
+        }
+        _ => return None,
+    };
+    nodes.push(value);
+    Some(over)
+}
+
+/// Read `moved[v]` in place of each value `v` a process reads.
+fn remap_reads(process: &mut ProcessCfg, moved: &HashMap<ProcessValueId, ProcessValueId>) {
+    let remap = |value: &mut ProcessValueId| {
+        if let Some(new) = moved.get(value) {
+            *value = *new;
+        }
+    };
+    for block in &mut process.blocks {
+        for instruction in &mut block.instructions {
+            match instruction {
+                ProcessInstruction::Declare { initializer, .. } => {
+                    initializer.iter_mut().for_each(remap);
+                }
+                ProcessInstruction::Assign { target, value, .. } => {
+                    remap(target);
+                    remap(value);
+                }
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => [target, value, delay].into_iter().for_each(remap),
+                ProcessInstruction::Runtime {
+                    arguments, format, ..
+                } => {
+                    arguments.iter_mut().for_each(remap);
+                    for part in format.iter_mut().flatten() {
+                        if let ProcessFormatPart::Value { value, .. } = part {
+                            remap(value);
+                        }
+                    }
+                }
+            }
+        }
+        match &mut block.terminator {
+            ProcessTerminator::Return { value, .. } => value.iter_mut().for_each(remap),
+            ProcessTerminator::Branch { condition, .. } => remap(condition),
+            ProcessTerminator::Match { scrutinee, .. } => remap(scrutinee),
+            ProcessTerminator::For { iterable, .. } => remap(iterable),
+            ProcessTerminator::Suspend { arguments, .. } => arguments.iter_mut().for_each(remap),
+            ProcessTerminator::Goto(_)
+            | ProcessTerminator::Stop { .. }
+            | ProcessTerminator::Finish { .. } => {}
+        }
+    }
 }
 
 /// Whether a value puts two or more parts in a word, one after the other.
@@ -652,6 +862,57 @@ impl<'d> Arena<'d> {
         cost
     }
 
+    /// The words that give a value read by expressions, if they cost less
+    /// than what it is computed from now.
+    fn in_place(&mut self, value: ProcessValueId) -> Option<ProcessValueId> {
+        if self.acts(value) {
+            return None;
+        }
+        let width = self.width(value)?;
+        let (gates, bits) = Trace::bits(self, value, width, None)?;
+        let words = words::Words::new(self, &gates, &bits)?;
+        let plan = Plan {
+            root: value,
+            guarded: false,
+            words: Some(words),
+        };
+        let cost = plan.words.as_ref()?.cost(self);
+        if cost >= self.cost(&[&plan], &[]) {
+            return None;
+        }
+        let operand = plan.words?.merged(self);
+        (self.same(operand) != value).then_some(operand)
+    }
+
+    /// `moved` with every value from `first` on that `read` asks for and that
+    /// is computed from a moved one, moved: a value is computed only from
+    /// those before it, so each is added again after the values it now reads.
+    fn rebuild(
+        &mut self,
+        mut moved: HashMap<ProcessValueId, ProcessValueId>,
+        first: ProcessValueId,
+        read: impl Fn(ProcessValueId) -> bool,
+    ) -> HashMap<ProcessValueId, ProcessValueId> {
+        for at in first.0..self.ir.values.len() as u32 {
+            let id = ProcessValueId(at);
+            if moved.contains_key(&id) || !read(id) {
+                continue;
+            }
+            let from = |operand| moved.contains_key(&operand);
+            if !any_process_value_dependency(self.kind(id), from) {
+                continue;
+            }
+            let mut value = self.ir.values[at as usize].clone();
+            remap_process_value_dependencies(&mut value.kind, |operand| {
+                moved.get(&operand).copied().unwrap_or(operand)
+            });
+            let layout = self.ir.value_layouts.get(at as usize).cloned();
+            let copy = self.append(value, layout.flatten());
+            moved.insert(id, copy);
+        }
+        moved
+    }
+
     /// The value of a plan, as one of the kind the last write had.
     fn merge(&mut self, writes: &Writes, plan: Plan) -> ProcessValueId {
         let last = writes
@@ -863,6 +1124,11 @@ impl<'a, 'd> Trace<'a, 'd> {
             } => match operation {
                 Op::And if known(right, at) == Some(false) => Some(false),
                 Op::And if known(left, at) == Some(false) => Some(false),
+                Op::Or => match (known(left, at), known(right, at)) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                },
                 Op::Shl => {
                     let by = self.arena.small(right)?;
                     at.checked_sub(by).map_or(Some(false), |at| known(left, at))

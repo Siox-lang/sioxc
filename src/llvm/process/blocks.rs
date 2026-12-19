@@ -192,7 +192,13 @@ pub(super) fn block_is_supported(
             });
             let array = array_loop_shape(design, *iterable).is_some_and(|array| {
                 let layout = array.layout;
-                Some(array.element_width) == local_width(design, process.id, *local)
+                // An element of an array of vectors or structs is taken out of
+                // its field.
+                let element_width = match composite_element(layout) {
+                    Some((element, _)) => layout_width(element),
+                    None => Some(array.element_width),
+                };
+                element_width == local_width(design, process.id, *local)
                     && layout_width(layout)
                         .is_some_and(|width| width <= super::super::emit::LLVM_MAX_INT_BITS)
                     && process_value_supported_in_layout(design, *iterable, layout, values)

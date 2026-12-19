@@ -37,6 +37,9 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Compatibility helpers exchange captured effects through object state,
     /// not SSA values belonging to a different LLVM function.
     pub(super) hardware_calls: bool,
+    /// The value is one the IR wrote plane by plane, as for a signal: an
+    /// operation on a vector is that operation on its bits.
+    pub(super) plain_planes: bool,
     pub(super) evaluating_hardware_call: Option<ProcessValueId>,
     pub(super) debug: Option<&'checks DebugInfo<'ctx, 'checks>>,
     /// Runtime-owned inspection views belong to the current test root.
@@ -53,6 +56,11 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) inherited: Option<Inherited<'ctx>>,
     /// Memoized [`exact_width`](Self::exact_width) of arena values.
     exact_widths: HashMap<ProcessValueId, Option<u32>>,
+    /// Where set, a value holding checks and no effect is built once, and its
+    /// checks latch when the statement ends ([`super::checks`]).
+    pub(super) deferred: Option<Deferred<'ctx, 'checks>>,
+    /// Where set, signals are read in place in the state planes.
+    pub(super) planes: Option<&'checks StatePlanes>,
 }
 
 /// Values by key, each with the block that computed it.
@@ -135,6 +143,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             activity_sensitive,
             meta_free,
             hardware_calls: false,
+            plain_planes: false,
             evaluating_hardware_call: None,
             debug: None,
             debug_root: None,
@@ -145,6 +154,8 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             source_results: HashMap::new(),
             inherited: None,
             exact_widths: HashMap::new(),
+            deferred: None,
+            planes: None,
         }
     }
 
@@ -301,6 +312,37 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.signals.clear();
         self.source_results.clear();
         self.inherited = None;
+        self.forget_checks();
+    }
+
+    /// Cache `value` as `key`'s, under the activity its entry is stored by.
+    pub(super) fn insert_emitted(
+        &mut self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, Option<u32>),
+        value: IntValue<'ctx>,
+    ) {
+        let key = (key.0, self.stored(key.0, key.1), key.2);
+        self.emitted.insert(key, value);
+    }
+
+    /// [`Self::insert_emitted`] for a value at a contextual width.
+    pub(super) fn insert_contextual(
+        &mut self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, u32, bool),
+        value: IntValue<'ctx>,
+    ) {
+        let key = (key.0, self.stored(key.0, key.1), key.2, key.3);
+        self.contextual.insert(key, value);
+    }
+
+    /// [`Self::insert_emitted`] for a companion.
+    pub(super) fn insert_metadata(
+        &mut self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, SourceLayout),
+        value: IntValue<'ctx>,
+    ) {
+        let key = (key.0, self.stored(key.0, key.1), key.2);
+        self.metadata.insert(key, value);
     }
 
     /// Hand the values that read no mutable place to the blocks `block`
@@ -316,23 +358,36 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             from: &mut HashMap<K, V>,
             to: &mut ByBlock<K, V>,
             block: usize,
-            free: impl Fn(&K) -> bool,
+            free: impl Fn(&K, &V) -> bool,
         ) {
-            for (key, value) in from.extract_if(|key, _| free(key)) {
+            for (key, value) in from.extract_if(|key, value| free(key, value)) {
                 to.entry(key).or_default().push((block, value));
             }
         }
-        let free =
-            |value: ProcessValueId| place_free.get(value.0 as usize).copied().unwrap_or(false);
-        hand(&mut self.emitted, &mut values.emitted, block, |key| {
-            free(key.0)
+        let mut emitted = std::mem::take(&mut self.emitted);
+        let mut contextual = std::mem::take(&mut self.contextual);
+        let mut metadata = std::mem::take(&mut self.metadata);
+        // A value whose checks latched only where selected is not reused
+        // where it may be reached otherwise.
+        let free = |value: ProcessValueId, built: &IntValue<'ctx>| {
+            place_free.get(value.0 as usize).copied().unwrap_or(false)
+                && self.covered(value, *built)
+        };
+        hand(&mut emitted, &mut values.emitted, block, |key, value| {
+            free(key.0, value)
         });
-        hand(&mut self.contextual, &mut values.contextual, block, |key| {
-            free(key.0)
+        hand(
+            &mut contextual,
+            &mut values.contextual,
+            block,
+            |key, value| free(key.0, value),
+        );
+        hand(&mut metadata, &mut values.metadata, block, |key, value| {
+            free(key.0, value)
         });
-        hand(&mut self.metadata, &mut values.metadata, block, |key| {
-            free(key.0)
-        });
+        self.emitted = emitted;
+        self.contextual = contextual;
+        self.metadata = metadata;
     }
 
     /// The companion already built of `key`.
@@ -340,23 +395,38 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         &self,
         key: &(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout),
     ) -> Option<IntValue<'ctx>> {
-        self.metadata.get(key).copied().or_else(|| {
-            let (values, block) = self.inherited.as_ref()?;
-            let values = values.borrow();
-            values.get(&values.metadata, key, *block)
-        })
+        let active = key.1;
+        let stored = self.stored(key.0, key.1);
+        let normalized;
+        let key = if stored == active {
+            key
+        } else {
+            normalized = (key.0, stored, key.2.clone());
+            &normalized
+        };
+        if let Some(value) = self.metadata.get(key).copied() {
+            return self.reuse(key.0, active, value).then_some(value);
+        }
+        let (values, block) = self.inherited.as_ref()?;
+        let values = values.borrow();
+        values.get(&values.metadata, key, *block)
     }
 
     pub(super) fn emitted_value(
         &self,
         key: (ProcessValueId, Option<IntValue<'ctx>>, Option<u32>),
     ) -> Option<IntValue<'ctx>> {
+        let active = key.1;
+        let key = (key.0, self.stored(key.0, key.1), key.2);
+        if let Some(value) = self.emitted.get(&key).copied() {
+            return self.reuse(key.0, active, value).then_some(value);
+        }
         let inherited = || {
             let (values, block) = self.inherited.as_ref()?;
             let values = values.borrow();
             values.get(&values.emitted, &key, *block)
         };
-        (self.emitted.get(&key).copied().or_else(inherited)).or_else(|| {
+        inherited().or_else(|| {
             // Debug predicates must not re-expand a source value that already
             // ran unconditionally. Cache pruning ensures that it dominates.
             (self.debug.is_some() && key.1.is_some())
@@ -369,12 +439,17 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         &self,
         key: (ProcessValueId, Option<IntValue<'ctx>>, u32, bool),
     ) -> Option<IntValue<'ctx>> {
+        let active = key.1;
+        let key = (key.0, self.stored(key.0, key.1), key.2, key.3);
+        if let Some(value) = self.contextual.get(&key).copied() {
+            return self.reuse(key.0, active, value).then_some(value);
+        }
         let inherited = || {
             let (values, block) = self.inherited.as_ref()?;
             let values = values.borrow();
             values.get(&values.contextual, &key, *block)
         };
-        (self.contextual.get(&key).copied().or_else(inherited)).or_else(|| {
+        inherited().or_else(|| {
             (self.debug.is_some() && key.1.is_some())
                 .then(|| self.contextual.get(&(key.0, None, key.2, key.3)).copied())
                 .flatten()
@@ -427,6 +502,37 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
 /// Emit an arena value and convert it to the operation's contextual width.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_value_at<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    width: u32,
+    signed: bool,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_value_at_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        width,
+        signed,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_value_at`] once its request is recorded.
+#[allow(clippy::too_many_arguments)]
+fn process_value_at_built<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -513,7 +619,7 @@ pub(super) fn process_value_at<'ctx>(
                 )
             },
         )?;
-        cache.contextual.insert(key, emitted);
+        cache.insert_contextual(key, emitted);
         debug::capture_value(builder, design, cache, id, emitted);
         return Some(emitted);
     }
@@ -545,7 +651,7 @@ pub(super) fn process_value_at<'ctx>(
             .and_then(|_| cache.wider_contextual_value(key))
         {
             let value = fit(builder, wider, width)?;
-            cache.contextual.insert(key, value);
+            cache.insert_contextual(key, value);
             debug::capture_value(builder, design, cache, id, value);
             return Some(value);
         }
@@ -558,7 +664,7 @@ pub(super) fn process_value_at<'ctx>(
                 .find_map(|narrower| cache.contextual_value((key.0, key.1, narrower, signed)))
             {
                 let value = fit_signed(builder, narrower, width)?;
-                cache.contextual.insert(key, value);
+                cache.insert_contextual(key, value);
                 debug::capture_value(builder, design, cache, id, value);
                 return Some(value);
             }
@@ -621,7 +727,7 @@ pub(super) fn process_value_at<'ctx>(
             _ => None,
         };
         if let Some(value) = contextual {
-            cache.contextual.insert(key, value);
+            cache.insert_contextual(key, value);
             debug::capture_value(builder, design, cache, id, value);
             return Some(value);
         }
@@ -702,23 +808,11 @@ pub(super) fn process_select<'ctx>(
     let (then_active, else_active) = if !checked_arms {
         (None, None)
     } else {
-        let then_active = match active {
-            Some(outer) => Some(
-                builder
-                    .build_and(outer, condition, "pv.select.then.active")
-                    .ok()?,
-            ),
-            None => Some(condition),
-        };
+        let then_active =
+            Some(cache.narrow(builder, active, condition, "pv.select.then.active")?);
         let not_selected = builder.build_not(condition, "pv.select.not").ok()?;
-        let else_active = match active {
-            Some(outer) => Some(
-                builder
-                    .build_and(outer, not_selected, "pv.select.else.active")
-                    .ok()?,
-            ),
-            None => Some(not_selected),
-        };
+        let else_active =
+            Some(cache.narrow(builder, active, not_selected, "pv.select.else.active")?);
         (then_active, else_active)
     };
     let then_value = process_value_at(
@@ -787,6 +881,12 @@ fn process_value_signed_here(
     let Some(value) = design.process_ir.values.get(id.0 as usize) else {
         return Ok(false);
     };
+    // A checked index is its index, passed on unchanged: an `integer<0..2>`
+    // holding 2 in two bits is no -2 because the check is typed `integer`.
+    // Read as one, `vs[i] = 6` wrote `vs[1]`.
+    if let ProcessValueKind::CheckedIndex { index, .. } = value.kind {
+        return Err(vec![index]);
+    }
     let event = matches!(
         value.kind,
         ProcessValueKind::Signal {
@@ -1274,6 +1374,7 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
+                element: left_composite,
             },
             LayoutKind::Packed {
                 width: right_width,
@@ -1281,6 +1382,7 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
+                element: right_composite,
             },
         ) => {
             left_width == right_width
@@ -1288,6 +1390,10 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 && left_family == right_family
                 && left_range == right_range
                 && left_element == right_element
+                && match (left_composite, right_composite) {
+                    (Some(left), Some(right)) => source_layout_same_shape(left, right),
+                    (left, right) => left.is_none() && right.is_none(),
+                }
         }
         (
             LayoutKind::Array {

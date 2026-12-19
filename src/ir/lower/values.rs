@@ -64,9 +64,12 @@ impl<'a> Lowering<'a> {
             // all `'X'` where `std_logic_1164` inverts per element and leaves
             // `1111X011`.
             let value = lower(rhs);
-            self.source_values
-                .borrow_mut()
-                .binary(BinOp::Xor, &value, &mask, ast::expr_span(rhs))
+            let mut arena = self.source_values.borrow_mut();
+            let complement = arena.binary(BinOp::Xor, &value, &mask, ast::expr_span(rhs));
+            if let Expr::Canonical { value, .. } = &complement {
+                arena.complements.insert(*value);
+            }
+            complement
         })
     }
 
@@ -92,7 +95,8 @@ impl<'a> Lowering<'a> {
                             left: 0,
                             right: i64::from(*len) - 1,
                         };
-                        Some(SourceLayout::array(span, Some(range), element))
+                        let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+                        Some(SourceLayout::array(span, Some(range), element, &holds))
                     }
                     // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
@@ -116,6 +120,7 @@ impl<'a> Lowering<'a> {
                                     right: *low,
                                 }),
                                 element_enum: self.array_element_enum(&family),
+                                element: None,
                                 family,
                             },
                         })
@@ -171,6 +176,9 @@ impl<'a> Lowering<'a> {
             if let Some(value) = self.source_block_aggregate_access(e, env) {
                 return value;
             }
+            if let Some(value) = self.source_composite_access(e, env) {
+                return value;
+            }
             if let Some(value) = self.source_signal_aggregate_access(e, env) {
                 return value;
             }
@@ -190,6 +198,12 @@ impl<'a> Lowering<'a> {
                     return Val::Fields(fields);
                 }
             }
+            // An element of a constant table at a run-time index (`TABLE[i]`).
+            if matches!(e, ast::Expr::Index { .. } | ast::Expr::Field { .. }) {
+                if let Some(value) = self.lower_const_table_val(e) {
+                    return value;
+                }
+            }
             // An element of a call's result, read against these bindings: a
             // function's `split3(x)[k]` lowered its `k` without them.
             if matches!(e, ast::Expr::Index { .. }) {
@@ -203,6 +217,9 @@ impl<'a> Lowering<'a> {
             // width (inline_op stashes it under the "param::attr" key).
             ast::Expr::SysAttr { base, attr, .. } => {
                 if attr.text == "old" {
+                    if let Some(value) = self.source_composite_read(base, env, true) {
+                        return value;
+                    }
                     if let Some(place) = self.source_place(base) {
                         if matches!(
                             place.layout.kind,
@@ -811,7 +828,13 @@ impl<'a> Lowering<'a> {
                 }
                 Val::Fields(fields)
             }
-            _ => self.lower_val_env(base, env),
+            _ => {
+                let value = self.lower_val_env(base, env);
+                match self.source_operand_layout(base, env) {
+                    Some(layout) => self.spread_composites(value, &layout, ast::expr_span(base)),
+                    None => value,
+                }
+            }
         };
         let Val::Fields(fields) = value else {
             return None;
@@ -1001,6 +1024,13 @@ impl<'a> Lowering<'a> {
                 };
             }
             return Expr::Unknown;
+        }
+        if attr == "old" {
+            if let Some(Val::Scalar(value)) =
+                self.source_composite_read(base, &HashMap::new(), true)
+            {
+                return value;
+            }
         }
         if let Some((signal, part)) = self.packed_part(base) {
             let span = ast::expr_span(base);

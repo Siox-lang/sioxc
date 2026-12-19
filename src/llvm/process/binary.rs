@@ -17,6 +17,20 @@ pub(super) fn process_bitwise_chain<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let sparse = sparse_chain(
+        context,
+        module,
+        builder,
+        design,
+        root,
+        width,
+        active,
+        index_sites,
+        cache,
+    );
+    if let Some(Some(value)) = sparse {
+        return Some(value);
+    }
     let mut pending = vec![(root, 0, active)];
     let mut operands = Vec::new();
     while let Some((id, phase, active)) = pending.pop() {
@@ -102,7 +116,7 @@ pub(super) fn process_bitwise_chain<'ctx>(
             } => builder.build_xor(left, right, "pv.xor").ok()?,
             _ => unreachable!("only equal-width bitwise nodes are scheduled"),
         };
-        cache.emitted.insert(key, value);
+        cache.insert_emitted(key, value);
         debug::capture_value(builder, design, cache, id, value);
         operands.push(value);
     }
@@ -130,12 +144,12 @@ fn binary_right_activity<'ctx>(
     } else {
         builder.build_not(left, "pv.or.right.active").ok()?
     };
-    Some(Some(match active {
-        Some(active) => builder
-            .build_and(active, required, "pv.logical.right.active")
-            .ok()?,
-        None => required,
-    }))
+    Some(Some(cache.narrow(
+        builder,
+        active,
+        required,
+        "pv.logical.right.active",
+    )?))
 }
 
 /// Emit a normalized scalar binary operation with the same defined corner
@@ -160,6 +174,40 @@ pub(super) fn process_binary<'ctx>(
     let right_width = design.process_ir.values.get(right.0 as usize)?.bit_width?;
     let span = design.process_ir.values.get(id.0 as usize)?.span;
     let (left_id, right_id) = (left, right);
+
+    // Places of one shape in different frames compare element by element.
+    if let (ProcessBinaryOp::Eq | ProcessBinaryOp::Ne, Some(layout)) =
+        (operation, common_frame(design, left, right))
+    {
+        let mut operand = |id| {
+            process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )
+        };
+        // An aggregate's own width may be more than the frame's: an array
+        // literal of 64-bit integers compared in a storage's 2-bit frame.
+        let width = layout_width(layout)?;
+        let (left, right) = (
+            fit(builder, operand(left)?, width)?,
+            fit(builder, operand(right)?, width)?,
+        );
+        let predicate = match operation {
+            ProcessBinaryOp::Eq => IntPredicate::EQ,
+            _ => IntPredicate::NE,
+        };
+        let result = builder
+            .build_int_compare(predicate, left, right, "pv.frames.eq")
+            .ok()?;
+        return fit(builder, result, result_width);
+    }
 
     if matches!(
         operation,
@@ -348,7 +396,17 @@ pub(super) fn process_binary<'ctx>(
         operation,
         ProcessBinaryOp::Shl | ProcessBinaryOp::Shr | ProcessBinaryOp::ArithmeticShr
     ) {
-        let shift_width = operand_width.max(right_width);
+        // An amount that cannot reach the width, as the position an index
+        // gives, shifts at the width with no range check: checked at the
+        // amount's 64 bits, a run-time element write took six instructions
+        // a shift.
+        let reach =
+            largest(design, right_id).is_some_and(|amount| amount < u64::from(operand_width));
+        let shift_width = if reach {
+            operand_width
+        } else {
+            operand_width.max(right_width)
+        };
         let left = process_value_at(
             context,
             module,
@@ -374,6 +432,21 @@ pub(super) fn process_binary<'ctx>(
             cache,
         )?;
         let ty = left.get_type();
+        if reach {
+            let shifted = if matches!(operation, ProcessBinaryOp::Shl) {
+                builder.build_left_shift(left, right, "pv.shl").ok()?
+            } else {
+                builder
+                    .build_right_shift(
+                        left,
+                        right,
+                        matches!(operation, ProcessBinaryOp::ArithmeticShr),
+                        "pv.shr",
+                    )
+                    .ok()?
+            };
+            return fit(builder, shifted, result_width);
+        }
         // A constant amount inside the width needs no range check: the
         // checked form cost five instructions more per shift, 1,700 of them
         // in one unrolled square root.
@@ -528,7 +601,15 @@ pub(super) fn process_binary<'ctx>(
     };
     let natural = natural_value(id) || natural_value(left_id) || natural_value(right_id);
     let fail = |failed: IntValue<'ctx>, kind: ArithmeticFailure| {
-        latch_arithmetic_failure(context, module, builder, design, failed, kind, active, span)
+        cache.check(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            Check::Arithmetic { failed, kind, span },
+            active,
+        )
     };
     // `natural` `+ - *`: LLVM's overflow intrinsics at 64 bits; a wider
     // operation is exact, and its result must keep the bits above 64 clear.
@@ -649,15 +730,18 @@ pub(super) fn process_binary<'ctx>(
             // `x % 1` and `x % -1` are both 0, so a divisor of 1 stands in
             // for -1 (dodging `MIN % -1`) and for zero.
             if integer {
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    is_zero,
-                    ArithmeticFailure::DivisionByZero,
+                    id,
+                    Check::Arithmetic {
+                        failed: is_zero,
+                        kind: ArithmeticFailure::DivisionByZero,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
             }
             let unsafe_divisor = builder
@@ -699,15 +783,18 @@ pub(super) fn process_binary<'ctx>(
                 .build_and(is_minimum, is_negative_one, "pv.sdiv.overflow")
                 .ok()?;
             if integer {
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    is_zero,
-                    ArithmeticFailure::DivisionByZero,
+                    id,
+                    Check::Arithmetic {
+                        failed: is_zero,
+                        kind: ArithmeticFailure::DivisionByZero,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
             }
             let unsafe_divisor = builder.build_or(is_zero, overflow, "pv.sdiv.unsafe").ok()?;
@@ -756,6 +843,40 @@ pub(super) fn process_binary<'ctx>(
         | ProcessBinaryOp::Custom(_) => return None,
     };
     fit(builder, result, result_width)
+}
+
+/// The largest value `id` has, read at any width, where its operations show
+/// one: a constant, a value resized from a narrower one, or their product.
+fn largest(design: &Design, id: ProcessValueId) -> Option<u64> {
+    let value = design.process_ir.values.get(id.0 as usize)?;
+    let ones = |width: u32| u64::MAX.checked_shr(64 - width.min(64)).unwrap_or(0);
+    match &value.kind {
+        ProcessValueKind::Number(ProcessNumber::Integer(words)) => match words.as_slice() {
+            [] => Some(0),
+            [word, rest @ ..] => rest.iter().all(|word| *word == 0).then_some(*word),
+        },
+        // Resized from its operand as that is, cut or zero-extended; a
+        // vector of an integer may be sign-extended instead.
+        ProcessValueKind::RawResize { operand }
+            if !matches!(value.ty, Some(siox::types::Ty::Array { .. })) =>
+        {
+            let operand_width = design
+                .process_ir
+                .values
+                .get(operand.0 as usize)?
+                .bit_width?;
+            let natural = largest(design, *operand).map_or(ones(operand_width), |largest| {
+                largest.min(ones(operand_width))
+            });
+            Some(natural.min(ones(value.bit_width?)))
+        }
+        ProcessValueKind::Binary {
+            operation: ProcessBinaryOp::Mul,
+            left,
+            right,
+        } => largest(design, *left)?.checked_mul(largest(design, *right)?),
+        _ => None,
+    }
 }
 
 /// Width of the packed-vector domain governing a comparison. Integer
@@ -844,7 +965,6 @@ pub(super) fn dynamic_index_position<'ctx>(
     index: ProcessValueId,
     range: LayoutRange,
     source_order: bool,
-    arithmetic_width: u32,
     active: Option<IntValue<'ctx>>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
@@ -856,13 +976,22 @@ pub(super) fn dynamic_index_position<'ctx>(
     // A signed index sign-extends: `arr[i]` with `i: signed<4> = -2` on
     // `[T; -2..0]` read the element two past it (#345).
     let signed = process_value_is_signed(design, index);
+    // At the index's own width, at least a word's: a valid index's position
+    // is below `count` there too. It was the width of the whole array, so an
+    // `i640` urem found an element of ten words.
+    let width = design
+        .process_ir
+        .values
+        .get(index.0 as usize)?
+        .bit_width?
+        .max(super::super::ABI_WORD_BITS);
     let index = process_value_at(
         context,
         module,
         builder,
         design,
         index,
-        arithmetic_width,
+        width,
         signed,
         active,
         index_sites,
@@ -877,7 +1006,9 @@ pub(super) fn dynamic_index_position<'ctx>(
         (range.right, range.ascending())
     };
     let origin = ty.const_int(origin as u64, true);
-    let position = if down {
+    let position = if !down && origin.get_zero_extended_constant() == Some(0) {
+        index
+    } else if down {
         builder
             .build_int_sub(origin, index, "pv.index.position")
             .ok()?
@@ -934,23 +1065,55 @@ pub(super) fn dynamic_index_region<'ctx>(
         index,
         range,
         source_order,
-        base_width,
         active,
         index_sites,
         cache,
     )?;
-    let ty = safe_position.get_type();
-    let offset = if element_width == 1 {
-        safe_position
-    } else {
+    // The element's first bit.
+    let offset = || {
+        if element_width == 1 {
+            return Some(safe_position);
+        }
         builder
             .build_int_mul(
                 safe_position,
-                ty.const_int(u64::from(element_width), false),
+                safe_position
+                    .get_type()
+                    .const_int(u64::from(element_width), false),
                 "pv.index.offset",
             )
-            .ok()?
+            .ok()
     };
+    let aligned = element_width.trailing_zeros();
+    // An element of a wide signal is read from the words that hold it.
+    let signal = signal_words(module, design, base, base_width).filter(|_| {
+        base_width > NARROW_BITS
+            && element_width <= super::super::ABI_WORD_BITS
+            && cache.debug.is_none()
+            && !cache.parameters.contains_key(&base)
+    });
+    // So is one of a wide local or storage, from memory.
+    let words = signal.or_else(|| {
+        memory_words(module, design, base, layout, base_width).filter(|_| {
+            base_width > NARROW_BITS
+                && element_width <= super::super::ABI_WORD_BITS
+                && cache.debug.is_none()
+                && !cache.parameters.contains_key(&base)
+        })
+    });
+    if let Some(words) = words {
+        // An element of a whole word is the word at its position.
+        if element_width == super::super::ABI_WORD_BITS {
+            let index = builder
+                .build_int_truncate(safe_position, context.i32_type(), "pv.word.index")
+                .ok()?;
+            return fit(builder, words.word(builder, index)?, result_width);
+        }
+        let straddle = can_straddle(element_width, aligned);
+        let element = read_window(builder, &words, offset()?, element_width, straddle, true)?;
+        return fit(builder, element, result_width);
+    }
+    let offset = offset()?;
     let base = process_value_in_layout(
         context,
         module,
@@ -962,10 +1125,8 @@ pub(super) fn dynamic_index_region<'ctx>(
         index_sites,
         cache,
     )?;
-    let shifted = builder
-        .build_right_shift(base, offset, false, "pv.index.extract")
-        .ok()?;
-    fit(builder, shifted, result_width)
+    let element = extract_dynamic_aligned(builder, base, offset, element_width, aligned)?;
+    fit(builder, element, result_width)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -997,17 +1158,32 @@ pub(super) fn packed_index_discriminant<'ctx>(
         index_sites,
         cache,
     )?;
-    let metadata = process_packed_meta_in_layout(
-        context,
-        module,
-        builder,
-        design,
-        base,
-        layout,
-        active,
-        index_sites,
-        cache,
-    )?;
+    // The companion of a wide signal is read from the words that hold the
+    // element's part of it.
+    let companion = companion_signal_words(module, design, base, base_width).filter(|_| {
+        cache.debug.is_none()
+            && !cache.parameters.contains_key(&base)
+            && !cache
+                .meta_free
+                .get(base.0 as usize)
+                .copied()
+                .unwrap_or(false)
+            && !aggregate_metadata_projection(design, base)
+    });
+    let metadata = match companion {
+        Some(_) => None,
+        None => Some(process_packed_meta_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            base,
+            layout,
+            active,
+            index_sites,
+            cache,
+        )?),
+    };
     let position = dynamic_index_position(
         context,
         module,
@@ -1016,25 +1192,15 @@ pub(super) fn packed_index_discriminant<'ctx>(
         index,
         range,
         false,
-        base_width,
         active,
         index_sites,
         cache,
     )?;
-    // Widened first: a two-element vector's position is one bit wide, so
-    // `1 * 4` wrapped to 0 and element 1 read element 0's discriminant.
-    let position = fit(builder, position, metadata.get_type().get_bit_width())?;
-    let offset = builder
-        .build_int_mul(
-            position,
-            position.get_type().const_int(4, false),
-            "pv.meta.index.offset",
-        )
-        .ok()?;
-    let shifted = builder
-        .build_right_shift(metadata, offset, false, "pv.meta.index.extract")
-        .ok()?;
-    let metadata = fit(builder, shifted, 4)?;
+    let metadata = match (companion, metadata) {
+        (Some(words), _) => extract_companion_words(builder, &words, base_width, position, 1)?,
+        (None, Some(metadata)) => extract_dynamic_companion(builder, metadata, position, 1)?,
+        (None, None) => return None,
+    };
     packed_discriminant(
         context,
         builder,

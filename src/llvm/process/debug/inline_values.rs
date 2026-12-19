@@ -1480,6 +1480,26 @@ impl Drop for ValueLocationGuard<'_, '_> {
     }
 }
 
+/// Whether a source frame of `id` read in `layout` runs on its number rather
+/// than its plane: beside a companion the two differ, and the frame's
+/// bindings and return show numbers. A body with effects runs once, as ever.
+pub(in crate::llvm::process) fn frames_numbers(
+    design: &Design,
+    cache: &ProcessValueCache<'_, '_>,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+) -> bool {
+    let Some(debug) = cache.debug else {
+        return false;
+    };
+    let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
+    let effects = debug.value_effects.get(id.0 as usize).copied();
+    !cache.plain_planes
+        && !meta_free
+        && effects == Some(false)
+        && packed_logic_layout(design, layout).is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::llvm::process) fn inline_value<'ctx>(
     module: &Module<'ctx>,
@@ -1596,6 +1616,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
         body_cache.hardware_calls = cache.hardware_calls;
+        body_cache.plain_planes = cache.plain_planes;
         body_cache.debug_arguments = Some(ValueArguments::new(source));
         let returned = inline_body(
             module,
@@ -2366,7 +2387,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             .or_else(|| debug.value_debug_layout(design, binding.value?));
         let logic_view = root
             .as_ref()
-            .filter(|layout| layout_has_packed_metadata(design, layout))
+            .filter(|layout| logic::shows_logic(design, layout))
             .and_then(|layout| logic::inspection_layout(design, layout));
         let mut variables = vec![(variable, false)];
         if let Some(ty) = logic_view
@@ -2598,7 +2619,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             reference("debug.return.reference"),
             result_layout
                 .as_ref()
-                .filter(|layout| layout_has_packed_metadata(design, layout))
+                .filter(|layout| logic::shows_logic(design, layout))
                 .map(|_| reference("debug.return.logic.reference")),
         )
     });
@@ -2636,16 +2657,22 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
         argument_builder.set_current_debug_location(entry_location);
         // The first consumer can be narrower than the source declaration.
         // Prefer the widest already-requested format, never add one for DWARF.
+        // A value in its layout is a plane beside its companion.
         let mut values = arguments
             .values
             .iter()
-            .map(|((id, ..), value)| (*id, *value))
+            .map(|((id, _, _, layout), value)| (*id, layout.is_some(), *value))
             .collect::<Vec<_>>();
-        values
-            .sort_by_key(|(id, value)| (id.0, std::cmp::Reverse(value.get_type().get_bit_width())));
-        values.dedup_by_key(|(id, _)| *id);
-        for (id, value) in values {
-            capture_binding(&argument_builder, design, cache, id, value, true);
+        values.sort_by_key(|(id, plane, value)| {
+            (
+                id.0,
+                *plane,
+                std::cmp::Reverse(value.get_type().get_bit_width()),
+            )
+        });
+        values.dedup_by_key(|(id, plane, _)| (*id, *plane));
+        for (id, plane, value) in values {
+            capture_binding(&argument_builder, design, cache, id, value, true, plane);
         }
     }
     let result_span = source.result_span;
@@ -2787,7 +2814,7 @@ fn capture_result<'ctx>(
                                 .unwrap()
                                 .bindings
                                 .push(binding);
-                            capture_binding(builder, design, cache, id, value, false);
+                            capture_binding(builder, design, cache, id, value, false, false);
                             cache.value_frames.last_mut().unwrap().bindings.pop();
                         }
                     }
@@ -2993,7 +3020,19 @@ pub(in crate::llvm::process) fn capture_value<'ctx>(
     id: ProcessValueId,
     value: IntValue<'ctx>,
 ) {
-    capture_binding(builder, design, cache, id, value, false);
+    capture_binding(builder, design, cache, id, value, false, false);
+}
+
+/// [`capture_value`] of `id` in its layout: of a vector with its codes
+/// grouped, the plane beside the companion, which need not be its number.
+pub(in crate::llvm::process) fn capture_plane<'ctx>(
+    builder: &Builder<'ctx>,
+    design: &Design,
+    cache: &ProcessValueCache<'ctx, '_>,
+    id: ProcessValueId,
+    value: IntValue<'ctx>,
+) {
+    capture_binding(builder, design, cache, id, value, false, true);
 }
 
 /// Only observe planes the ordinary emitter already produced. In particular,
@@ -3017,6 +3056,9 @@ pub(in crate::llvm::process) fn capture_metadata<'ctx>(
     let Some(width) = layout.packed_width() else {
         return;
     };
+    if let Some(plane) = emitted_plane(cache, id, width) {
+        return capture_binding(builder, design, cache, id, plane, false, true);
+    }
     let value = cache
         .parameters
         .get(&id)
@@ -3055,8 +3097,26 @@ pub(in crate::llvm::process) fn capture_metadata<'ctx>(
                 })
         });
     if let Some(value) = value {
-        capture_binding(builder, design, cache, id, value, false);
+        capture_binding(builder, design, cache, id, value, false, false);
     }
+}
+
+/// The plane `id` has in a layout `width` elements wide, where it was
+/// emitted or passed in.
+fn emitted_plane<'ctx>(
+    cache: &ProcessValueCache<'ctx, '_>,
+    id: ProcessValueId,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let emitted = cache.emitted.iter().find_map(|((of, active, at), plane)| {
+        (*of == id && active.is_none() && *at == Some(width)).then_some(*plane)
+    });
+    emitted.or_else(|| {
+        let arguments = &cache.debug_arguments.as_ref()?.values;
+        arguments.iter().find_map(|((of, at, _, layout), plane)| {
+            (*of == id && *at == width && layout.is_some()).then_some(*plane)
+        })
+    })
 }
 
 /// Recover literal bits without host-integer truncation or executing a value.
@@ -3078,6 +3138,8 @@ fn constant_integer<'ctx>(
     }
 }
 
+/// Show `value` in the bindings of `id`. A `plane` is of `id` in its layout,
+/// which beside a companion is not the number a numeric view shows.
 fn capture_binding<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
@@ -3085,6 +3147,7 @@ fn capture_binding<'ctx>(
     id: ProcessValueId,
     value: IntValue<'ctx>,
     at_entry: bool,
+    plane: bool,
 ) {
     let Some(debug) = cache.debug else { return };
     let mut local_captured = false;
@@ -3119,16 +3182,11 @@ fn capture_binding<'ctx>(
                 };
                 value = constant;
             }
-            let metadata = if let ValueInspection::Logic(layout) = &binding.inspection {
+            let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
+            let companion = |layout: &SourceLayout| {
                 // Body-local plane values do not dominate the entry insertion
-                // point. A proven binary value needs no such plane.
-                let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
-                if at_entry && !meta_free {
-                    continue;
-                }
-                let metadata = if at_entry {
-                    None
-                } else {
+                // point.
+                (!at_entry).then(|| {
                     cache
                         .metadata
                         .iter()
@@ -3136,14 +3194,44 @@ fn capture_binding<'ctx>(
                             (*value_id == id && active.is_none() && source.kind == layout.kind)
                                 .then_some(*value)
                         })
-                };
+                })?
+            };
+            let metadata = if let ValueInspection::Logic(layout) = &binding.inspection {
+                // A proven binary value needs no such plane, nor does an
+                // array of vectors, which keeps its codes in its fields.
+                let meta_free = meta_free || !layout_has_packed_metadata(design, layout);
+                if at_entry && !meta_free {
+                    continue;
+                }
+                let metadata = companion(layout);
                 if metadata.is_none() && !meta_free {
                     continue;
+                }
+                // Beside a companion only the plane in the layout has the
+                // lowest bit of every code.
+                if let (Some(_), Some(width), false) = (metadata, width, plane) {
+                    let Some(plane) = emitted_plane(cache, id, width) else {
+                        continue;
+                    };
+                    value = plane;
                 }
                 metadata
             } else {
                 None
             };
+            // A number counts each element as its value bit, which beside a
+            // companion its bit of the plane need not be. Without the
+            // companion the plane is all there is, as for a clean value.
+            if let (ValueInspection::Packed(layout), true, false) =
+                (&binding.inspection, plane, meta_free)
+            {
+                let number =
+                    packed_logic_layout(design, layout).and_then(|(elements, encoding)| {
+                        let plane = fit(builder, value, elements)?;
+                        number_bits(debug.context, builder, plane, companion(layout)?, encoding)
+                    });
+                value = number.unwrap_or(value);
+            }
             let capture = (value, metadata, builder.get_insert_block().unwrap());
             if binding.captured.get() == Some(capture) {
                 continue;

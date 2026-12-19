@@ -252,15 +252,16 @@ fn metavalue_bit_string_creates_companion() {
         .position(|s| s.path.ends_with(".w"))
         .expect("w") as u32;
     let cid = *d.meta_of.get(&v).expect("v has a metavalue companion");
-    // "1X10": per-element codes, nibble i = element i. Companion is 4
-    // bits/element wide.
+    // "1X10", the lowest element first: what its value plane does not say.
     let code = |symbol| code_of(&d, "Logic", symbol);
+    let codes = ["'0'", "'1'", "'X'", "'1'"].map(code);
+    let binary = ["'0'", "'1'"].map(code);
     assert_eq!(
         d.signals[cid as usize].init,
-        vec![code("'1'") << 12 | code("'X'") << 8 | code("'1'") << 4 | code("'0'")],
-        "full per-element codes"
+        crate::ir::storage::companion_words(&codes, &binary),
     );
-    assert_eq!(d.signals[cid as usize].width, 16, "4 bits x 4 elements");
+    let width = crate::ir::storage::companion_width(4);
+    assert_eq!(Some(d.signals[cid as usize].width), width);
     assert!(d.signals[cid as usize].path.ends_with(".v$meta"));
     assert!(!d.meta_of.contains_key(&w), "clean init gets no companion");
 }
@@ -324,10 +325,13 @@ fn wide_metavalue_initializers_have_no_element_limit() {
         .position(|s| s.path.ends_with(".v"))
         .expect("v signal");
     let cid = *d.meta_of.get(&(v as u32)).expect("wide companion");
-    assert_eq!(d.signals[cid as usize].width, 68);
+    let mut codes = vec![code_of(&d, "Logic", "'0'"); 17];
+    codes[16] = code_of(&d, "Logic", "'X'");
+    let expected = crate::ir::storage::companion_words(&codes, &codes[..1]);
+    let width = crate::ir::storage::companion_width(17);
+    assert_eq!(Some(d.signals[cid as usize].width), width);
     assert_eq!(
-        d.signals[cid as usize].init,
-        vec![0, code_of(&d, "Logic", "'X'")],
+        d.signals[cid as usize].init, expected,
         "the top element's code crosses the first ABI word"
     );
 
@@ -337,10 +341,13 @@ fn wide_metavalue_initializers_have_no_element_limit() {
              impl E { v = \"X0000000000000000\"; }\n",
     );
     let cid = *driven.meta_of.values().next().expect("driven companion");
-    let expected = [0, code_of(&driven, "Logic", "'X'")];
     assert!(driven.drivers.iter().any(|driver| {
-        driver.target == SignalId(cid)
-            && matches!(&driver.expr, Expr::WideConst(words) if words == &expected)
+        let words = match &driver.expr {
+            Expr::WideConst(words) => words.clone(),
+            Expr::Const(word) => vec![*word],
+            _ => Vec::new(),
+        };
+        driver.target == SignalId(cid) && words == expected
     }));
 }
 
@@ -482,8 +489,9 @@ fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
             .expr,
         &design,
     );
+    // One bit of every element: the group of them.
     assert!(
-        rendered.contains(&format!("and {}) != 0", 0x1111_1111)),
+        rendered.contains("and 255) != 0"),
         "the poison predicate must inspect element 7 of the 8-element operand: {rendered}"
     );
 }
@@ -968,15 +976,18 @@ fn design_persists_recursive_concrete_source_layouts() {
     let packets = design
         .source_layouts
         .get("E.packets")
-        .expect("the aggregate root keeps a layout despite having no signal");
+        .expect("the array keeps its layout");
     assert_eq!(
         packets.index_range(),
         Some(LayoutRange { left: 3, right: 1 })
     );
-    assert_eq!(packets.bit_width(), Some(75));
-    assert_eq!(packets.leaf_count(), Some(9));
-    let LayoutKind::Array { element, .. } = &packets.kind else {
-        panic!("packets should remain a source array: {packets:#?}");
+    // An array of structs is one signal, each element in a 128-bit field: a
+    // bit, eight digits and their 24-bit companion, sixteen digits and
+    // their 48-bit one, 97 bits.
+    assert_eq!(packets.bit_width(), Some(384));
+    assert_eq!(packets.leaf_count(), Some(1));
+    let Some(element) = packets.composite_element() else {
+        panic!("packets should be an array of structs in fields: {packets:#?}");
     };
     let LayoutKind::Struct { name, fields, .. } = &element.kind else {
         panic!("the array element should retain Packet: {element:#?}");
@@ -998,12 +1009,11 @@ fn design_persists_recursive_concrete_source_layouts() {
         }
     ));
 
-    let code = design
-        .source_layouts
-        .get("E.packets[3].header.code")
-        .expect("every flattened leaf also has its own concrete layout");
+    let LayoutKind::Struct { fields: header, .. } = &fields[0].layout.kind else {
+        panic!("the header should retain Header: {:#?}", fields[0].layout);
+    };
     assert!(matches!(
-        code.kind,
+        header[1].layout.kind,
         LayoutKind::Packed {
             width: 8,
             range: Some(LayoutRange { left: 7, right: 0 }),
@@ -1045,21 +1055,20 @@ fn testbench_locals_persist_layouts_without_becoming_hardware_signals() {
         .source_layouts
         .get("T.pairs")
         .expect("testbench local should retain its concrete layout");
-    assert_eq!(root.bit_width(), Some(32));
-    assert_eq!(root.leaf_count(), Some(4));
+    // One value, each element in a 64-bit field: eight digits and their
+    // companion, twice.
+    assert_eq!(root.bit_width(), Some(128));
+    assert_eq!(root.leaf_count(), Some(1));
+    assert_eq!(root.index_range(), Some(LayoutRange { left: 2, right: 1 }));
+    let element = root
+        .composite_element()
+        .expect("an array of structs in fields");
+    let LayoutKind::Struct { fields, .. } = &element.kind else {
+        panic!("the element should retain Pair: {element:#?}");
+    };
     assert!(matches!(
-        root.kind,
-        LayoutKind::Array {
-            range: Some(LayoutRange { left: 2, right: 1 }),
-            ..
-        }
-    ));
-    assert!(matches!(
-        design
-            .source_layouts
-            .get("T.pairs[2].left")
-            .map(|layout| &layout.kind),
-        Some(LayoutKind::Packed { width: 8, .. })
+        fields[0].layout.kind,
+        LayoutKind::Packed { width: 8, .. }
     ));
     assert!(design
         .signals

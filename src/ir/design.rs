@@ -211,6 +211,23 @@ impl LogicEncoding {
         self.value_bits.get(&disc).map(|bit| u64::from(*bit))
     }
 
+    /// What a vector stores for elements of these codes, the first at the
+    /// lowest bit: its value plane and its companion.
+    pub fn packed(&self, codes: &[u64]) -> (Vec<u64>, Vec<u64>) {
+        let mut value = vec![0u64; codes.len().div_ceil(64).max(1)];
+        for (element, &code) in codes.iter().enumerate() {
+            // The value plane has the lowest bit of every code.
+            value[element / 64] |= (code & 1) << (element % 64);
+        }
+        let companion = crate::ir::storage::companion_words(codes, &self.binary_codes());
+        (value, companion)
+    }
+
+    /// The codes of the two values a bit has.
+    pub(crate) fn binary_codes(&self) -> Vec<u64> {
+        self.binary.iter().copied().collect()
+    }
+
     /// The unique ordinary binary value represented by `bit` in the packed
     /// value plane. Taking the minimum keeps malformed duplicate contracts
     /// deterministic; a valid contract has exactly one value for each bit.

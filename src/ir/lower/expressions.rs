@@ -214,6 +214,10 @@ impl<'a> Lowering<'a> {
                 let labels: Vec<i64> = (0..values.len())
                     .filter_map(|index| i64::try_from(index).ok().map(label))
                     .collect();
+                // Past a few elements, one lookup in a table of them.
+                if let Some(value) = self.const_array_lookup(&key, index, &labels) {
+                    return value;
+                }
                 let idx = self
                     .checked_runtime_index(index, &labels)
                     .unwrap_or_else(|| self.lower_expr(index));
@@ -225,6 +229,19 @@ impl<'a> Lowering<'a> {
                     acc = self.source_select(&condition, value, &acc, span);
                 }
                 acc
+            }
+            // An element of an array of vectors or structs, from its field,
+            // and an element or a part of that.
+            ast::Expr::Index { base, index, .. } if self.composite_index(base, index) => {
+                let layout = self.source_operand_layout(base, &HashMap::new());
+                let value = self.lower_expr(base);
+                let access = layout.and_then(|layout| {
+                    self.source_packed_access(value, &layout, index, &HashMap::new())
+                });
+                match access {
+                    Some(Val::Scalar(value)) => value,
+                    _ => Expr::Unknown,
+                }
             }
             // A bit slice `base[a..b]` (constant bounds, possibly a named
             // range constant). Direction follows the written order: `7..4`
@@ -242,6 +259,9 @@ impl<'a> Lowering<'a> {
             // (`mem[addr]`) becomes a mux tree over the element signals.
             ast::Expr::Field { .. } | ast::Expr::Index { .. } => {
                 if let Some(Val::Scalar(value)) = self.block_local_value(e) {
+                    return value;
+                }
+                if let Some(Val::Scalar(value)) = self.source_composite_access(e, &HashMap::new()) {
                     return value;
                 }
                 if let Some(Val::Scalar(value)) = self.computed_field(e, &HashMap::new()) {
@@ -298,6 +318,9 @@ impl<'a> Lowering<'a> {
                     return v;
                 }
                 if let Some(v) = self.lower_dynamic_access(e) {
+                    return v;
+                }
+                if let Some(v) = self.lower_const_table_access(e) {
                     return v;
                 }
                 if let ast::Expr::Index { base, index, .. } = e {
@@ -438,13 +461,17 @@ impl<'a> Lowering<'a> {
                 for part in parts {
                     let w = self.concat_part_width(part);
                     let value = self.lower_expr(part);
-                    // A `Logic` part joins as its value bit; its discriminant
-                    // is the element's companion nibble.
-                    let value = if self.is_logic_scalar(part) {
-                        let bit = self.logic_value_bit(&value, ast::expr_span(part));
+                    // A `Logic` part joins as its value bit; the rest of its
+                    // code is the element's companion.
+                    let value = if let Some(element) = self.logic_scalar(part) {
+                        let bit = self.logic_value_bit(element, &value, ast::expr_span(part));
                         let mut arena = self.source_values.borrow_mut();
                         let id = arena.append(&bit, ast::expr_span(part), None);
-                        arena.set_explicit_meta(id, value);
+                        let explicit = source_values::ExplicitMeta {
+                            elements: 1,
+                            meta: value,
+                        };
+                        arena.set_explicit_meta(id, explicit);
                         arena.reference(id)
                     } else {
                         let mut arena = self.source_values.borrow_mut();
@@ -540,6 +567,17 @@ impl<'a> Lowering<'a> {
                 // `s: Logic = v[i]` matches, and a metavalue reconstructs.
                 // A range is a vector at any width: `v[0..0]` is one bit (#199).
                 let signal = expr_path(base).and_then(|path| self.locals.get(&path).copied());
+                // An element of an array of vectors is as wide as its vector,
+                // not its field; a part of one is an array.
+                if let Some(id) = signal.filter(|&id| self.signal_composite(id).is_some()) {
+                    let ranged = matches!(
+                        index.as_ref(),
+                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                    );
+                    return (a == b && !ranged)
+                        .then(|| self.composite_vector_bits(id))
+                        .flatten();
+                }
                 let field = signal.map_or(1, |signal| self.signal_field(signal));
                 if a == b
                     && field == 1
@@ -556,7 +594,7 @@ impl<'a> Lowering<'a> {
                         .and_then(|id| self.out.array_element_enums.get(&id.0))
                         .and_then(|element| self.enum_reprs.get(element))
                         .copied();
-                    return Some(element.unwrap_or(4));
+                    return Some(element.unwrap_or(crate::ir::storage::CODE_BITS));
                 }
                 Some((a.max(b) - a.min(b) + 1) as u32 * field)
             }
@@ -733,10 +771,12 @@ impl<'a> Lowering<'a> {
                 .count() as u32
                 * crate::syntax::bits_per_digit(*base))
             .max(1),
-            // A signal reference (name, struct field, constant array element).
+            // A signal reference (name, struct field, constant array element),
+            // or a part of an element of an array of structs in one signal.
             _ => expr_path(e)
                 .and_then(|p| self.locals.get(&p))
                 .map(|&id| self.out.signals[id.0 as usize].width)
+                .or_else(|| self.composite_part_width(e))
                 .unwrap_or(1),
         }
     }
@@ -770,8 +810,14 @@ impl<'a> Lowering<'a> {
             let (left, right) = (operand(lhs, &left), operand(rhs, &right));
             return Some(self.source_binary(op, &left, &right, span));
         }
-        let array = |expression: &ast::Expr| {
-            let layout = self.source_operand_layout(expression, env)?;
+        // An array literal (`s == [3, 2]`) has the shape of what it is
+        // compared with, each element of its type.
+        let array = |expression: &ast::Expr, other: &ast::Expr| {
+            let literal = matches!(expression, ast::Expr::Array { .. });
+            let layout = match literal {
+                true => self.source_operand_layout(other, env)?,
+                false => self.source_operand_layout(expression, env)?,
+            };
             let LayoutKind::Array {
                 range: Some(range),
                 element,
@@ -779,7 +825,11 @@ impl<'a> Lowering<'a> {
             else {
                 return None;
             };
-            let Val::Fields(fields) = self.lower_val_env(expression, env) else {
+            let value = match literal {
+                true => self.lower_shaped_source(expression, env, &layout),
+                false => self.lower_val_env(expression, env),
+            };
+            let Val::Fields(fields) = value else {
                 return None;
             };
             // Composite elements (`[[M; 0]; 1]`, `[P; 0].x`) compare leaf by leaf;
@@ -814,13 +864,13 @@ impl<'a> Lowering<'a> {
             _ => None,
         };
         let (left, right) = match (literal(lhs), literal(rhs)) {
-            (None, None) => (array(lhs)?.0, array(rhs)?.0),
+            (None, None) => (array(lhs, rhs)?.0, array(rhs, lhs)?.0),
             (None, Some(right)) => {
-                let (left, symbols) = array(lhs)?;
+                let (left, symbols) = array(lhs, rhs)?;
                 symbols.then_some((left, right))?
             }
             (Some(left), None) => {
-                let (right, symbols) = array(rhs)?;
+                let (right, symbols) = array(rhs, lhs)?;
                 symbols.then_some((left, right))?
             }
             (Some(_), Some(_)) => return None,
@@ -1235,7 +1285,8 @@ impl<'a> Lowering<'a> {
         index: &ast::Expr,
     ) -> Option<ElementSpan> {
         let mut field = 1;
-        let named = expr_path(base).and_then(|path| {
+        let path = self.folded_elem_path(base).or_else(|| expr_path(base));
+        let named = path.and_then(|path| {
             // An unpacked array's elements are signals of their own, not
             // bits of one: `arr[0..1]` is no bit slice (#314).
             let unpacked = |layout: &SourceLayout| {

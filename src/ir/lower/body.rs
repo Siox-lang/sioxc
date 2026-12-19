@@ -590,7 +590,10 @@ impl<'a> Lowering<'a> {
                             Ok(bytes) if !targets.is_empty() => {
                                 // A file holds each element in bytes of its own.
                                 let width = self.out.signals[targets[0].0 as usize].width.max(1);
-                                let (count, element_width) = if plain_packed(self) {
+                                let vector = self.composite_vector_bits(targets[0]);
+                                let (count, element_width) = if let Some(bits) = vector {
+                                    ((width / self.signal_field(targets[0])) as usize, bits)
+                                } else if plain_packed(self) {
                                     let field = self.signal_field(targets[0]);
                                     ((width / field) as usize, field)
                                 } else {
@@ -610,6 +613,23 @@ impl<'a> Lowering<'a> {
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),
                                     );
+                                }
+                                if let (Some(_), [id]) = (vector, targets.as_slice()) {
+                                    let planes: Vec<(u32, Vec<u64>)> = (0..count)
+                                        .map(|k| {
+                                            let position = (count - 1 - k) as u32;
+                                            let at = k.saturating_mul(element_bytes);
+                                            let plane = file_integer_words(
+                                                &bytes,
+                                                at,
+                                                element_bytes,
+                                                element_width,
+                                            );
+                                            (position, plane)
+                                        })
+                                        .collect();
+                                    self.seed_composite_planes(*id, &planes);
+                                    continue;
                                 }
                                 if let (true, [id]) = (plain_packed(self), targets.as_slice()) {
                                     let code = |bytes: &[u8]| {
@@ -831,24 +851,7 @@ impl<'a> Lowering<'a> {
                             // as `y[3..0] = c.y;` would. Without a signal to
                             // name, the connection was dropped and `y` reported
                             // as never driven.
-                            let span = ast::expr_span(value);
-                            let name = format!("$port{}", child_id.0);
-                            self.locals.insert(name.clone(), child_id);
-                            let saved = self.cur_ctx;
-                            self.next_ctx();
-                            self.ctx_span.insert(self.cur_ctx, span);
-                            let statement = ast::Stmt::Assign {
-                                label: None,
-                                target: value.clone(),
-                                value: ast::Expr::Path(ast::Path {
-                                    segments: vec![ast::Ident { text: name, span }],
-                                    span,
-                                }),
-                                after: None,
-                                span,
-                            };
-                            self.lower_stmt(&statement, None);
-                            self.cur_ctx = saved;
+                            self.connect_output_place(value, child_id);
                         }
                     } else {
                         let expr = self.lower_for_signal(value, child_id);
@@ -989,6 +992,30 @@ impl<'a> Lowering<'a> {
                         None => suffix.to_string(),
                     };
                     let Some(&parent_id) = self.locals.get(&format!("{base}{suffix}")) else {
+                        // A leaf of an element of an array of structs in one
+                        // signal has no signal of its own: the connection
+                        // reads or writes it in place, as `wires[0].sel`.
+                        let place = (relabel.is_none())
+                            .then(|| self.composite_place(value, &suffix))
+                            .flatten();
+                        match place {
+                            Some(place) if dir == Some(ast::Direction::Out) => {
+                                self.connect_output_place(&place, child_id);
+                            }
+                            Some(place) => {
+                                let expr = self.lower_for_signal(&place, child_id);
+                                let ctx = self.next_ctx_at(ast::expr_span(value));
+                                self.hardware.drivers.push(Driver {
+                                    span: self.cur_span,
+                                    target: child_id,
+                                    cond: None,
+                                    expr,
+                                    ctx,
+                                    part: Vec::new(),
+                                });
+                            }
+                            None => {}
+                        }
                         continue;
                     };
                     // An `inout` leaf is already aliased to this parent net (same

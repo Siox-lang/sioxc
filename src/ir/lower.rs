@@ -9,6 +9,7 @@ mod block_locals;
 mod body;
 mod calls;
 mod collect;
+mod composites;
 mod control;
 mod diagnostics;
 mod element_order;
@@ -212,6 +213,7 @@ pub fn lower_in(
     // in std's default logic type, so the IR the backends consume carries only
     // `Const`s — no raw chars, no compiler-side value table.
     l.normalize_logic_literals();
+    l.start_ranges_in_range();
     l.compact_source_lookups();
     l.source_values.get_mut().retain_reachable(&mut l.hardware);
     l.out.process_ir = hardware::lower(
@@ -253,6 +255,10 @@ struct HardwareDraft {
     /// constant helpers that have neither a hierarchical path nor signal reads.
     context_paths: HashMap<u32, String>,
 }
+
+/// Stored bits folded from source values, by value and width: what
+/// `Lowering::constant_bits` gave, or `None` where it did not fold.
+type FoldedBits = HashMap<(ProcessValueId, u32), Option<Vec<u64>>>;
 
 /// Lowers one elaborated hierarchy to a [`Design`].
 ///
@@ -377,10 +383,16 @@ struct Lowering<'a> {
     /// nothing about them is in a companion. `array_element_enums` has the
     /// signals that hold a value bit per element.
     code_elements: HashMap<u32, (String, u32)>,
-    /// A computed comparison operand's companion (`(a or b) != a`): the
-    /// operand's canonical value -> (companion signal, elements). The
-    /// metavalue rule reads only signal companions when it is resolved.
-    compare_companions: HashMap<ProcessValueId, (u32, u32)>,
+    /// Packed signal -> the layout of its elements and the bits each takes,
+    /// for an array of vectors or structs, each element in a field as
+    /// `storage::stored_leaves` lays it out. It has no companion either.
+    composite_elements: HashMap<u32, (SourceLayout, u32)>,
+    /// Such signals whose vectors hold metavalues no hardware write gives
+    /// them: a testbench writes them, or they start with one.
+    composite_inputs: std::collections::HashSet<u32>,
+    /// A computed comparison operand's codes (`(a or b) != a`), by the
+    /// operand's canonical value.
+    compare_companions: HashMap<ProcessValueId, source_values::ComputedCodes>,
     /// Value names that resolved to nothing while lowering. Name
     /// resolution deliberately leaves plain value identifiers to later
     /// stages, and this is the stage that knows every signal, constant
@@ -464,6 +476,14 @@ struct Lowering<'a> {
     /// per name and has no room for a sequence, so an indexed read of a
     /// const array used to find nothing and lower to `Unknown`.
     const_arrays: HashMap<String, Vec<Expr>>,
+    /// The stored layout of each folded constant of an array or struct type,
+    /// by its key: what a read of a part of it at a run-time index is.
+    const_layouts: HashMap<String, SourceLayout>,
+    /// Stored bits folded from source values, by value and width, kept while
+    /// a constant table is folded into a lookup: its elements' leaves are
+    /// slices of one value joined from all of them, which a fold of each
+    /// leaf folded anew. `None` otherwise.
+    folded_bits: std::cell::RefCell<Option<FoldedBits>>,
     /// A literal constant table's left label and direction (`[1..4]` is
     /// `(1, true)`, `[3..0]` is `(3, false)`): its values are in written
     /// order, from `'left` (#619).
@@ -615,6 +635,10 @@ enum DynamicWriteTarget {
         position: Expr,
         /// Condition selecting this packed leaf through enclosing arrays.
         hit: Expr,
+        /// The part of an element of an array of structs that a field names
+        /// (`ps[i].x`): its layout and its lowest bit in the element's field.
+        /// `None` for the whole element.
+        within: Option<Box<(SourceLayout, u32)>>,
     },
 }
 

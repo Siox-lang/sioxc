@@ -73,6 +73,55 @@ fn scalar_in_layout<'ctx>(
     }
 }
 
+/// `id`, which has no form of its own in the scalar or packed `layout`, as wide
+/// as that. A vector among the elements of another is its own plane there, not
+/// what it counts for.
+#[allow(clippy::too_many_arguments)]
+fn plane_at<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    (layout, width): (&SourceLayout, u32),
+    signed: bool,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let packed = |layout: &SourceLayout| packed_logic_layout(design, layout).is_some();
+    let own = process_value_layout(design, id)
+        .filter(|own| packed(layout) && packed(own) && *own != layout);
+    match own {
+        Some(own) => {
+            let plane = process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                own,
+                active,
+                index_sites,
+                cache,
+            )?;
+            fit(builder, plane, width)
+        }
+        None => process_value_at(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            width,
+            signed,
+            active,
+            index_sites,
+            cache,
+        ),
+    }
+}
+
 fn integer_scalar(layout: &SourceLayout) -> bool {
     matches!(
         layout.kind,
@@ -98,6 +147,50 @@ pub(super) fn process_value_in_layout<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_value_in_layout_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        layout,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_value_in_layout`] once its request is recorded.
+#[allow(clippy::too_many_arguments)]
+fn process_value_in_layout_built<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    // A place in another frame of the same shape converts element by element.
+    if let Some(own) = reframed_from(design, id, layout) {
+        let value = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            own,
+            active,
+            index_sites,
+            cache,
+        )?;
+        return reframe(builder, design, value, own, layout);
+    }
     let width = process_value_width_in_layout(design, id, layout)?;
     if let Some(parameter) = cache.parameters.get(&id).copied() {
         debug::capture_value(builder, design, cache, id, parameter);
@@ -109,12 +202,12 @@ pub(super) fn process_value_in_layout<'ctx>(
         cache,
         (id, width, false, Some(layout.clone())),
     ) {
-        debug::capture_value(builder, design, cache, id, parameter);
+        debug::capture_plane(builder, design, cache, id, parameter);
         return Some(parameter);
     }
     let cache_key = cache.key(id, active, Some(width));
     if let Some(value) = cache.emitted_value(cache_key) {
-        debug::capture_value(builder, design, cache, id, value);
+        debug::capture_plane(builder, design, cache, id, value);
         return (value.get_type().get_bit_width() == width).then_some(value);
     }
     let value = design.process_ir.values.get(id.0 as usize)?;
@@ -138,6 +231,32 @@ pub(super) fn process_value_in_layout<'ctx>(
         );
     }
     let emitted = match &value.kind {
+        // The frame shows the call's number: the plane is its operand's.
+        ProcessValueKind::InlineCall { operand, .. }
+            if debug::frames_numbers(design, cache, id, layout) =>
+        {
+            process_value(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                active,
+                index_sites,
+                cache,
+            )?;
+            inline_operand_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                *operand,
+                (layout, width),
+                active,
+                index_sites,
+                cache,
+            )?
+        }
         ProcessValueKind::InlineCall { operand, source } => debug::inline_value(
             module,
             builder,
@@ -152,13 +271,13 @@ pub(super) fn process_value_in_layout<'ctx>(
             index_sites,
             cache,
             |builder, cache, active, operand| {
-                process_value_in_layout(
+                inline_operand_in_layout(
                     context,
                     module,
                     builder,
                     design,
                     operand,
-                    layout,
+                    (layout, width),
                     active,
                     index_sites,
                     cache,
@@ -181,13 +300,13 @@ pub(super) fn process_value_in_layout<'ctx>(
             {
                 // A narrow constrained integer widens by its own range: as
                 // zero-extended, `integer<-8..7>` holding -5 copied as 11.
-                process_value_at(
+                plane_at(
                     context,
                     module,
                     builder,
                     design,
                     id,
-                    width,
+                    (layout, width),
                     integer_scalar(layout),
                     active,
                     index_sites,
@@ -217,13 +336,13 @@ pub(super) fn process_value_in_layout<'ctx>(
             {
                 // A narrow constrained integer widens by its own range: as
                 // zero-extended, `integer<-8..7>` holding -5 copied as 11.
-                process_value_at(
+                plane_at(
                     context,
                     module,
                     builder,
                     design,
                     id,
-                    width,
+                    (layout, width),
                     integer_scalar(layout),
                     active,
                     index_sites,
@@ -275,6 +394,21 @@ pub(super) fn process_value_in_layout<'ctx>(
             }
         }
         ProcessValueKind::Default => layout_default_value(context, builder, design, layout)?,
+        ProcessValueKind::Concat(parts) | ProcessValueKind::Array(parts)
+            if layout.composite_element().is_some() =>
+        {
+            composite_concat(
+                context,
+                module,
+                builder,
+                design,
+                parts,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )?
+        }
         ProcessValueKind::Field { base, field } => {
             let base_layout = process_value_layout(design, *base)?;
             let selected = field_slice(base_layout, field)?;
@@ -296,7 +430,20 @@ pub(super) fn process_value_in_layout<'ctx>(
         }
         ProcessValueKind::Index { base, index } => {
             let base_layout = process_value_layout(design, *base)?;
-            if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
+            if base_layout.composite_element().is_some() {
+                // An array's vector or struct, as its value planes.
+                let read = composite_read(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    active,
+                    index_sites,
+                    cache,
+                );
+                fit(builder, read?.0, width)?
+            } else if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
                 // Packed elements may be enum discriminants, not physical
                 // one-bit array slices. Use the same source-owned decoding
                 // as scalar expression consumers, including debug arguments.
@@ -308,6 +455,35 @@ pub(super) fn process_value_in_layout<'ctx>(
                     id,
                     width,
                     false,
+                    active,
+                    index_sites,
+                    cache,
+                )?
+            } else if matches!(layout.kind, LayoutKind::Scalar { .. })
+                && match process_constant_i64(design, *index) {
+                    Some(index) => array_slice(base_layout, index)
+                        .map(|selected| (selected.layout, selected.width)),
+                    None => match &base_layout.kind {
+                        LayoutKind::Array { element, .. } => {
+                            Some((&**element, layout_width(element).unwrap_or(0)))
+                        }
+                        _ => None,
+                    },
+                }
+                .is_some_and(|(element, element_width)| {
+                    element_width != width && matches!(element.kind, LayoutKind::Scalar { .. })
+                })
+            {
+                // A narrow constrained integer element widens by its own
+                // range, as a variable of it does.
+                plane_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    (layout, width),
+                    integer_scalar(layout),
                     active,
                     index_sites,
                     cache,
@@ -368,9 +544,9 @@ pub(super) fn process_value_in_layout<'ctx>(
                 for character in characters {
                     destination = destination.checked_sub(*field)?;
                     let code = character_code(design, element, character)?;
-                    // A vector keeps the value bit; the rest is in its companion.
+                    // A vector keeps the plane's bit; the rest is in its companion.
                     let stored = match field {
-                        1 => design.logic_encodings.get(element)?.value_bit(code)?,
+                        1 => plane_bit(design.logic_encodings.get(element)?, code)?,
                         _ => code,
                     };
                     if stored != 0 {
@@ -559,21 +735,13 @@ pub(super) fn process_value_in_layout<'ctx>(
                     && (cache.requires_activity(*then_value)
                         || cache.requires_activity(*else_value));
                 let (then_active, else_active) = if checked_arms {
-                    let then_active = match active {
-                        Some(outer) => builder
-                            .build_and(outer, condition, "pv.aggregate.then.active")
-                            .ok()?,
-                        None => condition,
-                    };
+                    let then_active =
+                        cache.narrow(builder, active, condition, "pv.aggregate.then.active")?;
                     let not_condition = builder
                         .build_not(condition, "pv.aggregate.else.condition")
                         .ok()?;
-                    let else_active = match active {
-                        Some(outer) => builder
-                            .build_and(outer, not_condition, "pv.aggregate.else.active")
-                            .ok()?,
-                        None => not_condition,
-                    };
+                    let else_active =
+                        cache.narrow(builder, active, not_condition, "pv.aggregate.else.active")?;
                     (Some(then_active), Some(else_active))
                 } else {
                     (None, None)
@@ -628,12 +796,12 @@ pub(super) fn process_value_in_layout<'ctx>(
             let mut result = None;
             for (arm, eligible) in arms.iter().zip(eligible).rev() {
                 let arm_active = if cache.requires_activity(arm.value) {
-                    Some(match active {
-                        Some(outer) => builder
-                            .build_and(outer, eligible, "pv.aggregate.match.arm.active")
-                            .ok()?,
-                        None => eligible,
-                    })
+                    Some(cache.narrow(
+                        builder,
+                        active,
+                        eligible,
+                        "pv.aggregate.match.arm.active",
+                    )?)
                 } else {
                     None
                 };
@@ -658,22 +826,79 @@ pub(super) fn process_value_in_layout<'ctx>(
             }
             result?
         }
-        _ => process_value_at(
+        _ => match process_packed_plane(
             context,
             module,
             builder,
             design,
             id,
-            width,
-            false,
+            layout,
             active,
             index_sites,
             cache,
-        )?,
+        )? {
+            Some(plane) => plane,
+            None => plane_at(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                (layout, width),
+                false,
+                active,
+                index_sites,
+                cache,
+            )?,
+        },
     };
-    cache.emitted.insert(cache_key, emitted);
-    debug::capture_value(builder, design, cache, id, emitted);
+    cache.insert_emitted(cache_key, emitted);
+    debug::capture_plane(builder, design, cache, id, emitted);
     Some(emitted)
+}
+
+/// A call's operand at the call's width in `layout`. A packed operand is read
+/// in its own layout, as its companion is, so the two are built once.
+#[allow(clippy::too_many_arguments)]
+fn inline_operand_in_layout<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    operand: ProcessValueId,
+    (layout, width): (&SourceLayout, u32),
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let own = packed_logic_layout(design, layout)
+        .and_then(|_| packed_operand_layout(design, layout, operand))
+        .filter(|own| own != layout);
+    let Some(own) = own else {
+        return process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            operand,
+            layout,
+            active,
+            index_sites,
+            cache,
+        );
+    };
+    let plane = process_value_in_layout(
+        context,
+        module,
+        builder,
+        design,
+        operand,
+        &own,
+        active,
+        index_sites,
+        cache,
+    )?;
+    fit(builder, plane, width)
 }
 
 /// Emit the scalar subset needed by direct CFG control. Values are dependency
@@ -682,6 +907,54 @@ pub(super) fn process_value_in_layout<'ctx>(
 /// cached signal reads because they may mutate state through the public ABI.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_value_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_value`] once its request is recorded.
+/// The packed vector layout a text literal of `width` bits fills: the
+/// characters are its elements' codes, metavalues included.
+pub(super) fn text_vector_layout(
+    design: &Design,
+    id: ProcessValueId,
+    width: u32,
+) -> Option<&SourceLayout> {
+    let value = design.process_ir.values.get(id.0 as usize)?;
+    process_value_layout(design, id)
+        .or_else(|| value.ty.as_ref().and_then(|ty| layout_for_type(design, ty)))
+        .filter(|layout| {
+            matches!(
+                layout.kind,
+                LayoutKind::Packed {
+                    element_enum: Some(_),
+                    ..
+                }
+            ) && layout_width(layout) == Some(width)
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_value_built<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -734,6 +1007,8 @@ pub(super) fn process_value<'ctx>(
         let function = previous.get_parent()?;
         let execute = context.append_basic_block(function, "pv.effect.execute");
         let join = context.append_basic_block(function, "pv.effect.join");
+        // The checks built so far latch before the branch they dominate.
+        flush_checks(context, module, builder, design, cache)?;
         builder
             .build_conditional_branch(active, execute, join)
             .ok()?;
@@ -771,8 +1046,10 @@ pub(super) fn process_value<'ctx>(
                 let _ = execute.delete();
             }
             builder.position_at_end(previous);
+            cache.discard_checks();
             return None;
         };
+        flush_checks(context, module, builder, design, cache)?;
         let exit = builder.get_insert_block()?;
         builder.build_unconditional_branch(join).ok()?;
         builder.position_at_end(join);
@@ -784,7 +1061,7 @@ pub(super) fn process_value<'ctx>(
         result.add_incoming(&[(&ty.const_zero(), previous), (&returned, exit)]);
         let result = result.as_basic_value().into_int_value();
         cache.evaluated_calls.insert((id, Some(active)), result);
-        cache.emitted.insert(cache_key, result);
+        cache.insert_emitted(cache_key, result);
         return Some(result);
     }
     // A large function body, expanded here, may call its shared copy; a
@@ -801,7 +1078,7 @@ pub(super) fn process_value<'ctx>(
             index_sites,
             cache,
         ) {
-            cache.emitted.insert(cache_key, result);
+            cache.insert_emitted(cache_key, result);
             debug::capture_value(builder, design, cache, id, result);
             return Some(result);
         }
@@ -839,7 +1116,20 @@ pub(super) fn process_value<'ctx>(
             let characters = text.chars().collect::<Vec<_>>();
             let expected = u32::try_from(characters.len()).ok()?.checked_mul(32)?;
             if expected != width || width == 0 {
-                return None;
+                // A vector's literal with metavalues (`"10X0"`) as an operand:
+                // its codes, as a place of that vector holds them.
+                let layout = text_vector_layout(design, id, width)?;
+                return process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    layout,
+                    active,
+                    index_sites,
+                    cache,
+                );
             }
             let character_ty = context.i32_type();
             let mut aggregate = ty.const_zero();
@@ -946,6 +1236,41 @@ pub(super) fn process_value<'ctx>(
                 }
             }
             value
+        }
+        // A word or less of a wide value reads only the words that hold it,
+        // as an element at a run-time position does.
+        ProcessValueKind::BitSlice { base, high, low }
+            if cache.debug.is_none()
+                && high
+                    .checked_sub(*low)
+                    .is_some_and(|span| span < super::super::ABI_WORD_BITS)
+                && design
+                    .process_ir
+                    .values
+                    .get(base.0 as usize)
+                    .and_then(|base| base.bit_width)
+                    .is_some_and(|whole| whole > NARROW_BITS && *high < whole) =>
+        {
+            let whole = design.process_ir.values.get(base.0 as usize)?.bit_width?;
+            let signed = !process_value_layout(design, *base)
+                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
+                && process_value_is_signed(design, *base);
+            let bits = process_bits(
+                context,
+                module,
+                builder,
+                design,
+                (*base, whole),
+                (*low, high - low + 1),
+                active,
+                index_sites,
+                cache,
+            )?;
+            if signed {
+                fit_signed(builder, bits, width)?
+            } else {
+                fit(builder, bits, width)?
+            }
         }
         ProcessValueKind::BitSlice { base, high, low } => {
             // A slice introduced for a packed conversion is a raw resize even
@@ -1062,7 +1387,19 @@ pub(super) fn process_value<'ctx>(
             } else {
                 fit(builder, index_value, 64)?
             };
-            latch_index_failure(context, module, builder, valid, offending, active, *site)?;
+            cache.check(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                Check::Index {
+                    valid,
+                    offending,
+                    site: *site,
+                },
+                active,
+            )?;
             fit(builder, index_value, width)?
         }
         ProcessValueKind::TableLookup { table, index } => {
@@ -1172,582 +1509,23 @@ pub(super) fn process_value<'ctx>(
             operation,
             arguments,
         } => {
-            use inkwell::values::BasicMetadataValueEnum as MetadataValue;
-
-            let i64 = context.i64_type();
-            let pointer = context.ptr_type(AddressSpace::default());
-            let scalar_argument = |argument: ProcessValueId,
-                                   cache: &mut ProcessValueCache<'ctx, '_>|
-             -> Option<MetadataValue<'ctx>> {
-                process_value_at(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    argument,
-                    64,
-                    false,
-                    active,
-                    index_sites,
-                    cache,
-                )
-                .map(Into::into)
-            };
-            let string_argument = |argument: ProcessValueId,
-                                   cache: &mut ProcessValueCache<'ctx, '_>|
-             -> Option<MetadataValue<'ctx>> {
-                debug::literal_value(module, builder, design, argument, index_sites, cache)?;
-                let text = process_string(design, argument)?;
-                Some(
-                    private_string(
-                        context,
-                        module,
-                        &format!("sx.host.string.{}", argument.0),
-                        text,
-                    )
-                    .into(),
-                )
-            };
-            let (name, signature, emitted) = match operation {
-                ProcessHostValueOp::Random => {
-                    ("sx_runtime_rand", i64.fn_type(&[], false), Vec::new())
-                }
-                ProcessHostValueOp::RandomRange => {
-                    let [left, right] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_randint",
-                        i64.fn_type(&[i64.into(), i64.into()], false),
-                        vec![
-                            scalar_argument(*left, cache)?,
-                            scalar_argument(*right, cache)?,
-                        ],
-                    )
-                }
-                ProcessHostValueOp::Uniform => {
-                    ("sx_runtime_uniform", i64.fn_type(&[], false), Vec::new())
-                }
-                ProcessHostValueOp::ReadUtf8 => {
-                    let [path] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_read_utf8",
-                        i64.fn_type(&[pointer.into()], false),
-                        vec![host_path(
-                            context,
-                            module,
-                            builder,
-                            design,
-                            *path,
-                            &format!("sx.host.string.{}", path.0),
-                            index_sites,
-                            cache,
-                        )?
-                        .into()],
-                    )
-                }
-                ProcessHostValueOp::ReadUtf8Fixed | ProcessHostValueOp::ReadBinary => {
-                    let [path] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let (runtime_name, capacity) =
-                        if *operation == ProcessHostValueOp::ReadUtf8Fixed {
-                            if !width.is_multiple_of(32) {
-                                return None;
-                            }
-                            ("sx_runtime_read_utf8_fixed", width / 32)
-                        } else {
-                            ("sx_runtime_read_binary", width.div_ceil(8))
-                        };
-                    let path = host_path(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        *path,
-                        &format!("sx.host.buffered.path.{}.{}", path.0, runtime_name),
-                        index_sites,
-                        cache,
-                    )?;
-                    return emit_buffered_read_value(
-                        context,
-                        module,
-                        builder,
-                        path,
-                        width,
-                        runtime_name,
-                        capacity,
-                        value.span,
-                    );
-                }
-                ProcessHostValueOp::FileExists => {
-                    let [path] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_file_exists",
-                        i64.fn_type(&[pointer.into()], false),
-                        vec![host_path(
-                            context,
-                            module,
-                            builder,
-                            design,
-                            *path,
-                            &format!("sx.host.string.{}", path.0),
-                            index_sites,
-                            cache,
-                        )?
-                        .into()],
-                    )
-                }
-                ProcessHostValueOp::ReadArray => {
-                    let [path, bytes] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_read_array",
-                        i64.fn_type(&[pointer.into(), i64.into()], false),
-                        vec![
-                            host_path(
-                                context,
-                                module,
-                                builder,
-                                design,
-                                *path,
-                                &format!("sx.host.string.{}", path.0),
-                                index_sites,
-                                cache,
-                            )?
-                            .into(),
-                            scalar_argument(*bytes, cache)?,
-                        ],
-                    )
-                }
-                ProcessHostValueOp::FramePush => {
-                    let [saved] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let saved_width = design.process_ir.values.get(saved.0 as usize)?.bit_width?;
-                    let bits = process_value_at(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        *saved,
-                        saved_width,
-                        false,
-                        active,
-                        index_sites,
-                        cache,
-                    )?;
-                    emit_frame_words(context, module, builder, bits)?;
-                    // A local's X/Z plane goes with it, after the value.
-                    if let ProcessValueKind::Local { process, local } =
-                        design.process_ir.values.get(saved.0 as usize)?.kind
-                    {
-                        let name = local_meta_name(process, local);
-                        if let Some(meta_width) = state_global_width(module, &name) {
-                            let meta = state_value(context, module, builder, &name, meta_width)?;
-                            emit_frame_words(context, module, builder, meta)?;
-                        }
-                    }
-                    emit_host_read_check(context, module, builder, value.span)?;
-                    return fit(builder, context.i64_type().const_zero(), width);
-                }
-                ProcessHostValueOp::FrameRestore => {
-                    let [place] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let ProcessValueKind::Local { process, local } =
-                        design.process_ir.values.get(place.0 as usize)?.kind
-                    else {
-                        return None;
-                    };
-                    let meta_name = local_meta_name(process, local);
-                    if let Some(meta_width) = state_global_width(module, &meta_name) {
-                        let meta = emit_frame_pop(context, module, builder, meta_width)?;
-                        store_state(module, builder, &meta_name, meta_width, meta)?;
-                    }
-                    let local_width = local_width(design, process, local)?;
-                    let restored = emit_frame_pop(context, module, builder, local_width)?;
-                    store_state(
-                        module,
-                        builder,
-                        &local_state_name(process, local),
-                        local_width,
-                        restored,
-                    )?;
-                    emit_host_read_check(context, module, builder, value.span)?;
-                    return fit(builder, restored, width);
-                }
-                ProcessHostValueOp::ArrayStore => {
-                    let [handle, index, stored] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let handle = scalar_argument(*handle, cache)?.into_int_value();
-                    let index = scalar_argument(*index, cache)?.into_int_value();
-                    let composite = process_value_layout(design, *stored).filter(|layout| {
-                        matches!(
-                            layout.kind,
-                            siox::ir::LayoutKind::Struct { .. }
-                                | siox::ir::LayoutKind::Array { range: Some(_), .. }
-                        )
-                    });
-                    let bits = match composite {
-                        Some(layout) => process_value_in_layout(
-                            context,
-                            module,
-                            builder,
-                            design,
-                            *stored,
-                            layout,
-                            active,
-                            index_sites,
-                            cache,
-                        )?,
-                        None => {
-                            let stored_width =
-                                design.process_ir.values.get(stored.0 as usize)?.bit_width?;
-                            process_value_at(
-                                context,
-                                module,
-                                builder,
-                                design,
-                                *stored,
-                                stored_width,
-                                false,
-                                active,
-                                index_sites,
-                                cache,
-                            )?
-                        }
-                    };
-                    emit_array_store(context, module, builder, handle, index, bits)?;
-                    emit_host_read_check(context, module, builder, value.span)?;
-                    return fit(builder, context.i64_type().const_zero(), width);
-                }
-                ProcessHostValueOp::ReadSymbols => {
-                    let [path, alphabet, codes @ ..] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let codes = codes
-                        .iter()
-                        .map(
-                            |code| match &design.process_ir.values[code.0 as usize].kind {
-                                ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
-                                    Some(i64.const_int(*words.first()?, false))
-                                }
-                                _ => None,
-                            },
-                        )
-                        .collect::<Option<Vec<_>>>()?;
-                    let name = format!("sx.host.codes.{}", alphabet.0);
-                    let codes = module.get_global(&name).unwrap_or_else(|| {
-                        let table = i64.const_array(&codes);
-                        let global = module.add_global(table.get_type(), None, &name);
-                        global.set_initializer(&table);
-                        global.set_constant(true);
-                        global.set_linkage(Linkage::Private);
-                        global
-                    });
-                    (
-                        "sx_runtime_read_symbols",
-                        i64.fn_type(&[pointer.into(), pointer.into(), pointer.into()], false),
-                        vec![
-                            host_path(
-                                context,
-                                module,
-                                builder,
-                                design,
-                                *path,
-                                &format!("sx.host.string.{}", path.0),
-                                index_sites,
-                                cache,
-                            )?
-                            .into(),
-                            string_argument(*alphabet, cache)?,
-                            codes.as_pointer_value().into(),
-                        ],
-                    )
-                }
-                ProcessHostValueOp::ArrayPush => {
-                    let [handle, pushed] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let handle = scalar_argument(*handle, cache)?.into_int_value();
-                    // A struct, tuple or fixed array element is its layout's
-                    // bits, in as many words as it takes (#424, #470). An
-                    // element that is itself a runtime array (`rows.push([7])`
-                    // of `[[integer]]`) is a handle, made from the literal.
-                    let handle_element = matches!(
-                        &value.ty,
-                        Some(siox::types::Ty::Array { elem, .. })
-                            if matches!(elem.as_ref(), siox::types::Ty::Array { len: 0, .. })
-                    );
-                    let composite = process_value_layout(design, *pushed)
-                        .filter(|_| !handle_element)
-                        .filter(|layout| {
-                            matches!(
-                                layout.kind,
-                                siox::ir::LayoutKind::Struct { .. }
-                                    | siox::ir::LayoutKind::Array { range: Some(_), .. }
-                            )
-                        });
-                    let bits = match composite {
-                        Some(layout) => process_value_in_layout(
-                            context,
-                            module,
-                            builder,
-                            design,
-                            *pushed,
-                            layout,
-                            active,
-                            index_sites,
-                            cache,
-                        )?,
-                        None => {
-                            let pushed_width =
-                                design.process_ir.values.get(pushed.0 as usize)?.bit_width?;
-                            process_value_at(
-                                context,
-                                module,
-                                builder,
-                                design,
-                                *pushed,
-                                pushed_width,
-                                false,
-                                active,
-                                index_sites,
-                                cache,
-                            )?
-                        }
-                    };
-                    let appended = emit_array_push(context, module, builder, handle, bits)?;
-                    emit_host_read_check(context, module, builder, value.span)?;
-                    return fit(builder, appended, width);
-                }
-                ProcessHostValueOp::StringFrom => {
-                    let [fixed] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let text = emit_process_format(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        ProcessId(u32::MAX),
-                        siox::ir::ProcessBlockId(fixed.0),
-                        0,
-                        &[ProcessFormatPart::Value {
-                            value: *fixed,
-                            kind: ProcessDisplayKind::String,
-                            spec: Default::default(),
-                        }],
-                        index_sites,
-                        cache,
-                    )?;
-                    let length = format_length(context, module, builder)?;
-                    (
-                        "sx_runtime_string_from_bytes",
-                        i64.fn_type(&[pointer.into(), i64.into()], false),
-                        vec![text.into(), length.into()],
-                    )
-                }
-                ProcessHostValueOp::ArrayFrom => {
-                    let [fixed, count, element_width] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let fixed_width = design.process_ir.values.get(fixed.0 as usize)?.bit_width?;
-                    let bits = if let Some(layout) = process_value_layout(design, *fixed) {
-                        process_value_in_layout(
-                            context,
-                            module,
-                            builder,
-                            design,
-                            *fixed,
-                            layout,
-                            active,
-                            index_sites,
-                            cache,
-                        )?
-                    } else {
-                        process_value_at(
-                            context,
-                            module,
-                            builder,
-                            design,
-                            *fixed,
-                            fixed_width,
-                            false,
-                            active,
-                            index_sites,
-                            cache,
-                        )?
-                    };
-                    let count = scalar_argument(*count, cache)?.into_int_value();
-                    let element_width = scalar_argument(*element_width, cache)?.into_int_value();
-                    let made =
-                        emit_array_from(context, module, builder, bits, count, element_width)?;
-                    emit_host_read_check(context, module, builder, value.span)?;
-                    return fit(builder, made, width);
-                }
-                ProcessHostValueOp::ArrayCopy => {
-                    let [handle, depth] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_array_copy",
-                        i64.fn_type(&[i64.into(), i64.into()], false),
-                        vec![
-                            scalar_argument(*handle, cache)?,
-                            scalar_argument(*depth, cache)?,
-                        ],
-                    )
-                }
-                ProcessHostValueOp::ArrayText => {
-                    let [handle, kind, element_width, debug] = arguments.as_slice() else {
-                        return None;
-                    };
-                    let i32 = context.i32_type();
-                    let narrow = |id: ProcessValueId, cache: &mut ProcessValueCache<'ctx, '_>| {
-                        let word = scalar_argument(id, cache)?.into_int_value();
-                        builder
-                            .build_int_truncate(word, i32, "pv.array.text.arg")
-                            .ok()
-                            .map(Into::into)
-                    };
-                    (
-                        "sx_runtime_array_text",
-                        i64.fn_type(&[i64.into(), i32.into(), i32.into(), i32.into()], false),
-                        vec![
-                            scalar_argument(*handle, cache)?,
-                            narrow(*kind, cache)?,
-                            narrow(*element_width, cache)?,
-                            narrow(*debug, cache)?,
-                        ],
-                    )
-                }
-                ProcessHostValueOp::ArraySlice => {
-                    let [handle, left, right] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_array_slice",
-                        i64.fn_type(&[i64.into(), i64.into(), i64.into()], false),
-                        vec![
-                            scalar_argument(*handle, cache)?,
-                            scalar_argument(*left, cache)?,
-                            scalar_argument(*right, cache)?,
-                        ],
-                    )
-                }
-                ProcessHostValueOp::FramePop => {
-                    let restored = emit_frame_pop(context, module, builder, width)?;
-                    emit_host_read_check(context, module, builder, value.span)?;
-                    return Some(restored);
-                }
-                ProcessHostValueOp::StringLength => {
-                    let [handle] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_string_length",
-                        i64.fn_type(&[i64.into()], false),
-                        vec![scalar_argument(*handle, cache)?],
-                    )
-                }
-                ProcessHostValueOp::StringIndex => {
-                    let [handle, index] = arguments.as_slice() else {
-                        return None;
-                    };
-                    // An array element wider than a word comes through a buffer.
-                    if width > 64 {
-                        let handle = scalar_argument(*handle, cache)?.into_int_value();
-                        let index = scalar_argument(*index, cache)?.into_int_value();
-                        let element = emit_wide_handle_element(
-                            context, module, builder, handle, index, width,
-                        )?;
-                        emit_host_read_check(context, module, builder, value.span)?;
-                        return Some(element);
-                    }
-                    (
-                        "sx_runtime_string_index_at",
-                        i64.fn_type(
-                            &[
-                                i64.into(),
-                                i64.into(),
-                                context.i32_type().into(),
-                                context.i32_type().into(),
-                            ],
-                            false,
-                        ),
-                        vec![
-                            scalar_argument(*handle, cache)?,
-                            scalar_argument(*index, cache)?,
-                            context
-                                .i32_type()
-                                .const_int(u64::from(value.span.file.0), false)
-                                .into(),
-                            context
-                                .i32_type()
-                                .const_int(u64::from(value.span.start), false)
-                                .into(),
-                        ],
-                    )
-                }
-                ProcessHostValueOp::StringEqualsUtf8 => {
-                    let [handle, literal] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_string_equals_utf8",
-                        i64.fn_type(&[i64.into(), pointer.into(), i64.into()], false),
-                        vec![
-                            scalar_argument(*handle, cache)?,
-                            string_argument(*literal, cache)?,
-                            i64.const_int(process_string(design, *literal)?.len() as u64, false)
-                                .into(),
-                        ],
-                    )
-                }
-                ProcessHostValueOp::StringEquals => {
-                    let [left, right] = arguments.as_slice() else {
-                        return None;
-                    };
-                    (
-                        "sx_runtime_string_equals",
-                        i64.fn_type(&[i64.into(), i64.into()], false),
-                        vec![
-                            scalar_argument(*left, cache)?,
-                            scalar_argument(*right, cache)?,
-                        ],
-                    )
-                }
-            };
-            let function = module
-                .get_function(name)
-                .unwrap_or_else(|| module.add_function(name, signature, Some(Linkage::External)));
-            let returned = match builder
-                .build_call(function, &emitted, "pv.host")
-                .ok()?
-                .try_as_basic_value()
-            {
-                inkwell::values::ValueKind::Basic(value) => value.into_int_value(),
-                _ => return None,
-            };
-            if matches!(
-                operation,
-                ProcessHostValueOp::ReadUtf8
-                    | ProcessHostValueOp::ReadArray
-                    | ProcessHostValueOp::ReadSymbols
-                    | ProcessHostValueOp::ArrayCopy
-                    | ProcessHostValueOp::ArraySlice
-            ) {
-                emit_host_read_check(context, module, builder, value.span)?;
+            let (emitted, done) = host_call_value(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                value,
+                (operation, arguments),
+                width,
+                active,
+                index_sites,
+                cache,
+            )?;
+            if done {
+                return Some(emitted);
             }
-            fit(builder, returned, width)?
+            emitted
         }
         ProcessValueKind::Unary { operation, operand } => match operation {
             ProcessUnaryOp::Neg => {
@@ -1838,15 +1616,18 @@ pub(super) fn process_value<'ctx>(
                     .ok()?;
                 let fits = builder.build_and(low, high, "pv.real.integer.fits").ok()?;
                 let failed = builder.build_not(fits, "pv.real.integer.failed").ok()?;
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    failed,
-                    ArithmeticFailure::Overflow,
+                    id,
+                    Check::Arithmetic {
+                        failed,
+                        kind: ArithmeticFailure::Overflow,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
                 let real = builder
                     .build_select(fits, real, float.const_zero(), "pv.real.integer.safe")
@@ -1887,8 +1668,14 @@ pub(super) fn process_value<'ctx>(
                     ArithmeticFailure::Overflow
                 };
                 let span = design.process_ir.values.get(id.0 as usize)?.span;
-                latch_arithmetic_failure(
-                    context, module, builder, design, failed, kind, active, span,
+                cache.check(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    Check::Arithmetic { failed, kind, span },
+                    active,
                 )?;
                 fit(builder, word, width)?
             }
@@ -1929,15 +1716,18 @@ pub(super) fn process_value<'ctx>(
                 let fits = builder.build_and(low, high, "pv.real.natural.fits").ok()?;
                 let failed = builder.build_not(fits, "pv.real.natural.failed").ok()?;
                 let span = design.process_ir.values.get(id.0 as usize)?.span;
-                latch_arithmetic_failure(
+                cache.check(
                     context,
                     module,
                     builder,
                     design,
-                    failed,
-                    ArithmeticFailure::NaturalRange,
+                    id,
+                    Check::Arithmetic {
+                        failed,
+                        kind: ArithmeticFailure::NaturalRange,
+                        span,
+                    },
                     active,
-                    span,
                 )?;
                 let real = builder
                     .build_select(fits, real, float.const_zero(), "pv.real.natural.safe")
@@ -2191,12 +1981,7 @@ pub(super) fn process_value<'ctx>(
             let mut result = None;
             for (arm, eligible) in arms.iter().zip(eligible).rev() {
                 let arm_active = if cache.requires_activity(arm.value) {
-                    Some(match active {
-                        Some(outer) => builder
-                            .build_and(outer, eligible, "pv.match.arm.active")
-                            .ok()?,
-                        None => eligible,
-                    })
+                    Some(cache.narrow(builder, active, eligible, "pv.match.arm.active")?)
                 } else {
                     None
                 };
@@ -2255,6 +2040,19 @@ pub(super) fn process_value<'ctx>(
                         cache,
                     )?
                 }
+                LayoutKind::Packed { .. } if base_layout.composite_element().is_some() => {
+                    let read = composite_read(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        id,
+                        active,
+                        index_sites,
+                        cache,
+                    );
+                    fit(builder, read?.0, width)?
+                }
                 LayoutKind::Packed { range: Some(_), .. }
                     if packed_logic_layout(design, base_layout).is_some() =>
                 {
@@ -2295,6 +2093,23 @@ pub(super) fn process_value<'ctx>(
                 _ => return None,
             }
         }
+        ProcessValueKind::Concat(parts)
+            if process_value_layout(design, id)
+                .is_some_and(|layout| layout.composite_element().is_some()) =>
+        {
+            let layout = process_value_layout(design, id)?;
+            composite_concat(
+                context,
+                module,
+                builder,
+                design,
+                parts,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )?
+        }
         ProcessValueKind::Concat(parts) => {
             let codes = concat_joins_codes(design, id);
             let mut joined = ty.const_zero();
@@ -2318,8 +2133,8 @@ pub(super) fn process_value<'ctx>(
                     index_sites,
                     cache,
                 )?;
-                // A logic scalar joins as its value bit; its discriminant
-                // is the element's companion nibble.
+                // A logic scalar joins as its value bit; the bits of its
+                // code above it are the element's in the companion.
                 let part = match logic {
                     Some(encoding) => builder
                         .build_int_z_extend(
@@ -2350,9 +2165,631 @@ pub(super) fn process_value<'ctx>(
         }
         _ => return None,
     };
-    cache.emitted.insert(cache_key, emitted);
+    let stored = match &value.kind {
+        ProcessValueKind::Signal { state, .. } | ProcessValueKind::StorageState { state, .. } => {
+            !matches!(state, ProcessSignalState::Event)
+        }
+        ProcessValueKind::Local { .. }
+        | ProcessValueKind::Storage(_)
+        | ProcessValueKind::Field { .. }
+        | ProcessValueKind::Index { .. } => true,
+        _ => false,
+    };
+    let emitted = match stored {
+        true => counted_bits(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            emitted,
+            active,
+            index_sites,
+            cache,
+        )?,
+        false => emitted,
+    };
+    cache.insert_emitted(cache_key, emitted);
     debug::capture_value(builder, design, cache, id, emitted);
     Some(emitted)
+}
+
+/// A host service's value: a runtime call, out of line like
+/// [`foreign_call_value`], so its locals do not widen every frame of the
+/// recursive [`process_value`]. `true` beside the value when it is final, as
+/// a `return` from [`process_value`] was: not cached nor captured again.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn host_call_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    value: &siox::ir::ProcessValue,
+    (operation, arguments): (&ProcessHostValueOp, &[ProcessValueId]),
+    width: u32,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<(IntValue<'ctx>, bool)> {
+    use inkwell::values::BasicMetadataValueEnum as MetadataValue;
+
+    let i64 = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let scalar_argument = |argument: ProcessValueId,
+                           cache: &mut ProcessValueCache<'ctx, '_>|
+     -> Option<MetadataValue<'ctx>> {
+        process_value_at(
+            context,
+            module,
+            builder,
+            design,
+            argument,
+            64,
+            false,
+            active,
+            index_sites,
+            cache,
+        )
+        .map(Into::into)
+    };
+    let string_argument = |argument: ProcessValueId,
+                           cache: &mut ProcessValueCache<'ctx, '_>|
+     -> Option<MetadataValue<'ctx>> {
+        debug::literal_value(module, builder, design, argument, index_sites, cache)?;
+        let text = process_string(design, argument)?;
+        Some(
+            private_string(
+                context,
+                module,
+                &format!("sx.host.string.{}", argument.0),
+                text,
+            )
+            .into(),
+        )
+    };
+    let (name, signature, emitted) = match operation {
+        ProcessHostValueOp::Random => ("sx_runtime_rand", i64.fn_type(&[], false), Vec::new()),
+        ProcessHostValueOp::RandomRange => {
+            let [left, right] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_randint",
+                i64.fn_type(&[i64.into(), i64.into()], false),
+                vec![
+                    scalar_argument(*left, cache)?,
+                    scalar_argument(*right, cache)?,
+                ],
+            )
+        }
+        ProcessHostValueOp::Uniform => ("sx_runtime_uniform", i64.fn_type(&[], false), Vec::new()),
+        ProcessHostValueOp::ReadUtf8 => {
+            let [path] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_read_utf8",
+                i64.fn_type(&[pointer.into()], false),
+                vec![host_path(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *path,
+                    &format!("sx.host.string.{}", path.0),
+                    index_sites,
+                    cache,
+                )?
+                .into()],
+            )
+        }
+        ProcessHostValueOp::ReadUtf8Fixed | ProcessHostValueOp::ReadBinary => {
+            let [path, segments @ ..] = arguments else {
+                return None;
+            };
+            let (runtime_name, capacity) = if *operation == ProcessHostValueOp::ReadUtf8Fixed {
+                if !width.is_multiple_of(32) {
+                    return None;
+                }
+                ("sx_runtime_read_utf8_fixed", width / 32)
+            } else {
+                ("sx_runtime_read_binary", width.div_ceil(8))
+            };
+            let path = host_path(
+                context,
+                module,
+                builder,
+                design,
+                *path,
+                &format!("sx.host.buffered.path.{}.{}", path.0, runtime_name),
+                index_sites,
+                cache,
+            )?;
+            // An array of vectors or structs: the file holds its
+            // elements' bits, which go where `segments` says.
+            if !segments.is_empty() {
+                return read_into_fields(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    (path, runtime_name),
+                    segments,
+                    width,
+                    value.span,
+                )
+                .map(|value| (value, true));
+            }
+            return emit_buffered_read_value(
+                context,
+                module,
+                builder,
+                path,
+                width,
+                runtime_name,
+                capacity,
+                value.span,
+            )
+            .map(|value| (value, true));
+        }
+        ProcessHostValueOp::FileExists => {
+            let [path] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_file_exists",
+                i64.fn_type(&[pointer.into()], false),
+                vec![host_path(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *path,
+                    &format!("sx.host.string.{}", path.0),
+                    index_sites,
+                    cache,
+                )?
+                .into()],
+            )
+        }
+        ProcessHostValueOp::ReadArray => {
+            let [path, bytes, fields @ ..] = arguments else {
+                return None;
+            };
+            let path = host_path(
+                context,
+                module,
+                builder,
+                design,
+                *path,
+                &format!("sx.host.string.{}", path.0),
+                index_sites,
+                cache,
+            )?;
+            let bytes = scalar_argument(*bytes, cache)?;
+            read_array_call(context, module, design, id, path, bytes, fields)
+        }
+        ProcessHostValueOp::FramePush => {
+            let [saved] = arguments else {
+                return None;
+            };
+            let saved_width = design.process_ir.values.get(saved.0 as usize)?.bit_width?;
+            let bits = process_value_at(
+                context,
+                module,
+                builder,
+                design,
+                *saved,
+                saved_width,
+                false,
+                active,
+                index_sites,
+                cache,
+            )?;
+            emit_frame_words(context, module, builder, bits)?;
+            // A local's X/Z plane goes with it, after the value.
+            if let ProcessValueKind::Local { process, local } =
+                design.process_ir.values.get(saved.0 as usize)?.kind
+            {
+                let name = local_meta_name(process, local);
+                if let Some(meta_width) = state_global_width(module, &name) {
+                    let meta = state_value(context, module, builder, &name, meta_width)?;
+                    emit_frame_words(context, module, builder, meta)?;
+                }
+            }
+            emit_host_read_check(context, module, builder, value.span)?;
+            return fit(builder, context.i64_type().const_zero(), width).map(|value| (value, true));
+        }
+        ProcessHostValueOp::FrameRestore => {
+            let [place] = arguments else {
+                return None;
+            };
+            let ProcessValueKind::Local { process, local } =
+                design.process_ir.values.get(place.0 as usize)?.kind
+            else {
+                return None;
+            };
+            let meta_name = local_meta_name(process, local);
+            if let Some(meta_width) = state_global_width(module, &meta_name) {
+                let meta = emit_frame_pop(context, module, builder, meta_width)?;
+                store_state(module, builder, &meta_name, meta_width, meta)?;
+            }
+            let local_width = local_width(design, process, local)?;
+            let restored = emit_frame_pop(context, module, builder, local_width)?;
+            store_state(
+                module,
+                builder,
+                &local_state_name(process, local),
+                local_width,
+                restored,
+            )?;
+            emit_host_read_check(context, module, builder, value.span)?;
+            return fit(builder, restored, width).map(|value| (value, true));
+        }
+        ProcessHostValueOp::ArrayStore => {
+            let [handle, index, stored] = arguments else {
+                return None;
+            };
+            let handle = scalar_argument(*handle, cache)?.into_int_value();
+            let index = scalar_argument(*index, cache)?.into_int_value();
+            let composite = process_value_layout(design, *stored).filter(|layout| {
+                matches!(
+                    layout.kind,
+                    siox::ir::LayoutKind::Struct { .. }
+                        | siox::ir::LayoutKind::Array { range: Some(_), .. }
+                )
+            });
+            let bits = match composite {
+                Some(layout) => process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *stored,
+                    layout,
+                    active,
+                    index_sites,
+                    cache,
+                )?,
+                None => {
+                    let stored_width = design.process_ir.values.get(stored.0 as usize)?.bit_width?;
+                    process_value_at(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *stored,
+                        stored_width,
+                        false,
+                        active,
+                        index_sites,
+                        cache,
+                    )?
+                }
+            };
+            emit_array_store(context, module, builder, handle, index, bits)?;
+            emit_host_read_check(context, module, builder, value.span)?;
+            return fit(builder, context.i64_type().const_zero(), width).map(|value| (value, true));
+        }
+        ProcessHostValueOp::ReadSymbols => {
+            let [path, alphabet, codes @ ..] = arguments else {
+                return None;
+            };
+            let codes = codes
+                .iter()
+                .map(
+                    |code| match &design.process_ir.values[code.0 as usize].kind {
+                        ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
+                            Some(i64.const_int(*words.first()?, false))
+                        }
+                        _ => None,
+                    },
+                )
+                .collect::<Option<Vec<_>>>()?;
+            let name = format!("sx.host.codes.{}", alphabet.0);
+            let codes = module.get_global(&name).unwrap_or_else(|| {
+                let table = i64.const_array(&codes);
+                let global = module.add_global(table.get_type(), None, &name);
+                global.set_initializer(&table);
+                global.set_constant(true);
+                global.set_linkage(Linkage::Private);
+                global
+            });
+            (
+                "sx_runtime_read_symbols",
+                i64.fn_type(&[pointer.into(), pointer.into(), pointer.into()], false),
+                vec![
+                    host_path(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *path,
+                        &format!("sx.host.string.{}", path.0),
+                        index_sites,
+                        cache,
+                    )?
+                    .into(),
+                    string_argument(*alphabet, cache)?,
+                    codes.as_pointer_value().into(),
+                ],
+            )
+        }
+        ProcessHostValueOp::ArrayPush => {
+            let [handle, pushed] = arguments else {
+                return None;
+            };
+            let handle = scalar_argument(*handle, cache)?.into_int_value();
+            // A struct, tuple or fixed array element is its layout's
+            // bits, in as many words as it takes (#424, #470). An
+            // element that is itself a runtime array (`rows.push([7])`
+            // of `[[integer]]`) is a handle, made from the literal.
+            let handle_element = matches!(
+                &value.ty,
+                Some(siox::types::Ty::Array { elem, .. })
+                    if matches!(elem.as_ref(), siox::types::Ty::Array { len: 0, .. })
+            );
+            let composite = process_value_layout(design, *pushed)
+                .filter(|_| !handle_element)
+                .filter(|layout| {
+                    matches!(
+                        layout.kind,
+                        siox::ir::LayoutKind::Struct { .. }
+                            | siox::ir::LayoutKind::Array { range: Some(_), .. }
+                    )
+                });
+            let bits = match composite {
+                Some(layout) => process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *pushed,
+                    layout,
+                    active,
+                    index_sites,
+                    cache,
+                )?,
+                None => {
+                    let pushed_width = design.process_ir.values.get(pushed.0 as usize)?.bit_width?;
+                    process_value_at(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *pushed,
+                        pushed_width,
+                        false,
+                        active,
+                        index_sites,
+                        cache,
+                    )?
+                }
+            };
+            let appended = emit_array_push(context, module, builder, handle, bits)?;
+            emit_host_read_check(context, module, builder, value.span)?;
+            return fit(builder, appended, width).map(|value| (value, true));
+        }
+        ProcessHostValueOp::StringFrom => {
+            let [fixed] = arguments else {
+                return None;
+            };
+            let text = emit_process_format(
+                context,
+                module,
+                builder,
+                design,
+                ProcessId(u32::MAX),
+                siox::ir::ProcessBlockId(fixed.0),
+                0,
+                &[ProcessFormatPart::Value {
+                    value: *fixed,
+                    kind: ProcessDisplayKind::String,
+                    spec: Default::default(),
+                }],
+                index_sites,
+                cache,
+            )?;
+            let length = format_length(context, module, builder)?;
+            (
+                "sx_runtime_string_from_bytes",
+                i64.fn_type(&[pointer.into(), i64.into()], false),
+                vec![text.into(), length.into()],
+            )
+        }
+        ProcessHostValueOp::ArrayFrom => {
+            let [fixed, count, element_width] = arguments else {
+                return None;
+            };
+            let fixed_width = design.process_ir.values.get(fixed.0 as usize)?.bit_width?;
+            let bits = if let Some(layout) = process_value_layout(design, *fixed) {
+                process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *fixed,
+                    layout,
+                    active,
+                    index_sites,
+                    cache,
+                )?
+            } else {
+                process_value_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *fixed,
+                    fixed_width,
+                    false,
+                    active,
+                    index_sites,
+                    cache,
+                )?
+            };
+            let count = scalar_argument(*count, cache)?.into_int_value();
+            let element_width = scalar_argument(*element_width, cache)?.into_int_value();
+            let made = emit_array_from(context, module, builder, bits, count, element_width)?;
+            emit_host_read_check(context, module, builder, value.span)?;
+            return fit(builder, made, width).map(|value| (value, true));
+        }
+        ProcessHostValueOp::ArrayCopy => {
+            let [handle, depth] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_array_copy",
+                i64.fn_type(&[i64.into(), i64.into()], false),
+                vec![
+                    scalar_argument(*handle, cache)?,
+                    scalar_argument(*depth, cache)?,
+                ],
+            )
+        }
+        ProcessHostValueOp::ArrayText => {
+            let [handle, kind, element_width, debug] = arguments else {
+                return None;
+            };
+            let i32 = context.i32_type();
+            let narrow = |id: ProcessValueId, cache: &mut ProcessValueCache<'ctx, '_>| {
+                let word = scalar_argument(id, cache)?.into_int_value();
+                builder
+                    .build_int_truncate(word, i32, "pv.array.text.arg")
+                    .ok()
+                    .map(Into::into)
+            };
+            (
+                "sx_runtime_array_text",
+                i64.fn_type(&[i64.into(), i32.into(), i32.into(), i32.into()], false),
+                vec![
+                    scalar_argument(*handle, cache)?,
+                    narrow(*kind, cache)?,
+                    narrow(*element_width, cache)?,
+                    narrow(*debug, cache)?,
+                ],
+            )
+        }
+        ProcessHostValueOp::ArraySlice => {
+            let [handle, left, right] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_array_slice",
+                i64.fn_type(&[i64.into(), i64.into(), i64.into()], false),
+                vec![
+                    scalar_argument(*handle, cache)?,
+                    scalar_argument(*left, cache)?,
+                    scalar_argument(*right, cache)?,
+                ],
+            )
+        }
+        ProcessHostValueOp::FramePop => {
+            let restored = emit_frame_pop(context, module, builder, width)?;
+            emit_host_read_check(context, module, builder, value.span)?;
+            return Some((restored, true));
+        }
+        ProcessHostValueOp::StringLength => {
+            let [handle] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_string_length",
+                i64.fn_type(&[i64.into()], false),
+                vec![scalar_argument(*handle, cache)?],
+            )
+        }
+        ProcessHostValueOp::StringIndex => {
+            let [handle, index] = arguments else {
+                return None;
+            };
+            // An array element wider than a word comes through a buffer.
+            if width > 64 {
+                let handle = scalar_argument(*handle, cache)?.into_int_value();
+                let index = scalar_argument(*index, cache)?.into_int_value();
+                let element =
+                    emit_wide_handle_element(context, module, builder, handle, index, width)?;
+                emit_host_read_check(context, module, builder, value.span)?;
+                return Some((element, true));
+            }
+            (
+                "sx_runtime_string_index_at",
+                i64.fn_type(
+                    &[
+                        i64.into(),
+                        i64.into(),
+                        context.i32_type().into(),
+                        context.i32_type().into(),
+                    ],
+                    false,
+                ),
+                vec![
+                    scalar_argument(*handle, cache)?,
+                    scalar_argument(*index, cache)?,
+                    context
+                        .i32_type()
+                        .const_int(u64::from(value.span.file.0), false)
+                        .into(),
+                    context
+                        .i32_type()
+                        .const_int(u64::from(value.span.start), false)
+                        .into(),
+                ],
+            )
+        }
+        ProcessHostValueOp::StringEqualsUtf8 => {
+            let [handle, literal] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_string_equals_utf8",
+                i64.fn_type(&[i64.into(), pointer.into(), i64.into()], false),
+                vec![
+                    scalar_argument(*handle, cache)?,
+                    string_argument(*literal, cache)?,
+                    i64.const_int(process_string(design, *literal)?.len() as u64, false)
+                        .into(),
+                ],
+            )
+        }
+        ProcessHostValueOp::StringEquals => {
+            let [left, right] = arguments else {
+                return None;
+            };
+            (
+                "sx_runtime_string_equals",
+                i64.fn_type(&[i64.into(), i64.into()], false),
+                vec![
+                    scalar_argument(*left, cache)?,
+                    scalar_argument(*right, cache)?,
+                ],
+            )
+        }
+    };
+    let function = module
+        .get_function(name)
+        .unwrap_or_else(|| module.add_function(name, signature, Some(Linkage::External)));
+    let returned = match builder
+        .build_call(function, &emitted, "pv.host")
+        .ok()?
+        .try_as_basic_value()
+    {
+        inkwell::values::ValueKind::Basic(value) => value.into_int_value(),
+        _ => return None,
+    };
+    if matches!(
+        operation,
+        ProcessHostValueOp::ReadUtf8
+            | ProcessHostValueOp::ReadArray
+            | ProcessHostValueOp::ReadSymbols
+            | ProcessHostValueOp::ArrayCopy
+            | ProcessHostValueOp::ArraySlice
+    ) {
+        emit_host_read_check(context, module, builder, value.span)?;
+    }
+    Some((fit(builder, returned, width)?, false))
 }
 
 /// A foreign C call, out of line: its locals would otherwise widen every
@@ -2639,6 +3076,7 @@ fn foreign_call_value<'ctx>(
                 (crate::llvm::foreign::CReturn::Indirect, None) => return None,
             };
             write_back(builder)?;
+            flush_checks(context, module, builder, design, cache)?;
             cache.clear();
             let packed =
                 crate::llvm::foreign::c_aggregate_load(context, builder, aggregate, buffer, width)?;
@@ -2649,6 +3087,7 @@ fn foreign_call_value<'ctx>(
         if *void_result {
             builder.build_call(function, &argument_values, "").ok()?;
             write_back(builder)?;
+            flush_checks(context, module, builder, design, cache)?;
             cache.clear();
             let zero = context.i64_type().const_zero();
             cache.evaluated_calls.insert((id, active), zero);
@@ -2669,6 +3108,7 @@ fn foreign_call_value<'ctx>(
         };
         // Foreign code may call public signal accessors. Later arena reads
         // must observe that mutation rather than reuse an earlier load.
+        flush_checks(context, module, builder, design, cache)?;
         cache.clear();
         let returned = if *float_result {
             builder
@@ -2750,4 +3190,131 @@ enum ForeignWriteBack<'ctx> {
     Static(StaticPlace, siox::diag::Span),
     /// A runtime-indexed element, at the offset taken before the call.
     Dynamic(DynamicPlace, IntValue<'ctx>, siox::diag::Span),
+}
+
+/// The constant integers `values` are, for a host call's static arguments;
+/// `None` when one is not one or there are none.
+pub(super) fn constant_numbers(design: &Design, values: &[ProcessValueId]) -> Option<Vec<u64>> {
+    if values.is_empty() {
+        return None;
+    }
+    (values.iter())
+        .map(
+            |value| match &design.process_ir.values.get(value.0 as usize)?.kind {
+                ProcessValueKind::Number(ProcessNumber::Integer(words)) => words.first().copied(),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// A fixed binary read of an array of vectors or structs, `width` bits as
+/// stored: the file holds its elements' bits side by side, and each goes where
+/// the `(from, to, width)` triples of `segments` say. Kept out of
+/// [`process_value`], whose frame every nested value repeats.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn read_into_fields<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    (path, runtime_name): (PointerValue<'ctx>, &str),
+    segments: &[ProcessValueId],
+    width: u32,
+    span: siox::diag::Span,
+) -> Option<IntValue<'ctx>> {
+    let segments = constant_numbers(design, segments)?;
+    let spread = (segments.chunks(3))
+        .map(|part| {
+            part.first()
+                .zip(part.get(2))
+                .map(|(from, bits)| from + bits)
+        })
+        .max()
+        .flatten()?;
+    let spread = u32::try_from(spread).ok()?;
+    let raw = emit_buffered_read_value(
+        context,
+        module,
+        builder,
+        path,
+        spread,
+        runtime_name,
+        spread.div_ceil(8),
+        span,
+    )?;
+    let ty = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+        .ok()?;
+    let mut stored = ty.const_zero();
+    for part in segments.chunks(3) {
+        let &[from, to, bits] = part else {
+            return None;
+        };
+        let [from, to, bits] = [from, to, bits].map(|value| u32::try_from(value).ok());
+        let (from, to, bits) = (from?, to?, bits?);
+        let bits_of = extract_region(builder, raw, from, bits)?;
+        stored = insert_region(builder, stored, bits_of, to, bits)?;
+    }
+    Some(stored)
+}
+
+/// The runtime call reading a binary file into a runtime array: an array of
+/// vectors or structs puts each element's bits into its fields, as the words
+/// and triples of `fields` say. Kept out of [`process_value`].
+#[inline(never)]
+fn read_array_call<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    path: PointerValue<'ctx>,
+    bytes: inkwell::values::BasicMetadataValueEnum<'ctx>,
+    fields: &[ProcessValueId],
+) -> (
+    &'static str,
+    inkwell::types::FunctionType<'ctx>,
+    Vec<inkwell::values::BasicMetadataValueEnum<'ctx>>,
+) {
+    let i64 = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let fields = constant_numbers(design, fields).and_then(|fields| {
+        let (words, segments) = fields.split_first()?;
+        let segments = (segments.iter())
+            .map(|&value| u32::try_from(value).ok())
+            .collect::<Option<Vec<_>>>()?;
+        Some((*words, segments))
+    });
+    let Some((words, segments)) = fields else {
+        return (
+            "sx_runtime_read_array",
+            i64.fn_type(&[pointer.into(), i64.into()], false),
+            vec![path.into(), bytes],
+        );
+    };
+    let table = private_u32_table(
+        context,
+        module,
+        &format!("sx.host.fields.{}", id.0),
+        &segments,
+    );
+    let parameters = [
+        pointer.into(),
+        i64.into(),
+        i64.into(),
+        pointer.into(),
+        i64.into(),
+    ];
+    (
+        "sx_runtime_read_array_fields",
+        i64.fn_type(&parameters, false),
+        vec![
+            path.into(),
+            bytes,
+            i64.const_int(words, false).into(),
+            table.into(),
+            i64.const_int(segments.len() as u64 / 3, false).into(),
+        ],
+    )
 }

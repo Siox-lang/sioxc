@@ -1,7 +1,10 @@
 //! Constructor binding and post-lowering driver/vector resolution.
 
 use super::element_writers::add_bits;
+use super::source_values::ElementInput;
 use super::*;
+use crate::ir::logic_planes::{every_code, Elementwise};
+use crate::ir::storage::CODE_GROUPS;
 
 impl<'a> Lowering<'a> {
     /// Concrete parameter bindings written on an instance type
@@ -318,7 +321,10 @@ impl<'a> Lowering<'a> {
             }
             let ty = self.sig_type.get(t).cloned().unwrap_or_default();
             let element_resolve = self.element_resolve(*t);
-            let has_resolve = self.resolves(*t);
+            // An array of vectors in one signal resolves where its contexts
+            // write the same element, and only there.
+            let composite = self.composite_elements.contains_key(t);
+            let has_resolve = self.resolves(*t) && !composite;
             let path = self.out.signals[*t as usize].path.clone();
             let declaration_span = self.out.signals[*t as usize].declaration_span;
             let mut labels: Vec<String> = ctxs
@@ -340,7 +346,30 @@ impl<'a> Lowering<'a> {
                         (ctx, bits)
                     })
                     .collect();
-                for (path, writers) in self.contested_elements(SignalId(*t), &parts) {
+                let contested = self.contested_elements(SignalId(*t), &parts);
+                if composite && !contested.is_empty() {
+                    if let Some(element) = self.composite_resolve(*t) {
+                        self.cur_ctx += 1;
+                        let resolved_ctx = self.cur_ctx;
+                        if let Some(owner) = ctxs
+                            .keys()
+                            .find_map(|ctx| self.hardware.context_paths.get(ctx))
+                            .cloned()
+                        {
+                            self.hardware.context_paths.insert(resolved_ctx, owner);
+                        }
+                        match self.resolve_composite_contexts(SignalId(*t), ctxs, &element) {
+                            Some(value) => {
+                                // What the drivers disagree on is a metavalue.
+                                self.composite_inputs.insert(*t);
+                                replaced.push((*t, value, labels, resolved_ctx));
+                            }
+                            None => self.report_no_resolve(&element, &path, declaration_span),
+                        }
+                        continue;
+                    }
+                }
+                for (path, writers) in contested {
                     self.report_conflicting_sources(SignalId(*t), &path, &writers);
                 }
                 continue;
@@ -368,7 +397,11 @@ impl<'a> Lowering<'a> {
                 let folded = self.resolve_vector_contexts(ctxs, width, &element);
                 self.flush_meta_temps();
                 if let Some((value, meta)) = folded {
-                    let value = self.with_metavalues(&value, meta, declaration_span);
+                    let explicit = source_values::ExplicitMeta {
+                        elements: width,
+                        meta,
+                    };
+                    let value = self.with_metavalues(&value, explicit, declaration_span);
                     replaced.push((*t, value, labels, resolved_ctx));
                 } else {
                     self.sink.emit(
@@ -578,6 +611,157 @@ impl<'a> Lowering<'a> {
         joined
     }
 
+    /// The element type whose `Resolve` folds each vector of an array of
+    /// vectors in one signal, as it does a vector of its own: one when every
+    /// leaf of its element is a vector of codes of it.
+    fn composite_resolve(&self, signal: u32) -> Option<String> {
+        let leaves = self.element_leaves(self.signal_composite(SignalId(signal))?);
+        let mut found: Option<String> = None;
+        for leaf in &leaves {
+            let LayoutKind::Packed {
+                element_enum: Some(element),
+                ..
+            } = &leaf.layout.kind
+            else {
+                return None;
+            };
+            if !leaf.codes || found.as_ref().is_some_and(|known| known != element) {
+                return None;
+            }
+            found = Some(element.clone());
+        }
+        found.filter(|element| self.op_impls.contains("Resolve", element))
+    }
+
+    /// The value of an array of vectors in one signal that several contexts
+    /// drive. Each element resolves among the contexts that write it, vector
+    /// by vector, as a signal of its own does: one that a single context
+    /// writes takes what it writes.
+    fn resolve_composite_contexts(
+        &self,
+        signal: SignalId,
+        contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
+        element: &str,
+    ) -> Option<Expr> {
+        let span = self.out.signals[signal.0 as usize].declaration_span;
+        let field = self.signal_field(signal);
+        let count = self.out.signals[signal.0 as usize].width / field;
+        let encoding = self.logic_encoding(element)?;
+        let z = encoding.high_impedance_value()?;
+        let leaves = self.element_leaves(self.signal_composite(signal)?);
+        // An element no context drives: each vector all high impedance.
+        let mut neutral = vec![0; field.div_ceil(64) as usize];
+        for leaf in &leaves {
+            let (plane, companion) = encoding.packed(&vec![z; leaf.value as usize]);
+            let place = |words: &mut Vec<u64>, at: u32, bits: &[u64], width: u32| {
+                for bit in 0..width {
+                    let set =
+                        (bits.get(bit as usize / 64)).is_some_and(|w| w >> (bit % 64) & 1 == 1);
+                    let to = (at + bit) as usize;
+                    if set {
+                        words[to / 64] |= 1 << (to % 64);
+                    }
+                }
+            };
+            place(&mut neutral, leaf.offset, &plane, leaf.value);
+            let codes = leaf.bits() - leaf.value;
+            place(&mut neutral, leaf.offset + leaf.value, &companion, codes);
+        }
+        let neutral = words_const(neutral);
+        let drivers = |indices: &[usize]| -> Vec<&Driver> {
+            (indices.iter())
+                .map(|&index| &self.hardware.drivers[index])
+                .collect()
+        };
+        let covers = |driver: &Driver, (hi, lo): (u32, u32)| {
+            driver.part.is_empty() || driver.part.iter().any(|&(h, l)| l <= lo && hi <= h)
+        };
+        let writers = |position: u32| -> Vec<u32> {
+            let bits = ElementSpan::one(position, field).bits();
+            (contexts.iter())
+                .filter(|(_, indices)| drivers(indices).iter().any(|driver| covers(driver, bits)))
+                .map(|(&context, _)| context)
+                .collect()
+        };
+        // From the first element to the last, as they are joined: the elements
+        // the same single context writes, together.
+        let mut parts: Vec<(ElementSpan, Vec<u32>)> = Vec::new();
+        for position in (0..count).rev() {
+            let writers = writers(position);
+            match parts.last_mut() {
+                Some((part, same)) if *same == writers && writers.len() < 2 => {
+                    part.right = position;
+                }
+                _ => parts.push((ElementSpan::one(position, field), writers)),
+            }
+        }
+        let mut joined: Option<Expr> = None;
+        for (part, writers) in parts {
+            let (hi, lo) = part.bits();
+            let value = match writers.as_slice() {
+                [] | [_] => {
+                    let drivers = writers
+                        .first()
+                        .map_or(Vec::new(), |at| drivers(&contexts[at]));
+                    let whole = (drivers.iter()).fold(self.held(signal), |before, driver| {
+                        self.driven(driver, driver.expr.clone(), &before, span)
+                    });
+                    let mut arena = self.source_values.borrow_mut();
+                    arena.raw_slice(&whole, hi, lo, span)
+                }
+                writers => {
+                    let mut seen = HashMap::new();
+                    let contributions: Vec<Expr> = (writers.iter())
+                        .map(|context| {
+                            (drivers(&contexts[context]).iter())
+                                .filter(|driver| covers(driver, (hi, lo)))
+                                .fold(neutral.clone(), |before, driver| {
+                                    let written = self.contribution(
+                                        &driver.expr,
+                                        (hi, lo),
+                                        &neutral,
+                                        span,
+                                        &mut seen,
+                                    );
+                                    self.driven(driver, written, &before, span)
+                                })
+                        })
+                        .collect();
+                    // A vector stored with its codes is its value plane and
+                    // then its companion: the codes, as they are resolved.
+                    let mut stored: Option<Expr> = None;
+                    for leaf in leaves.iter().rev() {
+                        let planes: Vec<Expr> = (contributions.iter())
+                            .map(|contribution| {
+                                let mut arena = self.source_values.borrow_mut();
+                                let low = leaf.offset;
+                                let top = low + leaf.bits() - 1;
+                                arena.raw_slice(contribution, top, low, span)
+                            })
+                            .collect();
+                        let (_, codes) = self.resolve_planes(&planes, leaf.value, element, span)?;
+                        let both = (self.source_values.borrow_mut()).raw_slice(
+                            &codes,
+                            leaf.bits() - 1,
+                            0,
+                            span,
+                        );
+                        stored = Some(match stored {
+                            None => both,
+                            Some(higher) => self.join_elements(&higher, &both, leaf.bits(), span),
+                        });
+                    }
+                    stored?
+                }
+            };
+            joined = Some(match joined {
+                None => value,
+                Some(higher) => self.join_elements(&higher, &value, part.width(), span),
+            });
+        }
+        joined
+    }
+
     /// `value` where `driver` applies, else `before`.
     fn driven(&self, driver: &Driver, value: Expr, before: &Expr, span: crate::diag::Span) -> Expr {
         match &driver.cond {
@@ -658,63 +842,55 @@ impl<'a> Lowering<'a> {
         let span = self.meta_temps.borrow().anchor;
         let mut contributions = Vec::new();
         for indices in contexts.values() {
-            let mut value = Expr::Const(encoding.value_bit(z)?);
-            let mut meta = Expr::Const(if encoding.binary.contains(&z) { 0 } else { z });
-            value = self
-                .source_values
-                .borrow_mut()
-                .repeat_plane(&value, width, 1, span);
-            meta = self
-                .source_values
-                .borrow_mut()
-                .repeat_plane(&meta, width, 4, span);
+            let codes = vec![z; width as usize];
+            let mut meta = source_values::ExplicitMeta::of(&codes).meta;
             for &index in indices {
                 let driver = &self.hardware.drivers[index];
-                let next_value = driver.expr.clone();
                 let next_meta = {
                     let mut temps = self.meta_temps.borrow_mut();
                     let outer = temps.cond.clone();
                     let outer_guard = temps.guard;
+                    let outer_element = temps.element.replace(element.to_string());
                     self.set_meta_guard(&mut temps, driver.cond.clone());
-                    let metadata = self.lower_meta_ir(&driver.expr, width, &mut temps);
+                    let metadata = self.codes(&driver.expr, width, &mut temps);
                     temps.cond = outer;
                     temps.guard = outer_guard;
-                    metadata.unwrap_or(Expr::Const(0))
+                    temps.element = outer_element;
+                    metadata
                 };
-                match &driver.cond {
-                    None => {
-                        value = next_value;
-                        meta = next_meta;
-                    }
+                meta = match &driver.cond {
+                    None => next_meta,
                     Some(condition) => {
                         let span = driver.span.unwrap_or(span);
-                        value = self.source_select(condition, &next_value, &value, span);
-                        meta = self.source_select(condition, &next_meta, &meta, span);
+                        self.source_select(condition, &next_meta, &meta, span)
                     }
-                }
+                };
             }
-            contributions.push((value, meta));
+            contributions.push(meta);
         }
 
-        // The per-element loop below reads every contribution's value and
-        // discriminant plane once per element, so an inline contribution is
-        // deep-copied `width` times -- which is what made a resolved
-        // multi-driver signal grow as `width^2` even after the operand metas
-        // were hoisted. Bind each plane once and let the unroll read a leaf.
-        let contributions: Vec<(Expr, Expr)> = {
-            let mut temps = self.meta_temps.borrow_mut();
-            contributions
-                .into_iter()
-                .map(|(value, meta)| {
-                    (
-                        materialize(value, width, &mut temps),
-                        materialize(meta, width * 4, &mut temps),
-                    )
-                })
-                .collect()
-        };
+        self.resolve_planes(&contributions, width, element, span)
+    }
 
+    /// The value and companion planes of a vector of `width` elements of
+    /// `element` that `contributions`, each the codes one context drives,
+    /// resolve to.
+    pub(super) fn resolve_planes(
+        &self,
+        contributions: &[Expr],
+        width: u32,
+        element: &str,
+        span: crate::diag::Span,
+    ) -> Option<(Expr, Expr)> {
+        let encoding = self.logic_encoding(element)?;
         let table = encoding.binary_ops.get("resolve");
+        if let Some(resolved) =
+            table.and_then(|table| self.resolve_groups(contributions, width, encoding, table, span))
+        {
+            return Some(resolved);
+        }
+        // One element at a time: through the impl where there is no table,
+        // one lookup per element where the table fits no plan.
         let mut value = Expr::Const(0);
         let mut meta = Expr::Const(0);
         // Resolve one element all the way across the contexts before packing
@@ -723,22 +899,12 @@ impl<'a> Lowering<'a> {
         // whole accumulated vector once per element and grew exponentially.
         for index in 0..width {
             let mut incoming = contributions.iter();
-            let (first_value, first_meta) = incoming.next()?;
-            let mut result = self.source_values.borrow_mut().element_disc(
-                first_value,
-                first_meta,
-                index,
-                encoding,
-                span,
-            );
-            for (incoming_value, incoming_meta) in incoming {
-                let right = self.source_values.borrow_mut().element_disc(
-                    incoming_value,
-                    incoming_meta,
-                    index,
-                    encoding,
-                    span,
-                );
+            let first = incoming.next()?;
+            let mut result =
+                (self.source_values.borrow_mut()).code_element(first, (width, index), span);
+            for codes in incoming {
+                let right =
+                    (self.source_values.borrow_mut()).code_element(codes, (width, index), span);
                 result = match table {
                     Some(table) => self
                         .source_values
@@ -751,13 +917,44 @@ impl<'a> Lowering<'a> {
             let value_bit = arena.value_bit(&result, encoding, span);
             let shifted = arena.binary(BinOp::Shl, &value_bit, &Expr::Const(index as u64), span);
             value = arena.binary(BinOp::Or, &value, &shifted, span);
-            let binary = arena.disc_in(&result, &encoding.binary, span);
-            let is_meta = arena.binary(BinOp::Eq, &binary, &Expr::Const(0), span);
-            let nibble = arena.select(&is_meta, &result, &Expr::Const(0), span);
-            let shifted = arena.binary(BinOp::Shl, &nibble, &Expr::Const((4 * index) as u64), span);
-            meta = arena.binary(BinOp::Or, &meta, &shifted, span);
+            let placed = arena.companion_place(&result, CODE_GROUPS, 1, width, index, span);
+            meta = arena.binary(BinOp::Or, &meta, &placed, span);
         }
         Some((value, meta))
+    }
+
+    /// What `contributions`, each the codes of `width` elements one context
+    /// drives, resolve to through `table`, as one truth table over the groups
+    /// of their codes: every element at once, one context after another.
+    /// `None` when the encoding fits no plan.
+    fn resolve_groups(
+        &self,
+        contributions: &[Expr],
+        width: u32,
+        encoding: &LogicEncoding,
+        table: &HashMap<(u64, u64), u64>,
+        span: crate::diag::Span,
+    ) -> Option<(Expr, Expr)> {
+        let input = |codes: &Expr| ElementInput(codes.clone());
+        let whole = |codes: &Expr| Elementwise::input(input(codes), every_code(encoding));
+        let mut contributions = contributions.iter();
+        let mut codes = contributions.next()?.clone();
+        // What the contexts so far resolve to: a further one reads it as the
+        // codes it can hold.
+        let mut resolved = whole(&codes);
+        let arena = &mut *self.source_values.borrow_mut();
+        for next in contributions {
+            let both = [&resolved, &whole(next)];
+            let expression = Elementwise::binary(table, both, [&codes, next].map(input), encoding);
+            let inputs: Vec<(Expr, Expr)> = (expression.inputs())
+                .map(|input| arena.stored_of(&input.0, width, span))
+                .collect();
+            codes = arena.elementwise_planes(&expression, &inputs, width, encoding, span)?;
+            resolved = expression;
+        }
+        let (plane, meta) = arena.stored_of(&codes, width, span);
+        let value = arena.number_plane(&plane, &meta, width, encoding, span);
+        Some((value, codes))
     }
 
     /// Inline `impl Resolve for <ty>` over two already-lowered expressions.

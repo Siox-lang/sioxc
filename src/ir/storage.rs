@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::design::LogicEncoding;
+use super::layout::{LayoutKind, SourceLayout};
 
 /// The bits a field takes that holds values of `bits` bits.
 pub(crate) fn field_bits(bits: u32) -> u32 {
@@ -19,6 +20,307 @@ pub(crate) fn field_bits(bits: u32) -> u32 {
 /// The widest field whose array is one packed signal. Wider elements are
 /// signals of their own.
 pub(crate) const WIDEST_PACKED_FIELD: u32 = 64;
+
+/// The bits of a logic element's code.
+pub const CODE_BITS: u32 = 4;
+
+/// Whether the value plane of elements none of which is unknown is the number
+/// they count as: it has the value of a binary code and the lowest bit of any
+/// other, which every code but an unknown one has to be its value.
+pub(crate) fn known_planes_count(encoding: &LogicEncoding) -> bool {
+    let counts = |(code, bit): (&u64, &bool)| {
+        let plane = match encoding.binary.contains(code) {
+            true => *bit,
+            false => code & 1 == 1,
+        };
+        encoding.unknown.contains(code) || plane == *bit
+    };
+    encoding.value_bits.iter().all(counts)
+}
+
+/// The groups a companion is in, one after another: one for each bit of a
+/// code above the lowest, which the value plane has, one bit per element.
+pub const GROUPS: u32 = CODE_BITS - 1;
+
+/// The groups of a companion and the value plane before them: every bit of
+/// every code, as lowering has a value's companion until it is stored.
+pub(crate) const CODE_GROUPS: u32 = CODE_BITS;
+
+/// Bits of a companion that stay together when elements move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompanionPart {
+    /// The lowest one's place in the companion of the whole value.
+    pub whole: u32,
+    /// Its place in the companion of the elements alone.
+    pub alone: u32,
+    pub width: u32,
+}
+
+/// The width of a companion of `elements`.
+pub fn companion_width(elements: u32) -> Option<u32> {
+    elements.checked_mul(GROUPS)
+}
+
+/// Where the companion of `total` elements has what belongs to the `width`
+/// elements from `offset` on: all there is to read or write for a slice, an
+/// element, or a field of a struct.
+pub fn companion_parts(
+    total: u32,
+    offset: u32,
+    width: u32,
+) -> impl DoubleEndedIterator<Item = CompanionPart> + Clone {
+    group_parts(GROUPS, total, offset, width)
+}
+
+/// [`companion_parts`] of a value that has `groups` of them.
+pub(crate) fn group_parts(
+    groups: u32,
+    total: u32,
+    offset: u32,
+    width: u32,
+) -> impl DoubleEndedIterator<Item = CompanionPart> + Clone {
+    (0..groups).map(move |group| CompanionPart {
+        whole: group * total + offset,
+        alone: group * width,
+        width,
+    })
+}
+
+/// The words that have ones where a value of `groups` has what belongs to the
+/// `width` elements from `offset` on, of `total`.
+pub(crate) fn group_mask(groups: u32, total: u32, offset: u32, width: u32) -> Vec<u64> {
+    let bits = groups as usize * total as usize;
+    let mut words = vec![0u64; bits.div_ceil(64).max(1)];
+    for part in group_parts(groups, total, offset, width) {
+        for bit in part.whole..part.whole + part.width {
+            words[bit as usize / 64] |= 1 << (bit % 64);
+        }
+    }
+    words
+}
+
+/// The words of the companion that holds `codes`, the first at the lowest bit.
+/// A binary code is zero in it: the value plane has those.
+pub fn companion_words(codes: &[u64], binary: &[u64]) -> Vec<u64> {
+    let known = |code: &u64| if binary.contains(code) { 0 } else { *code };
+    let codes: Vec<u64> = codes.iter().map(known).collect();
+    // The value plane has the lowest bit of a code.
+    layout_words(GROUPS, 1, &codes)
+}
+
+/// The words of every bit of `codes`: the value plane and then the companion.
+pub(crate) fn code_words(codes: &[u64]) -> Vec<u64> {
+    layout_words(CODE_GROUPS, 0, codes)
+}
+
+/// The words of `codes` without their lowest `skipped` bits, in `groups`.
+fn layout_words(groups: u32, skipped: u32, codes: &[u64]) -> Vec<u64> {
+    let total = codes.len() as u32;
+    let bits = total as usize * groups as usize;
+    let mut words = vec![0; bits.div_ceil(64).max(1)];
+    for (element, code) in (0..).zip(codes) {
+        let mut left = code >> skipped;
+        for part in group_parts(groups, total, element, 1) {
+            let mask = (1 << part.width) - 1;
+            words[part.whole as usize / 64] |= (left & mask) << (part.whole % 64);
+            left >>= part.width;
+        }
+    }
+    words
+}
+
+/// Whether a vector of elements of `encoding` keeps codes beyond its value
+/// plane: whether they can be more than the two binary values.
+pub fn holds_codes(encoding: &LogicEncoding) -> bool {
+    encoding.value_bits.len() > encoding.binary.len()
+}
+
+/// [`holds_codes`] of the enums in `encodings`, by name.
+pub fn codes_held(encodings: &HashMap<String, LogicEncoding>) -> impl Fn(&str) -> bool + '_ {
+    move |name| encodings.get(name).is_some_and(holds_codes)
+}
+
+/// A vector or scalar inside an element of an array that is stored in fields:
+/// the element itself, or a field of a struct element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredLeaf {
+    /// Its path from the element: empty for the element itself, `.x` for a
+    /// field of it.
+    pub path: String,
+    /// Its own layout.
+    pub layout: SourceLayout,
+    /// Its lowest bit in the field.
+    pub offset: u32,
+    /// The bits of its value: the value plane of a vector.
+    pub value: u32,
+    /// Whether its companion follows the value plane: the codes of a vector of
+    /// an enum that [`holds_codes`], grouped, lowest group first.
+    pub codes: bool,
+}
+
+impl StoredLeaf {
+    /// The bits it takes in the field.
+    pub fn bits(&self) -> u32 {
+        match self.codes {
+            true => self.value + companion_width(self.value).unwrap_or(0),
+            false => self.value,
+        }
+    }
+}
+
+/// The leaves of a value of `layout` stored as an element of an array, side by
+/// side from the lowest bit: a vector its value plane and then, if its enum
+/// `holds_codes`, its companion; a struct its fields' leaves, the first
+/// declared lowest; an enum its code, a number and an array in one signal
+/// their bits. `None` where a part cannot be stored so: a handle, a payload
+/// enum, an array of separate signals.
+pub fn stored_leaves(
+    layout: &SourceLayout,
+    holds_codes: &dyn Fn(&str) -> bool,
+) -> Option<Vec<StoredLeaf>> {
+    let mut leaves = Vec::new();
+    let mut offset = 0;
+    push_leaves(layout, "", holds_codes, &mut offset, &mut leaves)?;
+    Some(leaves)
+}
+
+fn push_leaves(
+    layout: &SourceLayout,
+    path: &str,
+    holds_codes: &dyn Fn(&str) -> bool,
+    offset: &mut u32,
+    leaves: &mut Vec<StoredLeaf>,
+) -> Option<()> {
+    let leaf = |value: u32, codes: bool| StoredLeaf {
+        path: path.to_owned(),
+        layout: layout.clone(),
+        offset: *offset,
+        value,
+        codes,
+    };
+    let leaf = match &layout.kind {
+        LayoutKind::Scalar { width, .. } if *width != 0 => leaf(*width, false),
+        LayoutKind::Packed {
+            width,
+            family,
+            element_enum,
+            ..
+        } if *width != 0 => {
+            let codes = !family.is_empty() && element_enum.as_deref().is_some_and(holds_codes);
+            leaf(*width, codes)
+        }
+        LayoutKind::Struct { fields, .. } if !layout.is_overlay() && !fields.is_empty() => {
+            for field in fields {
+                let path = format!("{path}.{}", field.name);
+                push_leaves(&field.layout, &path, holds_codes, offset, leaves)?;
+            }
+            return Some(());
+        }
+        _ => return None,
+    };
+    *offset = offset.checked_add(leaf.bits())?;
+    leaves.push(leaf);
+    Some(())
+}
+
+/// Where a value of `layout`, stored as an element of an array, keeps codes
+/// beyond its value planes, `(offset, width)` from its lowest bit: the
+/// companion of each leaf that has one, and those of the elements of an array
+/// in one signal that is a leaf (`d: [unsigned<4>; 2]` in a struct).
+pub fn companion_spans(
+    layout: &SourceLayout,
+    holds_codes: &dyn Fn(&str) -> bool,
+) -> Vec<(u32, u32)> {
+    let mut spans = Vec::new();
+    for leaf in stored_leaves(layout, holds_codes).unwrap_or_default() {
+        if leaf.codes {
+            spans.push((leaf.offset + leaf.value, leaf.bits() - leaf.value));
+            continue;
+        }
+        let (Some(element), Some(count)) = (leaf.layout.composite_element(), leaf.layout.length())
+        else {
+            continue;
+        };
+        let field = leaf.layout.field();
+        let inner = companion_spans(element, holds_codes);
+        for position in 0..u32::try_from(count).unwrap_or(0) {
+            let start = leaf.offset + position * field;
+            spans.extend(inner.iter().map(|&(offset, width)| (start + offset, width)));
+        }
+    }
+    spans
+}
+
+/// The field an element of `bits` bits takes: the smallest power of two up to
+/// [`WIDEST_PACKED_FIELD`], whole 64-bit words above, so that none straddles a
+/// register.
+pub fn element_field(bits: u32) -> Option<u32> {
+    match bits {
+        0 => None,
+        1..=WIDEST_PACKED_FIELD => Some(field_bits(bits)),
+        _ => bits.checked_next_multiple_of(64),
+    }
+}
+
+/// The field an element of `layout` takes in an array that is one signal, if
+/// it is a vector or a struct that can be stored so.
+pub fn composite_field(layout: &SourceLayout, holds_codes: &dyn Fn(&str) -> bool) -> Option<u32> {
+    let composite = match &layout.kind {
+        LayoutKind::Packed { family, .. } => !family.is_empty(),
+        LayoutKind::Struct { .. } => !kept_apart(layout),
+        _ => false,
+    };
+    if !composite {
+        return None;
+    }
+    let leaves = stored_leaves(layout, holds_codes)?;
+    element_field(leaves.iter().map(StoredLeaf::bits).sum())
+}
+
+/// Whether the leaves of `layout`, or of a struct in it, stay signals of
+/// their own: a view or a direction gives each its own direction, and a
+/// labelled generate's record (`Entity#label`, `syntax::generate`) is a scope
+/// whose signals its iterations' processes drive, not a value.
+fn kept_apart(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Struct { name, view, fields } => {
+            name.contains('#')
+                || view.is_some()
+                || (fields.iter())
+                    .any(|field| field.direction.is_some() || kept_apart(&field.layout))
+        }
+        LayoutKind::Array { element, .. } => kept_apart(element),
+        _ => false,
+    }
+}
+
+/// Where each bit of a value of `layout`, an array of vectors or structs,
+/// goes as it is stored, from that value as a file holds it: its elements'
+/// value bits side by side, the first lowest. `(from, to, width)` triples;
+/// `None` for any other layout.
+pub fn file_segments(
+    layout: &SourceLayout,
+    holds_codes: &dyn Fn(&str) -> bool,
+) -> Option<Vec<u32>> {
+    let element = layout.composite_element()?;
+    let field = layout.field();
+    let count = u32::try_from(layout.bit_width()?)
+        .ok()?
+        .checked_div(field)?;
+    let leaves = stored_leaves(element, holds_codes)?;
+    let bits: u32 = leaves.iter().map(|leaf| leaf.value).sum();
+    let mut segments = Vec::new();
+    for k in 0..count {
+        // The left element is the highest field.
+        let position = count - 1 - k;
+        let mut from = k.checked_mul(bits)?;
+        for leaf in &leaves {
+            segments.extend([from, position * field + leaf.offset, leaf.value]);
+            from = from.checked_add(leaf.value)?;
+        }
+    }
+    Some(segments)
+}
 
 /// The bits `value` needs.
 pub(crate) fn bits_for(value: u64) -> u32 {
@@ -232,6 +534,28 @@ mod tests {
             )]
             .into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    /// What the parts of some elements name is the companion those have alone.
+    fn parts_are_the_companion_of_the_elements_alone() {
+        let bit = |words: &[u64], at: u32| words[at as usize / 64] >> (at % 64) & 1;
+        let codes: Vec<u64> = (0..70)
+            .map(|at| [0, 1, 2, 3, 8, 9, 10, 12, 14][at * at % 9])
+            .collect();
+        let whole = companion_words(&codes, &[0, 1]);
+        for (offset, width) in [(0, 70), (0, 1), (69, 1), (3, 64), (60, 10)] {
+            let some = &codes[offset as usize..(offset + width) as usize];
+            let alone = companion_words(some, &[0, 1]);
+            let mut covered = 0;
+            for part in companion_parts(70, offset, width) {
+                for at in 0..part.width {
+                    assert_eq!(bit(&whole, part.whole + at), bit(&alone, part.alone + at));
+                }
+                covered += part.width;
+            }
+            assert_eq!(covered, width * GROUPS);
         }
     }
 

@@ -2085,9 +2085,19 @@ impl ProcessIr {
                         | ProcessHostValueOp::Uniform
                         | ProcessHostValueOp::FramePop => 0,
                         ProcessHostValueOp::RandomRange => 2,
+                        // The path, and where each bit of an array of
+                        // vectors or structs goes: (from, to, width).
+                        ProcessHostValueOp::ReadBinary => {
+                            1 + arguments.len().saturating_sub(1) / 3 * 3
+                        }
+                        // The path and an element's bytes; for an array of
+                        // vectors or structs, its words and where each bit
+                        // goes.
+                        ProcessHostValueOp::ReadArray if arguments.len() > 2 => {
+                            3 + (arguments.len() - 3) / 3 * 3
+                        }
                         ProcessHostValueOp::ReadUtf8
                         | ProcessHostValueOp::ReadUtf8Fixed
-                        | ProcessHostValueOp::ReadBinary
                         | ProcessHostValueOp::FileExists
                         | ProcessHostValueOp::StringLength
                         | ProcessHostValueOp::FramePush

@@ -72,6 +72,8 @@ impl<'a> Lowering<'a> {
             inlining_methods: std::cell::RefCell::new(Vec::new()),
             meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
             code_elements: HashMap::new(),
+            composite_elements: HashMap::new(),
+            composite_inputs: std::collections::HashSet::new(),
             compare_companions: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
             depth_exceeded: std::cell::RefCell::new(Vec::new()),
@@ -100,6 +102,8 @@ impl<'a> Lowering<'a> {
             consts: HashMap::new(),
             const_values: HashMap::new(),
             const_arrays: HashMap::new(),
+            const_layouts: HashMap::new(),
+            folded_bits: std::cell::RefCell::new(None),
             const_array_bounds: HashMap::new(),
             consts_real: HashMap::new(),
             const_ranges: HashMap::new(),
@@ -932,6 +936,9 @@ impl<'a> Lowering<'a> {
                 if let Some(elements) = self.code_elements.get(&outs[0].0).cloned() {
                     self.code_elements.insert(net.0, elements);
                 }
+                if let Some(elements) = self.composite_elements.get(&outs[0].0).cloned() {
+                    self.composite_elements.insert(net.0, elements);
+                }
                 for &out in &outs {
                     let ctx = self.next_ctx();
                     self.hardware.drivers.push(Driver {
@@ -988,8 +995,84 @@ impl<'a> Lowering<'a> {
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) -> bool {
-        self.fold_const_literal(name, constant, scope)
-            || (!self.has_const_leaves(name) && self.fold_aggregate_const(name, constant, scope))
+        let folded = self.fold_const_literal(name, constant, scope)
+            || (!self.has_const_leaves(name) && self.fold_aggregate_const(name, constant, scope));
+        if folded {
+            self.insert_const_elements(name, constant, scope);
+        }
+        folded
+    }
+
+    /// The elements of each array of vectors or structs among a folded
+    /// constant's leaves, as leaves of their own (`TABLE[0].arr[1]` beside
+    /// `TABLE[0].arr`): a read of one, at a constant index or a run-time one,
+    /// looks them up. They are folded whole, one leaf each.
+    fn insert_const_elements(
+        &mut self,
+        name: &str,
+        constant: &ast::ConstDecl,
+        scope: &HashMap<String, i64>,
+    ) {
+        /// The arrays of vectors or structs in `layout`, outer ones first,
+        /// by the paths their leaves have.
+        fn arrays<'l>(
+            layout: &'l SourceLayout,
+            path: String,
+            out: &mut Vec<(String, &'l SourceLayout)>,
+        ) {
+            let labels = |layout: &SourceLayout| {
+                (layout.index_range())
+                    .map_or_else(Vec::new, |range| loop_range(range.left, range.right))
+            };
+            match &layout.kind {
+                LayoutKind::Struct { fields, .. } => {
+                    for field in fields {
+                        let path = match path.is_empty() {
+                            true => field.name.clone(),
+                            false => format!("{path}.{}", field.name),
+                        };
+                        arrays(&field.layout, path, out);
+                    }
+                }
+                LayoutKind::Array { element, .. } => {
+                    for label in labels(layout) {
+                        arrays(element, format!("{path}[{label}]"), out);
+                    }
+                }
+                _ => {
+                    let Some(element) = layout.composite_element() else {
+                        return;
+                    };
+                    if !path.is_empty() {
+                        out.push((path.clone(), layout));
+                    }
+                    for label in labels(layout) {
+                        arrays(element, format!("{path}[{label}]"), out);
+                    }
+                }
+            }
+        }
+        let layout = self.source_layout(&constant.ty, scope);
+        let mut found = Vec::new();
+        arrays(&layout, String::new(), &mut found);
+        self.const_layouts.insert(name.to_owned(), layout.clone());
+        let span = ast::expr_span(&constant.value);
+        for (path, array) in found {
+            let separator = if path.starts_with('[') { "" } else { "." };
+            let key = format!("{name}{separator}{path}");
+            let Some(value) = self.const_values.get(&key).cloned() else {
+                continue;
+            };
+            let Some(Val::Fields(elements)) = self.composite_apart(&value, array, span) else {
+                continue;
+            };
+            for (element, value) in elements {
+                let separator = if element.starts_with('[') { "" } else { "." };
+                self.const_values
+                    .entry(format!("{key}{separator}{element}"))
+                    .or_insert(value);
+            }
+        }
     }
 
     /// Whether a constant is already folded, whole or as leaves (`K.a`,
@@ -1038,8 +1121,15 @@ impl<'a> Lowering<'a> {
             self.bad_operators.borrow().len(),
             self.bad_conversions.borrow().len(),
         );
-        let value = self.lower_shaped_source(&constant.value, &HashMap::new(), &stored);
-        let value = self.bind_value_layout(value, layout, ast::expr_span(&constant.value));
+        let span = ast::expr_span(&constant.value);
+        let value = match self.lower_shaped_source(&constant.value, &HashMap::new(), &stored) {
+            // An array of vectors in one value: its elements apart.
+            Val::Scalar(packed) if stored.composite_element().is_some() => self
+                .composite_apart(&packed, &stored, span)
+                .unwrap_or(Val::Scalar(packed)),
+            value => value,
+        };
+        let value = self.bind_value_layout(value, layout, span);
         let leaves = match value {
             Val::Fields(leaves)
                 if !leaves.is_empty() && leaves.iter().all(|(_, v)| is_constant_value(v)) =>

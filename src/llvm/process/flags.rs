@@ -97,6 +97,12 @@ pub(super) fn emit_state_helpers<'ctx>(
         .enumerate()
         .map(|(index, site)| (site, index as u32 + 1))
         .collect::<HashMap<_, _>>();
+    let range_sites = design
+        .range_sites()
+        .into_iter()
+        .enumerate()
+        .map(|(index, span)| (span, index as u32 + 1))
+        .collect::<HashMap<_, _>>();
 
     let reset = module
         .get_function("sx.process.reset")
@@ -400,6 +406,17 @@ pub(super) fn emit_state_helpers<'ctx>(
             );
             let updated = insert_region(&builder, value, observed, offset, binding_width)
                 .expect("validated observed storage region");
+            let updated = observe_stored_codes(
+                context,
+                module,
+                &builder,
+                design,
+                storage.id,
+                &binding.projection,
+                binding.signal,
+                updated,
+            )
+            .expect("validated observed storage codes");
             value = match active {
                 Some(active) => builder
                     .build_select(active, updated, value, "overlay.obs")
@@ -408,9 +425,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                 None => updated,
             };
             if let Some(meta) = metadata.as_mut() {
-                let binding_meta_width = binding_width
-                    .checked_mul(4)
-                    .expect("validated observed metadata width");
+                let binding_meta_width =
+                    companion_width(binding_width).expect("validated observed metadata width");
                 let observed = design
                     .meta_of
                     .get(&binding.signal.0)
@@ -435,14 +451,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                             .expect("validated observed metadata type")
                             .const_zero()
                     });
-                let updated_meta = insert_region(
-                    &builder,
-                    *meta,
-                    observed,
-                    offset.checked_mul(4).expect("validated metadata offset"),
-                    binding_meta_width,
-                )
-                .expect("validated observed metadata region");
+                let updated_meta = insert_companion(&builder, *meta, observed, offset)
+                    .expect("validated observed metadata region");
                 *meta = match active {
                     Some(active) => builder
                         .build_select(active, updated_meta, *meta, "overlay.obs.meta")
@@ -460,14 +470,17 @@ pub(super) fn emit_state_helpers<'ctx>(
             value,
         )
         .expect("declared process storage state");
-        store_state(
-            module,
-            &builder,
-            &storage_old_name(storage.id),
-            width,
-            value,
-        )
-        .expect("declared process storage snapshot");
+        let snapshot = storage_snapshot(module, storage.id);
+        if snapshot {
+            store_state(
+                module,
+                &builder,
+                &storage_old_name(storage.id),
+                width,
+                value,
+            )
+            .expect("declared process storage snapshot");
+        }
         if let (Some(meta_width), Some(metadata)) = (meta_width, metadata) {
             store_state(
                 module,
@@ -477,14 +490,16 @@ pub(super) fn emit_state_helpers<'ctx>(
                 metadata,
             )
             .expect("declared process storage metadata");
-            store_state(
-                module,
-                &builder,
-                &storage_meta_old_name(storage.id),
-                meta_width,
-                metadata,
-            )
-            .expect("declared process storage metadata snapshot");
+            if snapshot {
+                store_state(
+                    module,
+                    &builder,
+                    &storage_meta_old_name(storage.id),
+                    meta_width,
+                    metadata,
+                )
+                .expect("declared process storage metadata snapshot");
+            }
         }
         let drives = storage.bindings.iter().any(|binding| {
             matches!(
@@ -539,21 +554,49 @@ pub(super) fn emit_state_helpers<'ctx>(
                 staged = adapt_binding_value(context, &builder, design, source, target, staged)
                     .expect("validated writable logic conversion");
             }
+            // The commit checks a ranged signal against the value its write
+            // latched; one staged here without it was checked as zero.
+            if let Some(signal) = design
+                .signals
+                .get(binding.signal.0 as usize)
+                .filter(|signal| signal.range.is_some())
+            {
+                let width = staged.get_type().get_bit_width().max(64);
+                let checked = if signal.integer {
+                    fit_signed(&builder, staged, width)
+                } else {
+                    fit(&builder, staged, width)
+                }
+                .expect("validated ranged binding value");
+                latch_range_failure(
+                    context,
+                    module,
+                    &builder,
+                    design,
+                    binding.signal,
+                    checked,
+                    storage.span,
+                    &range_sites,
+                )
+                .expect("declared range stage helper");
+            }
             stage_signal(module, &builder, binding.signal, staged)
                 .expect("validated storage binding signal");
+            drive_stored_codes(
+                module,
+                &builder,
+                design,
+                storage.id,
+                &binding.projection,
+                binding.signal,
+                value,
+            )
+            .expect("validated storage binding codes");
             if let (Some(metadata), Some(companion)) =
                 (metadata, design.meta_of.get(&binding.signal.0).copied())
             {
-                let binding_meta_width = binding_width
-                    .checked_mul(4)
-                    .expect("validated writable metadata width");
-                let staged = extract_region(
-                    &builder,
-                    metadata,
-                    offset.checked_mul(4).expect("validated metadata offset"),
-                    binding_meta_width,
-                )
-                .expect("validated writable metadata region");
+                let staged = extract_companion(&builder, metadata, offset, binding_width)
+                    .expect("validated writable metadata region");
                 stage_signal(module, &builder, SignalId(companion), staged)
                     .expect("validated storage metadata binding");
             }
@@ -575,14 +618,6 @@ pub(super) fn emit_state_helpers<'ctx>(
         let Some(width) = storage_state_width(design, storage.id) else {
             continue;
         };
-        let previous = state_value(
-            context,
-            module,
-            &builder,
-            &storage_old_name(storage.id),
-            width,
-        )
-        .expect("declared storage snapshot");
         let mut current = state_value(
             context,
             module,
@@ -593,16 +628,6 @@ pub(super) fn emit_state_helpers<'ctx>(
         .expect("declared storage state");
         let before_observation = current;
         let meta_width = storage_meta_width(design, storage.id);
-        let meta_previous = meta_width.map(|meta_width| {
-            state_value(
-                context,
-                module,
-                &builder,
-                &storage_meta_old_name(storage.id),
-                meta_width,
-            )
-            .expect("declared storage metadata snapshot")
-        });
         let mut meta_current = meta_width.map(|meta_width| {
             state_value(
                 context,
@@ -658,6 +683,17 @@ pub(super) fn emit_state_helpers<'ctx>(
             );
             let updated = insert_region(&builder, current, observed, offset, binding_width)
                 .expect("validated observed storage region");
+            let updated = observe_stored_codes(
+                context,
+                module,
+                &builder,
+                design,
+                storage.id,
+                &binding.projection,
+                binding.signal,
+                updated,
+            )
+            .expect("validated observed storage codes");
             current = match active {
                 Some(active) => builder
                     .build_select(active, updated, current, "overlay.obs")
@@ -666,9 +702,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                 None => updated,
             };
             if let Some(metadata) = meta_current.as_mut() {
-                let binding_meta_width = binding_width
-                    .checked_mul(4)
-                    .expect("validated observed metadata width");
+                let binding_meta_width =
+                    companion_width(binding_width).expect("validated observed metadata width");
                 let observed = design
                     .meta_of
                     .get(&binding.signal.0)
@@ -693,14 +728,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                             .expect("validated observed metadata type")
                             .const_zero()
                     });
-                let updated_meta = insert_region(
-                    &builder,
-                    *metadata,
-                    observed,
-                    offset.checked_mul(4).expect("validated metadata offset"),
-                    binding_meta_width,
-                )
-                .expect("validated observed metadata region");
+                let updated_meta = insert_companion(&builder, *metadata, observed, offset)
+                    .expect("validated observed metadata region");
                 *metadata = match active {
                     Some(active) => builder
                         .build_select(active, updated_meta, *metadata, "overlay.obs.meta")
@@ -728,6 +757,28 @@ pub(super) fn emit_state_helpers<'ctx>(
             )
             .expect("declared storage metadata");
         }
+        // A storage nothing observes has no snapshot to compare.
+        if !storage_snapshot(module, storage.id) {
+            continue;
+        }
+        let previous = state_value(
+            context,
+            module,
+            &builder,
+            &storage_old_name(storage.id),
+            width,
+        )
+        .expect("declared storage snapshot");
+        let meta_previous = meta_width.map(|meta_width| {
+            state_value(
+                context,
+                module,
+                &builder,
+                &storage_meta_old_name(storage.id),
+                meta_width,
+            )
+            .expect("declared storage metadata snapshot")
+        });
         let dirty_pointer =
             storage_dirty_ptr(context, module, &builder, storage_count, storage.id.0);
         let dirty = builder
@@ -874,6 +925,112 @@ pub(super) fn emit_state_helpers<'ctx>(
         .unwrap()
         .into_int_value();
     builder.build_return(Some(&result)).unwrap();
+}
+
+/// Which storages, by id, have a change that something can observe: a
+/// `::old` or `::event` reader, a process sensitive to the storage, or a
+/// condition `await` in a process that reads it, which the commit's change
+/// wakes to test again. Only these keep a snapshot (`.old`) of the value
+/// before the first write of a delta and a changed flag; a write to any
+/// other storage is a store, and the commit does not compare it.
+pub(in crate::llvm) fn observed_storages(design: &Design) -> Vec<bool> {
+    let ir = &design.process_ir;
+    let mut observed = vec![false; ir.storages.len()];
+    let mut mark = |storage: ProcessStorageId| {
+        if let Some(slot) = observed.get_mut(storage.0 as usize) {
+            *slot = true;
+        }
+    };
+    for value in &ir.values {
+        if let ProcessValueKind::StorageState { storage, .. } = value.kind {
+            mark(storage);
+        }
+    }
+    for process in &ir.processes {
+        if let ProcessActivation::Reactive { sensitivity } = &process.activation {
+            for item in sensitivity {
+                if let ProcessSensitivity::Storage(storage) = item {
+                    mark(*storage);
+                }
+            }
+        }
+        let waits = process.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                ProcessTerminator::Suspend {
+                    operation: siox::ir::ProcessSuspendOp::AwaitCondition
+                        | siox::ir::ProcessSuspendOp::AwaitConditionFor { .. },
+                    ..
+                }
+            )
+        });
+        if !waits {
+            continue;
+        }
+        let mut seen = vec![false; ir.values.len()];
+        let mut pending = process_value_roots(process);
+        while let Some(value) = pending.pop() {
+            let Some(slot) = seen.get_mut(value.0 as usize).filter(|seen| !**seen) else {
+                continue;
+            };
+            *slot = true;
+            let node = &ir.values[value.0 as usize];
+            if let ProcessValueKind::Storage(storage) = node.kind {
+                mark(storage);
+            }
+            siox::ir::for_each_process_value_dependency(&node.kind, |dependency| {
+                pending.push(dependency)
+            });
+        }
+    }
+    observed
+}
+
+/// Every value the instructions and terminators of `process` read or
+/// write through.
+pub(super) fn process_value_roots(process: &ProcessCfg) -> Vec<ProcessValueId> {
+    let mut roots = Vec::new();
+    for block in &process.blocks {
+        for instruction in &block.instructions {
+            match instruction {
+                ProcessInstruction::Declare { initializer, .. } => roots.extend(*initializer),
+                ProcessInstruction::Assign { target, value, .. } => roots.extend([*target, *value]),
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => roots.extend([*target, *value, *delay]),
+                ProcessInstruction::Runtime {
+                    arguments, format, ..
+                } => {
+                    roots.extend(arguments);
+                    for part in format.iter().flatten() {
+                        if let ProcessFormatPart::Value { value, .. } = part {
+                            roots.push(*value);
+                        }
+                    }
+                }
+            }
+        }
+        match &block.terminator {
+            ProcessTerminator::Return { value, .. } => roots.extend(*value),
+            ProcessTerminator::Branch { condition, .. } => roots.push(*condition),
+            ProcessTerminator::Match { scrutinee, .. } => roots.push(*scrutinee),
+            ProcessTerminator::For { iterable, .. } => roots.push(*iterable),
+            ProcessTerminator::Suspend { arguments, .. } => roots.extend(arguments),
+            ProcessTerminator::Goto(_)
+            | ProcessTerminator::Stop { .. }
+            | ProcessTerminator::Finish { .. } => {}
+        }
+    }
+    roots
+}
+
+/// Whether the commit keeps a snapshot of `storage`: see
+/// [`observed_storages`], which decides it when the state is declared.
+pub(super) fn storage_snapshot(module: &Module<'_>, storage: ProcessStorageId) -> bool {
+    module.get_global(&storage_old_name(storage)).is_some()
 }
 
 /// For a binding projection traversing one or more payload-enum overlays

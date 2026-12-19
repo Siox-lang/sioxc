@@ -1,6 +1,8 @@
 //! Dynamic, sliced, aggregate, and coverage-aware write lowering.
 
+use super::composites::place_bits;
 use super::*;
+use crate::ir::storage::StoredLeaf;
 
 impl<'a> Lowering<'a> {
     /// Lower a scalar leaf reached through one or more runtime array indices.
@@ -94,6 +96,345 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// A part of a constant table read at a run-time index (`TABLE[i].v` of
+    /// a table of structs): the mux over the elements' folded leaves that a
+    /// read of a signal array is. A constant has no signal, so only a read
+    /// through one (`tab[i].v` with `tab = TABLE`) had a hardware form.
+    pub(super) fn lower_const_table_access(&self, access: &ast::Expr) -> Option<Expr> {
+        match self.lower_const_table_val(access)? {
+            Val::Scalar(value) => Some(value),
+            Val::Fields(_) => None,
+        }
+    }
+
+    /// A part of a constant table at a run-time index as a value: a leaf, or
+    /// a whole element (`TABLE[i]`) as its leaves, each the mux over the
+    /// elements' own.
+    pub(super) fn lower_const_table_val(&self, access: &ast::Expr) -> Option<Val> {
+        let mut steps = Vec::new();
+        let mut base = access;
+        let key = loop {
+            if let Some(key) = self.free_fns.constant_expr_key(base) {
+                break key;
+            }
+            match base {
+                ast::Expr::Field {
+                    base: inner, field, ..
+                } => {
+                    steps.push(AccessStep::Field(&field.text));
+                    base = inner;
+                }
+                ast::Expr::Index {
+                    base: inner, index, ..
+                } => {
+                    steps.push(AccessStep::Index(index));
+                    base = inner;
+                }
+                _ => return None,
+            }
+        };
+        steps.reverse();
+        let layout = self.const_part_layout(base);
+        self.lower_const_table_from(&key, layout.as_ref(), &steps)
+    }
+
+    /// The stored layout of the constant part `access` names: the
+    /// constant's own, walked down the steps to it (`TABLE[1].arr`).
+    fn const_part_layout(&self, access: &ast::Expr) -> Option<SourceLayout> {
+        let mut steps = Vec::new();
+        let mut base = access;
+        while let ast::Expr::Field { base: inner, .. } | ast::Expr::Index { base: inner, .. } = base
+        {
+            steps.push(base);
+            base = inner;
+        }
+        let key = self.free_fns.constant_expr_key(base)?;
+        let mut layout = self.const_layouts.get(&key)?;
+        for step in steps.iter().rev() {
+            let step = match step {
+                ast::Expr::Field { field, .. } => AccessStep::Field(&field.text),
+                ast::Expr::Index { index, .. } => AccessStep::Index(index),
+                _ => return None,
+            };
+            layout = layout_step(layout, &step)?;
+        }
+        Some(layout.clone())
+    }
+
+    /// Read through a walked access path into the folded leaves of a
+    /// constant, keyed as a constant read spells them (`TABLE[0].v`).
+    fn lower_const_table_from(
+        &self,
+        key: &str,
+        layout: Option<&SourceLayout>,
+        steps: &[AccessStep<'_>],
+    ) -> Option<Val> {
+        let Some((step, rest)) = steps.split_first() else {
+            return (self.const_values.get(key).cloned().map(Val::Scalar))
+                .or_else(|| self.const_struct_value(key).map(Val::Fields));
+        };
+        let inner = layout.and_then(|layout| layout_step(layout, step));
+        match step {
+            AccessStep::Field(field) => {
+                self.lower_const_table_from(&format!("{key}.{field}"), inner, rest)
+            }
+            AccessStep::Index(index) => {
+                if let Some(label) = self.eval_const(index, &self.cur_env) {
+                    return self.lower_const_table_from(&format!("{key}[{label}]"), inner, rest);
+                }
+                let prefix = format!("{key}[");
+                let labels = (self.const_values.keys())
+                    .filter_map(|known| known.strip_prefix(&prefix)?.split_once(']'))
+                    .filter_map(|(label, _)| label.parse::<i64>().ok())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                // Past a few elements, one lookup in a table of them.
+                if labels.len() > SELECTED_ELEMENTS {
+                    if let Some(value) = inner.and_then(|element| {
+                        self.const_table_lookup(key, index, &labels, element, rest)
+                    }) {
+                        return Some(value);
+                    }
+                }
+                let (&last, earlier) = labels.split_last()?;
+                let lowered_index = self.checked_runtime_index(index, &labels)?;
+                let element = |label: i64| {
+                    self.lower_const_table_from(&format!("{key}[{label}]"), inner, rest)
+                };
+                let mut result = element(last)?;
+                for &label in earlier.iter().rev() {
+                    let span = ast::expr_span(index);
+                    let condition = self.source_binary(
+                        BinOp::Eq,
+                        &lowered_index,
+                        &self.source_index_label(label, span),
+                        span,
+                    );
+                    result = match (element(label)?, result) {
+                        (Val::Scalar(value), Val::Scalar(other)) => {
+                            Val::Scalar(self.source_select(&condition, &value, &other, span))
+                        }
+                        // An element whole: each leaf of it the mux over the
+                        // elements' same leaf.
+                        (Val::Fields(fields), Val::Fields(others)) => {
+                            let others = others.into_iter().collect::<HashMap<_, _>>();
+                            Val::Fields(
+                                (fields.into_iter())
+                                    .map(|(name, value)| {
+                                        let other = others.get(&name)?;
+                                        let value =
+                                            self.source_select(&condition, &value, other, span);
+                                        Some((name, value))
+                                    })
+                                    .collect::<Option<Vec<_>>>()?,
+                            )
+                        }
+                        _ => return None,
+                    };
+                }
+                Some(result)
+            }
+        }
+    }
+
+    /// A part of a constant table at a run-time index as lookups: each leaf
+    /// of it, codes and all, the stored bits of that leaf of every element
+    /// side by side in a constant, at the index's place. A ROM read is one
+    /// indexed load; the select per element it was grew with the table.
+    /// `None` where it does not fit one: a run-time index further on, labels
+    /// that are not `0..`-based and contiguous, or a leaf wider than a word.
+    fn const_table_lookup(
+        &self,
+        key: &str,
+        index: &ast::Expr,
+        labels: &[i64],
+        element: &SourceLayout,
+        rest: &[AccessStep<'_>],
+    ) -> Option<Val> {
+        // Each fold kept while the table is folded, its leaves slices of one
+        // value: folded anew for each, the table's cost grew as its cube.
+        let outer = self.folded_bits.replace(Some(HashMap::new()));
+        let lookup = self.table_lookup(key, index, labels, element, rest);
+        self.folded_bits.replace(outer);
+        lookup
+    }
+
+    fn table_lookup(
+        &self,
+        key: &str,
+        index: &ast::Expr,
+        labels: &[i64],
+        element: &SourceLayout,
+        rest: &[AccessStep<'_>],
+    ) -> Option<Val> {
+        let mut part = element;
+        for step in rest {
+            if let AccessStep::Index(index) = step {
+                self.eval_const(index, &self.cur_env)?;
+            }
+            part = layout_step(part, step)?;
+        }
+        let &first = labels.first()?;
+        let contiguous = (0..).zip(labels).all(|(k, &label)| label == first + k);
+        if first < 0 || !contiguous {
+            return None;
+        }
+        let values = (labels.iter())
+            .map(|label| {
+                self.lower_const_table_from(&format!("{key}[{label}]"), Some(element), rest)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let span = ast::expr_span(index);
+        let checked = self.checked_runtime_index(index, labels)?;
+        let position = match first {
+            0 => checked,
+            first => self.source_binary(BinOp::Sub, &checked, &Expr::Const(first as u64), span),
+        };
+        self.element_lookup(&values, part, &position, span)
+    }
+
+    /// An element of the constant array `key` (`ROM[addr]`, `[unsigned<8>;
+    /// 64]`) at the run-time `index` as lookups, its values in order from
+    /// `'left`, each a label of `labels`. `None` where it is no larger than
+    /// the selects over its elements, or does not fit a lookup.
+    pub(super) fn const_array_lookup(
+        &self,
+        key: &str,
+        index: &ast::Expr,
+        labels: &[i64],
+    ) -> Option<Expr> {
+        let values = self.const_arrays.get(key)?;
+        if values.len() <= SELECTED_ELEMENTS || labels.iter().any(|&label| label < 0) {
+            return None;
+        }
+        let layout = self.const_layouts.get(key)?;
+        // An element of a plain array (`[Logic; 6]`, `[Bool; 4]`) is a scalar
+        // as wide as its field.
+        let plain;
+        let element = match (layout_step(layout, &AccessStep::Index(index)), &layout.kind) {
+            (Some(element), _) => element,
+            (
+                None,
+                LayoutKind::Packed {
+                    field,
+                    element_enum,
+                    element: None,
+                    ..
+                },
+            ) => {
+                let domain = (element_enum.clone())
+                    .map_or(crate::ir::ScalarDomain::Bits, crate::ir::ScalarDomain::Enum);
+                plain = SourceLayout {
+                    span: layout.span,
+                    kind: LayoutKind::Scalar {
+                        width: *field,
+                        domain,
+                        nominal: element_enum.clone(),
+                        value_range: None,
+                    },
+                };
+                &plain
+            }
+            _ => return None,
+        };
+        let values: Vec<Val> = values.iter().cloned().map(Val::Scalar).collect();
+        let span = ast::expr_span(index);
+        let checked = self.checked_runtime_index(index, labels)?;
+        // A position from `'left`, in the table's direction.
+        let (&left, ascending) = (
+            labels.first()?,
+            labels.windows(2).all(|pair| pair[0] < pair[1]),
+        );
+        let position = match (left, ascending) {
+            (0, true) => checked,
+            (left, true) => {
+                self.source_binary(BinOp::Sub, &checked, &Expr::Const(left as u64), span)
+            }
+            (left, false) => {
+                self.source_binary(BinOp::Sub, &Expr::Const(left as u64), &checked, span)
+            }
+        };
+        let outer = self.folded_bits.replace(Some(HashMap::new()));
+        let lookup = self.element_lookup(&values, element, &position, span);
+        self.folded_bits.replace(outer);
+        match lookup? {
+            Val::Scalar(value) => Some(value),
+            Val::Fields(_) => None,
+        }
+    }
+
+    /// The constant elements `values` of a table, each `part` as stored, at
+    /// `position` from the first: each leaf of it, codes and all, a lookup in
+    /// the stored bits of that leaf of every element side by side. `None`
+    /// where an element does not fold or a leaf is wider than a word.
+    fn element_lookup(
+        &self,
+        values: &[Val],
+        part: &SourceLayout,
+        position: &Expr,
+        span: crate::diag::Span,
+    ) -> Option<Val> {
+        // A leaf read from a lookup is its stored bits as they are: a signed
+        // one narrower than a word would not be sign-extended.
+        let signed = |leaf: &StoredLeaf| {
+            matches!(&leaf.layout.kind, crate::ir::LayoutKind::Scalar {
+                domain: crate::ir::ScalarDomain::Integer, width, value_range, ..
+            } if *width < 64 && value_range.is_none_or(|(low, _)| low < 0))
+        };
+        let leaves = self.element_leaves(part);
+        let fits = |leaf: &StoredLeaf| (1..=64).contains(&leaf.bits()) && !signed(leaf);
+        if leaves.is_empty() || !leaves.iter().all(fits) {
+            return None;
+        }
+        let mut tables = Vec::new();
+        for leaf in &leaves {
+            let name = leaf.path.trim_start_matches('.');
+            let bits = leaf.bits();
+            let mut table = Vec::new();
+            let mut coded = false;
+            for (k, value) in (0u32..).zip(values) {
+                let value = match value {
+                    Val::Scalar(value) if name.is_empty() => value,
+                    Val::Fields(fields) => &fields.iter().find(|(field, _)| field == name)?.1,
+                    Val::Scalar(_) => return None,
+                };
+                // A leaf without codes of its own has every element binary,
+                // its companion clear.
+                let (words, width) = self.folded_leaf(value, leaf)?;
+                coded |= leaf.codes && width == bits;
+                place_bits(&mut table, k * bits, &words, width);
+            }
+            tables.push((table, coded));
+        }
+        let mut fields = Vec::new();
+        for (leaf, (table, coded)) in leaves.iter().zip(tables) {
+            let bits = leaf.bits();
+            let stored = {
+                let mut arena = self.source_values.borrow_mut();
+                let offset =
+                    arena.binary(BinOp::Mul, position, &Expr::Const(u64::from(bits)), span);
+                let shifted = arena.binary(BinOp::Shr, &words_const(table), &offset, span);
+                let stored = arena.raw_slice(&shifted, bits - 1, 0, span);
+                // Codes a literal gave are known, as a literal's stored are.
+                if let (true, Expr::Canonical { value: id, .. }) = (coded, &stored) {
+                    arena.leaf_known.insert(*id);
+                }
+                stored
+            };
+            let alone = StoredLeaf {
+                offset: 0,
+                ..leaf.clone()
+            };
+            let name = leaf.path.trim_start_matches('.').to_owned();
+            fields.push((name, self.leaf_value(&stored, &alone, span)));
+        }
+        match fields.as_slice() {
+            [(name, value)] if name.is_empty() => Some(Val::Scalar(value.clone())),
+            _ => Some(Val::Fields(fields)),
+        }
+    }
+
     /// The lowest bit of the element at `position` in a packed value. Both are
     /// kernel integers, whatever the width of what they are used with.
     pub(super) fn field_position(
@@ -135,7 +476,9 @@ impl<'a> Lowering<'a> {
         }
         let mut targets = Vec::new();
         self.dynamic_write_targets(&root, &steps, None, &mut targets)?;
-        let expr = self.lower_expr(value);
+        // Lowered once, where a target takes it as one value: a struct is
+        // lowered by its fields.
+        let lowered = std::cell::OnceCell::new();
         let target_span = ast::expr_span(target);
         let mut updates = Vec::new();
         for target in targets {
@@ -144,13 +487,71 @@ impl<'a> Lowering<'a> {
                     span: self.cur_span,
                     target: signal,
                     cond: self.source_write_guard(cond, hit, target_span),
-                    expr: self.coerce_to_target(signal, expr.clone()),
+                    expr: self.coerce_to_target(
+                        signal,
+                        lowered.get_or_init(|| self.lower_expr(value)).clone(),
+                    ),
                     part: Vec::new(),
                 }),
                 DynamicWriteTarget::PackedElement {
                     signal,
                     position,
                     hit,
+                    within: Some(within),
+                } => {
+                    let (layout, offset) = *within;
+                    let width = self.out.signals[signal.0 as usize].width;
+                    let field = self.signal_field(signal);
+                    let bits = self
+                        .element_leaves(&layout)
+                        .iter()
+                        .map(|leaf| leaf.bits())
+                        .sum();
+                    let base = self.slice_write_base(signal, sequential, pending);
+                    let written = self.element_written(value, &lowered, &layout);
+                    let stored = self.element_stored(&written, &layout, target_span);
+                    let (expr, part) = match position {
+                        Expr::Const(position) => {
+                            let lo = u32::try_from(position).ok()? * field + offset;
+                            let hi = lo + bits - 1;
+                            let merged = self.merge_slice(base, hi, lo, stored, width, target_span);
+                            (merged, vec![(hi, lo)])
+                        }
+                        position => {
+                            let lowest = self.field_position(position, field, target_span);
+                            let lowest = match offset {
+                                0 => lowest,
+                                offset => self.source_binary(
+                                    BinOp::Add,
+                                    &lowest,
+                                    &Expr::Const(u64::from(offset)),
+                                    target_span,
+                                ),
+                            };
+                            let merged = self.merge_dynamic_slice(
+                                base,
+                                lowest,
+                                bits,
+                                stored,
+                                width,
+                                target_span,
+                            );
+                            (merged, Vec::new())
+                        }
+                    };
+                    updates.push(NextUpdate {
+                        span: self.cur_span,
+                        target: signal,
+                        cond: self.source_write_guard(cond, hit.clone(), target_span),
+                        expr,
+                        part,
+                    });
+                }
+                DynamicWriteTarget::PackedElement {
+                    signal,
+                    position,
+                    hit,
+                    within: None,
                 } => {
                     let width = self.out.signals[signal.0 as usize].width;
                     let field = self.signal_field(signal);
@@ -160,10 +561,14 @@ impl<'a> Lowering<'a> {
                         _ => None,
                     };
                     let fixed = fixed.map(|position| ElementSpan::one(position, field));
-                    let expr = if self.code_elements.contains_key(&signal.0) {
+                    let expr = if let Some(element) = self.signal_composite(signal) {
+                        let written = self.element_written(value, &lowered, element);
+                        self.element_stored(&written, element, target_span)
+                    } else if self.code_elements.contains_key(&signal.0) {
                         self.lower_signal_element(value, signal)
                     } else {
-                        self.value_bit_element(value, &expr, signal)
+                        let expr = lowered.get_or_init(|| self.lower_expr(value));
+                        self.value_bit_element(value, expr, signal)
                     };
                     let expr = match fixed {
                         Some(part) => self.merge_elements(base, part, expr, width, target_span),
@@ -206,10 +611,12 @@ impl<'a> Lowering<'a> {
         if !self.holds_metavalues(signal) {
             return value_bit;
         }
-        let binary = arena.disc_in(&expr, &encoding.binary, span);
         drop(arena);
-        let meta = self.source_select(&binary, &Expr::Const(0), &expr, span);
-        self.with_metavalues(&value_bit, meta, span)
+        let explicit = source_values::ExplicitMeta {
+            elements: 1,
+            meta: expr,
+        };
+        self.with_metavalues(&value_bit, explicit, span)
     }
 
     /// A whole struct written to an array element chosen at runtime
@@ -451,15 +858,13 @@ impl<'a> Lowering<'a> {
         let neutral = encoding.high_impedance_value()?;
         let width = self.out.signals.get(signal.0 as usize)?.width;
         let span = self.out.signals[signal.0 as usize].declaration_span;
-        let repeat = |code: u64, stride: u32| {
-            let mut arena = self.source_values.borrow_mut();
-            arena.repeat_plane(&Expr::Const(code), width, stride, span)
-        };
-        let value = repeat(encoding.value_bit(neutral)?, 1);
+        let codes = vec![neutral; width as usize];
+        let value = words_const(encoding.packed(&codes).0);
         if encoding.binary.contains(&neutral) {
             return Some(value);
         }
-        Some(self.with_metavalues(&value, repeat(neutral, 4), span))
+        let explicit = source_values::ExplicitMeta::of(&codes);
+        Some(self.with_metavalues(&value, explicit, span))
     }
 
     /// The code of a character literal as the enum `element`.
@@ -490,6 +895,9 @@ impl<'a> Lowering<'a> {
         signal: SignalId,
         index: &ast::Expr,
     ) -> Expr {
+        if let Some(stored) = self.composite_part(source, signal, index) {
+            return stored;
+        }
         if self.code_elements.contains_key(&signal.0) {
             let path = &self.out.signals[signal.0 as usize].path;
             return match self.out.source_layouts.get(path) {
@@ -506,7 +914,8 @@ impl<'a> Lowering<'a> {
             None => self.lower_expr(source),
             Some((code, bit, encoding)) if encoding.binary.contains(&code) => Expr::Const(bit),
             Some((code, bit, _)) => {
-                self.with_metavalues(&Expr::Const(bit), Expr::Const(code), ast::expr_span(source))
+                let explicit = source_values::ExplicitMeta::of(&[code]);
+                self.with_metavalues(&Expr::Const(bit), explicit, ast::expr_span(source))
             }
         }
     }
@@ -533,6 +942,16 @@ impl<'a> Lowering<'a> {
             }
             AccessStep::Index(index) => {
                 if let Some(indices) = self.local_array.get(path) {
+                    // A constant one (a generate loop's) names one element.
+                    let constant = self.eval_const(index, &self.cur_env);
+                    if let Some(label) = constant.filter(|label| indices.contains(label)) {
+                        return self.dynamic_write_targets(
+                            &format!("{path}[{label}]"),
+                            rest,
+                            hit,
+                            out,
+                        );
+                    }
                     let lowered_index = self.checked_runtime_index(index, indices)?;
                     for &position in indices {
                         let matches = self.source_binary(
@@ -550,15 +969,20 @@ impl<'a> Lowering<'a> {
                     }
                     return Some(());
                 }
-                if !rest.is_empty()
-                    || matches!(
-                        index,
-                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                    )
-                {
+                if matches!(
+                    index,
+                    ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                ) {
                     return None;
                 }
                 let signal = *self.locals.get(path)?;
+                // A field of an element of an array of structs, in place.
+                let within = match rest {
+                    [] => None,
+                    steps => Some(Box::new(
+                        self.element_part(self.signal_composite(signal)?, steps)?,
+                    )),
+                };
                 let positions = self.packed_positions(path)?;
                 if let Some(logical) = self.eval_const(index, &self.cur_env) {
                     let position = positions
@@ -568,6 +992,7 @@ impl<'a> Lowering<'a> {
                         signal,
                         position: Expr::Const(u64::from(position)),
                         hit: hit.unwrap_or(Expr::Const(1)),
+                        within,
                     });
                     return Some(());
                 }
@@ -592,6 +1017,7 @@ impl<'a> Lowering<'a> {
                     signal,
                     position,
                     hit: hit.unwrap_or(Expr::Const(1)),
+                    within,
                 });
                 Some(())
             }
@@ -605,7 +1031,9 @@ impl<'a> Lowering<'a> {
             return None;
         };
         let part = self.storage_slice_bounds(base, index)?;
-        let signal = *self.locals.get(&expr_path(base)?)?;
+        // `o[i][j]` in a generate loop, whose `i` names one row.
+        let path = self.folded_elem_path(base).or_else(|| expr_path(base))?;
+        let signal = *self.locals.get(&path)?;
         Some((signal, part))
     }
 
@@ -779,14 +1207,15 @@ impl<'a> Lowering<'a> {
         value: &ast::Expr,
         span: crate::diag::Span,
     ) -> Option<Vec<ast::Stmt>> {
-        let layout = |e: &ast::Expr| {
-            self.folded_elem_path(e)
-                .or_else(|| expr_path(e))
-                .and_then(|path| {
-                    self.persisted_layout(&path)
-                        .map(|layout| layout.kind.clone())
-                })
+        let stored = |e: &ast::Expr| {
+            (self.folded_elem_path(e).or_else(|| expr_path(e)))
+                .and_then(|path| self.persisted_layout(&path))
         };
+        let layout = |e: &ast::Expr| stored(e).map(|layout| layout.kind.clone());
+        // An array of vectors or structs in one signal, written element by
+        // element as an array stored apart is.
+        let composite =
+            |e: &ast::Expr| stored(e).is_some_and(|layout| layout.composite_element().is_some());
         // A constant table (`TABLE[1..2]`, `COPY`) is an array of values,
         // with no storage layout; read whole or sliced it had no hardware
         // form (#261).
@@ -797,7 +1226,9 @@ impl<'a> Lowering<'a> {
                 .map(Vec::len)
         };
         let array = |e: &ast::Expr| {
-            matches!(layout(e), Some(LayoutKind::Array { .. })) || table(e).is_some()
+            matches!(layout(e), Some(LayoutKind::Array { .. }))
+                || composite(e)
+                || table(e).is_some()
         };
         let bounds = |lo: &ast::Expr, hi: &ast::Expr| {
             Some(loop_range(
@@ -819,11 +1250,15 @@ impl<'a> Lowering<'a> {
             // A whole array from a slice (`sub = matrix[1..2]`, #182) or a
             // table: its own indices, in order.
             _ if sliced(value) || table(value).is_some() => {
-                let Some(LayoutKind::Array {
-                    range: Some(range), ..
-                }) = layout(target)
-                else {
-                    return None;
+                let range = match layout(target) {
+                    Some(LayoutKind::Array {
+                        range: Some(range), ..
+                    }) => range,
+                    // A table into an array of vectors, element by element.
+                    _ if table(value).is_some() && composite(target) => {
+                        stored(target)?.index_range()?
+                    }
+                    _ => return None,
                 };
                 (target, loop_range(range.left, range.right))
             }
@@ -1170,6 +1605,23 @@ impl<'a> Lowering<'a> {
             }
         }
         out
+    }
+}
+
+/// How many elements of a constant table a run-time index still selects
+/// among one by one: no more instructions than a lookup takes.
+const SELECTED_ELEMENTS: usize = 3;
+
+/// The layout one step of an access path takes `layout` to: a field of a
+/// struct, or an element of an array.
+fn layout_step<'l>(layout: &'l SourceLayout, step: &AccessStep<'_>) -> Option<&'l SourceLayout> {
+    match (step, &layout.kind) {
+        (AccessStep::Field(name), LayoutKind::Struct { fields, .. }) => (fields.iter())
+            .find(|field| field.name == *name)
+            .map(|field| &field.layout),
+        (AccessStep::Field(_), _) => None,
+        (AccessStep::Index(_), LayoutKind::Array { element, .. }) => Some(element),
+        (AccessStep::Index(_), _) => layout.composite_element(),
     }
 }
 

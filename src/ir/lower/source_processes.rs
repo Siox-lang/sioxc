@@ -42,6 +42,9 @@ enum SuffixDomain {
 }
 
 struct LoweringContext<'a> {
+    /// A debug build keeps each source call a call: a debugger stops in it,
+    /// even where its arguments are constants.
+    keep_calls: bool,
     modules: &'a [Module],
     resolved: &'a Resolved,
     typed: &'a Typed,
@@ -841,13 +844,15 @@ fn process_type_from_layout(
             family,
             range,
             element_enum,
+            element,
         } => Some(crate::types::Ty::Array {
-            elem: Box::new(
-                element_enum
+            elem: Box::new(match element {
+                Some(element) => process_type_from_layout(element, resolved)?,
+                None => element_enum
                     .as_deref()
                     .and_then(|name| nominal_type_from_name(name, resolved))
                     .unwrap_or(crate::types::Ty::Error),
-            ),
+            }),
             len: range
                 .and_then(|range| range.len())
                 .and_then(|length| u32::try_from(length).ok())
@@ -886,6 +891,7 @@ fn process_type_from_layout(
 fn process_layout_with_type(
     layout: &crate::ir::SourceLayout,
     ty: Option<&crate::types::Ty>,
+    holds: &dyn Fn(&str) -> bool,
 ) -> crate::ir::SourceLayout {
     let mut concrete = layout.clone();
     if matches!(concrete.kind, LayoutKind::Opaque { width: None, .. }) {
@@ -916,8 +922,8 @@ fn process_layout_with_type(
                 right: i64::from(*len) - 1,
             });
         }
-        let element = process_layout_with_type(element, Some(elem));
-        concrete = crate::ir::SourceLayout::array(layout.span, *range, element);
+        let element = process_layout_with_type(element, Some(elem), holds);
+        concrete = crate::ir::SourceLayout::array(layout.span, *range, element, holds);
     }
     concrete
 }
@@ -956,6 +962,7 @@ fn process_layout_same_shape(
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
+                element: left_composite,
             },
             LayoutKind::Packed {
                 width: right_width,
@@ -963,6 +970,7 @@ fn process_layout_same_shape(
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
+                element: right_composite,
             },
         ) => {
             left_width == right_width
@@ -970,6 +978,10 @@ fn process_layout_same_shape(
                 && left_family == right_family
                 && left_range == right_range
                 && left_element == right_element
+                && match (left_composite, right_composite) {
+                    (Some(left), Some(right)) => process_layout_same_shape(left, right),
+                    (left, right) => left.is_none() && right.is_none(),
+                }
         }
         (
             LayoutKind::Array {
@@ -1090,6 +1102,7 @@ fn process_layout_for_type(
                 family: family.clone(),
                 range: (*len != 0).then_some(range),
                 element_enum,
+                element: None,
             }
         }
         crate::types::Ty::Array {
@@ -1103,7 +1116,8 @@ fn process_layout_for_type(
                 right: i64::from(*len) - 1,
             });
             let element = process_layout_for_type(elem, span, context)?;
-            return Some(crate::ir::SourceLayout::array(span, range, element));
+            let holds = crate::ir::storage::codes_held(&context.design.logic_encodings);
+            return Some(crate::ir::SourceLayout::array(span, range, element, &holds));
         }
         crate::types::Ty::Named(definition, ..) => {
             let info = context.resolved.def(*definition)?;
@@ -2064,6 +2078,10 @@ fn normalized_suffix(
 /// remain one implicit foreground process so their existing sequential/`await`
 /// behavior is preserved until the syntax is retired. Hardware CFGs retain
 /// their existing values, control flow, and ownership for every compiler output.
+///
+/// With `keep_calls`, for a debug build, each source call stays a call a
+/// debugger stops in, even of a function of constants.
+#[allow(clippy::too_many_arguments)]
 pub fn lower(
     modules: &[Module],
     resolved: &Resolved,
@@ -2072,6 +2090,7 @@ pub fn lower(
     plan: Option<&TestPlan>,
     design: &mut Design,
     sink: &mut crate::diag::DiagnosticSink,
+    keep_calls: bool,
 ) -> Result<(), String> {
     // Hardware CFGs already exist from source hardware lowering. Retain their
     // arena and ownership; lowering stimulus must never reconstruct hardware
@@ -2171,6 +2190,7 @@ pub fn lower(
             .collect::<Vec<_>>();
         {
             let mut context = LoweringContext {
+                keep_calls,
                 modules,
                 resolved,
                 typed,
@@ -2247,6 +2267,7 @@ pub fn lower(
                     );
                     let lowered = {
                         let mut context = LoweringContext {
+                            keep_calls,
                             modules,
                             resolved,
                             typed,
@@ -2316,6 +2337,7 @@ pub fn lower(
                     );
                     let lowered = {
                         let mut context = LoweringContext {
+                            keep_calls,
                             modules,
                             resolved,
                             typed,
@@ -2404,6 +2426,7 @@ pub fn lower(
                 .unwrap_or(test.span);
             let lowered = {
                 let mut context = LoweringContext {
+                    keep_calls,
                     modules,
                     resolved,
                     typed,
@@ -2509,6 +2532,7 @@ pub fn lower(
         }
         let mut process = {
             let mut context = LoweringContext {
+                keep_calls,
                 modules,
                 resolved,
                 typed,
@@ -2610,6 +2634,18 @@ pub fn lower(
         }
     }
 
+    // A value of an array of vectors or structs, or one holding such an array,
+    // is as wide as the fields it is stored in, whatever its type counts.
+    let widths: Vec<Option<u32>> = (0..process_ir.values.len() as u32)
+        .map(|id| {
+            process_value_source_layout(ProcessValueId(id), &process_ir)
+                .filter(|layout| layout.holds_composite())
+                .and_then(SourceLayout::packed_width)
+        })
+        .collect();
+    for (value, width) in process_ir.values.iter_mut().zip(widths) {
+        value.bit_width = width.or(value.bit_width);
+    }
     // Backends look calls up by value (`ProcessIr::call_of`).
     process_ir.calls.sort_unstable_by_key(|call| call.value.0);
     design.process_ir = process_ir;
@@ -2662,7 +2698,8 @@ fn register_test_storages(
                     .cloned()
             })
             .or(from_layout);
-        let layout = process_layout_with_type(layout, ty.as_ref());
+        let holds = crate::ir::storage::codes_held(&design.logic_encodings);
+        let layout = process_layout_with_type(layout, ty.as_ref(), &holds);
         process_ir.storages.push(ProcessStorage {
             id,
             owner: root,
@@ -6469,6 +6506,11 @@ fn array_element_layout(layout: &SourceLayout) -> Option<SourceLayout> {
     if matches!(&layout.kind, LayoutKind::Packed { family, .. } if !family.is_empty()) {
         return None;
     }
+    // An element of an array of vectors or structs is one as its type lays
+    // it out, an array of them in it in one signal too.
+    if let Some(element) = layout.composite_element() {
+        return Some(element.clone());
+    }
     let element = match &layout.kind {
         LayoutKind::Packed { .. } => layout.spread().kind,
         kind => kind.clone(),
@@ -6510,6 +6552,15 @@ fn layout_labels(range: crate::ir::LayoutRange) -> Option<Vec<i64>> {
     )
 }
 
+/// Whether a part of a place with `layout` is read in that frame rather than
+/// its type's: a scalar, and a fixed array of anything.
+fn in_frame(layout: &SourceLayout) -> bool {
+    matches!(
+        layout.kind,
+        LayoutKind::Scalar { .. } | LayoutKind::Array { range: Some(_), .. }
+    )
+}
+
 /// A projection of `layout` from an existing value, typed and laid out as the
 /// lowering of `value.field` would be.
 fn push_projection(
@@ -6520,7 +6571,11 @@ fn push_projection(
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     let ty = process_type_from_layout(layout, context.resolved);
-    let width = source_value_width(&kind, ty.as_ref(), process, context)
+    let width = match layout.holds_composite() {
+        true => layout.packed_width(),
+        false => source_value_width(&kind, ty.as_ref(), process, context),
+    };
+    let width = width
         .or_else(|| layout.packed_width())
         .or_else(|| runtime_handle_width(Some(layout)));
     let id = push_value(span, ty, width, kind, context);
@@ -6728,6 +6783,7 @@ fn packed_slice_layout(
         field,
         family,
         element_enum,
+        element,
         ..
     } = &layout.kind
     else {
@@ -6751,14 +6807,17 @@ fn packed_slice_layout(
             family: family.clone(),
             range: Some(range),
             element_enum: element_enum.clone(),
+            element: element.clone(),
         },
     })
 }
 
-/// Preserve the declared domain on a source-level runtime index. The digital
-/// lowering uses the same equality-set predicate: it works for negative
-/// labels, unsigned index values, and either range direction without making a
-/// backend reinterpret the source type as signed or unsigned.
+/// Preserve the declared domain on a source-level runtime index: the index
+/// lies between the lowest and the highest label. The compare is ordered by
+/// the values' own signs (a signed compare one bit wider than both), so it
+/// holds for negative labels, unsigned index values and either range
+/// direction. It was one equality per label, so an index into an array of a
+/// thousand elements was checked with three thousand instructions.
 fn checked_process_index(
     index: ProcessValueId,
     span: crate::diag::Span,
@@ -6805,53 +6864,67 @@ fn checked_process_index(
         return index;
     };
 
-    let mut valid = None;
-    let mut label = range.left;
-    loop {
-        let literal = push_value(
+    let label = |label: i64, context: &mut LoweringContext<'_>| {
+        // A kernel integer label reads as signed: in the two bits of an
+        // `integer<0..2>` index, `2` was -2 and matched no value the index
+        // can hold, so `vs[i]` with `i == 2` failed its range check.
+        let label_width = match ty {
+            Some(crate::types::Ty::Integer) => width.max(signed_bits(label)),
+            _ => width,
+        };
+        push_value(
             span,
             ty.clone(),
-            Some(width),
+            Some(label_width),
             ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
             context,
-        );
-        let equal = push_value(
+        )
+    };
+    let (low, high) = (range.left.min(range.right), range.left.max(range.right));
+    // A bound the index cannot pass needs no compare. A sized index holds
+    // the values of its own bits, and a label past them did not fit them:
+    // `"hello"[idx]` with `idx: unsigned<2>` compared with 4 in two bits.
+    let (least, most) = match ty {
+        Some(crate::types::Ty::Integer) => (i128::MIN, i128::MAX),
+        _ if width >= 126 => (i128::MIN, i128::MAX),
+        Some(ref ty) if process_type_is_signed(ty) => {
+            (-(1i128 << (width - 1)), (1i128 << (width - 1)) - 1)
+        }
+        _ => (0, (1i128 << width) - 1),
+    };
+    let compare = |operation, bound: i64, context: &mut LoweringContext<'_>| {
+        let bound = label(bound, context);
+        push_value(
             span,
             None,
             Some(1),
             ProcessValueKind::Binary {
-                operation: ProcessBinaryOp::Eq,
+                operation,
                 left: index,
-                right: literal,
+                right: bound,
             },
             context,
-        );
-        valid = Some(match valid {
-            None => equal,
-            Some(previous) => push_value(
-                span,
-                None,
-                Some(1),
-                ProcessValueKind::Binary {
-                    operation: ProcessBinaryOp::Or,
-                    left: previous,
-                    right: equal,
-                },
-                context,
-            ),
-        });
-        if label == range.right {
-            break;
-        }
-        let Some(next) = (if range.ascending() {
-            label.checked_add(1)
-        } else {
-            label.checked_sub(1)
-        }) else {
-            return index;
-        };
-        label = next;
-    }
+        )
+    };
+    let above = (i128::from(low) > least).then(|| compare(ProcessBinaryOp::SignedGe, low, context));
+    let below =
+        (i128::from(high) < most).then(|| compare(ProcessBinaryOp::SignedLe, high, context));
+    let valid = match (above, below) {
+        (Some(above), Some(below)) => push_value(
+            span,
+            None,
+            Some(1),
+            ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::And,
+                left: above,
+                right: below,
+            },
+            context,
+        ),
+        (Some(check), None) | (None, Some(check)) => check,
+        // Every value of the index is a label.
+        (None, None) => return index,
+    };
 
     push_value(
         span,
@@ -6859,13 +6932,19 @@ fn checked_process_index(
         Some(width),
         ProcessValueKind::CheckedIndex {
             index,
-            valid: valid.expect("a layout range contains at least one label"),
+            valid,
             left: range.left,
             right: range.right,
             span,
         },
         context,
     )
+}
+
+/// The bits `value` takes as a signed number, its sign among them.
+fn signed_bits(value: i64) -> u32 {
+    let magnitude = if value < 0 { !value } else { value };
+    u64::BITS + 1 - magnitude.leading_zeros()
 }
 
 fn process_display_kind(
@@ -6898,6 +6977,19 @@ fn process_display_kind(
         if natural && matches!(ty, Some(crate::types::Ty::Integer)) {
             return Some(ProcessDisplayKind::Unsigned);
         }
+    }
+    // So does a testbench variable or element of such a type, which its
+    // layout says: `i: integer<0..2>` holding 2 printed -2.
+    let natural = matches!(
+        process_value_source_layout(value, context.process_ir).map(|layout| &layout.kind),
+        Some(LayoutKind::Scalar {
+            domain: crate::ir::ScalarDomain::Integer,
+            value_range: Some((left, right)),
+            ..
+        }) if *left.min(right) >= 0
+    );
+    if natural && matches!(ty, Some(crate::types::Ty::Integer)) {
+        return Some(ProcessDisplayKind::Unsigned);
     }
     match ty.as_ref() {
         Some(ty) => process_display_kind_for_type(ty, context).or_else(|| {
@@ -7064,9 +7156,11 @@ fn process_index_type(
 ) -> Option<crate::types::Ty> {
     process_value_source_layout(base, context.process_ir)
         .and_then(|layout| match &layout.kind {
-            LayoutKind::Array { element, .. } => {
-                process_type_from_layout(element, context.resolved)
-            }
+            LayoutKind::Array { element, .. }
+            | LayoutKind::Packed {
+                element: Some(element),
+                ..
+            } => process_type_from_layout(element, context.resolved),
             LayoutKind::Packed { element_enum, .. } => element_enum
                 .as_deref()
                 .and_then(|name| nominal_type_from_name(name, context.resolved)),
@@ -9582,7 +9676,8 @@ fn generic_struct_layout(
             left: low,
             right: low + i64::from(len) - 1,
         });
-        return Some(crate::ir::SourceLayout::array(span, range, element));
+        let holds = crate::ir::storage::codes_held(&context.design.logic_encodings);
+        return Some(crate::ir::SourceLayout::array(span, range, element, &holds));
     }
     let ast::Type::Generic { base, args, .. } = declared else {
         return None;
@@ -9750,7 +9845,13 @@ fn apply_process_declared_ranges(
                     _ => {}
                 }
             }
-            if let LayoutKind::Array { element, .. } = &mut layout.kind {
+            // An array of vectors or structs in one signal too.
+            if let LayoutKind::Array { element, .. }
+            | LayoutKind::Packed {
+                element: Some(element),
+                ..
+            } = &mut layout.kind
+            {
                 apply_process_declared_ranges(element, base, context, aliases)?;
             }
         }
@@ -12413,22 +12514,48 @@ fn lower_process_file_call(
             arguments.push(push_value(*span, ty, Some(64), kind, context));
         }
     }
-    if operation == ProcessHostValueOp::ReadArray {
-        // One element consumes ceil(width / 8) bytes, as a fixed read does.
-        let element = runtime_array_element(return_type)?;
-        let width = process_layout_for_type(element, *span, context)?.packed_width()?;
-        if width == 0 {
-            return None;
-        }
-        let bytes =
-            ProcessValueKind::Number(ProcessNumber::Integer(vec![u64::from(width.div_ceil(8))]));
-        arguments.push(push_value(
+    let number = |value: u64, context: &mut LoweringContext<'_>| {
+        let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![value]));
+        push_value(
             *span,
             Some(crate::types::Ty::Integer),
             Some(64),
-            bytes,
+            kind,
             context,
-        ));
+        )
+    };
+    // An array of vectors or structs keeps each element in a field: the
+    // file's bits are its elements' bits, side by side, and the runtime puts
+    // them where `file_segments` says.
+    let segments = |layout: &SourceLayout, context: &LoweringContext<'_>| {
+        let holds = crate::ir::storage::codes_held(&context.design.logic_encodings);
+        crate::ir::storage::file_segments(layout, &holds)
+    };
+    if operation == ProcessHostValueOp::ReadArray {
+        // One element consumes ceil(width / 8) bytes, as a fixed read does:
+        // an array of vectors its elements' bits, not its fields'.
+        let element = runtime_array_element(return_type)?;
+        let layout = process_layout_for_type(element, *span, context)?;
+        let width = layout.spread().packed_width()?;
+        if width == 0 {
+            return None;
+        }
+        arguments.push(number(u64::from(width.div_ceil(8)), context));
+        if let Some(segments) = segments(&layout, context) {
+            let words = layout.packed_width()?.div_ceil(64);
+            arguments.push(number(u64::from(words), context));
+            for value in segments {
+                arguments.push(number(u64::from(value), context));
+            }
+        }
+    }
+    if operation == ProcessHostValueOp::ReadBinary {
+        let layout = return_type.and_then(|ty| process_layout_for_type(ty, *span, context));
+        if let Some(segments) = layout.and_then(|layout| segments(&layout, context)) {
+            for value in segments {
+                arguments.push(number(u64::from(value), context));
+            }
+        }
     }
     let kind = ProcessValueKind::HostCall {
         operation,
@@ -13071,6 +13198,24 @@ fn spread_packed_array(
     };
     elements.reverse();
     let width = context.process_ir.values[value.0 as usize].bit_width;
+    let composite = process_value_source_layout(value, context.process_ir)
+        .is_some_and(|layout| layout.composite_element().is_some());
+    if composite {
+        // An array of vectors or structs keeps each element in a wider
+        // field: the runtime array takes their values side by side.
+        let width = (elements.iter()).try_fold(0u32, |total, element| {
+            total.checked_add(context.process_ir.values[element.0 as usize].bit_width?)
+        });
+        let id = push_value(
+            span,
+            None,
+            width,
+            ProcessValueKind::Concat(elements),
+            context,
+        );
+        context.process_ir.values[id.0 as usize].ty = Some(fixed);
+        return id;
+    }
     push_value(
         span,
         Some(fixed),
@@ -13642,6 +13787,62 @@ fn same_type_argument(
         .map(|(_, argument)| *argument)
 }
 
+/// A function of integers called on constants, run while lowering: what a
+/// width position already does. `clog2(x::length)` as a loop's bound was a
+/// recursive call made on every activation, and its loop never unrolled.
+/// Arithmetic that overflows or divides by zero is left to run, which
+/// reports it.
+fn constant_call(
+    function: &ast::FnDecl,
+    call: crate::diag::Span,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    return_type: Option<&crate::types::Ty>,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let integer = |ty: Option<&ast::Type>| {
+        ty.and_then(|ty| declared_process_type(ty, context.resolved))
+            .is_some_and(|ty| matches!(ty, crate::types::Ty::Integer))
+    };
+    if context.keep_calls
+        || receiver.is_some()
+        || !integer(function.ret.as_ref())
+        || !return_type.is_none_or(|ty| matches!(ty, crate::types::Ty::Integer))
+        || !context.functions.runs_on_integers(function)
+    {
+        return None;
+    }
+    let parameters = function
+        .params
+        .iter()
+        .filter(|parameter| !parameter.is_self);
+    let mut environment = std::collections::HashMap::new();
+    let mut count = 0;
+    for (parameter, argument) in parameters.zip(arguments) {
+        if !integer(parameter.ty.as_ref()) {
+            return None;
+        }
+        let value = constant_integer(*argument, context)?;
+        environment.insert(parameter.name.as_ref()?.text.clone(), value);
+        count += 1;
+    }
+    if count != arguments.len() {
+        return None;
+    }
+    let value = crate::ir::eval_const_stmts(
+        &function.body.as_ref()?.stmts,
+        &environment,
+        context.functions,
+    )?;
+    Some(push_value(
+        call,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        ProcessValueKind::Number(ProcessNumber::Integer(vec![value as u64])),
+        context,
+    ))
+}
+
 /// Inline one already-selected Siox function over already-lowered operands,
 /// and, when the function is large or `#[inline(never)]`, record that the
 /// result is also a call of one shared copy (`ProcessIr::calls`). The
@@ -13657,6 +13858,9 @@ fn inline_process_function(
     context: &mut LoweringContext<'_>,
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
+    if let Some(value) = constant_call(function, call, receiver, arguments, return_type, context) {
+        return Some(value);
+    }
     let first_value = context.process_ir.values.len();
     let result = expand_process_function(
         function,
@@ -14685,6 +14889,13 @@ fn process_array_elements(
                 range: Some(range),
                 element,
             } => (*range, element.packed_width()?),
+            // An array of vectors or structs: an element is its value, not
+            // its field.
+            LayoutKind::Packed {
+                range: Some(range),
+                element: Some(element),
+                ..
+            } => (*range, element.packed_width()?),
             LayoutKind::Packed {
                 range: Some(range),
                 width,
@@ -14753,6 +14964,19 @@ fn push_process_array(
     ))
 }
 
+/// A literal with no type of its own, the elements of an array literal
+/// included: it takes the type its context gives it.
+fn literal_expression(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Int { .. }
+        | ast::Expr::BitStrLit { .. }
+        | ast::Expr::CharLit { .. }
+        | ast::Expr::StrLit { .. } => true,
+        ast::Expr::Array { elems, .. } => elems.iter().all(literal_expression),
+        _ => false,
+    }
+}
+
 /// Retain a failed source-declared lowering as an explicit unsupported value
 /// rather than silently falling back to a packed primitive with different
 /// semantics.
@@ -14800,14 +15024,22 @@ fn inline_process_array_binary_operator(
     if left_len != right_len {
         return None;
     }
+    let span = ast::expr_span(lhs);
+    let left = value_ref_with_type(lhs, process, context, Some(left_type));
+    let right = value_ref_with_type(rhs, process, context, Some(right_type));
+    let result_type = return_type
+        .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
+        .unwrap_or(left_type);
+    if let Some(table) =
+        process_array_operator_table(symbol, &[left, right], result_type, span, context)
+    {
+        return Some(table);
+    }
     let owner = process_type_key(left_element, context)?;
     let input = process_type_key(right_element, context)?;
     let function = context
         .functions
         .get_binary_operator(symbol, &owner, Some(&input))?;
-    let span = ast::expr_span(lhs);
-    let left = value_ref_with_type(lhs, process, context, Some(left_type));
-    let right = value_ref_with_type(rhs, process, context, Some(right_type));
     let left = process_array_elements(left, left_type, span, context)?;
     let right = process_array_elements(right, right_type, ast::expr_span(rhs), context)?;
     let elements = left
@@ -14850,10 +15082,18 @@ fn inline_process_array_unary_operator(
     else {
         return None;
     };
-    let owner = process_type_key(elem, context)?;
-    let function = context.functions.get_unary_operator(symbol, &owner)?;
     let span = ast::expr_span(rhs);
     let operand = value_ref_with_type(rhs, process, context, Some(operand_type));
+    let result_type = return_type
+        .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
+        .unwrap_or(operand_type);
+    if let Some(table) =
+        process_array_operator_table(symbol, &[operand], result_type, span, context)
+    {
+        return Some(table);
+    }
+    let owner = process_type_key(elem, context)?;
+    let function = context.functions.get_unary_operator(symbol, &owner)?;
     let operands = process_array_elements(operand, operand_type, span, context)?;
     let elements = operands
         .into_iter()
@@ -14874,6 +15114,157 @@ fn inline_process_array_unary_operator(
         .cloned()
         .unwrap_or_else(|| operand_type.clone());
     push_process_array(span, result_type, elements, context)
+}
+
+/// Plane operations as process values of `width` bits: the testbench
+/// engine's side of [`logic_planes`](crate::ir::logic_planes), as the value
+/// arena's is hardware's.
+struct ProcessPlanes<'c, 'a> {
+    context: &'c mut LoweringContext<'a>,
+    width: u32,
+    span: crate::diag::Span,
+}
+
+impl ProcessPlanes<'_, '_> {
+    fn push(&mut self, width: u32, kind: ProcessValueKind) -> ProcessValueId {
+        let ty = Some(crate::types::Ty::Integer);
+        push_value(self.span, ty, Some(width), kind, self.context)
+    }
+
+    fn binary(
+        &mut self,
+        operation: ProcessBinaryOp,
+        left: ProcessValueId,
+        right: ProcessValueId,
+    ) -> ProcessValueId {
+        let kind = ProcessValueKind::Binary {
+            operation,
+            left,
+            right,
+        };
+        self.push(self.width, kind)
+    }
+
+    fn shift(
+        &mut self,
+        operation: ProcessBinaryOp,
+        value: ProcessValueId,
+        amount: u32,
+    ) -> ProcessValueId {
+        let amount = ProcessNumber::Integer(vec![u64::from(amount)]);
+        let amount = self.push(64, ProcessValueKind::Number(amount));
+        self.binary(operation, value, amount)
+    }
+}
+
+impl crate::ir::logic_planes::PlaneOps for ProcessPlanes<'_, '_> {
+    type Value = ProcessValueId;
+
+    fn fit(&mut self, value: &ProcessValueId) -> ProcessValueId {
+        let node = &self.context.process_ir.values[value.0 as usize];
+        if node.bit_width == Some(self.width) && node.ty == Some(crate::types::Ty::Integer) {
+            return *value;
+        }
+        self.push(self.width, ProcessValueKind::RawResize { operand: *value })
+    }
+
+    fn constant(&mut self, words: Vec<u64>) -> ProcessValueId {
+        let words = ProcessNumber::Integer(words);
+        self.push(self.width, ProcessValueKind::Number(words))
+    }
+
+    fn words(&self, value: &ProcessValueId) -> Option<Vec<u64>> {
+        match &self.context.process_ir.values.get(value.0 as usize)?.kind {
+            ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
+            _ => None,
+        }
+    }
+
+    fn and(&mut self, left: &ProcessValueId, right: &ProcessValueId) -> ProcessValueId {
+        self.binary(ProcessBinaryOp::And, *left, *right)
+    }
+
+    fn or(&mut self, left: &ProcessValueId, right: &ProcessValueId) -> ProcessValueId {
+        self.binary(ProcessBinaryOp::Or, *left, *right)
+    }
+
+    fn xor(&mut self, left: &ProcessValueId, right: &ProcessValueId) -> ProcessValueId {
+        self.binary(ProcessBinaryOp::Xor, *left, *right)
+    }
+
+    fn shl(&mut self, value: &ProcessValueId, amount: u32) -> ProcessValueId {
+        let value = self.fit(value);
+        self.shift(ProcessBinaryOp::Shl, value, amount)
+    }
+
+    fn shr(&mut self, value: &ProcessValueId, amount: u32) -> ProcessValueId {
+        self.shift(ProcessBinaryOp::Shr, *value, amount)
+    }
+}
+
+/// `symbol` on all elements of arrays at once, through the table their
+/// enum's impl of it folds to, as hardware applies it: each bit of a
+/// result's code is one sum of products over the bits of its operands'
+/// codes, interleaved as the array keeps them. `None` where the enum has no
+/// table for it, the impl it selects is not the one the table comes from,
+/// or an operand keeps its codes otherwise.
+fn process_array_operator_table(
+    symbol: &str,
+    operands: &[ProcessValueId],
+    result_type: &crate::types::Ty,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    use crate::ir::logic_planes::{self, every_code, ArrayCodes, Elementwise};
+    let design = context.design;
+    let target = process_layout_for_type(result_type, span, context)?;
+    let layout = ArrayCodes::of(&target, &design.logic_encodings)?;
+    let encoding = design.logic_encodings.get(&layout.element)?;
+    let element = layout.element.as_str();
+    let chosen = match operands.len() {
+        1 => context.functions.get_unary_operator(symbol, element),
+        _ => (context.functions).get_binary_operator(symbol, element, Some(element)),
+    };
+    let tabled = context.functions.tabled_operator(symbol, element);
+    let same = chosen
+        .zip(tabled)
+        .is_some_and(|(chosen, tabled)| std::ptr::eq(chosen, tabled));
+    if symbol == "resolve" || !same {
+        return None;
+    }
+    for &operand in operands {
+        let kept = process_value_source_layout(operand, context.process_ir)?;
+        if ArrayCodes::of(kept, &design.logic_encodings).as_ref() != Some(&layout) {
+            return None;
+        }
+    }
+    let input = |operand: ProcessValueId| Elementwise::input(operand, every_code(encoding));
+    let expression = match *operands {
+        [operand] => Elementwise::unary(encoding.unary_ops.get(symbol)?, &input(operand)),
+        [left, right] => {
+            let table = encoding.binary_ops.get(symbol)?;
+            let operands = [&input(left), &input(right)];
+            Elementwise::binary(table, operands, [left, right], encoding)
+        }
+        _ => return None,
+    };
+    let inputs: Vec<ProcessValueId> = expression.inputs().copied().collect();
+    let inputs: Vec<&ProcessValueId> = inputs.iter().collect();
+    let mut planes = ProcessPlanes {
+        context,
+        width: layout.width,
+        span,
+    };
+    let codes =
+        logic_planes::interleaved_codes(&mut planes, &expression, &inputs, &layout.interleaved())?;
+    let codes = ProcessValueKind::RawResize { operand: codes };
+    let result = Some(result_type.clone());
+    let result = push_value(span, result, Some(layout.width), codes, context);
+    // Kept as its type lays it out, for what reads its elements.
+    if let Some(kept) = context.process_ir.value_layouts.get_mut(result.0 as usize) {
+        *kept = Some(target);
+    }
+    Some(result)
 }
 
 /// Inline a binary operator's selected source trait-method body. Symbols remain
@@ -14910,7 +15301,16 @@ fn inline_process_binary_operator(
         _ if char_left => right_type.clone()?,
         left => left?,
     };
-    let right_type = if matches!(rhs, ast::Expr::CharLit { .. }) && named(&Some(left_type.clone()))
+    // So does a string or array literal beside an array or vector, as in
+    // hardware. `m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` kept the
+    // checker's `[[Char; 4]; 2]`, found no element operator, and did not
+    // lower; `u == "1010"` on `unsigned<4>` compared characters and was false.
+    let text_literal_right = matches!(rhs, ast::Expr::Array { .. } | ast::Expr::StrLit { .. })
+        && literal_expression(rhs)
+        && matches!(left_type, crate::types::Ty::Array { .. });
+    let right_type = if (matches!(rhs, ast::Expr::CharLit { .. })
+        && named(&Some(left_type.clone())))
+        || text_literal_right
     {
         Some(left_type.clone())
     } else {
@@ -15607,8 +16007,10 @@ fn narrow_to_type(
     let Some(ty @ crate::types::Ty::Array { len, .. }) = ty else {
         return value;
     };
-    // A stored value already has its width; a computed one is evaluated in
-    // whatever width its consumer asks for, so it is masked here.
+    // A stored value already has its width, and so does a text literal, one
+    // character a bit (a resize lost the metavalues of `"10X0"`); a computed
+    // one is evaluated in whatever width its consumer asks for, so it is
+    // masked here.
     let stored = matches!(
         context
             .process_ir
@@ -15620,6 +16022,7 @@ fn narrow_to_type(
                 | ProcessValueKind::StorageState { .. }
                 | ProcessValueKind::Local { .. }
                 | ProcessValueKind::Signal { .. }
+                | ProcessValueKind::String(_)
         )
     );
     if *len == 0 || stored {
@@ -17595,7 +17998,16 @@ fn value_ref_with_type_inner(
                 // takes its element layout's, and that layout for the field
                 // read after it (#309, #312).
                 let element = base_layout.as_ref().and_then(array_element_layout);
-                let width = source_value_width(&kind, ty.as_ref(), process, context)
+                // A scalar element is a place in its declaration's frame, as a
+                // variable is: an element of a testbench `[integer<0..3>; 2]`
+                // is 2 bits, not the 64 of its type, which its layout then
+                // contradicted. So is an array of them, an element of
+                // `[[integer<0..3>; 2]; 2]`.
+                let scalar = (element.as_ref())
+                    .filter(|element| in_frame(element))
+                    .and_then(SourceLayout::packed_width);
+                let width = scalar
+                    .or_else(|| source_value_width(&kind, ty.as_ref(), process, context))
                     .or_else(|| base_layout.as_ref().filter(|_| packed).map(SourceLayout::field))
                     .or_else(|| {
                         element
@@ -18760,6 +19172,14 @@ fn push_value(
             operation: ProcessHostValueOp::StringIndex,
             ..
         } => composite_element_layout(ty.as_ref(), span, context),
+        // A file read into an array of vectors or structs is stored as one.
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::ReadBinary,
+            ..
+        } => ty
+            .as_ref()
+            .and_then(|ty| process_layout_for_type(ty, span, context))
+            .filter(|layout| layout.composite_element().is_some()),
         _ => None,
     };
     // The elements of an array that share a register are joined, the first
@@ -18778,6 +19198,8 @@ fn push_value(
             ..
         }
     ) && composite_element_layout(ty.as_ref(), span, context).is_some();
+    // An array of vectors or structs is as wide as its fields.
+    let composite = composite || layout.as_ref().is_some_and(SourceLayout::holds_composite);
     let width = if composite {
         layout.as_ref().and_then(SourceLayout::packed_width)
     } else {
@@ -19116,6 +19538,16 @@ fn source_value_width(
         ProcessValueKind::Index { base, .. } if holds_handles(*base, context) => {
             return Some(64);
         }
+        // A fixed array field is in its struct's frame: `xs` of `struct S {
+        // xs: [integer<0..3>; 2] }` is 4 bits, not the 128 of its type.
+        ProcessValueKind::Field { base, field } => {
+            if let Some(width) = field_layout(*base, field, process, context.process_ir)
+                .filter(|layout| matches!(layout.kind, LayoutKind::Array { range: Some(_), .. }))
+                .and_then(SourceLayout::packed_width)
+            {
+                return Some(width);
+            }
+        }
         _ => {}
     }
     if let ProcessValueKind::Number(ProcessNumber::Integer(words)) = kind {
@@ -19306,6 +19738,12 @@ fn source_value_width(
         ProcessValueKind::Index { base, .. } => {
             match &process_value_source_layout(*base, context.process_ir)?.kind {
                 LayoutKind::Array { element, .. } => element.packed_width(),
+                // An element of an array of vectors or structs is its value,
+                // not the field holding it.
+                LayoutKind::Packed {
+                    element: Some(element),
+                    ..
+                } => element.packed_width(),
                 LayoutKind::Packed { field, .. } => Some(*field),
                 _ => None,
             }
@@ -19846,7 +20284,7 @@ mod tests {
             (crate::types::Ty::Char, crate::ir::ScalarDomain::Character),
         ] {
             assert_eq!(
-                process_layout_with_type(&opaque, Some(&ty)),
+                process_layout_with_type(&opaque, Some(&ty), &|_| false),
                 SourceLayout {
                     span,
                     kind: LayoutKind::Scalar {
@@ -19868,10 +20306,10 @@ mod tests {
             },
         };
         assert_eq!(
-            process_layout_with_type(&constrained, Some(&crate::types::Ty::Integer)),
+            process_layout_with_type(&constrained, Some(&crate::types::Ty::Integer), &|_| false),
             constrained
         );
-        assert_eq!(process_layout_with_type(&opaque, None), opaque);
+        assert_eq!(process_layout_with_type(&opaque, None, &|_| false), opaque);
     }
 
     #[test]
@@ -19891,6 +20329,7 @@ mod tests {
                 family: "Format".into(),
                 range: Some(crate::ir::LayoutRange { left: 3, right: -4 }),
                 element_enum: None,
+                element: None,
             },
         };
         let mut ir = ProcessIr {
@@ -19913,6 +20352,7 @@ mod tests {
         };
         let resolved = Resolved::default();
         let mut context = LoweringContext {
+            keep_calls: false,
             modules: &[],
             resolved: &resolved,
             typed: &Typed::default(),
@@ -20064,6 +20504,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
         assert!(design
@@ -20461,6 +20902,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
 
@@ -20566,6 +21008,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
         let link = design
@@ -20632,6 +21075,7 @@ mod tests {
             None,
             &mut design,
             &mut DiagnosticSink::new(),
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
         assert_eq!(design.process_ir, hardware);
@@ -20704,6 +21148,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
 
@@ -20782,6 +21227,7 @@ mod tests {
             Some(&plan),
             &mut design,
             &mut sink,
+            false,
         )
         .expect("hardware scheduler view derives from Process IR");
 

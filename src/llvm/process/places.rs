@@ -88,6 +88,8 @@ pub(super) struct ScheduleSite {
     pub(super) metadata_width: Option<u32>,
     pub(super) lanes: Vec<ScheduleLane>,
     pub(super) span: siox::diag::Span,
+    /// The place the delayed write writes.
+    pub(super) target: ProcessValueId,
 }
 
 #[derive(Clone, Copy)]
@@ -173,15 +175,17 @@ fn scheduled_lane_widths(design: &Design, target: ProcessValueId, width: u32) ->
 pub(super) fn delayed_place(design: &Design, target: ProcessValueId) -> Option<StaticPlace> {
     // Dynamic selectors are evaluated once at enqueue time. This descriptor
     // owns the root/width; its actual offset is carried by the event, not here.
-    let place = static_place(design, target).or_else(|| {
-        dynamic_place(design, target).map(|place| StaticPlace {
-            root: place.root,
-            root_width: place.root_width,
-            offset: 0,
-            width: place.width,
-            reverse: None,
-        })
-    })?;
+    let place = composite_delayed_place(design, target)
+        .or_else(|| static_place(design, target))
+        .or_else(|| {
+            dynamic_place(design, target).map(|place| StaticPlace {
+                root: place.root,
+                root_width: place.root_width,
+                offset: 0,
+                width: place.width,
+                reverse: None,
+            })
+        })?;
     match place.root {
         StaticPlaceRoot::Local(_, _) => None,
         StaticPlaceRoot::Signal(signal) => design
@@ -237,7 +241,13 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
                 };
                 let waveform = *waveforms.entry(key).or_insert(next);
                 let mut offset = 0u32;
-                let lanes = scheduled_lane_widths(design, *target, place.width)
+                let composite = composite_write(design, *target);
+                let widths = match composite.as_ref().and_then(|write| write.vector) {
+                    // Each element of a vector is a scalar.
+                    Some(_) => vec![1; place.width as usize],
+                    None => scheduled_lane_widths(design, *target, place.width),
+                };
+                let lanes = widths
                     .into_iter()
                     .map(|width| {
                         let lane = ScheduleLane {
@@ -259,11 +269,20 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
                     instruction,
                     place,
                     width: place.width,
-                    metadata_width: match place.root {
-                        StaticPlaceRoot::Storage(storage) => storage_meta_width(design, storage)
-                            .and_then(|_| place.width.checked_mul(4)),
+                    metadata_width: match (place.root, composite) {
+                        // An element's codes are in its field, its event's in
+                        // the event's companion.
+                        (_, Some(write)) => write
+                            .has_codes(design)
+                            .then(|| companion_width(place.width))
+                            .flatten(),
+                        (StaticPlaceRoot::Storage(storage), None) => {
+                            storage_meta_width(design, storage)
+                                .and_then(|_| companion_width(place.width))
+                        }
                         _ => None,
                     },
+                    target: *target,
                     lanes,
                     span: *span,
                 });
@@ -276,6 +295,11 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
 /// Whether a read or write of `width` bits is of one element of `layout`. The
 /// element of a vector is its enum's code, which the vector keeps as a bit.
 fn packed_element_fits(layout: &SourceLayout, width: Option<u32>, element: u32) -> bool {
+    // An array's vector or struct is written as its value; its field holds
+    // that as it is stored.
+    if let Some((composite, _)) = composite_element(layout) {
+        return width.is_some() && width == layout_width(composite);
+    }
     if layout.field() == 1 {
         width.is_some()
     } else {
@@ -321,6 +345,17 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 width,
                 reverse: None,
             })
+        }
+        // A field of an element of an array of structs, where its field
+        // holds it.
+        ProcessValueKind::Field { .. } if composite_part(design, id).is_some() => {
+            let (element, layout, offset, bits) = composite_part(design, id)?;
+            let mut place = static_place(design, element)?;
+            place.offset = place.offset.checked_add(offset)?;
+            place.width = bits;
+            (value.bit_width)
+                .is_none_or(|width| Some(width) == layout_width(layout))
+                .then_some(place)
         }
         ProcessValueKind::Field { base, field } => {
             let mut place = static_place(design, *base)?;
@@ -403,6 +438,15 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                     width,
                     indices: Vec::new(),
                 })
+            }
+            ProcessValueKind::Field { .. } if composite_part(design, id).is_some() => {
+                let (element, layout, offset, bits) = composite_part(design, id)?;
+                let mut place = walk(design, element)?;
+                place.constant_offset = place.constant_offset.checked_add(offset)?;
+                place.width = bits;
+                (value.bit_width)
+                    .is_none_or(|width| Some(width) == layout_width(layout))
+                    .then_some(place)
             }
             ProcessValueKind::Field { base, field } => {
                 let mut place = walk(design, *base)?;
@@ -595,6 +639,40 @@ pub(super) fn assignment_value<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let part = composite_index(design, target)
+        .map(|(_, _, _, element, field)| (element, field))
+        .or_else(|| composite_part(design, target).map(|(_, part, _, bits)| (part, bits)));
+    if let Some((element, field)) = part {
+        if width != field {
+            return None;
+        }
+        let frame = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            value,
+            element,
+            None,
+            index_sites,
+            cache,
+        )?;
+        let meta = match layout_has_packed_metadata(design, element) {
+            true => Some(process_value_meta_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                value,
+                element,
+                None,
+                index_sites,
+                cache,
+            )?),
+            false => None,
+        };
+        return element_to_stored(builder, design, element, field, frame, meta);
+    }
     if let Some(layout) = packed_bit_place_layout(design, target) {
         if width != 1 {
             return None;
@@ -613,7 +691,7 @@ pub(super) fn assignment_value<'ctx>(
             index_sites,
             cache,
         )?;
-        return logic_value_bit(context, builder, encoding, scalar);
+        return logic_plane_bit(context, builder, encoding, scalar);
     }
     if let Some(layout) = process_value_layout(design, target)
         .filter(|layout| process_value_width_in_layout(design, target, layout) == Some(width))
@@ -710,7 +788,8 @@ pub(super) fn assignment_metadata<'ctx>(
     let Some(root_layout) = place_root_layout(design, root) else {
         return Some(None);
     };
-    if !layout_has_packed_metadata(design, root_layout) {
+    // An array's vector or struct keeps its codes in its field.
+    if !layout_has_packed_metadata(design, root_layout) || writes_composite(design, target) {
         return Some(None);
     }
     if let Some(layout) = packed_bit_place_layout(design, target) {
@@ -808,6 +887,15 @@ pub(super) fn stage_storage_value<'ctx>(
             fit(builder, part, signal_width)?
         };
         stage_signal(module, builder, signal, staged)?;
+        drive_stored_codes(
+            module,
+            builder,
+            design,
+            storage,
+            &binding.projection,
+            signal,
+            value,
+        )?;
     }
     Some(())
 }
@@ -831,8 +919,7 @@ pub(super) fn stage_storage_metadata<'ctx>(
             continue;
         };
         let (offset, width) = storage_binding_slice(design, storage.id, &binding.projection)?;
-        let width = width.checked_mul(4)?;
-        let value = extract_region(builder, metadata, offset.checked_mul(4)?, width)?;
+        let value = extract_companion(builder, metadata, offset, width)?;
         stage_signal(module, builder, SignalId(companion), value)?;
     }
     Some(())

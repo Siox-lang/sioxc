@@ -2,6 +2,50 @@
 
 use super::*;
 
+/// Before the first write of a delta to `storage`, keep `current`, its value
+/// then, as the snapshot the commit compares with: the dirty flag's pointer
+/// and whether it was already set. A storage nothing observes keeps none.
+#[allow(clippy::too_many_arguments)]
+fn keep_storage_snapshot<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+    current: IntValue<'ctx>,
+    width: u32,
+) -> Option<Option<(PointerValue<'ctx>, IntValue<'ctx>)>> {
+    if !storage_snapshot(module, storage) {
+        return Some(None);
+    }
+    let dirty_pointer = storage_dirty_ptr(
+        context,
+        module,
+        builder,
+        u32::try_from(design.process_ir.storages.len()).ok()?,
+        storage.0,
+    );
+    let dirty = builder
+        .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
+        .ok()?
+        .into_int_value();
+    let already_dirty = builder
+        .build_int_compare(
+            IntPredicate::NE,
+            dirty,
+            context.i8_type().const_zero(),
+            "process.storage.already.dirty",
+        )
+        .ok()?;
+    let old = state_value(context, module, builder, &storage_old_name(storage), width)?;
+    let snapshot = builder
+        .build_select(already_dirty, old, current, "process.storage.snapshot")
+        .ok()?
+        .into_int_value();
+    store_state(module, builder, &storage_old_name(storage), width, snapshot)?;
+    Some(Some((dirty_pointer, already_dirty)))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_static_place<'ctx>(
     context: &'ctx Context,
@@ -37,110 +81,73 @@ pub(super) fn write_static_place<'ctx>(
             if let Some(meta_width) = local_meta_width(design, process, local) {
                 let name = local_meta_name(process, local);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let region_width = place.width.checked_mul(4)?;
-                let metadata = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated local metadata region")
-                            .const_zero()
-                    });
-                let metadata = match place.reverse {
-                    Some(field) => reverse_elements(builder, metadata, field.checked_mul(4)?)?,
-                    None => metadata,
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let region = match place.reverse {
+                    Some(field) => reverse_companion(builder, region, field)?,
+                    None => region,
                 };
-                let updated = insert_region(
-                    builder,
-                    current,
-                    metadata,
-                    place.offset.checked_mul(4)?,
-                    region_width,
-                )?;
+                let updated = insert_companion(builder, current, region, place.offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
             }
             Some(())
         }
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
-            let current = state_value(context, module, builder, &name, place.root_width)?;
-            let dirty_pointer = storage_dirty_ptr(
-                context,
-                module,
-                builder,
-                u32::try_from(design.process_ir.storages.len()).ok()?,
-                storage.0,
-            );
-            let dirty = builder
-                .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
-                .ok()?
-                .into_int_value();
-            let already_dirty = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    dirty,
-                    context.i8_type().const_zero(),
-                    "process.storage.already.dirty",
-                )
-                .ok()?;
-            let old = state_value(
-                context,
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-            )?;
-            let snapshot = builder
-                .build_select(already_dirty, old, current, "process.storage.snapshot")
-                .ok()?
-                .into_int_value();
-            store_state(
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-                snapshot,
-            )?;
+            // A whole write of a storage nothing observes reads nothing.
+            let whole = place.offset == 0 && place.width == place.root_width;
+            let current = if whole && !storage_snapshot(module, storage) {
+                None
+            } else {
+                Some(state_value(
+                    context,
+                    module,
+                    builder,
+                    &name,
+                    place.root_width,
+                )?)
+            };
+            let dirty = match current {
+                Some(current) => keep_storage_snapshot(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    storage,
+                    current,
+                    place.root_width,
+                )?,
+                None => None,
+            };
             let metadata = storage_meta_width(design, storage).and_then(|meta_width| {
                 let name = storage_meta_name(storage);
                 let old_name = storage_meta_old_name(storage);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let old = state_value(context, module, builder, &old_name, meta_width)?;
-                let snapshot = builder
-                    .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
-                    .ok()?
-                    .into_int_value();
-                store_state(module, builder, &old_name, meta_width, snapshot)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated storage metadata region")
-                            .const_zero()
-                    });
+                if let Some((_, already_dirty)) = dirty {
+                    let old = state_value(context, module, builder, &old_name, meta_width)?;
+                    let snapshot = builder
+                        .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
+                        .ok()?
+                        .into_int_value();
+                    store_state(module, builder, &old_name, meta_width, snapshot)?;
+                }
+                let region = place_companion(context, builder, metadata, place.width)?;
                 let region = match place.reverse {
-                    Some(field) => reverse_elements(builder, region, field.checked_mul(4)?)?,
+                    Some(field) => reverse_companion(builder, region, field)?,
                     None => region,
                 };
-                let updated = insert_region(
-                    builder,
-                    current,
-                    region,
-                    place.offset.checked_mul(4)?,
-                    region_width,
-                )?;
+                let updated = insert_companion(builder, current, region, place.offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });
-            builder
-                .build_store(dirty_pointer, context.i8_type().const_int(1, false))
-                .ok()?;
-            let value = if place.offset == 0 && place.width == place.root_width {
+            if let Some((dirty_pointer, _)) = dirty {
+                builder
+                    .build_store(dirty_pointer, context.i8_type().const_int(1, false))
+                    .ok()?;
+            }
+            let value = if whole {
                 value
             } else {
-                insert_region(builder, current, value, place.offset, place.width)?
+                insert_region(builder, current?, value, place.offset, place.width)?
             };
             store_state(module, builder, &name, place.root_width, value)?;
             stage_storage_value(
@@ -185,10 +192,24 @@ pub(super) fn write_static_place<'ctx>(
                 )?;
             }
             if whole {
-                stage_signal(module, builder, signal, value)?;
+                stage_signal_value(module, builder, signal, value)?;
             }
             Some(())
         }
+    }
+}
+
+/// The companion that a write of `width` elements stores: without one they are
+/// all known.
+fn place_companion<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    metadata: Option<IntValue<'ctx>>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    match metadata {
+        Some(metadata) => resize_companion(builder, metadata, width),
+        None => Some(companion_type(context, width)?.const_zero()),
     }
 }
 
@@ -279,18 +300,9 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
             let metadata = if let Some((mut meta_value, mut meta_mask)) = metadata {
                 let meta_width = storage_meta_width(design, storage)?;
                 if let Some(field) = place.reverse {
-                    let field = field.checked_mul(4)?;
-                    meta_value = reverse_elements(builder, meta_value, field)?;
-                    meta_mask = reverse_elements(builder, meta_mask, field)?;
+                    meta_value = reverse_companion(builder, meta_value, field)?;
+                    meta_mask = reverse_companion(builder, meta_mask, field)?;
                 }
-                let meta_offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        meta_offset,
-                        meta_offset.get_type().const_int(4, false),
-                        "process.schedule.meta.offset",
-                    )
-                    .ok()?;
                 let current = state_value(
                     context,
                     module,
@@ -298,20 +310,9 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                     &storage_meta_name(storage),
                     meta_width,
                 )?;
-                let root_value = insert_dynamic_region(
-                    builder,
-                    current.get_type().const_zero(),
-                    meta_value,
-                    meta_offset,
-                    place.width.checked_mul(4)?,
-                )?;
-                let root_mask = insert_dynamic_region(
-                    builder,
-                    current.get_type().const_zero(),
-                    meta_mask,
-                    meta_offset,
-                    place.width.checked_mul(4)?,
-                )?;
+                let zero = current.get_type().const_zero();
+                let root_value = insert_dynamic_companion(builder, zero, meta_value, offset)?;
+                let root_mask = insert_dynamic_companion(builder, zero, meta_mask, offset)?;
                 let kept = builder
                     .build_and(
                         current,
@@ -330,7 +331,18 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                         .ok()?,
                 )
             } else {
-                None
+                // A write without codes (into the field of an element of an
+                // array, which holds its own) keeps the companion's.
+                match storage_meta_width(design, storage) {
+                    Some(meta_width) => Some(state_value(
+                        context,
+                        module,
+                        builder,
+                        &storage_meta_name(storage),
+                        meta_width,
+                    )?),
+                    None => None,
+                }
             };
             let current = state_value(
                 context,
@@ -397,11 +409,11 @@ pub(super) fn dynamic_place_offset<'ctx>(
             projection.value,
             projection.range,
             projection.source_order,
-            place.root_width,
             None,
             index_sites,
             cache,
         )?;
+        let position = fit(builder, position, place.root_width)?;
         let contribution = if projection.stride == 1 {
             position
         } else {
@@ -448,27 +460,8 @@ pub(super) fn write_dynamic_place<'ctx>(
             if let Some(meta_width) = local_meta_width(design, process, local) {
                 let name = local_meta_name(process, local);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated local metadata region")
-                            .const_zero()
-                    });
-                // Widened before scaling, or a narrow offset wraps (`1 * 4`
-                // in one bit is 0).
-                let offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        offset,
-                        offset.get_type().const_int(4, false),
-                        "process.place.meta.offset",
-                    )
-                    .ok()?;
-                let updated =
-                    insert_dynamic_region(builder, current, region, meta_offset, region_width)?;
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let updated = insert_dynamic_companion(builder, current, region, offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
             }
             Some(())
@@ -476,80 +469,37 @@ pub(super) fn write_dynamic_place<'ctx>(
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
             let current = state_value(context, module, builder, &name, place.root_width)?;
-            let dirty_pointer = storage_dirty_ptr(
+            let dirty = keep_storage_snapshot(
                 context,
                 module,
                 builder,
-                u32::try_from(design.process_ir.storages.len()).ok()?,
-                storage.0,
-            );
-            let dirty = builder
-                .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
-                .ok()?
-                .into_int_value();
-            let already_dirty = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    dirty,
-                    context.i8_type().const_zero(),
-                    "process.storage.already.dirty",
-                )
-                .ok()?;
-            let old = state_value(
-                context,
-                module,
-                builder,
-                &storage_old_name(storage),
+                design,
+                storage,
+                current,
                 place.root_width,
-            )?;
-            let snapshot = builder
-                .build_select(already_dirty, old, current, "process.storage.snapshot")
-                .ok()?
-                .into_int_value();
-            store_state(
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-                snapshot,
             )?;
             let metadata = storage_meta_width(design, storage).and_then(|meta_width| {
                 let name = storage_meta_name(storage);
                 let old_name = storage_meta_old_name(storage);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let old = state_value(context, module, builder, &old_name, meta_width)?;
-                let snapshot = builder
-                    .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
-                    .ok()?
-                    .into_int_value();
-                store_state(module, builder, &old_name, meta_width, snapshot)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated storage metadata region")
-                            .const_zero()
-                    });
-                // Widened before scaling, or a narrow offset wraps (`1 * 4`
-                // in one bit is 0).
-                let offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        offset,
-                        offset.get_type().const_int(4, false),
-                        "process.place.meta.offset",
-                    )
-                    .ok()?;
-                let updated =
-                    insert_dynamic_region(builder, current, region, meta_offset, region_width)?;
+                if let Some((_, already_dirty)) = dirty {
+                    let old = state_value(context, module, builder, &old_name, meta_width)?;
+                    let snapshot = builder
+                        .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
+                        .ok()?
+                        .into_int_value();
+                    store_state(module, builder, &old_name, meta_width, snapshot)?;
+                }
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let updated = insert_dynamic_companion(builder, current, region, offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });
-            builder
-                .build_store(dirty_pointer, context.i8_type().const_int(1, false))
-                .ok()?;
+            if let Some((dirty_pointer, _)) = dirty {
+                builder
+                    .build_store(dirty_pointer, context.i8_type().const_int(1, false))
+                    .ok()?;
+            }
             let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
             store_state(module, builder, &name, place.root_width, value)?;
             stage_storage_value(
@@ -608,6 +558,20 @@ pub(super) fn emit_place_assignment<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
+    if let Some(written) = composite_part_assignment(
+        context,
+        module,
+        builder,
+        design,
+        (owner, semantics),
+        (target, assigned),
+        span,
+        index_sites,
+        range_sites,
+        cache,
+    ) {
+        return written;
+    }
     if let Some(place) =
         static_place(design, target).filter(|place| place_has_semantics(*place, owner, semantics))
     {
@@ -807,7 +771,9 @@ pub(super) fn emit_schedule_call<'ctx>(
     if place != site.place || place.width != site.width || site.lanes.is_empty() {
         return None;
     }
-    let offset = if let Some(dynamic) = dynamic_place(design, target) {
+    let offset = if composite_write(design, target).is_some() {
+        composite_event_offset(context, module, builder, design, target, index_sites, cache)?
+    } else if let Some(dynamic) = dynamic_place(design, target) {
         let offset = dynamic_place_offset(
             context,
             module,
@@ -821,29 +787,42 @@ pub(super) fn emit_schedule_call<'ctx>(
     } else {
         context.i32_type().const_int(u64::from(place.offset), false)
     };
-    let captured = assignment_value(
-        context,
-        module,
-        builder,
-        design,
-        target,
-        value,
-        place.width,
-        index_sites,
-        cache,
-    )?;
-    let metadata = assignment_metadata(
-        context,
-        module,
-        builder,
-        design,
-        place.root,
-        target,
-        value,
-        place.width,
-        index_sites,
-        cache,
-    )?;
+    let (captured, metadata) = match composite_write(design, target) {
+        Some(_) => composite_event_value(
+            context,
+            module,
+            builder,
+            design,
+            (target, value),
+            index_sites,
+            cache,
+        )?,
+        None => (
+            assignment_value(
+                context,
+                module,
+                builder,
+                design,
+                target,
+                value,
+                place.width,
+                index_sites,
+                cache,
+            )?,
+            assignment_metadata(
+                context,
+                module,
+                builder,
+                design,
+                place.root,
+                target,
+                value,
+                place.width,
+                index_sites,
+                cache,
+            )?,
+        ),
+    };
     if metadata.is_some() != site.metadata_width.is_some() {
         return None;
     }

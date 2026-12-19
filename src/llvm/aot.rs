@@ -109,6 +109,19 @@ pub fn emit_test_object(
     emit_object_module(design, Some(sources), path, debug, true)
 }
 
+/// The optimized machine code an object of `design` would hold, as
+/// assembly text: what a process costs once LLVM is done with it.
+pub fn emit_assembly(design: &Design) -> Result<String, String> {
+    let tm = target_machine(OptimizationLevel::Default)?;
+    let ctx = Context::create();
+    let module = build_module(&ctx, design)?;
+    super::emit::optimize_module(&module, &tm)?;
+    let buffer = tm
+        .write_to_memory_buffer(&module, FileType::Assembly)
+        .map_err(|e| format!("assembly emission failed: {e}"))?;
+    Ok(String::from_utf8_lossy(buffer.as_slice()).into_owned())
+}
+
 fn emit_object_module(
     design: &Design,
     sources: Option<&SourceMap>,
@@ -741,6 +754,7 @@ signed main(void) {
                 family: "unsigned".into(),
                 range: None,
                 element_enum: None,
+                element: None,
             },
         };
         let values = vec![
@@ -801,6 +815,17 @@ signed main(void) {
                     operation: ProcessBinaryOp::Eq,
                     left: ProcessValueId(2),
                     right: ProcessValueId(6),
+                },
+            },
+            // An `input::event` reader: only a storage something observes
+            // keeps the snapshot its changed flag is computed from.
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::StorageState {
+                    storage: ProcessStorageId(0),
+                    state: ProcessSignalState::Event,
                 },
             },
         ];
@@ -1339,6 +1364,7 @@ signed main(void) {
                 family: "unsigned".into(),
                 range: None,
                 element_enum: None,
+                element: None,
             },
         };
         let number = |width, value| ProcessValue {

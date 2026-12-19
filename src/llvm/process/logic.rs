@@ -64,7 +64,13 @@ pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             ProcessValueKind::Array(values) | ProcessValueKind::Concat(values) => {
                 values.iter().all(|value| free(*value))
             }
-            ProcessValueKind::Index { base, index } => free(*base) && free(*index),
+            // An element of an array of vectors holds their codes.
+            ProcessValueKind::Index { base, index } => {
+                free(*base)
+                    && free(*index)
+                    && !process_value_layout(design, *base)
+                        .is_some_and(|layout| composite_holds_codes(design, layout))
+            }
             ProcessValueKind::String(_)
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
@@ -79,11 +85,40 @@ pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
     facts
 }
 
-/// Emit the exact discriminant plane for one packed Process value. A zero
-/// nibble is the compact representation of an ordinary binary element: reads
-/// reconstruct its source-defined `0`/`1` discriminant from the value plane.
+/// Emit the companion of one packed Process value: the bits of each element's
+/// code above the lowest, which the value plane has. Those of a binary element
+/// are zero: reads take its code from the value plane.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_packed_meta_in_layout<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_packed_meta_in_layout_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        layout,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_packed_meta_in_layout`] once its request is recorded.
+#[allow(clippy::too_many_arguments)]
+fn process_packed_meta_in_layout_built<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -110,9 +145,64 @@ pub(super) fn process_packed_meta_in_layout<'ctx>(
         index_sites,
         cache,
     )?;
-    cache.metadata.insert(key, value);
+    cache.insert_metadata(key, value);
+    if cache.debug.is_some() {
+        // An inspected value shows its plane in this layout beside it.
+        process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            layout,
+            active,
+            index_sites,
+            cache,
+        );
+    }
     debug::capture_metadata(builder, design, cache, id, layout);
     Some(value)
+}
+
+/// The bits of `plane`, which `id` is stored as, for what its elements count
+/// as a number or a condition: of an unknown one its encoding's value bit,
+/// which the plane beside a companion need not hold.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn counted_bits<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    plane: IntValue<'ctx>,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
+    let packed = process_value_layout(design, id)
+        .and_then(|layout| Some((layout, packed_logic_layout(design, layout)?)))
+        .filter(|_| !cache.plain_planes && !free);
+    let Some((layout, (elements, encoding))) = packed else {
+        return Some(plane);
+    };
+    if plane.get_type().get_bit_width() != elements {
+        return Some(plane);
+    }
+    let Some(companion) = process_packed_meta_in_layout(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        layout,
+        active,
+        index_sites,
+        cache,
+    ) else {
+        return Some(plane);
+    };
+    number_bits(context, builder, plane, companion, encoding)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,10 +218,8 @@ fn process_packed_meta_uncached<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     let (width, encoding) = packed_logic_layout(design, layout)?;
-    let meta_width = width.checked_mul(4)?;
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(meta_width)?)
-        .ok()?;
+    let meta_width = companion_width(width)?;
+    let ty = companion_type(context, width)?;
     let value = design.process_ir.values.get(id.0 as usize)?;
     let scalar_logic = width == 1 && process_scalar_logic_encoding(design, id).is_some();
     if scalar_logic {
@@ -177,7 +265,7 @@ fn process_packed_meta_uncached<'ctx>(
             else {
                 return None;
             };
-            packed_string_meta(context, builder, design, text, width, element, encoding)
+            packed_string_meta(context, design, text, width, element, encoding)
         }
         ProcessValueKind::Storage(storage) => {
             (storage_meta_width(design, *storage) == Some(meta_width)).then(|| {
@@ -221,7 +309,6 @@ fn process_packed_meta_uncached<'ctx>(
             for signal in signals {
                 let signal_width = design.signal_width(*signal)?;
                 if let Some(companion) = design.meta_of.get(&signal.0).copied() {
-                    let companion_width = signal_width.checked_mul(4)?;
                     let companion = cached_signal_value(
                         context,
                         module,
@@ -229,16 +316,10 @@ fn process_packed_meta_uncached<'ctx>(
                         design,
                         &[SignalId(companion)],
                         *state,
-                        companion_width,
+                        companion_width(signal_width)?,
                         cache,
                     )?;
-                    result = insert_region(
-                        builder,
-                        result,
-                        companion,
-                        offset.checked_mul(4)?,
-                        companion_width,
-                    )?;
+                    result = insert_companion(builder, result, companion, offset)?;
                 }
                 offset = offset.checked_add(signal_width)?;
             }
@@ -257,28 +338,18 @@ fn process_packed_meta_uncached<'ctx>(
                 cache,
             ),
             ProcessUnaryOp::Neg => {
-                let operand_layout = packed_arithmetic_operand_layout(design, layout, *operand)?;
-                let (operand_width, operand_encoding) =
-                    packed_logic_layout(design, &operand_layout)?;
-                let operand = process_packed_meta_in_layout(
+                let unknown = arithmetic_unknown(
                     context,
                     module,
                     builder,
                     design,
-                    *operand,
-                    &operand_layout,
+                    &[*operand],
+                    layout,
                     active,
                     index_sites,
                     cache,
                 )?;
-                let unknown = packed_meta_unknown(
-                    context,
-                    builder,
-                    operand,
-                    operand_width,
-                    operand_encoding,
-                )?;
-                let poisoned = packed_unknown_meta(context, builder, width, encoding)?;
+                let poisoned = packed_unknown_meta(context, width, encoding)?;
                 builder
                     .build_select(unknown, poisoned, ty.const_zero(), "pv.meta.arithmetic")
                     .ok()
@@ -318,202 +389,36 @@ fn process_packed_meta_uncached<'ctx>(
             | ProcessBinaryOp::SignedMul
             | ProcessBinaryOp::SignedDiv
             | ProcessBinaryOp::SignedRem => {
-                let left_layout = packed_arithmetic_operand_layout(design, layout, *left)?;
-                let right_layout = packed_arithmetic_operand_layout(design, layout, *right)?;
-                let (left_width, left_encoding) = packed_logic_layout(design, &left_layout)?;
-                let (right_width, right_encoding) = packed_logic_layout(design, &right_layout)?;
-                let left = process_packed_meta_in_layout(
+                let unknown = arithmetic_unknown(
                     context,
                     module,
                     builder,
                     design,
-                    *left,
-                    &left_layout,
+                    &[*left, *right],
+                    layout,
                     active,
                     index_sites,
                     cache,
                 )?;
-                let right = process_packed_meta_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *right,
-                    &right_layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let left_unknown =
-                    packed_meta_unknown(context, builder, left, left_width, left_encoding)?;
-                let right_unknown =
-                    packed_meta_unknown(context, builder, right, right_width, right_encoding)?;
-                let unknown = builder
-                    .build_or(left_unknown, right_unknown, "pv.meta.arithmetic.unknown")
-                    .ok()?;
-                let poisoned = packed_unknown_meta(context, builder, width, encoding)?;
+                let poisoned = packed_unknown_meta(context, width, encoding)?;
                 builder
                     .build_select(unknown, poisoned, ty.const_zero(), "pv.meta.arithmetic")
                     .ok()
                     .map(|value| value.into_int_value())
             }
-            ProcessBinaryOp::Shl | ProcessBinaryOp::Shr => {
-                let left_layout = packed_arithmetic_operand_layout(design, layout, *left)?;
-                let left = process_packed_meta_in_layout(
+            ProcessBinaryOp::Shl | ProcessBinaryOp::Shr | ProcessBinaryOp::ArithmeticShr => {
+                packed_shift(
                     context,
                     module,
                     builder,
                     design,
-                    *left,
-                    &left_layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let left = fit(builder, left, meta_width)?;
-                let shift_width = design.process_ir.values.get(right.0 as usize)?.bit_width?;
-                let shift = process_value_at(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *right,
-                    shift_width,
+                    (operation, *left, *right),
+                    layout,
                     false,
                     active,
                     index_sites,
                     cache,
-                )?;
-                // Widened before scaling, as an element index is.
-                let shift = fit(builder, shift, meta_width)?;
-                let shift = builder
-                    .build_int_mul(
-                        shift,
-                        shift.get_type().const_int(4, false),
-                        "pv.meta.shift.amount",
-                    )
-                    .ok()?;
-                let shifted = match operation {
-                    ProcessBinaryOp::Shl => {
-                        builder.build_left_shift(left, shift, "pv.meta.shl").ok()?
-                    }
-                    ProcessBinaryOp::Shr => builder
-                        .build_right_shift(left, shift, false, "pv.meta.shr")
-                        .ok()?,
-                    _ => unreachable!(),
-                };
-                // Shifted out entirely (`u4 << 4`): every element is a shifted-in
-                // '0', and an LLVM shift by the full width is poison.
-                let whole = builder
-                    .build_int_compare(
-                        IntPredicate::UGE,
-                        shift,
-                        shift.get_type().const_int(u64::from(meta_width), false),
-                        "pv.meta.shift.whole",
-                    )
-                    .ok()?;
-                builder
-                    .build_select(whole, shifted.get_type().const_zero(), shifted, "")
-                    .ok()
-                    .map(|value| value.into_int_value())
-            }
-            ProcessBinaryOp::ArithmeticShr => {
-                let left_layout = packed_arithmetic_operand_layout(design, layout, *left)?;
-                let (left_width, _) = packed_logic_layout(design, &left_layout)?;
-                let left = process_packed_meta_in_layout(
-                    context,
-                    module,
-                    builder,
-                    design,
-                    *left,
-                    &left_layout,
-                    active,
-                    index_sites,
-                    cache,
-                )?;
-                let source_sign =
-                    extract_region(builder, left, left_width.checked_sub(1)?.checked_mul(4)?, 4)?;
-                let mut left = fit(builder, left, meta_width)?;
-                for position in left_width..width {
-                    left = insert_region(builder, left, source_sign, position.checked_mul(4)?, 4)?;
-                }
-                let Some(shift) = process_constant_i64(design, *right) else {
-                    // A run-time amount: shift right by four bits an element,
-                    // fill the vacated top with the sign's nibble, and fill
-                    // everything once the amount reaches the width.
-                    let shift_width = design.process_ir.values.get(right.0 as usize)?.bit_width?;
-                    let amount = process_value_at(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        *right,
-                        shift_width,
-                        false,
-                        active,
-                        index_sites,
-                        cache,
-                    )?;
-                    let whole = builder
-                        .build_int_compare(
-                            IntPredicate::UGE,
-                            amount,
-                            amount.get_type().const_int(u64::from(width), false),
-                            "pv.meta.ashr.whole",
-                        )
-                        .ok()?;
-                    let amount = builder
-                        .build_select(whole, amount.get_type().const_zero(), amount, "")
-                        .ok()?
-                        .into_int_value();
-                    let amount = fit(builder, amount, meta_width)?;
-                    let ty = left.get_type();
-                    let bits = builder
-                        .build_int_mul(amount, ty.const_int(4, false), "pv.meta.ashr.bits")
-                        .ok()?;
-                    let sign = extract_region(builder, left, (width - 1).checked_mul(4)?, 4)?;
-                    let sign = fit(builder, sign, meta_width)?;
-                    let ones = ty.const_int_from_string(
-                        &"1".repeat(width as usize),
-                        inkwell::types::StringRadix::Hexadecimal,
-                    )?;
-                    let fill = builder
-                        .build_int_mul(sign, ones, "pv.meta.ashr.fill")
-                        .ok()?;
-                    let kept = builder
-                        .build_right_shift(ty.const_all_ones(), bits, false, "")
-                        .ok()?;
-                    let vacated = builder.build_not(kept, "").ok()?;
-                    let shifted = builder
-                        .build_right_shift(left, bits, false, "pv.meta.ashr")
-                        .ok()?;
-                    let top = builder.build_and(fill, vacated, "").ok()?;
-                    let result = builder.build_or(shifted, top, "").ok()?;
-                    return builder
-                        .build_select(whole, fill, result, "")
-                        .ok()
-                        .map(|value| value.into_int_value());
-                };
-                let shift = u32::try_from(shift).ok()?;
-                let selected = shift.min(width);
-                let mut result = if selected == 0 {
-                    left
-                } else {
-                    builder
-                        .build_right_shift(
-                            left,
-                            left.get_type()
-                                .const_int(u64::from(selected.checked_mul(4)?), false),
-                            false,
-                            "pv.meta.ashr",
-                        )
-                        .ok()?
-                };
-                let sign = extract_region(builder, left, width.checked_sub(1)?.checked_mul(4)?, 4)?;
-                for position in width.checked_sub(selected)?..width {
-                    result = insert_region(builder, result, sign, position.checked_mul(4)?, 4)?;
-                }
-                Some(result)
+                )
             }
             _ => None,
         },
@@ -531,20 +436,31 @@ fn process_packed_meta_uncached<'ctx>(
                 index_sites,
                 cache,
             )?;
-            if base_meta.get_type().get_bit_width() != base_width.checked_mul(4)? {
+            if base_meta.get_type().get_bit_width() != companion_width(base_width)? {
                 return None;
             }
-            // Four bits of the companion for each of the value.
-            let span = ElementSpan {
-                field: 4,
-                ..packed_span(base_layout, *left, *right)?
-            };
-            let part = extract_region(builder, base_meta, span.bits().1, span.width())?;
+            let span = packed_span(base_layout, *left, *right)?;
+            let part = extract_companion(builder, base_meta, span.bits().1, span.width())?;
             if span.reversed() {
-                reverse_elements(builder, part, span.field)
+                reverse_companion(builder, part, span.field)
             } else {
                 Some(part)
             }
+        }
+        ProcessValueKind::Index { .. } if composite_index(design, id).is_some() => {
+            let read = composite_read(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                active,
+                index_sites,
+                cache,
+            );
+            read?
+                .1
+                .filter(|meta| meta.get_type().get_bit_width() == meta_width)
         }
         ProcessValueKind::Index { base, index } if width == 1 => {
             let base_layout = process_value_layout(design, *base)?;
@@ -557,7 +473,7 @@ fn process_packed_meta_uncached<'ctx>(
                 *base,
                 *index,
                 base_layout,
-                4,
+                CODE_BITS,
                 active,
                 index_sites,
                 cache,
@@ -651,47 +567,22 @@ fn process_packed_meta_uncached<'ctx>(
             result
         }
         ProcessValueKind::Concat(parts) => {
-            let LayoutKind::Packed {
-                family,
-                element_enum,
-                ..
-            } = &layout.kind
-            else {
-                return None;
-            };
             let mut result = ty.const_zero();
-            let mut offset = meta_width;
-            for part in parts {
-                let part_width = concat_part_width(design, *part, false)?;
-                let part_meta_width = part_width.checked_mul(4)?;
-                offset = offset.checked_sub(part_meta_width)?;
-                let part_layout = SourceLayout {
-                    span: design.process_ir.values.get(part.0 as usize)?.span,
-                    kind: LayoutKind::Packed {
-                        width: part_width,
-                        field: 1,
-                        family: family.clone(),
-                        range: Some(LayoutRange {
-                            left: 0,
-                            right: i64::from(part_width).checked_sub(1)?,
-                        }),
-                        element_enum: element_enum.clone(),
-                    },
-                };
+            for (part, part_layout, offset) in concat_parts(design, layout, parts)? {
                 let metadata = process_packed_meta_in_layout(
                     context,
                     module,
                     builder,
                     design,
-                    *part,
+                    part,
                     &part_layout,
                     active,
                     index_sites,
                     cache,
                 )?;
-                result = insert_region(builder, result, metadata, offset, part_meta_width)?;
+                result = insert_companion(builder, result, metadata, offset)?;
             }
-            (offset == 0).then_some(result)
+            Some(result)
         }
         ProcessValueKind::RawResize { operand } | ProcessValueKind::InlineCall { operand, .. } => {
             let operand_layout = packed_operand_layout(design, layout, *operand)?;
@@ -707,13 +598,447 @@ fn process_packed_meta_uncached<'ctx>(
                 index_sites,
                 cache,
             )?;
-            let fitted = fit(builder, operand, meta_width)?;
+            let fitted = resize_companion(builder, operand, width)?;
             (operand_width != 0).then_some(fitted)
         }
         _ => None,
     }
 }
 
+/// Each part of a concatenation in `layout` with a layout of its own elements
+/// and the element it starts at: the first part is the highest.
+fn concat_parts(
+    design: &Design,
+    layout: &SourceLayout,
+    parts: &[ProcessValueId],
+) -> Option<Vec<(ProcessValueId, SourceLayout, u32)>> {
+    let LayoutKind::Packed {
+        width,
+        family,
+        element_enum,
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    let mut offset = *width;
+    let mut placed = Vec::with_capacity(parts.len());
+    for part in parts {
+        let part_width = concat_part_width(design, *part, false)?;
+        offset = offset.checked_sub(part_width)?;
+        let part_layout = SourceLayout {
+            span: design.process_ir.values.get(part.0 as usize)?.span,
+            kind: LayoutKind::Packed {
+                width: part_width,
+                field: 1,
+                family: family.clone(),
+                range: Some(LayoutRange {
+                    left: 0,
+                    right: i64::from(part_width).checked_sub(1)?,
+                }),
+                element_enum: element_enum.clone(),
+                element: None,
+            },
+        };
+        placed.push((*part, part_layout, offset));
+    }
+    (offset == 0).then_some(placed)
+}
+
+/// Whether an operand of arithmetic in `layout` has an unknown element: every
+/// element of the result is unknown then.
+#[allow(clippy::too_many_arguments)]
+fn arithmetic_unknown<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    operands: &[ProcessValueId],
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let mut unknown = None;
+    for operand in operands {
+        let operand_layout = packed_arithmetic_operand_layout(design, layout, *operand)?;
+        let (width, encoding) = packed_logic_layout(design, &operand_layout)?;
+        let metadata = process_packed_meta_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            *operand,
+            &operand_layout,
+            active,
+            index_sites,
+            cache,
+        )?;
+        let one = packed_meta_unknown(context, builder, metadata, width, encoding)?;
+        unknown = Some(match unknown {
+            Some(other) => builder
+                .build_or(other, one, "pv.meta.arithmetic.unknown")
+                .ok()?,
+            None => one,
+        });
+    }
+    unknown
+}
+
+/// A shift of `left` by `right` in `layout`: of its value plane, or of its
+/// companion. Both move alike.
+#[allow(clippy::too_many_arguments)]
+fn packed_shift<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    (operation, left, right): (&ProcessBinaryOp, ProcessValueId, ProcessValueId),
+    layout: &SourceLayout,
+    plane: bool,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let (width, _) = packed_logic_layout(design, layout)?;
+    let left_layout = packed_shift_operand_layout(design, layout, (left, right))?;
+    let (left_width, _) = packed_logic_layout(design, &left_layout)?;
+    // A wider operand shifts at its width, then gives the result's elements.
+    let at = width.max(left_width);
+    let shift = if plane { shift_plane } else { shift_companion };
+    let narrow = |value| match plane {
+        true => fit(builder, value, width),
+        false => resize_companion(builder, value, width),
+    };
+    let read = if plane {
+        process_value_in_layout
+    } else {
+        process_packed_meta_in_layout
+    };
+    let left = read(
+        context,
+        module,
+        builder,
+        design,
+        left,
+        &left_layout,
+        active,
+        index_sites,
+        cache,
+    )?;
+    let mut left = if plane {
+        fit(builder, left, at)?
+    } else {
+        resize_companion(builder, left, at)?
+    };
+    // A narrower operand of an arithmetic shift is in the top first, so its
+    // sign fills what it lacks.
+    if let Some(lacks @ 1..) = width
+        .checked_sub(left_width)
+        .filter(|_| *operation == ProcessBinaryOp::ArithmeticShr)
+    {
+        let lacks = context.i32_type().const_int(u64::from(lacks), false);
+        left = shift(builder, left, &ProcessBinaryOp::Shl, lacks)?;
+        left = shift(builder, left, operation, lacks)?;
+    }
+    let amount_width = design.process_ir.values.get(right.0 as usize)?.bit_width?;
+    let amount = process_value_at(
+        context,
+        module,
+        builder,
+        design,
+        right,
+        amount_width,
+        false,
+        active,
+        index_sites,
+        cache,
+    )?;
+    narrow(shift(builder, left, operation, amount)?)
+}
+
+/// The value plane of a packed value that is computed, where the plane holds
+/// the lowest bit of every code: of an unknown element too, which the same
+/// operation on the operands' bits does not give. `Some(None)` for a value
+/// whose own bits are its plane.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn process_packed_plane<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<Option<IntValue<'ctx>>> {
+    let free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
+    if cache.plain_planes || free {
+        return Some(None);
+    }
+    let Some((width, encoding)) = packed_logic_layout(design, layout) else {
+        return Some(None);
+    };
+    // One element that is a scalar's code, or part of an aggregate.
+    if width == 1 && process_scalar_logic_encoding(design, id).is_some()
+        || aggregate_metadata_projection(design, id)
+    {
+        return Some(None);
+    }
+    let kind = &design.process_ir.values.get(id.0 as usize)?.kind;
+    let ty = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+        .ok()?;
+    let operands = match kind {
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::Neg,
+            operand,
+        } => vec![*operand],
+        ProcessValueKind::Binary {
+            operation,
+            left,
+            right,
+        } if packed_arithmetic(operation) => vec![*left, *right],
+        _ => Vec::new(),
+    };
+    let bitwise = matches!(
+        kind,
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::Not,
+            ..
+        } | ProcessValueKind::Binary {
+            operation: ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor,
+            ..
+        }
+    );
+    if bitwise || !operands.is_empty() {
+        if bitwise {
+            let plane = elementwise_plane(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            );
+            return Some(plane);
+        }
+        // The bits are right wherever the result is known.
+        let bits = match wrapping_planes(
+            context,
+            module,
+            builder,
+            design,
+            kind,
+            (layout, width, encoding),
+            active,
+            index_sites,
+            cache,
+        ) {
+            Some(bits) => bits,
+            None => process_value_at(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                width,
+                false,
+                active,
+                index_sites,
+                cache,
+            )?,
+        };
+        // Unknown where its companion is, which tested the operands once:
+        // no code but a binary one has a companion of zeros.
+        let companion = process_packed_meta_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            layout,
+            active,
+            index_sites,
+            cache,
+        )?;
+        let known = companion.get_type().const_zero();
+        let unknown = builder
+            .build_int_compare(IntPredicate::NE, companion, known, "pv.plane.unknown")
+            .ok()?;
+        let poisoned = match plane_bit(encoding, encoding.canonical_unknown()?)? {
+            0 => ty.const_zero(),
+            _ => ty.const_all_ones(),
+        };
+        let plane = builder.build_select(unknown, poisoned, bits, "pv.plane.arithmetic");
+        return Some(Some(plane.ok()?.into_int_value()));
+    }
+    let mut read = |id: ProcessValueId, layout: &SourceLayout| {
+        process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            layout,
+            active,
+            index_sites,
+            cache,
+        )
+    };
+    let plane = match kind {
+        ProcessValueKind::Binary {
+            operation:
+                operation @ (ProcessBinaryOp::Shl
+                | ProcessBinaryOp::Shr
+                | ProcessBinaryOp::ArithmeticShr),
+            left,
+            right,
+        } => packed_shift(
+            context,
+            module,
+            builder,
+            design,
+            (operation, *left, *right),
+            layout,
+            true,
+            active,
+            index_sites,
+            cache,
+        )?,
+        ProcessValueKind::PackedSlice { base, left, right } => {
+            let base_layout = process_value_layout(design, *base)?;
+            packed_logic_layout(design, base_layout)?;
+            let span = packed_span(base_layout, *left, *right)?;
+            let base = read(*base, base_layout)?;
+            let part = extract_region(builder, base, span.bits().1, span.width())?;
+            if span.reversed() {
+                reverse_elements(builder, part, span.field)?
+            } else {
+                part
+            }
+        }
+        ProcessValueKind::Concat(parts) => {
+            let mut result = ty.const_zero();
+            for (part, part_layout, offset) in concat_parts(design, layout, parts)? {
+                let (part_width, _) = packed_logic_layout(design, &part_layout)?;
+                let plane = read(part, &part_layout)?;
+                result = insert_region(builder, result, plane, offset, part_width)?;
+            }
+            result
+        }
+        ProcessValueKind::RawResize { operand } => {
+            let operand_layout = packed_operand_layout(design, layout, *operand)?;
+            let plane = read(*operand, &operand_layout)?;
+            fit(builder, plane, width)?
+        }
+        _ => return Some(None),
+    };
+    Some(Some(plane))
+}
+
+/// The bits of a wrapping `+ - *` over operands as wide as its result, from
+/// the operands' planes as they are. Where every operand is known its plane
+/// is the number it counts as, unless some code that is not unknown has a
+/// lowest bit other than its value; and where one is not, the result is
+/// poisoned, so the bits are not read. `None` where they have to be counted.
+#[allow(clippy::too_many_arguments)]
+fn wrapping_planes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    kind: &ProcessValueKind,
+    (layout, width, encoding): (&SourceLayout, u32, &siox::ir::LogicEncoding),
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let ProcessValueKind::Binary {
+        operation,
+        left,
+        right,
+    } = kind
+    else {
+        return None;
+    };
+    let counted = |code: &u64| {
+        encoding.unknown.contains(code) || plane_bit(encoding, *code) == encoding.value_bit(*code)
+    };
+    if !encoding.value_bits.keys().all(counted) {
+        return None;
+    }
+    let operands = [*left, *right].map(|operand| {
+        let operand_layout = packed_arithmetic_operand_layout(design, layout, operand)?;
+        let (operand_width, _) = packed_logic_layout(design, &operand_layout)?;
+        (operand_width == width).then_some((operand, operand_layout))
+    });
+    let [Some((left, left_layout)), Some((right, right_layout))] = operands else {
+        return None;
+    };
+    let mut plane = |operand, operand_layout: &SourceLayout| {
+        let plane = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            operand,
+            operand_layout,
+            active,
+            index_sites,
+            cache,
+        )?;
+        fit(builder, plane, width)
+    };
+    let (left, right) = (plane(left, &left_layout)?, plane(right, &right_layout)?);
+    let bits = match operation {
+        ProcessBinaryOp::Add | ProcessBinaryOp::SignedAdd => {
+            builder.build_int_add(left, right, "pv.plane.add")
+        }
+        ProcessBinaryOp::Sub | ProcessBinaryOp::SignedSub => {
+            builder.build_int_sub(left, right, "pv.plane.sub")
+        }
+        ProcessBinaryOp::Mul | ProcessBinaryOp::SignedMul => {
+            builder.build_int_mul(left, right, "pv.plane.mul")
+        }
+        _ => return None,
+    };
+    bits.ok()
+}
+
+/// Whether `operation` on packed vectors gives unknown elements throughout
+/// once an operand has one.
+pub(super) fn packed_arithmetic(operation: &ProcessBinaryOp) -> bool {
+    matches!(
+        operation,
+        ProcessBinaryOp::Add
+            | ProcessBinaryOp::Sub
+            | ProcessBinaryOp::Mul
+            | ProcessBinaryOp::Div
+            | ProcessBinaryOp::Rem
+            | ProcessBinaryOp::SignedAdd
+            | ProcessBinaryOp::SignedSub
+            | ProcessBinaryOp::SignedMul
+            | ProcessBinaryOp::SignedDiv
+            | ProcessBinaryOp::SignedRem
+    )
+}
+
+/// The bit the value plane holds for an element of `code`: the value of a
+/// binary one, and the lowest bit of any other.
+pub(super) fn plane_bit(encoding: &siox::ir::LogicEncoding, code: u64) -> Option<u64> {
+    if !encoding.binary.contains(&code) {
+        return encoding.value_bits.contains_key(&code).then_some(code & 1);
+    }
+    encoding.value_bit(code)
+}
+
+/// The code of an element from its bit of the value plane and its part of the
+/// companion, `width` bits wide.
 pub(super) fn packed_discriminant<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
@@ -737,40 +1062,71 @@ pub(super) fn packed_discriminant<'ctx>(
     let Some(metadata) = metadata else {
         return Some(clean);
     };
-    let metadata = fit(builder, metadata, width)?;
-    let mut binary = context.bool_type().const_zero();
-    for discriminant in &encoding.binary {
-        let member = builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                metadata,
-                ty.const_int(*discriminant, false),
-                "pv.logic.binary.member",
-            )
-            .ok()?;
-        binary = builder
-            .build_or(binary, member, "pv.logic.binary.any")
-            .ok()?;
+    // The companion has the code's bits above the plane's.
+    let wide = width.max(CODE_BITS);
+    let rest = fit(builder, metadata, wide)?;
+    let held = rest
+        .get_type()
+        .const_int(u64::from(CODE_BITS - GROUPS), false);
+    let rest = builder.build_left_shift(rest, held, "pv.logic.rest").ok()?;
+    let code = builder
+        .build_or(rest, fit(builder, bit, wide)?, "pv.logic.code")
+        .ok()?;
+    let code = fit(builder, code, width)?;
+    // A binary value's code need not be its bit.
+    if low.is_null() && high == ty.const_int(1, false) {
+        return Some(code);
     }
-    builder
-        .build_select(binary, clean, metadata, "pv.logic.discriminant")
-        .ok()
-        .map(|value| value.into_int_value())
+    let known = builder
+        .build_int_compare(
+            IntPredicate::EQ,
+            metadata,
+            metadata.get_type().const_zero(),
+            "pv.logic.known",
+        )
+        .ok()?;
+    let code = builder.build_select(known, clean, code, "pv.logic.discriminant");
+    code.ok().map(|value| value.into_int_value())
 }
 
-/// The primary packed plane uses the source encoding's value bit, not the low
-/// bit of the scalar enum discriminant. X/Z and weak states need not have the
-/// same parity as their encoded value bit.
+/// The value bit of an element that is `value`. X/Z and weak states need not
+/// have the same parity as their encoded value bit.
 pub(super) fn logic_value_bit<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
     encoding: &siox::ir::LogicEncoding,
     value: IntValue<'ctx>,
 ) -> Option<IntValue<'ctx>> {
-    let mut high = encoding
-        .value_bits
-        .iter()
-        .filter_map(|(&discriminant, &bit)| bit.then_some(discriminant))
+    logic_bit(context, builder, value, &encoding.value_bits, |code| {
+        encoding.value_bit(code)
+    })
+}
+
+/// The bit of the value plane for an element that is `value`: see
+/// [`plane_bit`].
+pub(super) fn logic_plane_bit<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    encoding: &siox::ir::LogicEncoding,
+    value: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    logic_bit(context, builder, value, &encoding.value_bits, |code| {
+        plane_bit(encoding, code)
+    })
+}
+
+/// Whether `value` is one of the `codes` that `bit` is set for.
+fn logic_bit<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    value: IntValue<'ctx>,
+    codes: &HashMap<u64, bool>,
+    bit: impl Fn(u64) -> Option<u64>,
+) -> Option<IntValue<'ctx>> {
+    let mut high = codes
+        .keys()
+        .filter(|code| bit(**code) == Some(1))
+        .copied()
         .collect::<Vec<_>>();
     high.sort_unstable();
     let mut result = context.bool_type().const_zero();
@@ -790,23 +1146,24 @@ pub(super) fn logic_value_bit<'ctx>(
     Some(result)
 }
 
+/// The companion of one element that is `value`.
 pub(super) fn compact_discriminant<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
     encoding: &siox::ir::LogicEncoding,
     value: IntValue<'ctx>,
 ) -> Option<IntValue<'ctx>> {
-    let nibble = context
-        .custom_width_int_type(std::num::NonZeroU32::new(4)?)
+    let code = context
+        .custom_width_int_type(std::num::NonZeroU32::new(CODE_BITS)?)
         .ok()?;
-    let value = fit(builder, value, 4)?;
+    let value = fit(builder, value, CODE_BITS)?;
     let mut binary = context.bool_type().const_zero();
     for discriminant in &encoding.binary {
         let member = builder
             .build_int_compare(
                 IntPredicate::EQ,
                 value,
-                nibble.const_int(*discriminant, false),
+                code.const_int(*discriminant, false),
                 "pv.logic.compact.member",
             )
             .ok()?;
@@ -814,10 +1171,11 @@ pub(super) fn compact_discriminant<'ctx>(
             .build_or(binary, member, "pv.logic.compact.binary")
             .ok()?;
     }
-    builder
-        .build_select(binary, nibble.const_zero(), value, "pv.logic.compact")
-        .ok()
-        .map(|value| value.into_int_value())
+    let field = builder
+        .build_select(binary, code.const_zero(), value, "pv.logic.compact")
+        .ok()?
+        .into_int_value();
+    extract_region(builder, field, CODE_BITS - GROUPS, GROUPS)
 }
 
 /// Convert one scalar logic enum through the source-defined `LogicEncoding`
