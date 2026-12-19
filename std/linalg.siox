@@ -11,9 +11,11 @@ module std::linalg;
 //   a.dot(b)       // 32
 //   a.scale(2)     // [2, 4, 6]
 //   a.cross(b)     // [-3, 6, -3]; for N = 3 and N = 7 only
+//   a cross b      // the same, as an operator
 //   let m: Matrix<integer, 2, 2> = [[1, 2], [3, 4]];
 //   m[1][0]        // 3
 //   m.transpose(), m.apply(a), m * n      // for matrices
+//   m * a, m * 2, a * 2, a * b            // m.apply(a), m.scale(2), a.scale(2), a.dot(b)
 //
 // An array converts into its type implicitly, or by `From`. Elements read
 // `v[k]`, `m[r][c]` and `t[p][r][c]` through `Index`; the array itself is the
@@ -61,6 +63,14 @@ impl<T> Vector<T, 3> {
     }
 }
 
+// `a cross b` is `a.cross(b)`, binding as tightly as `*`.
+impl<T> BinaryOperator<"cross", Vector<T, 3>, Vector<T, 3>> for Vector<T, 3> {
+    attr precedence = 90;
+    fn apply(rhs: Vector<T, 3>) -> Vector<T, 3> {
+        return self.cross(rhs);
+    }
+}
+
 impl<T> Vector<T, 7> {
     // The seven-dimensional product over the Fano plane's lines
     // `(i, i + 1, i + 3)` mod 7: orthogonal to both, and
@@ -76,6 +86,13 @@ impl<T> Vector<T, 7> {
                 - self.0[(i + 5) % 7] * rhs.0[(i + 4) % 7];
         }
         return r;
+    }
+}
+
+impl<T> BinaryOperator<"cross", Vector<T, 7>, Vector<T, 7>> for Vector<T, 7> {
+    attr precedence = 90;
+    fn apply(rhs: Vector<T, 7>) -> Vector<T, 7> {
+        return self.cross(rhs);
     }
 }
 
@@ -205,6 +222,57 @@ impl<T, R: integer, K: integer, C: integer> Mul<Matrix<T, K, C>, Matrix<T, R, C>
                 }
             }
         }
+        return r;
+    }
+}
+
+// ponytail: the operator bodies repeat `dot`, `apply` and `scale` instead
+// of delegating (`return self.dot(rhs);`): in hardware a generic body that
+// calls another generic operation on `self` loses its shape (E-P017).
+// Delegate once that lowering is fixed.
+
+// `m * v` is `m.apply(v)`: an `R x C` matrix times a column of `C` is a
+// column of `R`.
+impl<T, R: integer, C: integer> Mul<Vector<T, C>, Vector<T, R>> for Matrix<T, R, C> {
+    fn mul(rhs: Vector<T, C>) -> Vector<T, R> {
+        let r: Vector<T, R>;
+        for i in 0..R - 1 {
+            r.0[i] = self.0[i][0] * rhs.0[0];
+            for k in 0..C - 1 {
+                if k > 0 { r.0[i] = r.0[i] + self.0[i][k] * rhs.0[k]; }
+            }
+        }
+        return r;
+    }
+}
+
+// `m * s` is `m.scale(s)`.
+impl<T, R: integer, C: integer> Mul<T, Matrix<T, R, C>> for Matrix<T, R, C> {
+    fn mul(rhs: T) -> Matrix<T, R, C> {
+        let r: Matrix<T, R, C> = self;
+        for i in 0..R - 1 {
+            for j in 0..C - 1 { r.0[i][j] = self.0[i][j] * rhs; }
+        }
+        return r;
+    }
+}
+
+// `a * b` of two vectors is the dot product `a.dot(b)`.
+impl<T, N: integer> Mul<Vector<T, N>, T> for Vector<T, N> {
+    fn mul(rhs: Vector<T, N>) -> T {
+        let acc: T = self.0[0] * rhs.0[0];
+        for k in 0..N - 1 {
+            if k > 0 { acc = acc + self.0[k] * rhs.0[k]; }
+        }
+        return acc;
+    }
+}
+
+// `v * s` is `v.scale(s)`.
+impl<T, N: integer> Mul<T, Vector<T, N>> for Vector<T, N> {
+    fn mul(rhs: T) -> Vector<T, N> {
+        let r: Vector<T, N> = self;
+        for k in 0..N - 1 { r.0[k] = self.0[k] * rhs; }
         return r;
     }
 }
