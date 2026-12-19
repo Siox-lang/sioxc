@@ -429,6 +429,62 @@ fn an_operator_on_an_array_of_a_logic_enum_is_one_table() {
     }
 }
 
+/// LLVM instructions of a testbench's `y = operation` over values of the
+/// array type `ty`, beyond those of a copy.
+fn testbench_array_cost(ty: &str, operation: &str) -> usize {
+    let cost = |operation: &str| {
+        let name = format!(
+            "testbench_{}_{}",
+            ty.replace(|c: char| !c.is_ascii_alphanumeric(), "_"),
+            operation.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        );
+        let source = format!(
+            "module cost;\n\
+             use std::bits::unsigned;\n\
+             {OWN_LOGIC}\
+             #[test]\n\
+             entity T {{}}\n\
+             impl T {{\n\
+             \x20   let x: {ty};\n\
+             \x20   let z: {ty};\n\
+             \x20   let y: {ty};\n\
+             \x20   check: process {{ await 1ns; y = {operation}; await 1ns; }}\n\
+             }}\n"
+        );
+        let design = compile(&name, &source, Emit::TestExecutable);
+        let ir = siox::llvm::emit_module_ir(&design).unwrap();
+        let start = ir.find("define internal i8 @sx.process.0(").unwrap();
+        let body = &ir[start..];
+        instructions(&body[..body.find("\n}").unwrap()])
+    };
+    cost(operation) - cost("x")
+}
+
+/// A testbench applies an operator on an array of a logic enum through the
+/// same table as hardware, from the same `LogicEncoding`: one sum of products
+/// per code bit over all elements at once. Element by element, std's scalar
+/// `xnor` took 747 machine instructions beyond a copy over sixteen `Logic`,
+/// and `not` of an array of vectors failed to compile.
+#[test]
+fn a_testbench_operator_on_an_array_of_a_logic_enum_is_one_table() {
+    for (ty, operation, budget) in [
+        ("[Logic; 3]", "x xnor z", 36),
+        ("[Logic; 16]", "x xnor z", 30),
+        ("[Logic; 16]", "not x", 16),
+        ("[Logic; 16]", "(not x) and z", 36),
+        ("[Q; 8]", "not (x or z)", 52),
+        ("[unsigned<4>; 3]", "not x", 20),
+        ("[unsigned<4>; 3]", "x xor z", 34),
+    ] {
+        let cost = testbench_array_cost(ty, operation);
+        assert!(
+            cost <= budget,
+            "a testbench's `{operation}` on {ty} takes {cost} instructions beyond a copy, \
+             over {budget}"
+        );
+    }
+}
+
 /// LLVM instructions of the hardware processes of `y: unsigned<width>` with
 /// `drivers` concurrent drivers, each `if e { x } else { "ZZ..Z" }`, beyond
 /// those of one.

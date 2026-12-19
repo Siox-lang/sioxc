@@ -716,3 +716,19 @@ reconstruction takes up before the comparison (`reconstruction_order` in
 programs: 260 -> 0, and none in the corpus. Still open: the testbench engine inlines array operators
 per element (`inline_process_array_binary_operator`), and an array of vectors
 with literal operands that are spread keeps the per-element path.
+
+### 2026-12-19 — Claude — testbench array tables, masked element writes, spread literals (wip/op-tables)
+
+Three more on wip/op-tables. (1) The testbench engine applies an array
+operator through the element enum's table over all elements at once, from the
+same `LogicEncoding` as hardware: `src/ir/lower/source_processes.rs` and the
+array-operator helpers. (2) An element write at a run-time position on a
+signal of up to two words becomes one masked write of the grouped companion,
+where it wrote each plane apart: the write lowering in `src/ir/lower/**`. The
+std-words agent's word-wise path for signals over 128 bits,
+`src/llvm/process/words.rs`, stays as it is, and I do not touch
+`src/llvm/process/{words,state}.rs`. (3) Arrays of vectors with a spread
+literal operand (`masked`, `flipped`, `literal_meta`) take the table path
+where that is general.
+(4) The compile time of `logic_planes::cover` (`src/ir/logic_planes.rs`):
+a cheaper minimization, the tables it gives the same or smaller.

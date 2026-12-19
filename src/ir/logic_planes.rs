@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::design::LogicEncoding;
+use super::layout::{LayoutKind, SourceLayout};
 use super::storage::CODE_BITS;
 
 /// Operations on values of one width, that of a companion.
@@ -534,6 +535,96 @@ pub(crate) fn companion<O: PlaneOps, L: Clone + PartialEq>(
         });
     }
     companion
+}
+
+/// Where an array in one signal keeps the bits of its elements' codes, and
+/// of which enum they are: what an operator on all its elements at once
+/// reads and writes, in either engine.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ArrayCodes {
+    /// The enum of the elements.
+    pub(crate) element: String,
+    /// The bits of the array.
+    pub(crate) width: u32,
+    /// A one where each element's code has its lowest bit.
+    pub(crate) starts: Vec<u64>,
+    /// How far apart the bits of one code are.
+    pub(crate) stride: u32,
+    /// The bits of a code that are stored.
+    pub(crate) bits: u32,
+}
+
+impl ArrayCodes {
+    /// Where `layout` keeps the codes of its elements: an array of an enum
+    /// each code in a field, its bits side by side; an array of vectors of
+    /// one each vector in a field, its elements' bits a group apart.
+    pub(crate) fn of(
+        layout: &SourceLayout,
+        encodings: &HashMap<String, LogicEncoding>,
+    ) -> Option<Self> {
+        let LayoutKind::Packed {
+            width,
+            field,
+            family,
+            element_enum,
+            element,
+            ..
+        } = &layout.kind
+        else {
+            return None;
+        };
+        if !family.is_empty() || *field == 0 {
+            return None;
+        }
+        let count = width / field;
+        let mut starts = vec![0u64; (*width as usize).div_ceil(64).max(1)];
+        let mut start = |at: u32| starts[at as usize / 64] |= 1 << (at % 64);
+        let (name, stride, bits) = match (element_enum, element.as_deref()) {
+            (Some(name), None) => {
+                (0..count).for_each(|position| start(position * field));
+                (name.clone(), 1, *field)
+            }
+            (
+                None,
+                Some(SourceLayout {
+                    kind:
+                        LayoutKind::Packed {
+                            width: length,
+                            family: vector,
+                            element_enum: Some(name),
+                            element: None,
+                            ..
+                        },
+                    ..
+                }),
+            ) if !vector.is_empty() => {
+                for position in 0..count {
+                    (0..*length).for_each(|at| start(position * field + at));
+                }
+                // A vector that holds no more than the binary values keeps its
+                // value plane alone.
+                let holds = super::storage::codes_held(encodings)(name);
+                (name.clone(), *length, if holds { CODE_BITS } else { 1 })
+            }
+            _ => return None,
+        };
+        Some(Self {
+            element: name,
+            width: *width,
+            starts,
+            stride,
+            bits,
+        })
+    }
+
+    /// Its codes as [`interleaved_codes`] reads and writes them.
+    pub(crate) fn interleaved(&self) -> Interleaved<'_> {
+        Interleaved {
+            starts: &self.starts,
+            stride: self.stride,
+            bits: self.bits,
+        }
+    }
 }
 
 /// Codes side by side, each element's bits `stride` apart from its lowest,

@@ -3,8 +3,7 @@
 use super::source_operators::OperatorOperand;
 use super::source_values::ElementInput;
 use super::*;
-use crate::ir::logic_planes::{self, every_code, Elementwise};
-use crate::ir::storage::CODE_BITS;
+use crate::ir::logic_planes::{every_code, ArrayCodes, Elementwise};
 
 #[derive(Clone, Copy)]
 enum ArrayOperator<'a> {
@@ -214,77 +213,7 @@ impl Lowering<'_> {
     }
 }
 
-/// Where an array in one signal keeps the bits of its elements' codes, and
-/// of which enum they are.
-#[derive(PartialEq)]
-struct CodeLayout {
-    element: String,
-    width: u32,
-    starts: Vec<u64>,
-    stride: u32,
-    bits: u32,
-}
-
 impl Lowering<'_> {
-    /// Where `layout` keeps the codes of its elements: an array of an enum
-    /// each code in a field, its bits side by side; an array of vectors of
-    /// one each vector in a field, its elements' bits a group apart.
-    fn code_layout(&self, layout: &SourceLayout) -> Option<CodeLayout> {
-        let LayoutKind::Packed {
-            width,
-            field,
-            family,
-            element_enum,
-            element,
-            ..
-        } = &layout.kind
-        else {
-            return None;
-        };
-        if !family.is_empty() || *field == 0 {
-            return None;
-        }
-        let count = width / field;
-        let mut starts = vec![0u64; (*width as usize).div_ceil(64).max(1)];
-        let mut start = |at: u32| starts[at as usize / 64] |= 1 << (at % 64);
-        let (name, stride, bits) = match (element_enum, element.as_deref()) {
-            (Some(name), None) => {
-                (0..count).for_each(|position| start(position * field));
-                (name.clone(), 1, *field)
-            }
-            (
-                None,
-                Some(SourceLayout {
-                    kind:
-                        LayoutKind::Packed {
-                            width: length,
-                            family: vector,
-                            element_enum: Some(name),
-                            element: None,
-                            ..
-                        },
-                    ..
-                }),
-            ) if !vector.is_empty() => {
-                for position in 0..count {
-                    (0..*length).for_each(|at| start(position * field + at));
-                }
-                // A vector that holds no more than the binary values keeps its
-                // value plane alone.
-                let holds = crate::ir::storage::codes_held(&self.logic_encodings)(name);
-                (name.clone(), *length, if holds { CODE_BITS } else { 1 })
-            }
-            _ => return None,
-        };
-        Some(CodeLayout {
-            element: name,
-            width: *width,
-            starts,
-            stride,
-            bits,
-        })
-    }
-
     /// `operator` on all elements of arrays in one signal at once, through
     /// the table their enum's impl of it folds to: each bit of a result's
     /// code is a sum of products over the bits of its operands' codes,
@@ -300,7 +229,7 @@ impl Lowering<'_> {
         target: &SourceLayout,
         span: crate::diag::Span,
     ) -> Option<Val> {
-        let layout = self.code_layout(target)?;
+        let layout = ArrayCodes::of(target, &self.logic_encodings)?;
         let encoding = self.logic_encoding(&layout.element)?;
         let element = layout.element.as_str();
         // The table is of the impl the operator selects.
@@ -315,7 +244,7 @@ impl Lowering<'_> {
             let Val::Scalar(value) = value else {
                 return None;
             };
-            if self.code_layout(kept).as_ref() != Some(&layout) {
+            if ArrayCodes::of(kept, &self.logic_encodings).as_ref() != Some(&layout) {
                 return None;
             }
             let arena = self.source_values.borrow();
@@ -353,12 +282,8 @@ impl Lowering<'_> {
             _ => return None,
         };
         let inputs: Vec<Expr> = expression.inputs().map(|input| input.0.clone()).collect();
-        let interleaved = logic_planes::Interleaved {
-            starts: &layout.starts,
-            stride: layout.stride,
-            bits: layout.bits,
-        };
         let mut arena = self.source_values.borrow_mut();
+        let interleaved = layout.interleaved();
         let codes =
             arena.interleaved_codes(&expression, &inputs, layout.width, &interleaved, span)?;
         if let Expr::Canonical { value, .. } = &codes {
