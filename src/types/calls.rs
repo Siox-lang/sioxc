@@ -414,6 +414,7 @@ impl<'a> Checker<'a> {
         }
         let Some(v) = args
             .first()
+            .filter(|arg| !self.packed_value(arg))
             .and_then(|arg| self.const_int(arg).or_else(|| Self::fit_literal(arg)))
         else {
             return;

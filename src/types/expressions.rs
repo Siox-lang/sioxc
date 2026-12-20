@@ -487,7 +487,10 @@ impl<'a> Checker<'a> {
                 // A constant zero divisor is always a mistake: hardware has no
                 // trap for it, so today it just yields 0 with no complaint. A
                 // named constant (`10 / ZERO`) is one too (#233).
-                if matches!(op, BinOp::Div | BinOp::Rem) && self.constant_value(rhs) == Some(0) {
+                if matches!(op, BinOp::Div | BinOp::Rem)
+                    && !self.packed_value(rhs)
+                    && self.constant_value(rhs) == Some(0)
+                {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(rhs),

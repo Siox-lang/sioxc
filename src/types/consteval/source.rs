@@ -648,7 +648,7 @@ impl<'i, 'a> Source<'i, 'a> {
             // its declared width by the interpreter, like any typed constant.
             if !self.supported_constant(&constant.ty)
                 && (self.packed_word_index(&constant.ty).is_none()
-                    || !self.closed_word(&constant.value, &mut HashSet::new()))
+                    || !self.closed_word(&constant.value, true, &mut HashSet::new()))
             {
                 return None;
             }
@@ -708,13 +708,24 @@ impl<'i, 'a> Source<'i, 'a> {
     pub(crate) fn owns_word(&self, constant: &ConstDecl) -> bool {
         self.packed_word_index(&constant.ty)
             .is_some_and(|(index, _)| index.is_some())
-            && self.closed_word(&constant.value, &mut HashSet::new())
+            && self.closed_word(&constant.value, false, &mut HashSet::new())
+    }
+
+    /// A sized packed word the interpreter reads but does not own: one
+    /// built by a call it runs. A stage that folded it, with the
+    /// interpreter first, reads its own folded value.
+    pub(crate) fn shares_word(&self, constant: &ConstDecl) -> bool {
+        self.packed_word_index(&constant.ty)
+            .is_some_and(|(index, _)| index.is_some())
+            && !self.owns_word(constant)
     }
 
     /// Whether a packed word's initializer folds at a width: literals,
     /// binary bit strings, operators, parameters and other such words. One
     /// built by a call or holding a metavalue keeps its stage's own fallback.
-    fn closed_word(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+    /// With `calls`, a call to a function the interpreter runs is closed
+    /// too, at its declared result format.
+    fn closed_word(&self, expression: &Expr, calls: bool, active: &mut HashSet<DefId>) -> bool {
         match expression {
             Expr::Int { text, .. } => !text.contains('.'),
             Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
@@ -737,7 +748,7 @@ impl<'i, 'a> Source<'i, 'a> {
                 if !active.insert(owner) {
                     return false;
                 }
-                let closed = self.closed_word(&constant.value, active);
+                let closed = self.closed_word(&constant.value, calls, active);
                 active.remove(&owner);
                 closed
             }
@@ -745,17 +756,20 @@ impl<'i, 'a> Source<'i, 'a> {
                 op: UnOp::Neg | UnOp::Not,
                 rhs,
                 ..
-            } => self.closed_word(rhs, active),
+            } => self.closed_word(rhs, calls, active),
             Expr::Binary { op, lhs, rhs, .. } => {
                 !matches!(op, BinOp::Custom { .. })
-                    && self.closed_word(lhs, active)
-                    && self.closed_word(rhs, active)
+                    && self.closed_word(lhs, calls, active)
+                    && self.closed_word(rhs, calls, active)
             }
             Expr::IfExpr {
                 cond, then, els, ..
             } => [cond, then, els]
                 .into_iter()
-                .all(|part| self.closed_word(part, active)),
+                .all(|part| self.closed_word(part, calls, active)),
+            Expr::Call { callee, args, .. } if calls && self.function(callee).is_some() => args
+                .iter()
+                .all(|argument| self.closed_word(argument, calls, active)),
             _ => false,
         }
     }
@@ -797,19 +811,22 @@ impl<'i, 'a> Source<'i, 'a> {
         self.supports_function(function).then_some(function)
     }
 
+    /// A function the interpreter runs: no generics, and supported or sized
+    /// packed-word parameters and result (a packed value keeps its declared
+    /// format through every operator).
     pub(crate) fn supports_function(&self, function: &FnDecl) -> bool {
+        let supported = |ty: &Type| {
+            self.supported(ty, None)
+                || self
+                    .packed_word_index(ty)
+                    .is_some_and(|(index, _)| index.is_some())
+        };
         function.generics.params.is_empty()
+            && function.ret.as_ref().is_some_and(supported)
             && function
-                .ret
-                .as_ref()
-                .is_some_and(|ty| self.supported(ty, None))
-            && function.params.iter().all(|parameter| {
-                !parameter.is_self
-                    && parameter
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| self.supported(ty, None))
-            })
+                .params
+                .iter()
+                .all(|parameter| !parameter.is_self && parameter.ty.as_ref().is_some_and(supported))
     }
 
     pub(super) fn method_function(

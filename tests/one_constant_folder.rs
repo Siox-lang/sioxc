@@ -382,3 +382,74 @@ impl Probe {
     assert_values(&lines, "b", "30", 2);
     assert_values(&lines, "g", "111", 1);
 }
+
+/// A packed value keeps its declared format through every operator the
+/// shared evaluator runs: a packed constant in a generate condition
+/// (`X + 250 > 255` on an `unsigned<8>` compares 14), a packed local of a
+/// constant function, and a call that takes and returns packed words. The
+/// generate branch, the IR constant and the runtime agree.
+#[test]
+fn packed_values_keep_their_format_through_calls_and_conditions() {
+    let source = r#"module word_formats;
+
+use std::bits::{unsigned, signed};
+
+fn mask(n: integer) -> unsigned<8> { let r: unsigned<8> = 1; return (r << n) - 1; }
+fn twice(n: unsigned<8>) -> unsigned<8> { return n * 2; }
+fn wrapped(value: unsigned<3>) -> integer { let next: unsigned<3> = value + 1; return integer(next); }
+fn over() -> integer { let x: unsigned<8> = 200; if x + 100 > 255 { return 1; } return 0; }
+fn low(x: signed<8>) -> signed<8> { return x - 100; }
+
+const X: unsigned<8> = 20;
+const BC: unsigned<8> = mask(3);
+const TW: unsigned<8> = twice(200);
+const WR: integer = wrapped(7);
+const O: integer = over();
+const LS: signed<8> = low(-100);
+const SUM: unsigned<8> = twice(BC) + 1;
+
+entity Leaf { val: Bit out }
+impl Leaf { val = '1'; }
+
+entity Top { y: unsigned<8> out, g: [Bit; 7] out }
+impl Top {
+    y = SUM;
+    if X + 250 > 255 { g[0] = '0'; } else { let l0: Leaf = {}; g[0] = l0.val; }
+    if BC == 7 { let l1: Leaf = {}; g[1] = l1.val; } else { g[1] = '0'; }
+    if TW == 144 { let l2: Leaf = {}; g[2] = l2.val; } else { g[2] = '0'; }
+    if WR == 0 { let l3: Leaf = {}; g[3] = l3.val; } else { g[3] = '0'; }
+    if O == 0 { let l4: Leaf = {}; g[4] = l4.val; } else { g[4] = '0'; }
+    if LS == 56 { let l5: Leaf = {}; g[5] = l5.val; } else { g[5] = '0'; }
+    if SUM == 15 { let l6: Leaf = {}; g[6] = l6.val; } else { g[6] = '0'; }
+}
+
+#[test] entity Probe {}
+impl Probe {
+    let y: unsigned<8>;
+    let g: [Bit; 7];
+    let top: Top = { .y = y, .g = g };
+    run: process {
+        await 1ns;
+        let x: unsigned<8> = 200;
+        let s: signed<8> = -100;
+        print!("cmp {} {}", X + 250 > 255, x + 100 > 255);
+        print!("bc {} {}", BC, mask(3));
+        print!("tw {} {}", TW, twice(x));
+        print!("wr {} {}", WR, wrapped(7));
+        print!("ls {} {}", LS, s - 100);
+        print!("sum {} {} {}", SUM, y, twice(mask(3)) + 1);
+        print!("g {:?}", g);
+        finish();
+    }
+}
+"#;
+    let (dir, _) = compile("formats", source);
+    let lines = run(&dir);
+    assert_values(&lines, "cmp", "false", 2);
+    assert_values(&lines, "bc", "7", 2);
+    assert_values(&lines, "tw", "144", 2);
+    assert_values(&lines, "wr", "0", 2);
+    assert_values(&lines, "ls", "56", 2);
+    assert_values(&lines, "sum", "15", 3);
+    assert_values(&lines, "g", "1111111", 1);
+}

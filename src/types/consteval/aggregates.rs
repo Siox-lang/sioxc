@@ -330,13 +330,17 @@ impl<'a> Interpreter<'a> {
                 return Ok((value, None));
             }
             Expr::Path(path) => {
-                let local = self.environment.local_key(path).is_some_and(|key| {
-                    self.locals
-                        .last()
-                        .is_some_and(|frame| frame.bindings.iter().any(|b| b.key == key))
-                });
-                if local {
-                    return Err(fail(Reason::Unsupported));
+                // A local holds its declared format: a packed local or
+                // parameter its word, an integer one a number.
+                if let Some((value, ty)) = self.local(path) {
+                    let value = value
+                        .and_then(|value| value.exact())
+                        .ok_or_else(|| fail(Reason::Unsupported))?;
+                    let word = match ty {
+                        Some(ty) => self.word_of(ty, depth + 1, path.span)?,
+                        None => None,
+                    };
+                    return Ok((value, word));
                 }
                 if let Some(Binding::TypedExpression { value, ty }) = self.environment.binding(path)
                 {
@@ -413,13 +417,151 @@ impl<'a> Interpreter<'a> {
                 let selected = self.condition(value, depth + 1, expr_span(cond))?;
                 return self.packed_operand(if selected { then } else { els }, depth + 1);
             }
-            Expr::Call { .. } => return Err(fail(Reason::Unsupported)),
+            // A call's value is already its return type's: a packed
+            // return keeps its word.
+            Expr::Call { callee, .. } => {
+                let word = match self.call_word_type(callee) {
+                    Some(ty) => self.word_of(ty, depth + 1, expr_span(expression))?,
+                    None => None,
+                };
+                let value = self
+                    .expression(expression, None, depth + 1)?
+                    .exact()
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((value, word));
+            }
             _ => {}
         }
         self.expression(expression, None, depth + 1)?
             .exact()
             .map(|value| (value, None))
             .ok_or_else(|| fail(Reason::Unsupported))
+    }
+
+    /// A local's value and declared type in the active frame, or `None`
+    /// when the path names no local.
+    fn local(&self, path: &Path) -> Option<(Option<Value>, Option<&'a Type>)> {
+        let key = self.environment.local_key(path)?;
+        let binding = self
+            .locals
+            .last()?
+            .bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.key == key)?;
+        Some((binding.value.clone(), binding.ty))
+    }
+
+    /// The format of a sized packed word type, `None` for any other type.
+    fn word_of(&mut self, ty: &Type, depth: u32, span: Span) -> Result<Option<Word>, NotConstant> {
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let ty = self.instantiated_type(ty).ok_or(NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        })?;
+        let Some((Some(index), signed)) = source.packed_word_index(&ty) else {
+            return Ok(None);
+        };
+        let (width, _, _) = self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        Ok(Some(Word { width, signed }))
+    }
+
+    /// Whether a type is a sized packed word (in the active frame's generics).
+    fn is_word_type(&self, ty: &Type) -> bool {
+        let Some(source) = self.environment.source() else {
+            return false;
+        };
+        self.instantiated_type(ty).is_some_and(|ty| {
+            source
+                .packed_word_index(&ty)
+                .is_some_and(|(index, _)| index.is_some())
+        })
+    }
+
+    /// The declared packed return type of a plain function call's callee.
+    fn call_word_type(&self, callee: &Expr) -> Option<&'a Type> {
+        let environment = self.environment;
+        let ty = environment.function(callee)?.ret.as_ref()?;
+        self.is_word_type(ty).then_some(ty)
+    }
+
+    /// Whether an operand is a packed word, read from declarations alone:
+    /// such a value is a number whose format the expression's type holds,
+    /// so its arithmetic and comparisons run at that format, never as an
+    /// exact integer.
+    pub(super) fn has_word(&self, expression: &Expr) -> bool {
+        match expression {
+            Expr::Path(path) => match self.local(path) {
+                Some((_, ty)) => ty.is_some_and(|ty| self.is_word_type(ty)),
+                None => matches!(
+                    self.environment.binding(path),
+                    Some(Binding::TypedExpression { ty, .. }) if self.is_word_type(ty)
+                ),
+            },
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::Not,
+                rhs,
+                ..
+            } => self.has_word(rhs),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                !matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) && (self.has_word(lhs) || self.has_word(rhs))
+            }
+            Expr::IfExpr { then, els, .. } => self.has_word(then) || self.has_word(els),
+            Expr::Call { callee, .. } => self.call_word_type(callee).is_some(),
+            _ => false,
+        }
+    }
+
+    /// An operator on a packed operand outside a packed initializer: the
+    /// same receiver-format arithmetic, and a comparison of the two numbers
+    /// after a literal takes its peer's format (`X + 250 > 255` on an
+    /// `unsigned<8>` compares 14).
+    pub(super) fn word_expression(
+        &mut self,
+        expression: &Expr,
+        depth: u32,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span: expr_span(expression),
+            reason: Reason::Unsupported,
+        };
+        let Expr::Binary {
+            op: op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+            lhs,
+            rhs,
+            ..
+        } = expression
+        else {
+            let (value, _) = self.packed_operand(expression, depth)?;
+            return Ok(Value::from_exact(value));
+        };
+        let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
+        let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+        if let Some(word) = left_word.or(right_word) {
+            if left_word.is_none() {
+                left = wrap_word(&left, word);
+            }
+            if right_word.is_none() {
+                right = wrap_word(&right, word);
+            }
+        }
+        let result = match op {
+            BinOp::Eq => left == right,
+            BinOp::Ne => left != right,
+            BinOp::Lt => left < right,
+            BinOp::Le => left <= right,
+            BinOp::Gt => left > right,
+            _ => left >= right,
+        };
+        self.environment
+            .source()
+            .and_then(|source| source.boolean(result))
+            .ok_or_else(fail)
     }
 
     pub(super) fn contract(

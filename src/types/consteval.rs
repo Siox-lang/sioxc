@@ -716,6 +716,14 @@ impl<'a> Interpreter<'a> {
                 Some(value) => Value::Integer(value),
                 None => self.aggregate_attribute(base, attr, *span, depth + 1)?,
             },
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::Not,
+                rhs,
+                ..
+            } if self.has_word(rhs) => self.word_expression(expression, depth)?,
+            Expr::Binary { lhs, rhs, .. } if self.has_word(lhs) || self.has_word(rhs) => {
+                self.word_expression(expression, depth)?
+            }
             Expr::Unary { op, rhs, .. } => {
                 if matches!(op, UnOp::Neg)
                     && matches!(environment.domain(), IntegerDomain::Analysis)
@@ -1198,6 +1206,10 @@ impl<'a> Interpreter<'a> {
             return self.checked_value(value, span);
         }
         let (selected, receiver) = if let Expr::Field { base, field, .. } = callee {
+            // A packed word's number is no `integer` receiver.
+            if self.has_word(base) {
+                return Err(fail(Reason::Unsupported));
+            }
             let receiver = self.expression(base, None, depth + 1)?;
             (
                 environment.method_function(field, &receiver),
