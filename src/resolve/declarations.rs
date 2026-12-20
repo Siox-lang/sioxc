@@ -523,6 +523,11 @@ impl<'a> DeclarationIndex<'a> {
         self.resolved.resolved(path.span)
     }
 
+    /// Every implementation, in no particular order.
+    pub(crate) fn implementations(&self) -> impl Iterator<Item = &'a ImplDecl> + '_ {
+        self.implementations.values().flatten().copied()
+    }
+
     pub(crate) fn implementations_for(
         &self,
         owner: DefId,

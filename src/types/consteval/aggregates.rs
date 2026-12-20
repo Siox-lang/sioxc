@@ -1015,6 +1015,65 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// A suffixed literal is its `impl Suffix`'s value: `4kB` runs `kB`'s
+    /// `suffix(4)`, `1.5scale10` passes `1.5` to a `real` input. A fraction
+    /// of an `integer` unit (`1.5ns`) scales the unit's own value exactly,
+    /// `1.5 * suffix(1)`, and is not constant unless that is whole.
+    pub(super) fn suffix_literal(
+        &mut self,
+        text: &str,
+        symbol: &str,
+        depth: u32,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let environment = self.environment;
+        let source = environment.source().ok_or_else(fail)?;
+        let selected = source.suffix_function(symbol).ok_or_else(fail)?;
+        let input = selected
+            .function
+            .params
+            .iter()
+            .find(|parameter| !parameter.is_self)
+            .and_then(|parameter| parameter.ty.as_ref())
+            .and_then(|ty| source.type_id(ty, None))
+            .ok_or_else(fail)?;
+        let digits = text.replace('_', "");
+        if input == source.primitive_id("real").ok_or_else(fail)? {
+            let value = digits.parse::<f64>().map_err(|_| fail())?;
+            return self.invoke_selected(selected, vec![Value::Real(value)], depth + 1, span);
+        }
+        let Some((whole, fraction)) = digits.split_once('.') else {
+            let value = self.environment.literal_value(text).ok_or_else(fail)?;
+            return self.invoke_selected(selected, vec![value], depth + 1, span);
+        };
+        let unit = self.invoke_selected(selected, vec![Value::Integer(1)], depth + 1, span)?;
+        let Value::Record { owner, fields } = &unit else {
+            return Err(fail());
+        };
+        let [Value::Integer(per)] = fields.as_ref() else {
+            return Err(fail());
+        };
+        let scale = 10i128
+            .checked_pow(u32::try_from(fraction.len()).map_err(|_| fail())?)
+            .ok_or_else(fail)?;
+        let total = format!("{whole}{fraction}")
+            .parse::<i128>()
+            .ok()
+            .and_then(|mantissa| mantissa.checked_mul(*per))
+            .filter(|total| total % scale == 0)
+            .ok_or_else(fail)?;
+        self.derived_value(
+            *owner,
+            Arc::from([Value::Integer(total / scale)]),
+            depth + 1,
+            span,
+        )
+    }
+
     pub(super) fn project_field(&self, value: Value, field: &Ident) -> Option<Value> {
         let mut value = &value;
         loop {

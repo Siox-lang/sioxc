@@ -791,6 +791,9 @@ impl<'a> Interpreter<'a> {
                 args,
                 ..
             } => self.call(callee, type_args, args, depth, expr_span(expression))?,
+            Expr::SuffixLit {
+                text, suffix, span, ..
+            } => self.suffix_literal(text, &suffix.text, depth, *span)?,
             _ => return Err(fail(Reason::Unsupported)),
         };
         self.checked_value(value, expr_span(expression))

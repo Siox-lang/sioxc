@@ -265,3 +265,69 @@ impl Probe {
     assert_values(&lines, "d", "40", 1);
     assert_values(&lines, "g", "1111111", 1);
 }
+
+/// A suffixed literal constant is its `impl Suffix`'s value in the shared
+/// evaluator: `5ns`, a fraction of a unit (`1.5ns`), a user integer unit
+/// (`4kB`) and a user real unit (`1.5scale10`). Elaboration places the
+/// generate branches they select and the native run reads the same values.
+#[test]
+fn suffix_literal_constants_fold_in_the_shared_evaluator() {
+    let source = r#"module suffixes;
+
+use std::sim::time;
+
+pub struct Bytes(integer);
+impl Suffix<"kB", integer> for Bytes { static fn suffix(v: integer) -> Bytes { return Bytes(v * 1024); } }
+impl Suffix<"scale10", real> for real { static fn suffix(x: real) -> real { return x * 10.0; } }
+
+const T: time = 5ns;
+const HALF: time = 1.5ns;
+const MEM: Bytes = 4kB;
+const R: real = 1.5scale10;
+const KB: integer = integer(MEM) / 1024;
+
+entity Leaf { val: Bit out }
+impl Leaf { val = '1'; }
+
+entity Top { b: integer out, t: time out, h: time out, r: real out, g: [Bit; 5] out }
+impl Top {
+    b = integer(MEM);
+    t = T;
+    h = HALF;
+    r = R;
+    if T == 5000000fs { let l0: Leaf = {}; g[0] = l0.val; } else { g[0] = '0'; }
+    if HALF == 1500ps { let l1: Leaf = {}; g[1] = l1.val; } else { g[1] = '0'; }
+    if integer(MEM) == 4096 { let l2: Leaf = {}; g[2] = l2.val; } else { g[2] = '0'; }
+    if R == 15.0 { let l3: Leaf = {}; g[3] = l3.val; } else { g[3] = '0'; }
+    if KB == 4 { let l4: Leaf = {}; g[4] = l4.val; } else { g[4] = '0'; }
+}
+
+#[test] entity Probe {}
+impl Probe {
+    let b: integer;
+    let t: time;
+    let h: time;
+    let r: real;
+    let g: [Bit; 5];
+    let top: Top = { .b = b, .t = t, .h = h, .r = r, .g = g };
+    run: process {
+        await 1ns;
+        let lt: time = 5ns;
+        let lh: time = 1.5ns;
+        print!("b {} {}", b, integer(MEM));
+        print!("t {} {} {}", t, T, lt);
+        print!("h {} {} {}", h, HALF, lh);
+        print!("r {} {}", r, R);
+        print!("g {:?}", g);
+        finish();
+    }
+}
+"#;
+    let (dir, _) = compile("suffix", source);
+    let lines = run(&dir);
+    assert_values(&lines, "b", "4096", 2);
+    assert_values(&lines, "t", "5000000", 3);
+    assert_values(&lines, "h", "1500000", 3);
+    assert_values(&lines, "r", "15", 2);
+    assert_values(&lines, "g", "11111", 1);
+}

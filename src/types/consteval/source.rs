@@ -604,6 +604,41 @@ impl<'i, 'a> Source<'i, 'a> {
         Ok(selected)
     }
 
+    /// The `suffix` function of the one `impl Suffix<"symbol", _>`, by the
+    /// trait's lang role: `10ns` is `time`'s. `None` when none or several
+    /// declare the symbol.
+    pub(super) fn suffix_function(&self, symbol: &str) -> Option<SelectedFunction<'a>> {
+        let mut seen = HashSet::new();
+        let mut found = None;
+        for implementation in self.declarations.implementations().chain(
+            self.functions
+                .into_iter()
+                .flat_map(|functions| functions.implementations()),
+        ) {
+            if !seen.insert(std::ptr::from_ref(implementation))
+                || implementation
+                    .trait_
+                    .as_ref()
+                    .and_then(|path| self.resolved().resolved(path.span))
+                    .and_then(|id| self.resolved().lang_of(id))
+                    != Some("suffix")
+                || !matches!(implementation.trait_args.first(),
+                    Some(GenericArg::Positional(Expr::StrLit { text, .. })) if text == symbol)
+            {
+                continue;
+            }
+            let function = implementation.items.iter().find_map(|item| match item {
+                ImplItem::Fn(function) if function.name.text == "suffix" => Some(function),
+                _ => None,
+            })?;
+            if found.is_some() {
+                return None;
+            }
+            found = Some(self.selected_impl_function(function, implementation)?);
+        }
+        found
+    }
+
     pub(crate) fn binding(&self, path: &Path) -> Option<Binding<'a>> {
         if let Some(constant) = self.declarations.constant_path(path).or_else(|| {
             self.functions
