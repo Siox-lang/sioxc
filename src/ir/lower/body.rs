@@ -389,7 +389,7 @@ impl<'a> Lowering<'a> {
                     // always honoured this; hardware lowering did not, so an
                     // entity-level struct local silently powered on at 0.
                     if let Some(ast::Expr::Construct { args, spread, .. }) = &l.value {
-                        let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
+                        let head = l.ty.as_ref().and_then(|ty| self.written_type_key(ty, None));
                         self.seed_struct_literal(
                             &l.name.text,
                             head.as_deref(),
@@ -404,7 +404,7 @@ impl<'a> Lowering<'a> {
                         // under `name.field`. So `let p: Pair = make(6)` seeded
                         // nothing and every field powered on at zero, silently.
                         if let Some(value) = &l.value {
-                            let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
+                            let head = l.ty.as_ref().and_then(|ty| self.written_type_key(ty, None));
                             // A newtype over an array (`Matrix<T, R, C>([[T; C]; R])`)
                             // of an array literal, written as one or by its
                             // conversion: its position `.0` is that literal.

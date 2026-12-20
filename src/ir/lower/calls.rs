@@ -46,9 +46,12 @@ impl<'a> Lowering<'a> {
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
         let target = match callee {
+            // The declaration the path resolves to (`F(n)` with `use F =
+            // a::Foo`), never its spelling; a kernel (`integer(x)`) is its
+            // name.
             ast::Expr::Path(p) => self
                 .free_fns
-                .enum_path_key(p)
+                .type_owner_key(p)
                 .or_else(|| (p.segments.len() == 1).then(|| p.segments[0].text.clone()))?,
             _ => return None,
         };
@@ -899,7 +902,12 @@ impl<'a> Lowering<'a> {
                 }
                 let value = match argument {
                     Val::Scalar(v) => Val::Scalar(
-                        self.resolve_char_literal(p.ty.as_ref().and_then(type_head_name), v),
+                        self.resolve_char_literal(
+                            p.ty.as_ref()
+                                .and_then(|ty| self.written_type_key(ty, None))
+                                .as_deref(),
+                            v,
+                        ),
                     ),
                     other => other,
                 };
@@ -939,9 +947,8 @@ impl<'a> Lowering<'a> {
                 // own: the parameter's declared type names it.
                 let declared =
                     p.ty.as_ref()
-                        .and_then(type_head_name)
-                        .filter(|head| !f.generics.params.iter().any(|g| g.name.text == *head))
-                        .map(str::to_owned);
+                        .and_then(|ty| self.written_type_key(ty, None))
+                        .filter(|head| !f.generics.params.iter().any(|g| g.name.text == *head));
                 // ...and a bare integer for a vector parameter is that vector:
                 // read as `integer`, `b nand 7` in `f(165)` found no impl and
                 // the call lowered to nothing.
@@ -1325,7 +1332,12 @@ impl<'a> Lowering<'a> {
                         })
                     }
                     Val::Scalar(v) => Val::Scalar(
-                        self.resolve_char_literal(p.ty.as_ref().and_then(type_head_name), v),
+                        self.resolve_char_literal(
+                            p.ty.as_ref()
+                                .and_then(|ty| self.written_type_key(ty, None))
+                                .as_deref(),
+                            v,
+                        ),
                     ),
                     other => other,
                 };
@@ -1346,13 +1358,9 @@ impl<'a> Lowering<'a> {
                 // `rhs.le(self)` with `rhs` a `signed`.
                 // A literal argument (`'1'`) has no family of its own: the
                 // parameter's declared type names it, or `Self` the receiver's.
-                let declared = p.ty.as_ref().and_then(type_head_name).map(|head| {
-                    if head == "Self" {
-                        ty.clone()
-                    } else {
-                        head.to_owned()
-                    }
-                });
+                let declared =
+                    p.ty.as_ref()
+                        .and_then(|declared| self.written_type_key(declared, Some(&ty)));
                 if let Some(mut fam) = self.operand_type_name(a).or(declared) {
                     if fam == "integer" && p.ty.as_ref().and_then(type_head_name) != Some("integer")
                     {
@@ -2476,13 +2484,10 @@ impl<'a> Lowering<'a> {
                                 Val::Scalar(Expr::Const(w as u64)),
                             );
                             self.bind_range_attrs(&mut fenv, &n.text, a, env);
-                            let declared =
-                                p.ty.as_ref().and_then(type_head_name).map(|head| {
-                                    match (&ty, head) {
-                                        (Some(ty), "Self") => ty.clone(),
-                                        _ => head.to_owned(),
-                                    }
-                                });
+                            let declared = p
+                                .ty
+                                .as_ref()
+                                .and_then(|declared| self.written_type_key(declared, ty.as_ref()));
                             if let Some(mut fam) = self.operand_type_name(a).or(declared) {
                                 if let Some(ty) = ty.as_ref().filter(|_| {
                                     fam == "integer"
@@ -2939,14 +2944,35 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The lowering key a written parameter or local type names, by its
+    /// resolution: a renamed import (`B` for `b::Word`) or a qualified path
+    /// (`b::Word`) names that declaration, never the spelled head another
+    /// module's namesake may share. A written `Self` is `receiver`.
+    pub(super) fn written_type_key(
+        &self,
+        ty: &ast::Type,
+        receiver: Option<&String>,
+    ) -> Option<String> {
+        match ty {
+            ast::Type::Path(path) if matches!(path.segments.as_slice(), [only] if only.text == "Self") => {
+                Some(receiver.map_or_else(|| "Self".to_owned(), String::clone))
+            }
+            ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
+                self.written_type_key(base, receiver)
+            }
+            _ => self.free_fns.type_head_key(ty),
+        }
+    }
+
     /// Type a function's `let` like a parameter: its family and width for
     /// operator dispatch, and whether it is a kernel integer (signed ops).
     fn register_local_type(&self, l: &ast::LetDecl, value: &ast::Expr) {
         let name = l.name.text.clone();
         let head = l.ty.as_ref().and_then(type_head_name);
         let family = self.operand_type_name(value).or_else(|| {
-            head.filter(|head| !matches!(*head, "integer" | "real" | "Char"))
-                .map(str::to_owned)
+            l.ty.as_ref()
+                .and_then(|ty| self.written_type_key(ty, None))
+                .filter(|head| !matches!(head.as_str(), "integer" | "real" | "Char"))
         });
         let width = Some(self.ast_width(value)).filter(|width| *width > 0);
         let integer = head == Some("integer")
