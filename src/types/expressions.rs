@@ -709,10 +709,12 @@ impl<'a> Checker<'a> {
                     let receiver = self.type_of(base, sym);
                     let ids = self
                         .receiver_method_head(base, &receiver)
-                        .and_then(|head| self.method_overloads.get(&(head, field.text.clone())))
+                        .and_then(|head| {
+                            self.method_overloads.get(&(Some(head), field.text.clone()))
+                        })
                         .or_else(|| {
                             let (_, head) = self.receiver_method_backing(base, &receiver)?;
-                            self.method_overloads.get(&(head, field.text.clone()))
+                            self.method_overloads.get(&(Some(head), field.text.clone()))
                         })
                         .into_iter()
                         .flatten()
@@ -881,7 +883,7 @@ impl<'a> Checker<'a> {
                         if let Some(owner) = self.receiver_method_head(base, &receiver) {
                             let mut seen = HashSet::new();
                             let traits: Vec<_> = self
-                                .method_trait_ids(&owner, &field.text)
+                                .method_trait_ids(owner, &field.text)
                                 .filter(|id| seen.insert(*id))
                                 .collect();
                             if traits.len() > 1 {
@@ -895,8 +897,9 @@ impl<'a> Checker<'a> {
                                     codes::UNKNOWN_NAME,
                                     field.span,
                                     format!(
-                                        "`{}` is defined by more than one trait for `{owner}`",
-                                        field.text
+                                        "`{}` is defined by more than one trait for `{}`",
+                                        field.text,
+                                        self.method_owner_name(Some(owner))
                                     ),
                                     format!("name the trait: {}", names.join(" or ")),
                                 );

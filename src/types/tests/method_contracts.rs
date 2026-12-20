@@ -43,19 +43,19 @@ fn collected_methods_borrow_original_signatures_and_implementation_contexts() {
                 .find(|(_, declaration)| declaration.name.text == "Owner")
                 .unwrap()
                 .0;
-            let owner = checker.definition_key(owner).unwrap();
+            let owner = (owner, None);
             for item in modules.iter().flat_map(|module| &module.items) {
                 let Item::Impl(implementation) = item else {
                     continue;
                 };
-                if checker.type_key(&implementation.target).as_ref() != Some(&owner) {
+                if checker.type_owner(&implementation.target) != Some(owner) {
                     continue;
                 }
                 for item in &implementation.items {
                     let ImplItem::Fn(function) = item else {
                         continue;
                     };
-                    let key = (owner.clone(), function.name.text.clone());
+                    let key = (Some(owner), function.name.text.clone());
                     let method = checker.methods[&key];
                     assert!(std::ptr::eq(method.function, function));
                     assert!(std::ptr::eq(method.implementation, implementation));
@@ -80,7 +80,7 @@ fn collected_methods_borrow_original_signatures_and_implementation_contexts() {
                         .resolved(implementation.trait_.as_ref().unwrap().span)
                         .unwrap();
                     let declaration = checker.declarations.trait_decl(id).unwrap();
-                    let method = checker.methods[&(owner.clone(), "inherited".to_string())];
+                    let method = checker.methods[&(Some(owner), "inherited".to_string())];
                     assert!(std::ptr::eq(method.function, &declaration.items[0]));
                     assert!(std::ptr::eq(method.implementation, implementation));
                     assert_eq!(method.implementation.trait_args.len(), 1);
@@ -125,7 +125,10 @@ fn explicit_method_contracts_beat_defaults_without_mixing_signature_facts() {
             let ImplItem::Fn(function) = &implementation.items[0] else {
                 panic!("method")
             };
-            let key = ("priority::Owner".to_string(), "shared".to_string());
+            let key = (
+                checker.type_owner(&implementation.target),
+                "shared".to_string(),
+            );
             let selected = checker.methods[&key];
             assert!(std::ptr::eq(selected.function, function));
             assert!(std::ptr::eq(selected.implementation, implementation));
@@ -168,7 +171,7 @@ fn borrowed_method_visibility_keeps_original_trait_and_type_boundaries() {
             .find(|(_, declaration)| declaration.name.text == "Owner")
             .unwrap()
             .0;
-        let key = |name: &str| ("provider::Owner".to_string(), name.to_string());
+        let key = |name: &str| (Some((owner, None)), name.to_string());
         assert!(checker.check_method_visibility(&key("visible"), caller));
         assert!(checker.check_method_visibility(&key("own_visible"), caller));
         assert!(!checker.check_method_visibility(&key("hidden"), caller));
@@ -200,9 +203,7 @@ fn borrowed_method_visibility_keeps_original_trait_and_type_boundaries() {
         // Same module is insufficient without the owning implementation context.
         assert!(!checker.check_method_visibility(&key("own_hidden"), own));
         checker.current_self_ty.replace(Some(Ty::named(owner)));
-        checker
-            .current_impl_owner
-            .replace(Some("provider::Owner".to_string()));
+        checker.current_impl_owner.replace(Some((owner, None)));
         assert!(checker.check_method_visibility(&key("own_hidden"), own));
         assert!(!checker.check_method_visibility(&key("own_hidden"), caller));
     });

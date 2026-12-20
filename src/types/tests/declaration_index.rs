@@ -568,10 +568,7 @@ fn field_contracts_borrow_resolved_source_without_legacy_struct_maps() {
                 let visibility = checker.field_visibility_for(owner(name), "value").unwrap();
                 assert!(visibility.is_pub);
                 assert_eq!(visibility.span, base.fields[0].name.span);
-                assert_eq!(
-                    visibility.owner,
-                    checker.definition_key(owner("Base")).unwrap()
-                );
+                assert_eq!(visibility.owner, Some((owner("Base"), None)));
                 assert!(checker.field_decl_ty(owner(name), "missing").is_none());
             }
             if module.path.segments[0].text == "left" {
