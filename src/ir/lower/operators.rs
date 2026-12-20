@@ -809,7 +809,7 @@ impl<'a> Lowering<'a> {
             && self.operand_type_name(lhs).as_deref() == Some("integer")
             && self
                 .operand_type_name(rhs)
-                .is_some_and(|ty| self.op_impls.contains(trait_name, &ty))
+                .is_some_and(|ty| self.operator_impls(trait_name, &ty).is_some())
         {
             let mirrored = match op_str {
                 "<" => ">",
@@ -821,9 +821,7 @@ impl<'a> Lowering<'a> {
             return self.inline_cmp(mirrored, rhs, lhs, env);
         }
         let ty = self.operand_type_name(lhs)?;
-        if !self.op_impls.contains(trait_name, &ty) {
-            return None;
-        }
+        self.operator_impls(trait_name, &ty)?;
         if self
             .inlining_methods
             .borrow()

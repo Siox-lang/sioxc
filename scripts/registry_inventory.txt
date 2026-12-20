@@ -43,7 +43,7 @@ src/ir/lower/source_processes.rs:LoweringContext.parameters | state | selected i
 src/ir/lower/source_processes.rs:LoweringContext.shared_functions | state | generated-function memo by concrete call signature, not declaration search
 src/ir/lower/source_processes.rs:LoweringContext.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
 src/ir/lower_helpers/builders.rs:WordConstants.env | state | bound scalar/attribute values in an explicit evaluation environment
-src/ir/mod.rs:OperatorImpls.0 | migration | operator symbol is legitimate but its implementing-type subtable needs DefIds
+src/ir/mod.rs:OperatorImpls.0 | symbol | operator symbols and hook trait names select a table; implementing owners are resolved identities
 src/types/helpers.rs:PortDirs.consts | state | lexical constant names for assignment-direction checks
 src/types/helpers.rs:PortDirs.illegal | state | concrete current-entity input value paths for write diagnostics
 src/types/helpers.rs:PortDirs.loop_vars | state | local loop bindings for current-scope direction analysis

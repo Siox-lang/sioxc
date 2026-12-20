@@ -183,7 +183,7 @@ impl<'a> Lowering<'a> {
                                 .push(tr);
                         }
                         self.register_static_fns(im);
-                        if let (Some(tr), Some(ty)) = (trait_key.as_ref(), target.as_ref()) {
+                        if let (Some(tr), Some(_)) = (trait_key.as_ref(), target.as_ref()) {
                             if tr == "Suffix" {
                                 let symbol = im.trait_args.first().and_then(|a| match a {
                                     ast::GenericArg::Positional(ast::Expr::StrLit {
@@ -252,9 +252,12 @@ impl<'a> Lowering<'a> {
                                     self.free_fns.insert_operator_impl(im);
                                     continue;
                                 }
+                                let Some(owner) = self.free_fns.impl_owner(&im.target) else {
+                                    continue;
+                                };
                                 for it in &im.items {
                                     if let ast::ImplItem::Fn(f) = it {
-                                        self.op_impls.entry(&operator, ty.clone()).push((
+                                        self.op_impls.entry(&operator, owner).push((
                                             f,
                                             rhs_arg.clone(),
                                             im,

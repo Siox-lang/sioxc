@@ -64,28 +64,30 @@ pub use process::*;
 use query::render;
 pub use query::{read_set, IndexSite, Process, ProcessKind};
 
-/// `(operator trait, implementing type)` to the `fn` declarations that
-/// implement it, its declared right-operand type (`None` reads as `Self`),
-/// and its borrowed implementation. Shared default bodies keep that identity.
+/// The resolved owner an implementation is selected by: its target's
+/// declaration and, for an applied view (`Sink@Stream`), the backing
+/// declaration the view is applied to. Namesakes from different modules are
+/// different owners however lowering spells their type keys.
+pub(crate) type ImplOwner = (DefId, Option<DefId>);
+
+/// `(operator symbol or hook trait, implementing owner)` to the `fn`
+/// declarations that implement it, its declared right-operand type (`None`
+/// reads as `Self`), and its borrowed implementation. Shared default bodies
+/// keep that identity. The symbol is the source spelling (`"+"`, `"mix"`);
+/// the owner is the resolved declaration identity.
 #[derive(Default)]
-struct OperatorImpls<'a>(HashMap<String, HashMap<String, OperatorCandidates<'a>>>);
+struct OperatorImpls<'a>(HashMap<String, HashMap<ImplOwner, OperatorCandidates<'a>>>);
 
 /// The implementations of one operator or hook trait for one owner type.
 type OperatorCandidates<'a> = Vec<(&'a ast::FnDecl, Option<String>, &'a ast::ImplDecl)>;
 
 impl<'a> OperatorImpls<'a> {
-    /// The implementations of `name` for `owner`. Keyed trait/operator name
-    /// first, then owner, so a lookup borrows both instead of building a
-    /// `(String, String)` key.
-    fn get(&self, name: &str, owner: &str) -> Option<&OperatorCandidates<'a>> {
-        self.0.get(name)?.get(owner)
+    /// The implementations of `name` for `owner`.
+    fn get(&self, name: &str, owner: ImplOwner) -> Option<&OperatorCandidates<'a>> {
+        self.0.get(name)?.get(&owner)
     }
 
-    fn contains(&self, name: &str, owner: &str) -> bool {
-        self.get(name, owner).is_some()
-    }
-
-    fn entry(&mut self, name: &str, owner: String) -> &mut OperatorCandidates<'a> {
+    fn entry(&mut self, name: &str, owner: ImplOwner) -> &mut OperatorCandidates<'a> {
         self.0
             .entry(name.to_owned())
             .or_default()
@@ -94,11 +96,11 @@ impl<'a> OperatorImpls<'a> {
     }
 
     /// Every `(name, owner, implementations)`.
-    fn iter(&self) -> impl Iterator<Item = (&str, &str, &OperatorCandidates<'a>)> {
+    fn iter(&self) -> impl Iterator<Item = (&str, ImplOwner, &OperatorCandidates<'a>)> {
         self.0.iter().flat_map(|(name, owners)| {
             owners
                 .iter()
-                .map(move |(owner, functions)| (name.as_str(), owner.as_str(), functions))
+                .map(move |(owner, functions)| (name.as_str(), *owner, functions))
         })
     }
 }

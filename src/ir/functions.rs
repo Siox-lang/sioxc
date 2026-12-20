@@ -7,7 +7,7 @@ use crate::resolve::{compiler_trait_key, DefId, Resolved};
 use crate::syntax::ast;
 use crate::types::{conversion_heads::ConversionHead, Ty};
 
-use super::OperatorImpls;
+use super::{ImplOwner, OperatorImpls};
 
 /// One selected body can belong to several implementations through a default.
 #[derive(Clone, Copy)]
@@ -391,7 +391,7 @@ impl<'a> FunctionIndex<'a> {
             }
             return;
         }
-        let Some(owner) = self.type_head_key(&implementation.target) else {
+        let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
         // `Not<Out>` and `Neg<Out>` have no `Rhs`. A right operand that is
@@ -418,7 +418,7 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if function.name.text == method {
-                self.operators.entry(&symbol, owner.clone()).push((
+                self.operators.entry(&symbol, owner).push((
                     function,
                     input.clone(),
                     implementation,
@@ -432,7 +432,7 @@ impl<'a> FunctionIndex<'a> {
     /// as operators do. Trait defaults the impl omits are added by
     /// [`Self::insert_comparison_default`].
     fn insert_comparison_impl(&mut self, implementation: &'a ast::ImplDecl) {
-        let Some(owner) = self.type_head_key(&implementation.target) else {
+        let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
         let input = self.comparison_input(implementation);
@@ -441,11 +441,9 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if let Some(symbol) = comparison_symbol(&function.name.text) {
-                self.operators.entry(symbol, owner.clone()).push((
-                    function,
-                    input.clone(),
-                    implementation,
-                ));
+                self.operators
+                    .entry(symbol, owner)
+                    .push((function, input.clone(), implementation));
             }
         }
     }
@@ -463,7 +461,7 @@ impl<'a> FunctionIndex<'a> {
         let overridden = implementation.items.iter().any(
             |item| matches!(item, ast::ImplItem::Fn(own) if own.name.text == function.name.text),
         );
-        let Some(owner) = self.type_head_key(&implementation.target) else {
+        let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
         if !overridden {
@@ -520,7 +518,7 @@ impl<'a> FunctionIndex<'a> {
         owner: &str,
         input: Option<&str>,
     ) -> Option<SelectedOperator<'a>> {
-        let candidates = self.operators.get(symbol, owner)?;
+        let candidates = self.operators.get(symbol, self.type_key_owner(owner)?)?;
         // The impl's declared input, else its parameter's type; `Self` is
         // the owner. Borrowed where it can be: this runs per candidate.
         let matches = |function: &ast::FnDecl, declared: &Option<String>, wanted: &str| {
@@ -586,7 +584,7 @@ impl<'a> FunctionIndex<'a> {
         owner: &str,
     ) -> Option<SelectedOperator<'a>> {
         self.operators
-            .get(symbol, owner)?
+            .get(symbol, self.type_key_owner(owner)?)?
             .iter()
             .find_map(|(function, _, implementation)| {
                 (function
@@ -734,7 +732,10 @@ impl<'a> FunctionIndex<'a> {
         input: Option<&str>,
         value: Option<&str>,
     ) -> Option<&'a ast::FnDecl> {
-        let Some(candidates) = self.operators.get("[]=", owner) else {
+        let Some(candidates) = self
+            .type_key_owner(owner)
+            .and_then(|key| self.operators.get("[]=", key))
+        else {
             return self.get_associated(owner, "index_assign");
         };
         if let [(function, _, _)] = candidates.as_slice() {
@@ -784,6 +785,119 @@ impl<'a> FunctionIndex<'a> {
             crate::resolve::DefKind::View => self.view_id_key(id),
             crate::resolve::DefKind::TypeAlias => self.resolved.qualified_name(id),
             _ => self.resolved.qualified_name(id),
+        }
+    }
+
+    /// The declaration a lowering type key names: the inverse of
+    /// [`Self::type_id_key`], also accepting the qualified spelling. Lowering
+    /// still carries value types as keys; implementation tables index the
+    /// identity this returns, so namesakes never share a table entry.
+    pub(crate) fn type_key_id(&self, key: &str) -> Option<DefId> {
+        use crate::resolve::DefKind;
+        let leaf = key.rsplit("::").next()?;
+        let mut owners = self
+            .resolved
+            .defs()
+            .iter()
+            .enumerate()
+            .filter(|(_, definition)| {
+                definition.name == leaf
+                    && matches!(
+                        definition.kind,
+                        DefKind::Struct
+                            | DefKind::Enum
+                            | DefKind::View
+                            | DefKind::Entity
+                            | DefKind::TypeAlias
+                    )
+            })
+            .filter_map(|(index, _)| {
+                let id = DefId(u32::try_from(index).ok()?);
+                (self.nominal_type_key(id).as_deref() == Some(key)
+                    || self.resolved.qualified_name_str(id) == Some(key))
+                .then(|| self.canonical_owner(id))
+            });
+        let Some(owner) = owners.next() else {
+            return self.resolved.builtin(key);
+        };
+        owners.all(|other| other == owner).then_some(owner)
+    }
+
+    /// Overloads of one view (`view Sink for A`, `view Sink for B`) share
+    /// a name and a group; as an owner they are the group.
+    fn canonical_owner(&self, id: DefId) -> DefId {
+        self.resolved.view_group(id).unwrap_or(id)
+    }
+
+    /// The lowering type key of a declaration; a kernel builtin is its name.
+    pub(crate) fn type_id_key(&self, id: DefId) -> Option<String> {
+        match self.resolved.kind_of(id)? {
+            crate::resolve::DefKind::Builtin => Some(self.resolved.def(id)?.name.clone()),
+            _ => self.nominal_type_key(id),
+        }
+    }
+
+    /// The owner a lowering type key names; an applied view key
+    /// (`Sink@Stream`) names the view and its backing declaration.
+    pub(crate) fn type_key_owner(&self, key: &str) -> Option<ImplOwner> {
+        match key.split_once('@') {
+            Some((view, backing)) => {
+                Some((self.type_key_id(view)?, Some(self.type_key_id(backing)?)))
+            }
+            None => Some((self.type_key_id(key)?, None)),
+        }
+    }
+
+    /// The lowering type key of an owner, for consumers still keyed by name.
+    pub(crate) fn owner_key(&self, (head, backing): ImplOwner) -> Option<String> {
+        let head = self.type_id_key(head)?;
+        match backing {
+            Some(backing) => Some(format!("{head}@{}", self.type_id_key(backing)?)),
+            None => Some(head),
+        }
+    }
+
+    /// The resolved owner an implementation target selects, read from the
+    /// target's own resolution (the identity [`Self::type_head_key`] spells).
+    /// An unresolved head or a generic parameter selects no owner.
+    pub(crate) fn impl_owner(&self, ty: &ast::Type) -> Option<ImplOwner> {
+        match ty {
+            ast::Type::Path(path) => Some((self.type_path_id(path)?, None)),
+            ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
+                self.impl_owner(base)
+            }
+            ast::Type::View { view, target, .. } => {
+                let view = self.resolved.resolved(view.span)?;
+                (self.resolved.kind_of(view) == Some(crate::resolve::DefKind::View))
+                    .then_some(())?;
+                Some((self.canonical_owner(view), Some(self.impl_owner(target)?.0)))
+            }
+            ast::Type::Tuple { elems, .. } => Some((
+                self.type_key_id(&crate::types::tuple_struct_name(elems.len()))?,
+                None,
+            )),
+        }
+    }
+
+    /// The declaration a type path names, as [`Self::type_path_key`] selects it.
+    fn type_path_id(&self, path: &ast::Path) -> Option<DefId> {
+        use crate::resolve::DefKind;
+        let id = self
+            .resolved
+            .resolved(path.span)
+            .or_else(|| self.resolved.declared(path.span))?;
+        let id = if self.resolved.kind_of(id) == Some(DefKind::Local) {
+            self.declarations.nominal_owner(id)?
+        } else {
+            id
+        };
+        match self.resolved.kind_of(id)? {
+            DefKind::Enum | DefKind::Struct | DefKind::Builtin => Some(id),
+            DefKind::View => Some(self.canonical_owner(id)),
+            _ => self
+                .resolved
+                .entity_id(id)
+                .or_else(|| (self.resolved.kind_of(id) == Some(DefKind::TypeAlias)).then_some(id)),
         }
     }
 
