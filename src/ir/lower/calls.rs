@@ -9,31 +9,40 @@ impl<'a> Lowering<'a> {
     /// keyed `*`) after every exact one (#608). The one rule six copies
     /// spelled out.
     pub(super) fn conversion_impl(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
-        let candidates = self.operator_impls("From", target)?;
-        let declared = |function: &ast::FnDecl, argument: &Option<String>| {
-            argument.clone().or_else(|| {
-                let ty = function
-                    .params
-                    .iter()
-                    .find(|parameter| !parameter.is_self)?
-                    .ty
-                    .as_ref()?;
-                if source.ends_with("[]") {
-                    self.free_fns.trait_arg_key(ty)
-                } else {
-                    self.free_fns.type_head_key(ty)
-                }
-            })
-        };
+        let owner = self.free_fns.type_key_owner(target)?;
+        let candidates = self.op_impls.get("From", owner)?;
+        let source = self.key_input(source);
         candidates
             .iter()
-            .find(|(function, argument, _)| declared(function, argument).as_deref() == Some(source))
+            .find(|(function, argument, _)| {
+                self.free_fns
+                    .declared_input(function, argument, owner)
+                    .is_some_and(|declared| declared.is(&source))
+            })
             .or_else(|| {
                 candidates
                     .iter()
-                    .find(|(_, argument, _)| argument.as_deref() == Some("*"))
+                    .find(|(_, argument, _)| argument == &Some(OperatorInput::Any))
             })
             .map(|(function, _, _)| *function)
+    }
+
+    /// The operand a lowering type key names, an unconstrained array of one
+    /// (`Logic[]`) included. Hardware lowering still carries operand types
+    /// as keys; this is where selection reads one back as an identity.
+    pub(super) fn key_input(&self, key: &str) -> OperatorInput {
+        match key.strip_suffix("[]") {
+            Some(element) => self
+                .free_fns
+                .type_key_id(element)
+                .map_or(OperatorInput::Unresolved, OperatorInput::Array),
+            None => self
+                .free_fns
+                .type_key_owner(key)
+                .map_or(OperatorInput::Unresolved, |(head, _)| {
+                    self.free_fns.type_input(head)
+                }),
+        }
     }
 
     /// `T(x)` on a named type: dispatch to `impl From<Source> for T`,
@@ -1091,6 +1100,8 @@ impl<'a> Lowering<'a> {
                 return Some(f);
             }
         }
+        let input = input.map(|input| self.key_input(input));
+        let integer = self.free_fns.kernel_input("integer");
         if let Some(f) = self
             .op_impls
             .iter()
@@ -1099,12 +1110,15 @@ impl<'a> Lowering<'a> {
             .find(|(f, rhs, _)| {
                 // An integer literal argument adopts the owner type, as an
                 // operator's right operand does (`x < 0` on `signed`).
-                // `*` is an impl's own type parameter (`impl<T> Eq<T> for
+                // `Any` is an impl's own type parameter (`impl<T> Eq<T> for
                 // Box<T>`), which takes any operand, as operators do (#777).
                 f.name.text == name
-                    && input.is_none_or(|input| {
-                        rhs.as_deref().is_none_or(|rhs| {
-                            rhs == input || rhs == "*" || (input == "integer" && rhs == ty)
+                    && input.as_ref().is_none_or(|input| {
+                        rhs.as_ref().is_none_or(|rhs| {
+                            rhs.is(input)
+                                || *rhs == OperatorInput::Any
+                                || (Some(input) == integer.as_ref()
+                                    && *rhs == OperatorInput::Type(owner.0))
                         })
                     })
             })

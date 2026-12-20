@@ -348,15 +348,23 @@ fn index_assignment_selects_both_argument_types_without_declaration_order() {
             };
             functions.insert_operator_impl(implementations[position]);
         }
-        let buffer = functions.type_key_owner("Buffer");
+        let declared = |name: &str| {
+            resolved.builtin(name).or_else(|| {
+                (0..resolved.defs().len())
+                    .map(|index| DefId(index as u32))
+                    .find(|id| resolved.def(*id).is_some_and(|def| def.name == name))
+            })
+        };
+        let input = |name: &str| functions.type_input(declared(name).unwrap());
+        let buffer = declared("Buffer").map(|id| functions.impl_owner_of(id));
         assert!(buffer.is_some());
-        for (input, value, expected) in [
+        for (index, value, expected) in [
             ("Bounds", "real", "1"),
             ("Bounds", "integer", "2"),
             ("Other", "integer", "3"),
         ] {
             let function = functions
-                .get_index_assignment(buffer, Some(input), Some(value))
+                .get_index_assignment(buffer, Some(&input(index)), Some(&input(value)))
                 .unwrap();
             let ast::Stmt::Assign {
                 value: ast::Expr::Int { text, .. },
@@ -369,10 +377,10 @@ fn index_assignment_selects_both_argument_types_without_declaration_order() {
         }
         assert!(functions.get_index_assignment(buffer, None, None).is_none());
         assert!(functions
-            .get_index_assignment(buffer, Some("Bounds"), None)
+            .get_index_assignment(buffer, Some(&input("Bounds")), None)
             .is_none());
         assert!(functions
-            .get_index_assignment(buffer, Some("Other"), Some("real"))
+            .get_index_assignment(buffer, Some(&input("Other")), Some(&input("real")))
             .is_none());
     }
 }

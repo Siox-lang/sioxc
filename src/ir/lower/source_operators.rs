@@ -39,48 +39,15 @@ impl Lowering<'_> {
         rhs: Option<&str>,
         span: crate::diag::Span,
     ) -> Option<&ast::FnDecl> {
-        let functions = self.operator_impls(op, lhs)?;
-        let declared = |function: &ast::FnDecl, argument: &Option<String>| {
-            let family = argument.clone().or_else(|| {
-                function
-                    .params
-                    .iter()
-                    .find(|parameter| !parameter.is_self)
-                    .and_then(|parameter| parameter.ty.as_ref())
-                    .and_then(|ty| self.free_fns.type_head_key(ty))
-            })?;
-            Some(if family == "Self" {
-                lhs.to_owned()
-            } else {
-                family
-            })
-        };
-        let chosen = match rhs {
-            Some(rhs) => functions
-                .iter()
-                .find(|(function, argument, _)| {
-                    declared(function, argument).as_deref() == Some(rhs)
-                })
-                .or_else(|| {
-                    functions
-                        .iter()
-                        .find(|(_, argument, _)| argument.as_deref() == Some("*"))
-                })
-                .or_else(|| {
-                    (rhs == "integer")
-                        .then(|| {
-                            functions.iter().find(|(function, argument, _)| {
-                                declared(function, argument).as_deref() == Some(lhs)
-                            })
-                        })
-                        .flatten()
-                }),
-            // A kernel left operand (`2 * x`) with an unknown right one is
-            // the built-in operator: `impl Mul<Complex, Complex> for integer`
-            // took over every `integer * x` (#530).
-            None => (functions.len() == 1 && !matches!(lhs, "integer" | "natural" | "real"))
-                .then(|| &functions[0]),
-        };
+        let owner = self.free_fns.type_key_owner(lhs)?;
+        let functions = self.op_impls.get(op, owner)?;
+        // A kernel left operand (`2 * x`) with an unknown right one is the
+        // built-in operator: `impl Mul<Complex, Complex> for integer` took
+        // over every `integer * x` (#530).
+        let rhs_input = rhs.map(|rhs| self.key_input(rhs));
+        let chosen = self
+            .free_fns
+            .select_operator_input(functions, owner, rhs_input.as_ref());
         if chosen.is_none()
             && self
                 .free_fns

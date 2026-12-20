@@ -4366,16 +4366,16 @@ fn inline_process_procedure_call(
             {
                 context.functions.impl_method(*id)?
             } else if field.text == "index_assign" {
-                let argument_key = |index: usize| {
+                let argument_input = |index: usize| {
                     arguments
                         .get(index)
                         .and_then(|argument| context.typed.expr_type(ast::expr_span(argument)))
-                        .and_then(|ty| process_type_key(ty, context))
+                        .and_then(|ty| process_operator_input(ty, context))
                 };
                 context.functions.get_index_assignment(
                     owner,
-                    argument_key(0).as_deref(),
-                    argument_key(1).as_deref(),
+                    argument_input(0).as_ref(),
+                    argument_input(1).as_ref(),
                 )?
             } else {
                 context.functions.get_associated_of(owner, &field.text)?
@@ -7493,10 +7493,10 @@ fn compare_values(
     {
         let input = right_type
             .as_ref()
-            .and_then(|ty| process_type_key(ty, context));
+            .and_then(|ty| process_operator_input(ty, context));
         if let Some(selected) = context
             .functions
-            .select_binary_operator(symbol, owner, input.as_deref())
+            .select_binary_operator(symbol, owner, input.as_ref())
             .filter(|selected| {
                 !context.active_function(FunctionInstance::operator(*selected).key())
             })
@@ -9381,6 +9381,18 @@ fn process_type_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Opt
         .type_id_key(process_type_owner(ty, context)?)
 }
 
+/// The operand a checked value type is, for selecting an impl's input.
+fn process_operator_input(
+    ty: &crate::types::Ty,
+    context: &LoweringContext<'_>,
+) -> Option<crate::ir::OperatorInput> {
+    Some(
+        context
+            .functions
+            .type_input(process_type_owner(ty, context)?),
+    )
+}
+
 /// The declaration a checked value type's implementations belong to: a
 /// kernel number's builtin, a nominal type, or an array's family.
 fn process_type_owner(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<DefId> {
@@ -10636,10 +10648,10 @@ fn index_assign_contract(base: &ast::Expr, context: &LoweringContext<'_>) -> boo
         return false;
     };
     context.resolved.kind_of(definition) == Some(crate::resolve::DefKind::Struct)
-        && process_type_key(&ty, context).is_some_and(|owner| {
+        && process_impl_owner(&ty, context).is_some_and(|owner| {
             context
                 .functions
-                .get_associated(&owner, "index_assign")
+                .get_associated_of(Some(owner), "index_assign")
                 .is_some()
         })
 }
@@ -10668,8 +10680,12 @@ fn custom_index_value(
     let input = context
         .typed
         .expr_type(ast::expr_span(index))
-        .and_then(|ty| process_type_key(ty, context))
-        .or_else(|| (!matches!(index, ast::Expr::Range { .. })).then(|| "integer".to_string()))?;
+        .and_then(|ty| process_operator_input(ty, context))
+        .or_else(|| {
+            (!matches!(index, ast::Expr::Range { .. }))
+                .then(|| context.functions.kernel_input("integer"))
+                .flatten()
+        })?;
     let selected = context
         .functions
         .select_binary_operator("[]", owner, Some(&input))?;
@@ -10677,7 +10693,7 @@ fn custom_index_value(
     let receiver = value_ref(base, process, context);
     // Integer literals fill the parameter's ABI width; ranges fill the
     // registered record through the common contextual value lowerer.
-    let argument_type = if input == "integer" {
+    let argument_type = if Some(&input) == context.functions.kernel_input("integer").as_ref() {
         Some(crate::types::Ty::Integer)
     } else {
         context.typed.expr_type(ast::expr_span(index)).cloned()
@@ -14188,7 +14204,7 @@ fn inline_process_array_binary_operator(
         return None;
     }
     let owner = process_impl_owner(left_element, context)?;
-    let input = process_type_key(right_element, context)?;
+    let input = process_operator_input(right_element, context)?;
     let selected = context
         .functions
         .select_binary_operator(symbol, owner, Some(&input))?;
@@ -14357,10 +14373,10 @@ fn inline_process_binary_operator(
     let owner = process_impl_owner(&left_type, context)?;
     let input = right_type
         .as_ref()
-        .and_then(|ty| process_type_key(ty, context));
+        .and_then(|ty| process_operator_input(ty, context));
     let selected = context
         .functions
-        .select_binary_operator(symbol, owner, input.as_deref())?;
+        .select_binary_operator(symbol, owner, input.as_ref())?;
     let function = selected.function;
 
     let first_value = context.process_ir.values.len();
@@ -14530,10 +14546,10 @@ fn needs_element_eq(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> boo
                 needs_element_eq(elem, context)
             }
         }
-        crate::types::Ty::Named(..) => process_type_key(ty, context).is_some_and(|owner| {
+        crate::types::Ty::Named(..) => process_impl_owner(ty, context).is_some_and(|owner| {
             context
                 .functions
-                .get_binary_operator("==", &owner, Some(&owner))
+                .select_binary_operator("==", owner, process_operator_input(ty, context).as_ref())
                 .is_some()
         }),
         _ => false,
@@ -14695,11 +14711,15 @@ fn compare_values_eq(
             acc
         }
         crate::types::Ty::Named(..) => {
-            if let Some(owner) = process_type_key(ty, context) {
-                if let Some(function) =
-                    context
-                        .functions
-                        .get_binary_operator("==", &owner, Some(&owner))
+            if let Some(owner) = process_impl_owner(ty, context) {
+                if let Some(function) = context
+                    .functions
+                    .select_binary_operator(
+                        "==",
+                        owner,
+                        process_operator_input(ty, context).as_ref(),
+                    )
+                    .map(|selected| selected.function)
                 {
                     if !context.active_function(InlineFunctionKey::plain(function)) {
                         if let Some(inlined) = inline_process_function(
@@ -14786,10 +14806,10 @@ fn inline_process_comparison(
         return Some(eq);
     }
     let owner = process_impl_owner(left_type, context)?;
-    let input = right_type.and_then(|ty| process_type_key(ty, context));
+    let input = right_type.and_then(|ty| process_operator_input(ty, context));
     let selected = context
         .functions
-        .select_binary_operator(symbol, owner, input.as_deref())?;
+        .select_binary_operator(symbol, owner, input.as_ref())?;
     if context.active_function(FunctionInstance::operator(selected).key()) {
         return None;
     }
@@ -19422,8 +19442,7 @@ mod tests {
             for implementation in implementations {
                 let owner = functions.impl_owner(&implementation.target).unwrap();
                 let input = functions
-                    .trait_arg_key(&implementation.trait_args[0].as_type().unwrap())
-                    .unwrap();
+                    .written_input(&implementation.trait_args[0].as_type().unwrap(), owner);
                 let selected = functions
                     .select_binary_operator("!=", owner, Some(&input))
                     .unwrap();
