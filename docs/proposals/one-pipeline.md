@@ -1,16 +1,20 @@
 # One pipeline for hardware and testbenches
 
-Status: **proposal** (2026-12-19). Nothing here is implemented.
+Status: **proposal** (2026-12-19, revised 2026-12-20). Step 1 is under way
+on `feat/one-pipeline`; nothing else is implemented.
 
 In VHDL a testbench is an entity like any other, and a simulator compiles
 every process the same way: sequential code that runs until it waits. A
 combinational process is one that waits on its inputs at its end. Synthesis
-reads a circuit out of that same code and rejects what has none.
+reads a circuit out of that same code, separately, and rejects what has
+none.
 
 siox compiles a testbench and a piece of hardware with two different
-lowerings. This proposal makes them one: every process is lowered the same
-way and simplified by the same pass, and hardware is what that pass reduces
-to values.
+lowerings. This proposal makes simulation one path, as GHDL and NVC have it:
+every process is lowered the same way, as the code it is, and kept lean by
+one pass. The simulation's job is to show the design runs and works. Turning
+a design that works into a circuit is a conversion of its own, for RTL, and
+comes later.
 
 ## Today
 
@@ -70,51 +74,65 @@ Each feature and fix is written twice or reaches one side only:
 - An optimization of value graphs runs where the graphs are: the merging of
   element loops in the packed-storage work skips testbench processes.
 
+## How others do it
+
+- **GHDL** shares parsing and analysis between simulation and synthesis, then
+  splits. Simulation translates each process to code for GCC, LLVM or its own
+  code generator; a `wait` suspends it. Its synthesis is a separate
+  evaluator that unrolls loops and merges branches into multiplexers, much
+  like the siox hardware evaluator.
+- **NVC** lowers each process to its own IR (`vcode`) and then to LLVM. It
+  keeps that IR lean as it builds it: constants fold, a store followed by a
+  load of the same place forwards, identical checks are made once, and each
+  value carries the range its type and arithmetic give it, so a check whose
+  range already fits is dropped.
+- Both check a write to a ranged subtype where it is made, and stop there.
+- **CIRCT** goes the other way for SystemVerilog: processes are lowered as
+  control flow and passes (promoting locals to values, unrolling, turning
+  joins into multiplexers) reduce them to hardware. That is a model for the
+  RTL conversion, not for the simulator.
+- **rustc** leaves unrolling and range reasoning to LLVM; its MIR passes fold
+  what is constant and keep what reaches LLVM small.
+
 ## Decision
 
-Every process is lowered one way and reduced one way.
+1. **One lowering for simulation.** Every process becomes a control-flow
+   graph through today's testbench lowering, grown where hardware needs
+   more. A concurrent statement `y = f(a);` is the process that computes `y`
+   and then waits for a change of what it read. A clocked process waits for
+   its event.
+2. **One lean pass**, run on every process before LLVM, as NVC keeps its IR:
+   - a local is read as the value last written to it, where that value
+     cannot have changed since;
+   - arithmetic on constants is a constant, and a branch or `match` on one
+     takes its arm;
+   - a write nothing reads is dropped, and jumps through empty blocks chain;
+   - an index whose range is known to fit loses its check: a loop variable
+     lies in its loop's range, a branch bounds what it compares, a ranged
+     local holds a value of its range, and a check that passed holds until
+     its index changes.
 
-1. **One lowering.** Every process becomes a control-flow graph through
-   today's testbench lowering, grown where hardware needs more. A concurrent
-   statement `y = f(a);` is the process that computes `y` and then waits for a
-   change of what it read. A clocked process waits for its event. Hardware has
-   no lowering of its own.
-2. **One reduction.** A Process IR pass, run on every process, turns each
-   stretch of the graph that cannot `await` into values:
-   - a local becomes the value last assigned to it, and where branches join,
-     a select of their values;
-   - a `for` over a constant range unrolls, its variable a constant in each
-     copy; a bound is evaluated after the constants that reach it, so
-     `0..clog2(x::length)` is constant;
-   - a branch or `match` on a constant takes its arm;
-   - a call is inlined where its body reduces. It stays a call of one shared
-     copy when it is large or `#[inline(never)]`, by the rules calls follow
-     today;
-   - checks (index, arithmetic) stay on the values that carry them.
+   Loops stay loops, for LLVM to unroll where that pays, and branches stay
+   branches.
+3. **Checks where values change.** A write to a ranged local or a
+   testbench's own `let` is checked where it is made, and a value outside the
+   range stops the process there, as an index out of range does. A signal
+   is still checked as it commits, after the delta.
+4. **RTL is a conversion of a design that works.** It starts from the same
+   lowered processes and does what simulation does not: promote locals to
+   values, unroll loops, turn joins into selects and read out drivers,
+   registers and memories, toward `rtl-interface.md`'s representation.
+   Today's evaluator, which does much of this already, is where it starts.
 
-   A hardware process is one that reduces to a single stretch. Its value
-   graph is today's, made by this pass. A testbench gets the same reduction
-   between its `await`s.
-3. **The circuit is read from the reduced form.** Drivers, resolution,
-   sensitivity, event conditions and the RTL forms come from a process that
-   reduced. One that did not (a loop bound known only at run time) is
-   simulated as written, with W-P019, as today.
-4. **The evaluator goes.** The hardware lowering's own call inliner, unroller
-   and folder are removed once nothing uses them.
+## Rules the pass keeps
 
-## Rules the reduction keeps
-
-- **Lean before optimization.** It folds what the source fixes, so what
-  reaches LLVM is in proportion to the work. It is measured in IR values and
-  in LLVM instructions before LLVM's passes, not only in machine code.
+- **Lean before optimization.** What reaches LLVM is in proportion to the
+  work, measured in LLVM instructions before LLVM's passes, not only in
+  machine code.
 - **Nothing crosses an `await`.** A value a later activation needs stays in
   the process's state.
-- **Unrolling has a budget in testbenches.** A loop whose unrolled and folded
-  copies exceed the budget stays a loop. Hardware unrolls in full, as now: a
-  circuit has no loops.
-- **Debug builds.** With `-g`, hardware reduces as it must, and each value
-  keeps its source location. Testbench regions stay as written, so a debugger
-  steps through their loops and calls.
+- **Debug builds.** With `-g`, a process stays as written, so a debugger
+  steps through its loops and calls.
 - **Semantics stay.** A signal write takes effect after the delta its process
   ran in, and a local at once. Drivers keep their contexts. A `static let`
   stays shared state.
@@ -124,41 +142,46 @@ Every process is lowered one way and reduced one way.
 Each step is its own branch and pull request, with the corpus, UI and
 debugger suites green.
 
-1. **The reduction, on testbench regions.** Write the pass and run it on
-   procedural processes. Nothing about hardware changes. Measure testbench
-   machine instructions and IR before LLVM's passes, per process, over the
-   corpus. `count_ones` in a testbench should come within a few instructions
-   of hardware.
-2. **Hardware through the same path, behind a switch.** With the switch on,
-   hardware items are lowered by the control-flow lowering and the
-   reduction. Compare every hardware process of the corpus with the
-   evaluator's: the same test results, value graphs no larger, and compile
-   time within 10%.
-3. **The default.** The switch flips. The evaluator stays for one release, for
-   comparison.
-4. **Removal.** The evaluator's hardware paths go, and with them the
-   fallbacks between the two lowerings.
+1. **The pass, on testbench processes**, and ranged writes that stop where
+   they are made. Nothing about hardware changes. Measure testbench machine
+   instructions and IR before LLVM's passes, per process, over the corpus.
+
+   Done on `feat/one-pipeline` (2026-12-20). Over the 244 testbenches of
+   the corpus, each with the same output and waveform, IR before LLVM's
+   passes falls from 177,686 to 173,470 instructions and grows in no file
+   but one, by 13; machine code falls from 87,678 to 87,192. A first
+   version unrolled constant loops too: machine code fell to 85,158, and a
+   process calling `count_ones` on an `unsigned<8>` to 46 instructions
+   around hardware's 15-instruction popcount, but IR grew (by 10,000
+   instructions in one file). Without it, LLVM does not unroll std's bit
+   loops, and that process is 191 instructions, as before.
+2. **Hardware simulated through the same path, behind a switch.** With the
+   switch on, hardware items are lowered by the control-flow lowering and
+   simulated as processes that wait on what they read. Compare every
+   testbench of the corpus with both: the same results and waveforms, and
+   simulation and compile time within 10%.
+3. **The default.** The switch flips. The evaluator no longer takes part in
+   simulation.
+4. **RTL conversion**, its own proposal: from the lowered processes to the
+   representation of `rtl-interface.md`, starting from the evaluator.
 
 ## Risks
 
-- **Compile time.** Unrolling and folding a graph must be as fast as the
-  evaluator walking syntax. A 64-bit `leading_zeros` once took over 300 s to
-  compile, through a support check that recursed without a memo. The
-  reduction memoizes per value and works on interned values, never on copies
-  of syntax.
-- **Hardware semantics.** Step 2 compares both paths process by process
+- **Simulation speed.** A combinational process run as code on each change
+  of its inputs must keep up with today's value graphs. Step 2 measures it
   before any default changes.
+- **Compile time.** The pass works per block over interned values and must
+  stay a small share of a build. On the corpus it costs about 40 ms on the
+  largest process.
 - **Diagnostics.** What the evaluator reports (W-P019, undriven outputs and
-  the like) moves with it. The UI suite pins those reports.
-- **Overlap.** Work under way on interning values in the arena touches
-  `lower.rs` and `source_processes.rs`. The reduction should build on
-  interned, canonical values, so that work lands first.
+  the like) has to come from the new path too. The UI suite pins those
+  reports.
 
 ## Open questions
 
-- The testbench unrolling budget, counted in values after folding.
-- Whether a hardware process with a run-time loop bound stays a simulated
-  process (VHDL allows one in simulation) or becomes an error outside
-  testbenches.
+- Whether a hardware process with a loop bound known only at run time is an
+  error only when converting to RTL (it simulates as written).
 - Whether functions that `await` (procedures) need anything beyond staying
   control flow.
+- How checks that hardware cannot make (an index out of range) appear in
+  RTL: as assertions, or dropped.

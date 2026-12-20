@@ -1,13 +1,12 @@
 # Conversions: `Default`, `From` and `Into`
 
-Status: **mostly implemented** (owner decisions of 2026-10-29). `Default`,
-`Into` and the std conversions have landed (sioxc #304, #305); all three
-steps of *Order of work* are done, and struct-literal fields are store sites
-too (2026-10-30). Port connections are not yet an implicit `Into` site: the
-checker does not type a connection against its port today, and Codex's
-port-connection type checking (`src/types/connections.rs`, in progress) is
-where that site belongs. Landing it finishes this proposal. It settles sioxc #298 and the element-array half
-of #301.
+Status: **implemented** (owner decisions of 2026-10-29). `Default`, `Into`
+and the std conversions have landed (sioxc #304, #305); all three steps of
+*Order of work* are done, and struct-literal fields are store sites too
+(2026-10-30). Port connections are the last site: a connection to a newtype
+port converts through `Into` (#943, 2026-12-16), and so does an array
+literal built at run time (#967). It settles sioxc #298 and the
+element-array half of #301.
 
 Related fixes since (2026-10-30): a vector family or kernel type built from a
 struct or unpacked array needs an `impl From` for that pair (#327);
