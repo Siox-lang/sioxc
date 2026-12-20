@@ -37,6 +37,21 @@ pub(crate) struct DeclarationIndex<'a> {
     resolved: &'a Resolved,
     declarations: HashMap<DefId, Declaration<'a>>,
     implementations: HashMap<DefId, Vec<&'a ImplDecl>>,
+    /// `implementations_for`, built once: every call used to normalize every
+    /// impl's target, and constant evaluation calls it per operator use
+    /// (building a 9-value truth table spent most of a compile there).
+    /// Reset by `insert_item`. Positions, not references, so the index
+    /// stays covariant in `'a` (a cell of `&'a` would make it invariant).
+    by_owner: std::sync::OnceLock<ImplsByOwner>,
+}
+
+/// Impls keyed by the owner each selects (its entity, or its struct or
+/// scalar type) as positions `(key, index)` in `implementations`, in the
+/// order it yields them.
+#[derive(Default)]
+struct ImplsByOwner {
+    entity: HashMap<DefId, Vec<(DefId, usize)>>,
+    other: HashMap<DefId, Vec<(DefId, usize)>>,
 }
 
 /// One checked application; reuse its parameter identities for bounds and methods.
@@ -170,6 +185,7 @@ impl<'a> DeclarationIndex<'a> {
             resolved,
             declarations: HashMap::new(),
             implementations: HashMap::new(),
+            by_owner: std::sync::OnceLock::new(),
         }
     }
 
@@ -182,6 +198,7 @@ impl<'a> DeclarationIndex<'a> {
     }
 
     pub(crate) fn insert_item(&mut self, item: &'a Item) {
+        self.by_owner = std::sync::OnceLock::new();
         match item {
             Item::Struct(declaration) => {
                 if let Some(id) = self.resolved.declared(declaration.name.span) {
@@ -510,21 +527,38 @@ impl<'a> DeclarationIndex<'a> {
         &self,
         owner: DefId,
     ) -> impl Iterator<Item = &'a ImplDecl> + '_ {
-        let entity = self.entity(owner).is_some();
-        self.implementations
-            .values()
-            .flatten()
-            .copied()
-            .filter(move |implementation| {
-                let selected = if entity {
-                    self.entity_type_id(&implementation.target)
-                } else {
-                    self.structure_for_type(&implementation.target)
+        let index = self.by_owner.get_or_init(|| {
+            let mut index = ImplsByOwner::default();
+            for (key, implementations) in &self.implementations {
+                for (position, implementation) in implementations.iter().enumerate() {
+                    if let Some(owner) = self.entity_type_id(&implementation.target) {
+                        index
+                            .entity
+                            .entry(owner)
+                            .or_default()
+                            .push((*key, position));
+                    }
+                    if let Some(owner) = self
+                        .structure_for_type(&implementation.target)
                         .map(|(owner, _)| owner)
                         .or_else(|| self.scalar_type_id(&implementation.target))
-                };
-                selected == Some(owner)
-            })
+                    {
+                        index.other.entry(owner).or_default().push((*key, position));
+                    }
+                }
+            }
+            index
+        });
+        let table = if self.entity(owner).is_some() {
+            &index.entity
+        } else {
+            &index.other
+        };
+        table
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|(key, position)| self.implementations[key][*position])
     }
 
     /// Inherited members borrow the base declaration; the selected enum keeps its own ID.
