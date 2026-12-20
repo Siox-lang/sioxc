@@ -5322,6 +5322,26 @@ fn lower_format_value(
         }
     }
     let layout = operand_source_layout(value, process, context);
+    // `-> [Char]` text with no fixed shape (`pick(b)` returning `"ab"` or
+    // `"xyz"`) is runtime text, as a `let` of it is: each arm becomes a
+    // runtime string. Printed directly, it had no layout and did not lower.
+    if let Some(
+        text @ crate::types::Ty::Array {
+            elem,
+            len: 0,
+            family: None,
+            ..
+        },
+    ) = expression.and_then(|expression| context.typed.expr_type(ast::expr_span(expression)))
+    {
+        if layout.is_none() && matches!(elem.as_ref(), crate::types::Ty::Char) {
+            let text = text.clone();
+            let handle = runtime_array_copy(value, Some(&text), context);
+            if handle != value {
+                return lower_format_value(None, handle, spec, parts, process, context);
+            }
+        }
+    }
     let debug = spec.kind == crate::syntax::format::FormatKind::Debug;
     // `{:?}` is the built-in form, whatever `Display` says.
     let display = (!debug).then(|| display_function(value, context)).flatten();

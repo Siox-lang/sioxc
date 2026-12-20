@@ -428,11 +428,15 @@ impl<'a> Checker<'a> {
     // ponytail: rejected rather than folded across the leaves; that needs
     // the struct's `resolve` called on the reassembled drivers.
     fn check_struct_resolve(&mut self, implementation: &ImplDecl) {
+        // The core `Resolve`, by identity: a renamed import is it, a user
+        // trait named `Resolve` is not.
         let is_resolve = implementation
             .trait_
             .as_ref()
-            .and_then(|path| path.segments.last())
-            .is_some_and(|segment| segment.text == "Resolve");
+            .and_then(|path| self.resolved.resolved(path.span))
+            .is_some_and(|id| {
+                self.resolved.lang_of(self.trait_capability_id(id)) == Some("resolve")
+            });
         let record = self
             .struct_type_id(&implementation.target)
             .and_then(|owner| self.declarations.structure(owner))

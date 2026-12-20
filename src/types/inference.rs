@@ -714,12 +714,10 @@ impl Checker<'_> {
         };
         let id = self.resolved.resolved(root.span)?;
         let names_type = match self.resolved.kind_of(id)? {
-            DefKind::Builtin => {
-                matches!(
-                    root.segments.last()?.text.as_str(),
-                    "integer" | "natural" | "real" | "Char"
-                )
-            }
+            DefKind::Builtin => matches!(
+                self.resolved.builtin_name(id),
+                Some("integer" | "natural" | "real" | "Char")
+            ),
             DefKind::Struct | DefKind::Enum | DefKind::TypeAlias => true,
             _ => false,
         };
