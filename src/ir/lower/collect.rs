@@ -152,8 +152,8 @@ impl<'a> Lowering<'a> {
                                 }
                             }
                         }
-                        if let Some(key) = self.free_fns.type_head_key(&im.target) {
-                            self.inherent_impls.entry(key).or_default().push(im);
+                        if let Some(owner) = self.free_fns.impl_owner(&im.target) {
+                            self.inherent_impls.entry(owner).or_default().push(im);
                         }
                         if let Some(id) = type_def_id(&im.target, self.resolved) {
                             self.impls.entry(id).or_default().push(im);

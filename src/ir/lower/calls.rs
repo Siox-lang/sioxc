@@ -1064,7 +1064,8 @@ impl<'a> Lowering<'a> {
         name: &str,
         input: Option<&str>,
     ) -> Option<&'a ast::FnDecl> {
-        if let Some(impls) = self.inherent_impls.get(ty) {
+        let owner = self.free_fns.type_key_owner(ty)?;
+        if let Some(impls) = self.inherent_impls.get(&owner) {
             for im in impls {
                 for it in &im.items {
                     if let ast::ImplItem::Fn(f) = it {
@@ -1082,11 +1083,10 @@ impl<'a> Lowering<'a> {
                 return Some(f);
             }
         }
-        let owner = self.free_fns.type_key_owner(ty);
         if let Some(f) = self
             .op_impls
             .iter()
-            .filter(|(_, candidate, _)| Some(*candidate) == owner)
+            .filter(|(_, candidate, _)| *candidate == owner)
             .flat_map(|(_, _, fns)| fns.iter())
             .find(|(f, rhs, _)| {
                 // An integer literal argument adopts the owner type, as an

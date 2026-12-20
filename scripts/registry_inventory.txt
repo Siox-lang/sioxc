@@ -19,7 +19,6 @@ src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and ch
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
 src/ir/lower.rs:Lowering.implemented_traits | migration | trait IDs are resolved but applied receiver keys still need canonical identities
-src/ir/lower.rs:Lowering.inherent_impls | migration | borrowed implementation contracts still indexed by named owners
 src/ir/lower.rs:Lowering.instance_array_facts | state | concrete elaborated instance paths and their allocated array storage facts
 src/ir/lower.rs:Lowering.instance_arrays | state | flattened runtime instance-array paths in the current hierarchy
 src/ir/lower.rs:Lowering.local_array | state | current instance's flattened array value paths and concrete indices
