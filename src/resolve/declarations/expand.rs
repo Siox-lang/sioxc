@@ -13,8 +13,14 @@ pub(crate) fn normalize_aliases(
 ) {
     let mut types: HashMap<Span, VecDeque<Type>> = HashMap::new();
     let mut calls: HashMap<Span, VecDeque<Type>> = HashMap::new();
+    let families: HashSet<DefId>;
     {
         let index = DeclarationIndex::collect(resolved, modules);
+        families = index
+            .structures()
+            .filter(|(_, declaration)| is_vector_family(declaration))
+            .map(|(id, _)| id)
+            .collect();
         let problems = std::cell::RefCell::new(Vec::new());
         visit::read::modules(
             modules,
@@ -101,6 +107,10 @@ pub(crate) fn normalize_aliases(
             if !matches!(ty, Type::Generic { .. }) {
                 return;
             }
+            if let Some(bounded) = family_bounds(ty, &families, resolved) {
+                *ty = bounded;
+                return;
+            }
             if let Some(normalized) = types.get_mut(&type_span(ty)).and_then(VecDeque::pop_front) {
                 *ty = normalized;
             }
@@ -116,6 +126,27 @@ pub(crate) fn normalize_aliases(
             else {
                 return;
             };
+            if let (Expr::Path(path), [bound]) = (callee.as_ref(), type_args.as_slice()) {
+                if let Some(index) = resolved
+                    .resolved(path.span)
+                    .filter(|id| families.contains(id))
+                    .and(vector_bound(bound))
+                {
+                    let end = expr_span(&index);
+                    let at = if end.file == path.span.file {
+                        path.span.to(end)
+                    } else {
+                        path.span
+                    };
+                    **callee = Expr::Index {
+                        base: Box::new(Expr::Path(path.clone())),
+                        index: Box::new(index),
+                        span: at,
+                    };
+                    type_args.clear();
+                    return;
+                }
+            }
             let span = *span;
             let Some(normalized) = calls.get_mut(&span).and_then(VecDeque::pop_front) else {
                 return;
@@ -143,6 +174,51 @@ pub(crate) fn normalize_aliases(
     );
     debug_assert!(types.values().all(VecDeque::is_empty));
     debug_assert!(calls.values().all(VecDeque::is_empty));
+}
+
+/// A vector family, `struct unsigned([Logic]);`: its one argument is a
+/// width or range, `unsigned<8>`, read as the indexed form. The parser does
+/// this by spelling for std's names and the file's own families; this does
+/// it by identity, so a renamed import (`use S = std::bits::signed;`) reads
+/// `S<8>(x)` and `S<8>` exactly as the original name does.
+fn is_vector_family(declaration: &StructDecl) -> bool {
+    declaration.params.params.is_empty()
+        && declaration.fields.is_empty()
+        && matches!(declaration.base, Some(Type::Indexed { .. }))
+}
+
+/// The parser's `vector_bound`: the one bound of `family<..>`.
+fn vector_bound(argument: &GenericArg) -> Option<Expr> {
+    match argument {
+        GenericArg::Positional(value) => Some(value.clone()),
+        GenericArg::PositionalType(Type::Path(path)) => Some(Expr::Path(path.clone())),
+        _ => None,
+    }
+}
+
+/// `S<8>` as `S` with the indexed bound, for a family `S` by identity.
+fn family_bounds(ty: &Type, families: &HashSet<DefId>, resolved: &Resolved) -> Option<Type> {
+    let Type::Generic { base, args, span } = ty else {
+        return None;
+    };
+    let Type::Path(path) = base.as_ref() else {
+        return None;
+    };
+    if !resolved
+        .resolved(path.span)
+        .is_some_and(|id| families.contains(&id))
+    {
+        return None;
+    }
+    let [bound] = args.as_slice() else {
+        return None;
+    };
+    Some(Type::Indexed {
+        base: base.clone(),
+        index: Some(Box::new(vector_bound(bound)?)),
+        vector: true,
+        span: *span,
+    })
 }
 
 fn alias_application(ty: &Type, index: &DeclarationIndex<'_>, resolved: &Resolved) -> bool {
