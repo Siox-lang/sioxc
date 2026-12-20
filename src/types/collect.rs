@@ -283,15 +283,19 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 self.attr_targets.insert(id, a.targets.clone());
-                let boolean = matches!(self.ast_ty(&a.ty), Ty::Named(id, _)
-                    if self.resolved.lang_of(id) == Some("bool"));
-                let kind = match type_head_name(&a.ty) {
-                    _ if boolean => AttrValueTy::Bool,
-                    Some("string") | Some("str") => AttrValueTy::Str,
-                    Some("Char") if matches!(a.ty, Type::Indexed { index: None, .. }) => {
-                        AttrValueTy::Str
+                // The declared type's identity, through aliases: `[Char]` is
+                // text, never a spelling (`type I = integer;` is an integer).
+                let kind = match self.ast_ty(&a.ty) {
+                    Ty::Named(id, _) if self.resolved.lang_of(id) == Some("bool") => {
+                        AttrValueTy::Bool
                     }
-                    Some("integer") => AttrValueTy::Integer,
+                    Ty::Integer => AttrValueTy::Integer,
+                    Ty::Array {
+                        elem,
+                        len: 0,
+                        family: None,
+                        ..
+                    } if *elem == Ty::Char => AttrValueTy::Str,
                     _ => AttrValueTy::Other,
                 };
                 self.attr_value_kinds.insert(id, kind);

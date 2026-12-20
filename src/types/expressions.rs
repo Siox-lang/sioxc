@@ -920,11 +920,9 @@ impl<'a> Checker<'a> {
                         // family's; an array of scalars or structs has none,
                         // and the call did not lower (#223).
                         if let Expr::Path(path) = base.as_ref() {
-                            let kernel = path.segments.len() == 1
-                                && matches!(
-                                    path.segments[0].text.as_str(),
-                                    "integer" | "natural" | "real" | "Bool" | "Char"
-                                );
+                            let kernel = self.names_kernel_scalar(path)
+                                || matches!(self.path_ty(path), Ty::Named(id, _)
+                                    if self.resolved.lang_of(id) == Some("bool"));
                             let record = self
                                 .resolved
                                 .resolved(path.span)
@@ -1002,9 +1000,7 @@ impl<'a> Checker<'a> {
                 // A kernel conversion's argument is typed too: `real(x)` and
                 // `signed<16>(x)` dispatch to `impl From<S> for T` by `x`'s type.
                 if matches!(callee.as_ref(), Expr::Index { .. })
-                    || matches!(callee.as_ref(), Expr::Path(path)
-                    if matches!(path.segments.as_slice(), [only]
-                        if matches!(only.text.as_str(), "real" | "integer" | "natural" | "Char")))
+                    || matches!(callee.as_ref(), Expr::Path(path) if self.names_kernel_scalar(path))
                 {
                     for a in args {
                         self.type_of(a, sym);

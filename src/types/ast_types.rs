@@ -173,6 +173,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `p` names a kernel scalar (`integer`, `natural`, `real`,
+    /// `Char`) by its declaration, through aliases: a user namesake does not.
+    pub(super) fn names_kernel_scalar(&self, p: &Path) -> bool {
+        matches!(
+            self.resolved
+                .resolved(p.span)
+                .and_then(|id| self.resolved.kind_of(id)),
+            Some(DefKind::Builtin | DefKind::TypeAlias)
+        ) && matches!(
+            self.path_ty(p),
+            Ty::Integer | Ty::Natural | Ty::Real | Ty::Char
+        )
+    }
+
     /// Convert a resolved type path into a checked type. An ordinary import
     /// can use a kernel spelling without becoming that kernel declaration.
     pub(super) fn path_ty(&self, p: &Path) -> Ty {
