@@ -1259,7 +1259,7 @@ impl Compiler {
         let emitted = if debug {
             crate::llvm::emit_object_with_debug(design, &result.sources, &output)
         } else {
-            crate::llvm::emit_object(design, &output)
+            crate::llvm::emit_object_checked(design, &result.sources, &output)
         };
         match emitted {
             Ok(()) => {

@@ -16,8 +16,6 @@ use inkwell::OptimizationLevel;
 use siox::diag::SourceMap;
 use siox::ir::Design;
 
-use super::emit::build_module;
-
 /// The `(cpu, features)` the target machine is built for. With the `simd`
 /// feature it is the host's own CPU and native feature set — so the backend may
 /// use the widest vector registers the machine has (AVX / AVX-512 → 256 / 512-
@@ -77,7 +75,18 @@ fn target_machine(level: OptimizationLevel) -> Result<TargetMachine, String> {
 /// Emit `design` as a native object file at `path` (`.o`). The object exports
 /// `sx_reset`/`sx_set`/`sx_read`/`sx_settle`.
 pub fn emit_object(design: &Design, path: &Path) -> Result<(), String> {
-    emit_object_module(design, None, path, false)
+    emit_object_module(design, None, None, path, false)
+}
+
+/// [`emit_object`] for a compiled source: process code with no native
+/// lowering is an error at its location in `sources`. The object is the one
+/// [`emit_object`] writes; no source text reaches it.
+pub fn emit_object_checked(
+    design: &Design,
+    sources: &SourceMap,
+    path: &Path,
+) -> Result<(), String> {
+    emit_object_module(design, Some(sources), None, path, false)
 }
 
 /// Emit an object with the source locations needed by its fixed runtime.
@@ -86,7 +95,7 @@ pub fn emit_object_with_sources(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, false)
+    emit_object_module(design, Some(sources), Some(sources), path, false)
 }
 
 /// Emit source DWARF directly from Process IR, without LLVM optimization.
@@ -95,11 +104,12 @@ pub fn emit_object_with_debug(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, true)
+    emit_object_module(design, Some(sources), Some(sources), path, true)
 }
 
 fn emit_object_module(
     design: &Design,
+    guard: Option<&SourceMap>,
     sources: Option<&SourceMap>,
     path: &Path,
     debug: bool,
@@ -110,10 +120,7 @@ fn emit_object_module(
         OptimizationLevel::Default
     })?;
     let ctx = Context::create();
-    let module = match sources {
-        Some(sources) => super::emit::build_module_with_debug(&ctx, design, Some(sources), debug)?,
-        None => build_module(&ctx, design)?,
-    };
+    let module = super::emit::build_module_guarded(&ctx, design, guard, sources, debug)?;
     if debug {
         module.set_triple(&tm.get_triple());
         module.set_data_layout(&tm.get_target_data().get_data_layout());
