@@ -372,8 +372,7 @@ impl<'a> Checker<'a> {
                             [only] if im.params.params.iter().any(|p| p.name.text == only.text && !p.is_value())
                         ))
                     };
-                    let trait_leaf = tr.segments.last().map(|s| s.text.as_str());
-                    if trait_leaf == Some("From") && parameter(&im.target) {
+                    if trait_name.as_deref() == Some("From") && parameter(&im.target) {
                         self.error_with_help(
                             codes::TYPE_MISMATCH,
                             crate::syntax::ast::type_span(&im.target),

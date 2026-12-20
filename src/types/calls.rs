@@ -1393,7 +1393,7 @@ impl<'a> Checker<'a> {
                 // `write!(f, "fmt", ..)` appends to a `Display::fmt` output.
                 let formatter = self.type_of(&args[0], sym);
                 let is_formatter = matches!(&formatter, Ty::Named(id, _)
-                    if self.resolved.def(*id).is_some_and(|d| d.name == "Formatter"));
+                    if self.resolved.lang("formatter") == Some(*id));
                 if !is_formatter {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,

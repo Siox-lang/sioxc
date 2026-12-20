@@ -104,12 +104,12 @@ impl<'a> Checker<'a> {
                 // generic only over values (`<W: integer>`) has no opaque
                 // type, and its calls bind no type to check it with, so it
                 // is checked here (#386).
+                let integer = self.resolved.builtin("integer");
                 let value_only = f.generics.params.iter().all(|parameter| {
                     parameter
                         .bound
                         .as_ref()
-                        .and_then(type_head_name)
-                        .is_some_and(|head| head == "integer")
+                        .is_some_and(|bound| self.declarations.scalar_type_id(bound) == integer)
                 });
                 if let Some(body) = f.body.as_ref().filter(|_| !f.generics.params.is_empty()) {
                     for statement in &body.stmts {
@@ -533,10 +533,9 @@ impl<'a> Checker<'a> {
 
     /// Whether a field is an array with no length (`[unsigned<8>]`). A
     /// string (`[Char]`, an array of them) is a testbench runtime value.
-    fn unsized_field(ty: &Type) -> bool {
+    fn unsized_field(&self, ty: &Type) -> bool {
         matches!(ty, Type::Indexed { index: None, base, .. }
-            if !matches!(base.as_ref(), Type::Path(path)
-                if path.segments.last().is_some_and(|s| s.text == "Char")))
+            if self.declarations.scalar_type_id(base) != self.resolved.builtin("Char"))
     }
 
     /// Record custom attribute reads in a type's indices before expansion.
@@ -672,7 +671,7 @@ impl<'a> Checker<'a> {
                 for field in &structure.fields {
                     // `data: [unsigned<8>]` sizes no field: the struct had
                     // no layout, and its signals were dropped (#212).
-                    if Self::unsized_field(&field.ty) {
+                    if self.unsized_field(&field.ty) {
                         self.error_with_help(
                             codes::TYPE_MISMATCH,
                             crate::syntax::ast::type_span(&field.ty),
@@ -914,8 +913,8 @@ impl Checker<'_> {
         let display = im
             .trait_
             .as_ref()
-            .and_then(|tr| self.trait_key(tr))
-            .is_some_and(|key| key == "Display" || key.ends_with("::Display"));
+            .and_then(|tr| self.resolved.resolved(tr.span))
+            .is_some_and(|id| self.resolved.lang("display") == Some(id));
         if !display {
             return;
         }

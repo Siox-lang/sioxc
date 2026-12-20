@@ -55,6 +55,11 @@ impl LayoutRange {
     }
 }
 
+/// The `nominal` lowering gives a scalar layout of the `c_float` lang item, the
+/// only name the backend reads to store a C `float`. A user type's nominal is
+/// its own module-qualified key, so a user `c_float` never equals it.
+pub const C_FLOAT_NOMINAL: &str = "std::ffi::c_float";
+
 /// The representation semantics of one scalar storage leaf. Nominal identity
 /// remains on `LayoutKind::Scalar`; this enum describes how engines interpret
 /// its bits.
