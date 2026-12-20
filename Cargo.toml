@@ -29,5 +29,15 @@ name = "sioxc"
 path = "src/main.rs"
 required-features = ["cli"]
 
+# Everyday builds and tests run the compiler optimized: the test suite and
+# corpus compile thousands of siox programs, and an unoptimized `sioxc` made
+# each ~5x slower. Debug assertions and overflow checks stay on. Debug only
+# when needed, and then only the one test, unoptimized, in its own target dir
+# so the main one is not rebuilt (HOUSERULES.md section 4):
+#   CARGO_PROFILE_DEV_OPT_LEVEL=0 CARGO_TARGET_DIR=target/debug-o0 \
+#     cargo test --test NAME FILTER
+[profile.dev]
+opt-level = 1
+
 [profile.release]
 lto = "thin"

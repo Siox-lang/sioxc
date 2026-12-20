@@ -24,12 +24,6 @@ else
     echo "warning: CI pins Rust ${pin:-<unknown>}; this run uses the default" \
          "toolchain, whose lints differ. rustup toolchain install ${pin:-1.90.0}"
 fi
-# Local CI builds with opt-level 1 in its own target directory: the compiler
-# under test then runs ~5x faster through thousands of test and corpus
-# compiles, debug assertions and overflow checks stay on, and a developer's
-# own target/debug is not rebuilt on every switch between the two.
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(cd "$(dirname "$0")/.." && pwd)/target/ci}"
-export CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-1}"
 # How long a step took, as `1m05s`.
 duration() {
     local seconds="$1"
