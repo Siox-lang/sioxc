@@ -331,3 +331,54 @@ impl Probe {
     assert_values(&lines, "r", "15", 2);
     assert_values(&lines, "g", "11111", 1);
 }
+
+/// A slice of a constant table (`DOWN[2..]`, `UP[2..3]`, `UP[..2]`) is a
+/// table of the shared evaluator, relabelled by its declared range:
+/// elaboration places the branch an element selects and hardware reads the
+/// same elements, statically and by a runtime index.
+#[test]
+fn constant_table_slices_fold_in_the_shared_evaluator() {
+    let source = r#"module slices;
+
+use std::bits::unsigned;
+
+const UP: [unsigned<8>; 1..4] = [10, 20, 30, 40];
+const DOWN: [unsigned<8>; 3..0] = [10, 20, 30, 40];
+const TAIL: [unsigned<8>; 7..5] = DOWN[2..];
+const MID: [unsigned<8>; 2] = UP[2..3];
+const HEAD: [unsigned<8>; 0..1] = UP[..2];
+
+entity Leaf { val: Bit out }
+impl Leaf { val = '1'; }
+
+entity Top { sel: integer in, a: unsigned<8> out, b: unsigned<8> out, g: [Bit; 3] out }
+impl Top {
+    a = TAIL[7] + MID[1] + HEAD[0];
+    b = TAIL[sel + 5];
+    if TAIL[5] == 40 { let l0: Leaf = {}; g[0] = l0.val; } else { g[0] = '0'; }
+    if MID[0] == 20 { let l1: Leaf = {}; g[1] = l1.val; } else { g[1] = '0'; }
+    if HEAD[1] == 20 { let l2: Leaf = {}; g[2] = l2.val; } else { g[2] = '0'; }
+}
+
+#[test] entity Probe {}
+impl Probe {
+    let sel: integer = 1;
+    let a: unsigned<8>;
+    let b: unsigned<8>;
+    let g: [Bit; 3];
+    let top: Top = { .sel = sel, .a = a, .b = b, .g = g };
+    run: process {
+        await 1ns;
+        print!("a {} {}", a, TAIL[7] + MID[1] + HEAD[0]);
+        print!("b {} {}", b, TAIL[6]);
+        print!("g {:?}", g);
+        finish();
+    }
+}
+"#;
+    let (dir, _) = compile("slices", source);
+    let lines = run(&dir);
+    assert_values(&lines, "a", "60", 2);
+    assert_values(&lines, "b", "30", 2);
+    assert_values(&lines, "g", "111", 1);
+}
