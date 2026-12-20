@@ -16,6 +16,10 @@ pub(super) struct SourceShapeFrame {
     pub(super) function: bool,
     pub(super) source: Option<crate::ir::ProcessValueInline>,
     pub(super) extent: Option<crate::diag::Span>,
+    /// What an inlined body's parameters are written as (`self` the
+    /// receiver's type, `rhs` its argument's), generic arguments applied:
+    /// a call in the body binds its own impl's parameters from them.
+    pub(super) written: HashMap<DefId, ast::Type>,
 }
 
 pub(super) struct SourceShapeGuard<'a>(&'a std::cell::RefCell<Vec<SourceShapeFrame>>);
@@ -38,6 +42,7 @@ impl Lowering<'_> {
             function: true,
             source: None,
             extent: None,
+            written: HashMap::new(),
         });
         SourceShapeGuard(&self.source_shapes)
     }
@@ -255,6 +260,26 @@ impl Lowering<'_> {
         if let Some(frame) = self.source_shapes.borrow_mut().last_mut() {
             frame.values.insert(name, layout);
         }
+    }
+
+    /// Record the written types of the innermost function frame's parameters.
+    pub(super) fn bind_written_parameters(&self, written: HashMap<DefId, ast::Type>) {
+        if let Some(frame) = self.source_shapes.borrow_mut().last_mut() {
+            frame.written = written;
+        }
+    }
+
+    /// The written type of a parameter of the body being lowered.
+    pub(super) fn source_written_parameter(&self, id: DefId) -> Option<ast::Type> {
+        for frame in self.source_shapes.borrow().iter().rev() {
+            if let Some(ty) = frame.written.get(&id) {
+                return Some(ty.clone());
+            }
+            if frame.function {
+                break;
+            }
+        }
+        None
     }
 
     pub(super) fn source_bound_layout(&self, name: &str) -> Option<SourceLayout> {

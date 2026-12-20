@@ -47,6 +47,37 @@ impl Lowering<'_> {
             .instantiate_function(function, bindings.types, &values)
     }
 
+    /// What the parameters of an inlined `function` are written as, read in
+    /// the caller: `self` the receiver's type, another parameter its
+    /// argument's, or for a literal the instance's declared type. The body's
+    /// own calls bind their impls from these (`self.dot(rhs)` in a generic
+    /// operator body).
+    pub(super) fn inline_written_parameters(
+        &self,
+        function: &ast::FnDecl,
+        instance: Option<&ast::FnDecl>,
+        receiver: &ast::Expr,
+        operands: &[ast::Expr],
+    ) -> HashMap<DefId, ast::Type> {
+        let mut operands = operands.iter();
+        let mut written = HashMap::new();
+        for (index, parameter) in function.params.iter().enumerate() {
+            let argument = if parameter.is_self {
+                Some(receiver)
+            } else {
+                operands.next()
+            };
+            let ty = argument
+                .and_then(|argument| self.argument_written_type(argument))
+                .or_else(|| instance?.params.get(index)?.ty.clone());
+            if let (Some(id), Some(ty)) = (self.free_fns.declarations().parameter_id(parameter), ty)
+            {
+                written.insert(id, ty);
+            }
+        }
+        written
+    }
+
     fn bind_hardware_type(
         &self,
         pattern: &ast::Type,

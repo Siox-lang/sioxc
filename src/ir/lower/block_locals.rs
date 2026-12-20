@@ -699,10 +699,12 @@ impl<'a> Lowering<'a> {
                 _ => return None,
             };
             let declaration = self.resolved.resolved(path.span)?;
-            self.free_fns
-                .declarations()
-                .value_type(declaration)
-                .cloned()
+            self.source_written_parameter(declaration).or_else(|| {
+                self.free_fns
+                    .declarations()
+                    .value_type(declaration)
+                    .cloned()
+            })
         })
     }
 
