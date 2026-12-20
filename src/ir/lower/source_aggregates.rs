@@ -736,6 +736,7 @@ impl Lowering<'_> {
             kind: LayoutKind::Struct {
                 name: crate::types::tuple_struct_name(elems.len()),
                 view: None,
+                owner: self.free_fns.tuple_owner(elems.len()),
                 fields: elems
                     .iter()
                     .enumerate()
@@ -988,6 +989,7 @@ mod tests {
                 width: 8,
                 domain: ScalarDomain::Bits,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         }

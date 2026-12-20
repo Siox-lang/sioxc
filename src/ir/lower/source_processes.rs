@@ -631,13 +631,22 @@ fn bool_type(resolved: &Resolved) -> Option<crate::types::Ty> {
     resolved.lang("bool").map(crate::types::Ty::named)
 }
 
-/// The type a layout's type key names: the declaration whose lowering key
-/// (or qualified name) it is, never a namesake that merely shares its leaf.
-fn layout_key_type(
-    key: &str,
+/// The element type of a packed layout: its family's element enum, read
+/// from the declaration the layout records, never from its spelled key.
+fn packed_element_type(
+    layout: &crate::ir::SourceLayout,
     functions: &crate::ir::FunctionIndex<'_>,
 ) -> Option<crate::types::Ty> {
-    functions.type_key_id(key).map(crate::types::Ty::named)
+    let LayoutKind::Packed {
+        owner: Some(family),
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    functions
+        .family_element_enum(*family)
+        .map(crate::types::Ty::named)
 }
 
 /// Recover the checked value shape from the declaration-owned layout. This is
@@ -649,40 +658,29 @@ fn process_type_from_layout(
     functions: &crate::ir::FunctionIndex<'_>,
 ) -> Option<crate::types::Ty> {
     match &layout.kind {
-        LayoutKind::Scalar {
-            domain, nominal, ..
-        } => nominal
-            .as_deref()
-            .and_then(|name| layout_key_type(name, functions))
-            .or_else(|| match domain {
+        LayoutKind::Scalar { domain, owner, .. } => {
+            owner.map(crate::types::Ty::named).or(match domain {
                 crate::ir::ScalarDomain::Integer => Some(crate::types::Ty::Integer),
                 crate::ir::ScalarDomain::Natural => Some(crate::types::Ty::Natural),
                 crate::ir::ScalarDomain::Real => Some(crate::types::Ty::Real),
                 crate::ir::ScalarDomain::Character => Some(crate::types::Ty::Char),
-                crate::ir::ScalarDomain::Enum(name) => layout_key_type(name, functions),
-                crate::ir::ScalarDomain::Bits => None,
-            }),
+                crate::ir::ScalarDomain::Enum(_) | crate::ir::ScalarDomain::Bits => None,
+            })
+        }
         LayoutKind::Packed {
             width,
-            family,
+            owner,
             range,
-            element_enum,
             ..
         } => Some(crate::types::Ty::Array {
             elem: Box::new(
-                element_enum
-                    .as_deref()
-                    .and_then(|name| layout_key_type(name, functions))
-                    .unwrap_or(crate::types::Ty::Error),
+                packed_element_type(layout, functions).unwrap_or(crate::types::Ty::Error),
             ),
             len: range
                 .and_then(|range| range.len())
                 .and_then(|length| u32::try_from(length).ok())
                 .unwrap_or(*width),
-            family: layout_key_type(family, functions).and_then(|ty| match ty {
-                crate::types::Ty::Named(owner, _) => Some(owner),
-                _ => None,
-            }),
+            family: *owner,
             low: range.map_or(0, |range| range.left.min(range.right)),
         }),
         LayoutKind::Array { range, element } => Some(crate::types::Ty::Array {
@@ -703,7 +701,10 @@ fn process_type_from_layout(
                 .collect::<Option<Vec<_>>>()
                 .map(crate::types::Ty::Tuple)
         }
-        LayoutKind::Struct { name, .. } => layout_key_type(name, functions),
+        // Through a view, the value is its backing struct.
+        LayoutKind::Struct { owner, .. } => {
+            owner.map(|(head, backing)| crate::types::Ty::named(backing.unwrap_or(head)))
+        }
         LayoutKind::Opaque { .. } => None,
     }
 }
@@ -732,6 +733,7 @@ fn process_layout_with_type(
                     .expect("scalar width"),
                 domain,
                 nominal: None,
+                owner: None,
                 value_range: None,
             };
         }
@@ -764,12 +766,14 @@ pub(super) fn process_layout_same_shape(
                 domain: left_domain,
                 nominal: left_nominal,
                 value_range: left_range,
+                ..
             },
             LayoutKind::Scalar {
                 width: right_width,
                 domain: right_domain,
                 nominal: right_nominal,
                 value_range: right_range,
+                ..
             },
         ) => {
             left_width == right_width
@@ -813,11 +817,13 @@ pub(super) fn process_layout_same_shape(
                 name: left_name,
                 view: left_view,
                 fields: left_fields,
+                ..
             },
             LayoutKind::Struct {
                 name: right_name,
                 view: right_view,
                 fields: right_fields,
+                ..
             },
         ) => {
             left_name == right_name
@@ -866,24 +872,28 @@ fn process_layout_for_type_inner(
             width: 64,
             domain: crate::ir::ScalarDomain::Integer,
             nominal: None,
+            owner: None,
             value_range: None,
         },
         crate::types::Ty::Natural => LayoutKind::Scalar {
             width: 64,
             domain: crate::ir::ScalarDomain::Natural,
             nominal: None,
+            owner: None,
             value_range: None,
         },
         crate::types::Ty::Real => LayoutKind::Scalar {
             width: 64,
             domain: crate::ir::ScalarDomain::Real,
             nominal: None,
+            owner: None,
             value_range: None,
         },
         crate::types::Ty::Char => LayoutKind::Scalar {
             width: 32,
             domain: crate::ir::ScalarDomain::Character,
             nominal: None,
+            owner: None,
             value_range: None,
         },
         crate::types::Ty::Array {
@@ -914,6 +924,7 @@ fn process_layout_for_type_inner(
             LayoutKind::Packed {
                 width: *len,
                 family: key,
+                owner: Some(*family),
                 signed: crate::types::is_signed_word(context.resolved, *family),
                 range: (*len != 0).then_some(range),
                 element_enum,
@@ -964,6 +975,7 @@ fn process_layout_for_type_inner(
                     width: (u64::BITS - highest.leading_zeros()).max(1),
                     domain: crate::ir::ScalarDomain::Enum(key.clone()),
                     nominal: Some(key),
+                    owner: Some(*definition),
                     value_range: None,
                 }
             } else if info.kind == crate::resolve::DefKind::Struct {
@@ -994,6 +1006,7 @@ fn process_layout_for_type_inner(
         crate::types::Ty::Tuple(elems) => LayoutKind::Struct {
             name: crate::types::tuple_struct_name(elems.len()),
             view: None,
+            owner: context.functions.tuple_owner(elems.len()),
             fields: elems
                 .iter()
                 .enumerate()
@@ -1100,6 +1113,7 @@ fn struct_layout_with_arguments_inner(
             kind: LayoutKind::Struct {
                 name: context.functions.nominal_type_key(*definition)?,
                 view: None,
+                owner: Some(context.functions.impl_owner_of(*definition)),
                 fields,
             },
         })
@@ -5689,6 +5703,7 @@ fn lower_format_composite(
             name,
             view: None,
             fields,
+            ..
         } if crate::types::tuple_struct_arity(name).is_some() => {
             parts.push(ProcessFormatPart::Text("(".to_owned()));
             for (index, field) in fields.iter().enumerate() {
@@ -5704,7 +5719,9 @@ fn lower_format_composite(
             }
             parts.push(ProcessFormatPart::Text(")".to_owned()));
         }
-        LayoutKind::Struct { name, view, fields } => {
+        LayoutKind::Struct {
+            name, view, fields, ..
+        } => {
             let shown = view.as_deref().unwrap_or(name);
             let shown = shown.rsplit("::").next().unwrap_or(shown);
             if fields.is_empty() {
@@ -5759,7 +5776,7 @@ fn lower_format_composite(
             // An element read is the element type's whole value (a `Logic`
             // discriminant, four bits), as in `element_match`: one bit made
             // `{:?}` of any newtype over `Logic[N]` fail to generate.
-            let element_layout = layout_key_type(element, context.functions)
+            let element_layout = packed_element_type(layout, context.functions)
                 .and_then(|ty| process_layout_for_type(&ty, layout.span, context))
                 .unwrap_or_else(|| crate::ir::SourceLayout {
                     span: layout.span,
@@ -5767,6 +5784,7 @@ fn lower_format_composite(
                         width: 1,
                         domain: crate::ir::ScalarDomain::Enum(element.clone()),
                         nominal: Some(element.clone()),
+                        owner: None,
                         value_range: None,
                     },
                 });
@@ -6031,6 +6049,7 @@ fn packed_slice_layout(
 ) -> Option<crate::ir::SourceLayout> {
     let LayoutKind::Packed {
         family,
+        owner,
         signed,
         element_enum,
         ..
@@ -6043,6 +6062,7 @@ fn packed_slice_layout(
         kind: LayoutKind::Packed {
             width: u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?,
             family: family.clone(),
+            owner: *owner,
             signed: *signed,
             range: Some(crate::ir::LayoutRange { left, right }),
             element_enum: element_enum.clone(),
@@ -6354,9 +6374,7 @@ fn process_index_type(
             LayoutKind::Array { element, .. } => {
                 process_type_from_layout(element, context.functions)
             }
-            LayoutKind::Packed { element_enum, .. } => element_enum
-                .as_deref()
-                .and_then(|name| layout_key_type(name, context.functions)),
+            LayoutKind::Packed { .. } => packed_element_type(layout, context.functions),
             _ => None,
         })
         .or_else(|| match process_value_type(base, context)? {
@@ -7405,13 +7423,13 @@ fn element_match<'a>(
     let layout = operand_source_layout(scrutinee, process, context)?;
     let LayoutKind::Packed {
         range: Some(range),
-        element_enum: Some(element),
+        element_enum: Some(_),
         ..
     } = &layout.kind
     else {
         return None;
     };
-    let element_type = layout_key_type(element, context.functions)?;
+    let element_type = packed_element_type(&layout, context.functions)?;
     let owner = process_impl_owner(&element_type, context)?;
     let function = context
         .functions
@@ -7853,13 +7871,13 @@ fn match_metavalue_warning(
     let layout = operand_source_layout(scrutinee, process, context)?;
     let LayoutKind::Packed {
         range: Some(range),
-        element_enum: Some(element),
+        element_enum: Some(_),
         ..
     } = &layout.kind
     else {
         return None;
     };
-    let element_type = layout_key_type(element, context.functions)?;
+    let element_type = packed_element_type(&layout, context.functions)?;
     let owner = process_impl_owner(&element_type, context)?;
     let check = context
         .functions
@@ -8766,6 +8784,7 @@ fn generic_struct_layout_inner(
             kind: LayoutKind::Struct {
                 name: context.functions.type_head_key(head)?,
                 view: None,
+                owner: context.functions.impl_owner(head),
                 fields,
             },
         })
@@ -10176,8 +10195,7 @@ fn lower_process_raw_resize(
             };
             let definition = context.resolved.resolved(path.span)?;
             let family = definition;
-            let family_key = context.functions.nominal_type_key(definition)?;
-            let element = context.design.array_element_of_family.get(&family_key)?;
+            let element = context.functions.family_element_enum(definition)?;
             // A bound is a constant, or a function's value parameter bound
             // at its call (`unsigned<W>(v)` of `slice_lo<W>` with `W` taken
             // from the result, #564), which lowers to one.
@@ -10214,10 +10232,7 @@ fn lower_process_raw_resize(
                     family: Some(target_family),
                     ..
                 }) => (elem.clone(), *target_family),
-                _ => (
-                    Box::new(layout_key_type(element, context.functions)?),
-                    family,
-                ),
+                _ => (Box::new(crate::types::Ty::named(element)), family),
             };
             crate::types::Ty::Array {
                 elem,
@@ -11882,6 +11897,7 @@ fn instance_array_layout(
                 kind: LayoutKind::Struct {
                     name: name.clone(),
                     view: None,
+                    owner: None,
                     fields,
                 },
             }),
@@ -17634,6 +17650,7 @@ fn value_ref_with_type_inner(
                 kind: LayoutKind::Struct {
                     name: process_type_key(struct_type, context)?,
                     view: None,
+                    owner: process_impl_owner(struct_type, context),
                     fields,
                 },
             })
@@ -19106,6 +19123,7 @@ mod tests {
                     width,
                     domain,
                     nominal,
+                    owner: None,
                     value_range,
                 },
             },
@@ -19115,6 +19133,7 @@ mod tests {
             kind: LayoutKind::Struct {
                 name: "shapes::ForeignRecord".into(),
                 view: None,
+                owner: None,
                 fields: vec![
                     scalar(
                         "quot",
@@ -19260,7 +19279,7 @@ mod tests {
     }
 
     #[test]
-    fn packed_layout_recovery_qualifies_only_unambiguous_semantic_owners() {
+    fn packed_layout_recovery_reads_the_recorded_owner_not_the_spelling() {
         let mut sources = [
             "module model; pub enum Cell { A, B } pub struct Word([Cell]);",
             "module other; pub struct Other(integer);",
@@ -19282,37 +19301,48 @@ mod tests {
                     .collect::<Vec<_>>();
                 let resolved = crate::resolve::resolve(&mut modules, &mut sink);
                 assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-                let functions = crate::ir::FunctionIndex::new(&resolved);
+                let mut functions = crate::ir::FunctionIndex::new(&resolved);
+                for item in modules.iter().flat_map(|module| &module.items) {
+                    functions.insert_declaration(item);
+                }
+                let declared = |name: &str| {
+                    (0..resolved.defs().len())
+                        .map(|index| DefId(index as u32))
+                        .find(|id| resolved.qualified_name(*id).as_deref() == Some(name))
+                };
+                let (word, cell) = (declared("model::Word"), declared("model::Cell"));
+                assert!(word.is_some() && cell.is_some());
                 let span = crate::diag::Span::new(FileId(0), 0..1);
-                for (physical, semantic) in [
-                    ("model::Word", "model::Word"),
-                    ("Word", if collision { "Word" } else { "model::Word" }),
-                    ("unresolved", "unresolved"),
-                ] {
-                    let layout = SourceLayout {
-                        span,
-                        kind: LayoutKind::Packed {
-                            width: 9,
-                            family: physical.into(),
-                            signed: false,
-                            range: Some(crate::ir::LayoutRange { left: 8, right: 0 }),
-                            element_enum: Some("model::Cell".into()),
-                        },
-                    };
-                    let crate::types::Ty::Array {
-                        elem, len, family, ..
-                    } = process_type_from_layout(&layout, &functions).unwrap()
-                    else {
-                        panic!("packed layout must recover an array");
-                    };
-                    // A family is an identity: an unknown or ambiguous
-                    // spelling recovers none.
-                    assert_eq!(
-                        family.and_then(|family| resolved.qualified_name(family)),
-                        semantic.contains("::").then(|| semantic.to_string())
-                    );
-                    assert_eq!(len, 9);
-                    assert_eq!(Some(*elem), layout_key_type("model::Cell", &functions));
+                // The recorded declaration decides, however the family is
+                // spelled and whatever namesake is loaded; none recovers none.
+                for physical in ["model::Word", "Word", "unresolved"] {
+                    for owner in [word, None] {
+                        let layout = SourceLayout {
+                            span,
+                            kind: LayoutKind::Packed {
+                                width: 9,
+                                family: physical.into(),
+                                owner,
+                                signed: false,
+                                range: Some(crate::ir::LayoutRange { left: 8, right: 0 }),
+                                element_enum: Some("model::Cell".into()),
+                            },
+                        };
+                        let crate::types::Ty::Array {
+                            elem, len, family, ..
+                        } = process_type_from_layout(&layout, &functions).unwrap()
+                        else {
+                            panic!("packed layout must recover an array");
+                        };
+                        assert_eq!(family, owner);
+                        assert_eq!(len, 9);
+                        assert_eq!(
+                            *elem,
+                            owner
+                                .and(cell)
+                                .map_or(crate::types::Ty::Error, crate::types::Ty::named)
+                        );
+                    }
                 }
             }
             sources.reverse();
@@ -19736,6 +19766,7 @@ mod tests {
                         width: ty.bit_width().unwrap(),
                         domain,
                         nominal: None,
+                        owner: None,
                         value_range: None,
                     },
                 }
@@ -19747,6 +19778,7 @@ mod tests {
                 width: 4,
                 domain: crate::ir::ScalarDomain::Integer,
                 nominal: None,
+                owner: None,
                 value_range: Some((0, 10)),
             },
         };
@@ -19771,6 +19803,7 @@ mod tests {
             kind: LayoutKind::Packed {
                 width: 8,
                 family: "Format".into(),
+                owner: None,
                 signed: false,
                 range: Some(crate::ir::LayoutRange { left: 3, right: -4 }),
                 element_enum: None,

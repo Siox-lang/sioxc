@@ -806,6 +806,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Integer,
                 nominal: Some("integer".into()),
+                owner: None,
                 value_range: Some((-8, 7)),
             },
         };
@@ -856,6 +857,7 @@ mod tests {
                         width: 1,
                         domain: ScalarDomain::Bits,
                         nominal: None,
+                        owner: None,
                         value_range: None,
                     },
                 },
@@ -958,6 +960,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Integer,
                 nominal: Some("integer".into()),
+                owner: None,
                 value_range: Some((-8, 7)),
             },
         };

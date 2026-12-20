@@ -48,6 +48,7 @@ fn constant_storage_queries_use_each_declared_layout() {
                     width: 64,
                     domain,
                     nominal: None,
+                    owner: None,
                     value_range: None,
                 },
             }),
@@ -76,6 +77,7 @@ fn constant_storage_queries_use_each_declared_layout() {
                 kind: LayoutKind::Packed {
                     width,
                     family: "UserWord".to_string(),
+                    owner: None,
                     signed: false,
                     range: None,
                     element_enum: None,
@@ -104,6 +106,7 @@ fn constant_storage_queries_use_each_declared_layout() {
                 width: 64,
                 domain: ScalarDomain::Integer,
                 nominal: None,
+                owner: None,
                 value_range: Some((0, 7)),
             },
         }),

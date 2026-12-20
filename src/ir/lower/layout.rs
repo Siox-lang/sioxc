@@ -61,6 +61,7 @@ impl<'a> Lowering<'a> {
                 name: representation,
                 view,
                 fields,
+                ..
             } => {
                 self.local_struct.insert(
                     name.to_string(),
@@ -120,6 +121,7 @@ impl<'a> Lowering<'a> {
                 domain,
                 nominal,
                 value_range,
+                ..
             } => {
                 self.add_signal(entity, name, *width, declaration_span);
                 let Some(&id) = self.locals.get(name) else {
@@ -177,12 +179,14 @@ impl<'a> Lowering<'a> {
             let definition = self.resolved.declared(declaration.name.span)?;
             return self.out.type_layouts.get(&definition).cloned();
         }
+        let owner = self.free_fns.enum_key_id(name)?;
         Some(SourceLayout {
             span,
             kind: LayoutKind::Scalar {
-                width: self.free_fns.enum_width(self.free_fns.enum_key_id(name)?)?,
+                width: self.free_fns.enum_width(owner)?,
                 domain: ScalarDomain::Enum(name.to_owned()),
                 nominal: Some(name.to_owned()),
+                owner: Some(owner),
                 value_range: None,
             },
         })
@@ -208,6 +212,7 @@ impl<'a> Lowering<'a> {
                     width: 32,
                     domain: ScalarDomain::Character,
                     nominal: None,
+                    owner: None,
                     value_range: None,
                 },
             }),
@@ -264,6 +269,7 @@ impl<'a> Lowering<'a> {
                 kind: LayoutKind::Struct {
                     name: rendered,
                     view: None,
+                    owner: self.free_fns.impl_owner(&ty),
                     fields: elems
                         .iter()
                         .enumerate()
@@ -333,7 +339,12 @@ impl<'a> Lowering<'a> {
             expanding.remove(&recursion_key);
             return SourceLayout {
                 span,
-                kind: LayoutKind::Struct { name, view, fields },
+                kind: LayoutKind::Struct {
+                    name,
+                    view,
+                    owner: self.free_fns.impl_owner(&ty),
+                    fields,
+                },
             };
         }
 
@@ -390,18 +401,23 @@ impl<'a> Lowering<'a> {
                     range,
                     element_enum: self.family_element_enum(owner),
                     family,
+                    owner: Some(owner),
                     signed: self.family_signed(owner),
                 },
             };
         }
 
-        if let Some((width, enum_name)) = self.enum_representation(&ty) {
+        if let Some((width, owner, enum_name)) = self
+            .enum_representation_owner(&ty)
+            .and_then(|(width, owner)| Some((width, owner, self.free_fns.enum_id_key(owner)?)))
+        {
             return SourceLayout {
                 span,
                 kind: LayoutKind::Scalar {
                     width,
                     domain: ScalarDomain::Enum(enum_name.clone()),
                     nominal: Some(enum_name),
+                    owner: Some(owner),
                     value_range: None,
                 },
             };
@@ -418,6 +434,7 @@ impl<'a> Lowering<'a> {
                         ScalarDomain::Integer
                     },
                     nominal: None,
+                    owner: None,
                     value_range,
                 },
             };
@@ -425,6 +442,11 @@ impl<'a> Lowering<'a> {
 
         let width = type_width(&ty, env, &self.free_fns);
         let head = self.free_fns.type_head_key(&ty);
+        // A kernel scalar carries no nominal name or owner.
+        let nominal = !matches!(
+            head.as_deref(),
+            Some("integer" | "natural" | "real" | "Char")
+        );
         let domain = match head.as_deref() {
             Some("real") => Some(ScalarDomain::Real),
             Some("integer") => Some(ScalarDomain::Integer),
@@ -451,12 +473,11 @@ impl<'a> Lowering<'a> {
                 kind: LayoutKind::Scalar {
                     width,
                     domain,
+                    owner: nominal.then(|| self.free_fns.type_head_id(&ty)).flatten(),
                     nominal: if c_float {
                         Some("std::ffi::c_float".to_string())
                     } else {
-                        head.filter(|name| {
-                            !matches!(name.as_str(), "integer" | "natural" | "real" | "Char")
-                        })
+                        head.filter(|_| nominal)
                     },
                     value_range: None,
                 },
@@ -554,32 +575,8 @@ impl<'a> Lowering<'a> {
 
     /// The element enum of an array family, so companions can render variants.
     pub(super) fn family_element_enum(&self, family: DefId) -> Option<String> {
-        let mut current = family;
-        let mut seen = HashSet::new();
-        while seen.insert(current) {
-            let base = self
-                .free_fns
-                .declarations()
-                .structure(current)?
-                .base
-                .as_ref()?;
-            let representation = self
-                .free_fns
-                .declarations()
-                .array_representation(base)
-                .or_else(|| self.free_fns.normalize_type(base))?;
-            let element = match representation.as_ref() {
-                ast::Type::Indexed { base, .. } => base.as_ref(),
-                base @ ast::Type::Path(_) => base,
-                _ => return None,
-            };
-            let head = self.free_fns.type_head_id(element)?;
-            if self.free_fns.enum_width(head).is_some() {
-                return self.free_fns.enum_id_key(head);
-            }
-            current = head;
-        }
-        None
+        self.free_fns
+            .enum_id_key(self.free_fns.family_element_enum(family)?)
     }
 
     /// A family's packed layout at `len` elements labelled down to `low`.
@@ -592,6 +589,7 @@ impl<'a> Lowering<'a> {
         Some(LayoutKind::Packed {
             width: len,
             family: self.free_fns.nominal_type_key(family)?,
+            owner: Some(family),
             signed: self.family_signed(family),
             range: Some(LayoutRange {
                 left: low + i64::from(len) - 1,
@@ -663,6 +661,12 @@ impl<'a> Lowering<'a> {
     /// The bit width of `ty` if it names a known enum or a fieldless nominal
     /// type whose representation ultimately derives from one.
     pub(super) fn enum_representation(&self, ty: &ast::Type) -> Option<(u32, String)> {
+        let (width, owner) = self.enum_representation_owner(ty)?;
+        Some((width, self.free_fns.enum_id_key(owner)?))
+    }
+
+    /// [`Self::enum_representation`] with the enum's declaration.
+    pub(super) fn enum_representation_owner(&self, ty: &ast::Type) -> Option<(u32, DefId)> {
         let ast::Type::Path(_) = ty else {
             return None;
         };
@@ -681,7 +685,7 @@ impl<'a> Lowering<'a> {
                 return None;
             }
             if let Some(width) = self.free_fns.enum_width(owner) {
-                return Some((width, self.free_fns.enum_id_key(owner)?));
+                return Some((width, owner));
             }
             let declaration = declarations.structure(owner)?;
             if !declaration.fields.is_empty() {

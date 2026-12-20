@@ -61,6 +61,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
                         width: 8, // Existing packed metadata ABI: four-bit enum discriminants.
                         domain: ScalarDomain::Enum(name.clone()),
                         nominal: Some(name.clone()),
+                        owner: None,
                         value_range: None,
                     },
                 }),
@@ -73,6 +74,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
                 LayoutKind::Struct {
                     name: format!("{name} bit positions"),
                     view: None,
+                    owner: None,
                     fields: vec![siox::ir::LayoutField {
                         name: "bits".into(),
                         direction: None,

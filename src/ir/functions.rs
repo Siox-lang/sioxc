@@ -889,6 +889,31 @@ impl<'a> FunctionIndex<'a> {
             .any(|name| self.resolved.builtin(name) == Some(id))
     }
 
+    /// The element enum of an array family (`Logic` of `struct Word([Logic])`,
+    /// through nested newtypes), so companions can render variants.
+    pub(crate) fn family_element_enum(&self, family: DefId) -> Option<DefId> {
+        let mut current = family;
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(current) {
+            let base = self.declarations.structure(current)?.base.as_ref()?;
+            let representation = self
+                .declarations
+                .array_representation(base)
+                .or_else(|| self.normalize_type(base))?;
+            let element = match representation.as_ref() {
+                ast::Type::Indexed { base, .. } => base.as_ref(),
+                base @ ast::Type::Path(_) => base,
+                _ => return None,
+            };
+            let head = self.type_head_id(element)?;
+            if self.resolved.kind_of(head) == Some(crate::resolve::DefKind::Enum) {
+                return Some(head);
+            }
+            current = head;
+        }
+        None
+    }
+
     /// Whether `function` is declared to return `owner` itself: a written
     /// `Self`, or a return type resolving to that declaration. A namesake
     /// that merely shares its spelling (`a::Word` returned from an impl on
@@ -960,11 +985,16 @@ impl<'a> FunctionIndex<'a> {
                     .then_some(())?;
                 Some((self.canonical_owner(view), Some(self.impl_owner(target)?.0)))
             }
-            ast::Type::Tuple { elems, .. } => Some((
-                self.type_key_id(&crate::types::tuple_struct_name(elems.len()))?,
-                None,
-            )),
+            ast::Type::Tuple { elems, .. } => self.tuple_owner(elems.len()),
         }
+    }
+
+    /// The owner of the struct a tuple of `arity` elements lowers to.
+    pub(crate) fn tuple_owner(&self, arity: usize) -> Option<ImplOwner> {
+        Some((
+            self.type_key_id(&crate::types::tuple_struct_name(arity))?,
+            None,
+        ))
     }
 
     /// The declaration a type path names, as [`Self::type_path_key`] selects it.

@@ -241,6 +241,7 @@ impl<'a> Lowering<'a> {
             kind: LayoutKind::Packed {
                 width: target_width,
                 family: target.to_string(),
+                owner: family,
                 signed: self.family_key_signed(target),
                 range: Some(LayoutRange { left, right }),
                 element_enum: family.and_then(|family| self.family_element_enum(family)),
@@ -342,6 +343,7 @@ impl<'a> Lowering<'a> {
                     kind: LayoutKind::Packed {
                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
                         family: self.free_fns.nominal_type_key(family)?,
+                        owner: Some(family),
                         signed: super::source_processes::integer_word_signedness(
                             family,
                             &self.free_fns,

@@ -506,6 +506,7 @@ mod tests {
                 width: 64,
                 domain: ScalarDomain::Integer,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };
@@ -547,6 +548,7 @@ mod tests {
                 width: 64,
                 domain: ScalarDomain::Real,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };

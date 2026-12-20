@@ -1017,12 +1017,14 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 domain: left_domain,
                 nominal: left_nominal,
                 value_range: left_range,
+                ..
             },
             LayoutKind::Scalar {
                 width: right_width,
                 domain: right_domain,
                 nominal: right_nominal,
                 value_range: right_range,
+                ..
             },
         ) => {
             left_width == right_width
@@ -1066,11 +1068,13 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 name: left_name,
                 view: left_view,
                 fields: left_fields,
+                ..
             },
             LayoutKind::Struct {
                 name: right_name,
                 view: right_view,
                 fields: right_fields,
+                ..
             },
         ) => {
             left_name == right_name

@@ -618,6 +618,7 @@ fn result_local(
                     width,
                     domain: crate::ir::ScalarDomain::Bits,
                     nominal: None,
+                    owner: None,
                     value_range: None,
                 },
             })

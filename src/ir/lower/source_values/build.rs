@@ -541,6 +541,7 @@ mod tests {
             kind: LayoutKind::Packed {
                 width: 128,
                 family: "UserWord".into(),
+                owner: None,
                 signed: false,
                 element_enum: None,
                 range: Some(LayoutRange {

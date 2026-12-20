@@ -121,6 +121,9 @@ pub enum LayoutKind {
         domain: ScalarDomain,
         /// The declared type's name, when it has a nominal identity.
         nominal: Option<String>,
+        /// The declaration `nominal` (or an enum `domain`) spells, when it
+        /// has one: lowering selects implementations by it, never by name.
+        owner: Option<crate::resolve::DefId>,
         /// Dynamic value constraint for ranged numerics, not an index range.
         value_range: Option<(i64, i64)>,
     },
@@ -130,6 +133,8 @@ pub enum LayoutKind {
         width: u32,
         /// The nominal vector family, such as `unsigned`.
         family: String,
+        /// The family's declaration, which `family` spells.
+        owner: Option<crate::resolve::DefId>,
         /// Whether the value is two's complement (`signed`, by the family's
         /// lang role), so resizing extends its top bit and debuggers and C
         /// read it as a signed integer.
@@ -153,6 +158,10 @@ pub enum LayoutKind {
         name: String,
         /// Applied directional view, when this value was declared through one.
         view: Option<String>,
+        /// The declarations `view` and `name` spell, as an implementation
+        /// owner: `(view, Some(struct))` through a view, else `(struct,
+        /// None)`. A tuple or an anonymous aggregate has none.
+        owner: Option<(crate::resolve::DefId, Option<crate::resolve::DefId>)>,
         /// The fields, in declaration order.
         fields: Vec<LayoutField>,
     },

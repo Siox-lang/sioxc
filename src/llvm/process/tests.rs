@@ -18,6 +18,7 @@ fn storage_events_fit_boolean_layouts_without_inheriting_storage_width() {
                         width: 64,
                         domain: siox::ir::ScalarDomain::Integer,
                         nominal: None,
+                        owner: None,
                         value_range: None,
                     },
                 }),
@@ -43,6 +44,7 @@ fn storage_events_fit_boolean_layouts_without_inheriting_storage_width() {
             width,
             domain: siox::ir::ScalarDomain::Enum("Condition".into()),
             nominal: Some("Condition".into()),
+            owner: None,
             value_range: None,
         },
     };
@@ -111,6 +113,7 @@ fn string_return_boundary_preserves_array_types_and_payload_widths() {
                         width: 32,
                         domain: ScalarDomain::Character,
                         nominal: Some("Char".into()),
+                        owner: None,
                         value_range: None,
                     },
                 }),
@@ -318,6 +321,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
             kind: LayoutKind::Struct {
                 name: "Pair".into(),
                 view: None,
+                owner: None,
                 fields: fields
                     .into_iter()
                     .enumerate()
@@ -330,6 +334,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
                                 width,
                                 domain,
                                 nominal: None,
+                                owner: None,
                                 value_range: None,
                             },
                         },
@@ -512,6 +517,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                     kind: siox::ir::LayoutKind::Struct {
                         name: "Bundle".into(),
                         view: None,
+                        owner: None,
                         fields: ["used", "unused"]
                             .into_iter()
                             .map(|name| siox::ir::LayoutField {
@@ -523,6 +529,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                                         width: 64,
                                         domain: siox::ir::ScalarDomain::Integer,
                                         nominal: None,
+                                        owner: None,
                                         value_range: None,
                                     },
                                 },
@@ -805,6 +812,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
         kind: LayoutKind::Struct {
             name: "FixtureRecord".into(),
             view: None,
+            owner: None,
             fields: vec![
                 siox::ir::LayoutField {
                     name: "count".into(),
@@ -815,6 +823,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                             width: 64,
                             domain: siox::ir::ScalarDomain::Integer,
                             nominal: None,
+                            owner: None,
                             value_range: None,
                         },
                     },
@@ -831,6 +840,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                                 kind: LayoutKind::Packed {
                                     width,
                                     family: "FixtureWord".into(),
+                                    owner: None,
                                     signed: false,
                                     range: Some(LayoutRange {
                                         left: i64::from(width) - 1,
@@ -929,6 +939,7 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
         kind: LayoutKind::Packed {
             width: 128,
             family: "FixtureWord".into(),
+            owner: None,
             signed: false,
             range: Some(LayoutRange {
                 left: 127,
@@ -1187,6 +1198,7 @@ fn branch_cache_retains_values_not_replaced_keys_or_invalidated_reads() {
             width: 64,
             domain: siox::ir::ScalarDomain::Integer,
             nominal: None,
+            owner: None,
             value_range: None,
         },
     };

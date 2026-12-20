@@ -961,6 +961,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Integer,
                 nominal: Some("integer".into()),
+                owner: None,
                 value_range: None,
             },
         };
@@ -1065,6 +1066,7 @@ mod tests {
                 width: 5,
                 domain: ScalarDomain::Enum("TestLogic".into()),
                 nominal: Some("TestLogic".into()),
+                owner: None,
                 value_range: None,
             },
         };
@@ -1109,6 +1111,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Enum("Logic".into()),
                 nominal: Some("Logic".into()),
+                owner: None,
                 value_range: None,
             },
         };
@@ -1186,6 +1189,7 @@ mod tests {
             kind: LayoutKind::Packed {
                 width: 81,
                 family: "UserWord".to_string(),
+                owner: None,
                 signed: false,
                 range: Some(crate::ir::LayoutRange { left: 80, right: 0 }),
                 element_enum: None,
@@ -1210,6 +1214,7 @@ mod tests {
             LayoutKind::Packed {
                 width: 80,
                 family: "UserWord".to_string(),
+                owner: None,
                 signed: false,
                 range: Some(crate::ir::LayoutRange { left: 79, right: 0 }),
                 element_enum: None,
@@ -1217,6 +1222,7 @@ mod tests {
             LayoutKind::Packed {
                 width: 81,
                 family: "OtherWord".to_string(),
+                owner: None,
                 signed: false,
                 range: Some(crate::ir::LayoutRange { left: 80, right: 0 }),
                 element_enum: None,
@@ -1224,6 +1230,7 @@ mod tests {
             LayoutKind::Packed {
                 width: 81,
                 family: "UserWord".to_string(),
+                owner: None,
                 signed: false,
                 range: Some(crate::ir::LayoutRange { left: 0, right: 80 }),
                 element_enum: None,
@@ -1252,6 +1259,7 @@ mod tests {
                 width: 64,
                 domain: ScalarDomain::Integer,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };
@@ -1308,6 +1316,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Integer,
                 nominal: Some("integer".to_owned()),
+                owner: None,
                 value_range: Some((-8, 7)),
             },
         };

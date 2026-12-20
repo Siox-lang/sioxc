@@ -1060,6 +1060,7 @@ fn process_aggregate_layout_requires_canonical_packed_width() {
             width: 8,
             domain: ScalarDomain::Bits,
             nominal: None,
+            owner: None,
             value_range: None,
         },
     };
@@ -1110,6 +1111,7 @@ fn process_aggregate_layout_requires_canonical_packed_width() {
                     width: 1,
                     domain: ScalarDomain::Bits,
                     nominal: None,
+                    owner: None,
                     value_range: None,
                 },
             }),

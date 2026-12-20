@@ -541,6 +541,7 @@ pub(super) fn process_packed_meta_supported(
         ProcessValueKind::Concat(parts) => {
             let LayoutKind::Packed {
                 family,
+                owner,
                 signed,
                 element_enum,
                 ..
@@ -560,6 +561,7 @@ pub(super) fn process_packed_meta_supported(
                     kind: LayoutKind::Packed {
                         width: part_width,
                         family: family.clone(),
+                        owner: *owner,
                         signed: *signed,
                         range: Some(LayoutRange {
                             left: 0,

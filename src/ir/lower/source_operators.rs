@@ -162,6 +162,7 @@ impl Lowering<'_> {
                             range: operand.range.map(|(left, right)| LayoutRange { left, right }),
                             element_enum: self.array_element_enum(&family),
                             signed: self.family_key_signed(&family),
+                            owner: self.family_of_key(&family),
                             family,
                         },
                     }
