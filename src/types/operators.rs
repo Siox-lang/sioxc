@@ -27,7 +27,7 @@ impl<'a> Checker<'a> {
             if constant(self, operand).is_some() {
                 continue;
             }
-            let Some(v) = constant(self, lit) else {
+            let Some(v) = constant(self, lit).filter(|_| !self.packed_value(lit)) else {
                 continue;
             };
             if let Ty::Array {

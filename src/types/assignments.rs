@@ -506,6 +506,19 @@ impl<'a> Checker<'a> {
     /// A constant that a sized vector cannot hold is an error in an
     /// initializer or assignment, as it already is in a conversion or a
     /// comparison: `let k: unsigned<8> = 300;` stored 44 in silence.
+    /// A packed value already has a width: `A + B` of two `unsigned<8>`
+    /// wraps at 8 bits, and a call returning one is that word. It is no
+    /// integer to fit, and its division by zero is 0 (language.md 3.25).
+    pub(super) fn packed_value(&self, value: &Expr) -> bool {
+        matches!(
+            self.expr_types.borrow().get(&expr_span(value)),
+            Some(Ty::Array {
+                family: Some(_),
+                ..
+            })
+        ) && Self::fit_literal(value).is_none()
+    }
+
     pub(super) fn check_literal_fit(&mut self, lhs: &Ty, value: &Expr) {
         match (lhs, value) {
             (
@@ -516,16 +529,7 @@ impl<'a> Checker<'a> {
                 },
                 _,
             ) => {
-                // A packed value already has a width: `A + B` of two
-                // `unsigned<8>` wraps at 8 bits, it is no integer to fit.
-                let packed = matches!(
-                    self.expr_types.borrow().get(&expr_span(value)),
-                    Some(Ty::Array {
-                        family: Some(_),
-                        ..
-                    })
-                );
-                if packed && Self::fit_literal(value).is_none() {
+                if self.packed_value(value) {
                     return;
                 }
                 if let Some(constant) = self

@@ -534,6 +534,18 @@ impl Environment for WordConstants<'_, '_> {
     }
 
     fn binding(&self, path: &ast::Path) -> Option<Binding<'_>> {
+        // A packed word built by a call: lowering folded it, through the
+        // interpreter first, and its fallback when the interpreter could not.
+        if let Some(owner) = self.fns.constant_owner(path) {
+            if let (Some(constant), Some(word)) = (
+                self.fns.declarations().constant(owner),
+                self.fns.constant_word(owner, ""),
+            ) {
+                if self.fns.constant_source().shares_word(constant) {
+                    return Some(Binding::Value(consteval::Value::Integer(i128::from(word))));
+                }
+            }
+        }
         self.fns.constant_source().binding(path).or_else(|| {
             let value = match self.fns.constant_owner(path) {
                 // A constant the interpreter cannot type, by its identity.

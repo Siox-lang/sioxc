@@ -604,6 +604,41 @@ impl<'i, 'a> Source<'i, 'a> {
         Ok(selected)
     }
 
+    /// The `suffix` function of the one `impl Suffix<"symbol", _>`, by the
+    /// trait's lang role: `10ns` is `time`'s. `None` when none or several
+    /// declare the symbol.
+    pub(super) fn suffix_function(&self, symbol: &str) -> Option<SelectedFunction<'a>> {
+        let mut seen = HashSet::new();
+        let mut found = None;
+        for implementation in self.declarations.implementations().chain(
+            self.functions
+                .into_iter()
+                .flat_map(|functions| functions.implementations()),
+        ) {
+            if !seen.insert(std::ptr::from_ref(implementation))
+                || implementation
+                    .trait_
+                    .as_ref()
+                    .and_then(|path| self.resolved().resolved(path.span))
+                    .and_then(|id| self.resolved().lang_of(id))
+                    != Some("suffix")
+                || !matches!(implementation.trait_args.first(),
+                    Some(GenericArg::Positional(Expr::StrLit { text, .. })) if text == symbol)
+            {
+                continue;
+            }
+            let function = implementation.items.iter().find_map(|item| match item {
+                ImplItem::Fn(function) if function.name.text == "suffix" => Some(function),
+                _ => None,
+            })?;
+            if found.is_some() {
+                return None;
+            }
+            found = Some(self.selected_impl_function(function, implementation)?);
+        }
+        found
+    }
+
     pub(crate) fn binding(&self, path: &Path) -> Option<Binding<'a>> {
         if let Some(constant) = self.declarations.constant_path(path).or_else(|| {
             self.functions
@@ -611,9 +646,9 @@ impl<'i, 'a> Source<'i, 'a> {
         }) {
             // A packed word (`MASK: unsigned<64> = 1 << 63`) is evaluated at
             // its declared width by the interpreter, like any typed constant.
-            if !self.supported(&constant.ty, None)
+            if !self.supported_constant(&constant.ty)
                 && (self.packed_word_index(&constant.ty).is_none()
-                    || !self.closed_word(&constant.value, &mut HashSet::new()))
+                    || !self.closed_word(&constant.value, true, &mut HashSet::new()))
             {
                 return None;
             }
@@ -624,6 +659,28 @@ impl<'i, 'a> Source<'i, 'a> {
         }
         let (owner, variant) = self.declarations.enum_variant(path)?;
         Some(Binding::Value(Value::Variant { owner, variant }))
+    }
+
+    /// A constant's type the interpreter folds: a supported type, or an
+    /// array or tuple holding sized packed words (`[unsigned<8>; 4]`). A
+    /// packed scalar itself folds only from a closed initializer.
+    fn supported_constant(&self, ty: &Type) -> bool {
+        let Some(normalized) = self.declarations.normalize_type(ty) else {
+            return false;
+        };
+        match normalized.as_ref() {
+            Type::Indexed { base, .. } if self.packed_word_index(ty).is_none() => {
+                self.packed_word_index(base)
+                    .is_some_and(|(index, _)| index.is_some())
+                    || self.supported_constant(base)
+            }
+            Type::Tuple { elems, .. } => elems.iter().all(|ty| {
+                self.packed_word_index(ty)
+                    .is_some_and(|(index, _)| index.is_some())
+                    || self.supported_constant(ty)
+            }),
+            _ => self.supported(ty, None),
+        }
     }
 
     /// The width index of a registered integer word and whether it is two's
@@ -651,15 +708,29 @@ impl<'i, 'a> Source<'i, 'a> {
     pub(crate) fn owns_word(&self, constant: &ConstDecl) -> bool {
         self.packed_word_index(&constant.ty)
             .is_some_and(|(index, _)| index.is_some())
-            && self.closed_word(&constant.value, &mut HashSet::new())
+            && self.closed_word(&constant.value, false, &mut HashSet::new())
+    }
+
+    /// A sized packed word the interpreter reads but does not own: one
+    /// built by a call it runs. A stage that folded it, with the
+    /// interpreter first, reads its own folded value.
+    pub(crate) fn shares_word(&self, constant: &ConstDecl) -> bool {
+        self.packed_word_index(&constant.ty)
+            .is_some_and(|(index, _)| index.is_some())
+            && !self.owns_word(constant)
     }
 
     /// Whether a packed word's initializer folds at a width: literals,
-    /// operators, parameters and other such words. One built by a call or a
-    /// bit string keeps its stage's own fallback.
-    fn closed_word(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+    /// binary bit strings, operators, parameters and other such words. One
+    /// built by a call or holding a metavalue keeps its stage's own fallback.
+    /// With `calls`, a call to a function the interpreter runs is closed
+    /// too, at its declared result format.
+    fn closed_word(&self, expression: &Expr, calls: bool, active: &mut HashSet<DefId>) -> bool {
         match expression {
             Expr::Int { text, .. } => !text.contains('.'),
+            Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
+                super::aggregates::bit_string_number(expression).is_some()
+            }
             Expr::Path(path) => {
                 let Some(owner) = self.resolved().resolved(path.span) else {
                     return true;
@@ -677,7 +748,7 @@ impl<'i, 'a> Source<'i, 'a> {
                 if !active.insert(owner) {
                     return false;
                 }
-                let closed = self.closed_word(&constant.value, active);
+                let closed = self.closed_word(&constant.value, calls, active);
                 active.remove(&owner);
                 closed
             }
@@ -685,17 +756,20 @@ impl<'i, 'a> Source<'i, 'a> {
                 op: UnOp::Neg | UnOp::Not,
                 rhs,
                 ..
-            } => self.closed_word(rhs, active),
+            } => self.closed_word(rhs, calls, active),
             Expr::Binary { op, lhs, rhs, .. } => {
                 !matches!(op, BinOp::Custom { .. })
-                    && self.closed_word(lhs, active)
-                    && self.closed_word(rhs, active)
+                    && self.closed_word(lhs, calls, active)
+                    && self.closed_word(rhs, calls, active)
             }
             Expr::IfExpr {
                 cond, then, els, ..
             } => [cond, then, els]
                 .into_iter()
-                .all(|part| self.closed_word(part, active)),
+                .all(|part| self.closed_word(part, calls, active)),
+            Expr::Call { callee, args, .. } if calls && self.function(callee).is_some() => args
+                .iter()
+                .all(|argument| self.closed_word(argument, calls, active)),
             _ => false,
         }
     }
@@ -737,19 +811,22 @@ impl<'i, 'a> Source<'i, 'a> {
         self.supports_function(function).then_some(function)
     }
 
+    /// A function the interpreter runs: no generics, and supported or sized
+    /// packed-word parameters and result (a packed value keeps its declared
+    /// format through every operator).
     pub(crate) fn supports_function(&self, function: &FnDecl) -> bool {
+        let supported = |ty: &Type| {
+            self.supported(ty, None)
+                || self
+                    .packed_word_index(ty)
+                    .is_some_and(|(index, _)| index.is_some())
+        };
         function.generics.params.is_empty()
+            && function.ret.as_ref().is_some_and(supported)
             && function
-                .ret
-                .as_ref()
-                .is_some_and(|ty| self.supported(ty, None))
-            && function.params.iter().all(|parameter| {
-                !parameter.is_self
-                    && parameter
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| self.supported(ty, None))
-            })
+                .params
+                .iter()
+                .all(|parameter| !parameter.is_self && parameter.ty.as_ref().is_some_and(supported))
     }
 
     pub(super) fn method_function(

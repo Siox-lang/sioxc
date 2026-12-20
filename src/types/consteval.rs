@@ -426,6 +426,14 @@ pub(crate) fn integer<'a>(
     )
 }
 
+/// The exact number of closed integer arithmetic, past `i128` too.
+pub(crate) fn exact_integer(expression: &Expr) -> Option<Wide> {
+    let environment = ConstantExpressions(|_: &Path| None, std::marker::PhantomData);
+    evaluate_value(expression, &environment, None, 0)
+        .ok()?
+        .exact()
+}
+
 pub(crate) fn evaluate(
     expression: &Expr,
     environment: &dyn Environment,
@@ -671,6 +679,17 @@ impl<'a> Interpreter<'a> {
                 self.project_field(value, field)
                     .ok_or_else(|| fail(Reason::Unsupported))?
             }
+            // A slice of a named table, as IR's constant tables are sliced.
+            Expr::Index { base, index, .. }
+                if matches!(base.as_ref(), Expr::Path(_))
+                    && matches!(
+                        index.as_ref(),
+                        Expr::Range { .. } | Expr::PartialRange { .. }
+                    ) =>
+            {
+                let value = self.expression(base, None, depth + 1)?;
+                self.slice(value, index, depth + 1)?
+            }
             Expr::Index { base, index, .. } => {
                 let value = self.expression(base, None, depth + 1)?;
                 let index = self
@@ -697,6 +716,14 @@ impl<'a> Interpreter<'a> {
                 Some(value) => Value::Integer(value),
                 None => self.aggregate_attribute(base, attr, *span, depth + 1)?,
             },
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::Not,
+                rhs,
+                ..
+            } if self.has_word(rhs) => self.word_expression(expression, depth)?,
+            Expr::Binary { lhs, rhs, .. } if self.has_word(lhs) || self.has_word(rhs) => {
+                self.word_expression(expression, depth)?
+            }
             Expr::Unary { op, rhs, .. } => {
                 if matches!(op, UnOp::Neg)
                     && matches!(environment.domain(), IntegerDomain::Analysis)
@@ -783,9 +810,79 @@ impl<'a> Interpreter<'a> {
                 args,
                 ..
             } => self.call(callee, type_args, args, depth, expr_span(expression))?,
+            Expr::SuffixLit {
+                text, suffix, span, ..
+            } => self.suffix_literal(text, &suffix.text, depth, *span)?,
             _ => return Err(fail(Reason::Unsupported)),
         };
         self.checked_value(value, expr_span(expression))
+    }
+
+    /// A table's elements from one label to another, in that order and
+    /// labelled from the first (`TABLE[1..2]`); an open end is the table's
+    /// own (`DOWN[2..]`).
+    fn slice(&mut self, value: Value, range: &Expr, depth: u32) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span: expr_span(range),
+            reason: Reason::Unsupported,
+        };
+        let Value::Array {
+            element,
+            values,
+            left,
+            descending,
+        } = value
+        else {
+            return Err(fail());
+        };
+        let last =
+            i64::try_from(values.len().checked_sub(1).ok_or_else(fail)?).map_err(|_| fail())?;
+        let right = if descending {
+            left.checked_sub(last)
+        } else {
+            left.checked_add(last)
+        }
+        .ok_or_else(fail)?;
+        let (lo, hi) = match range {
+            Expr::Range { lo, hi, .. } => (Some(lo.as_ref()), Some(hi.as_ref())),
+            Expr::PartialRange { lo, hi, .. } => (lo.as_deref(), hi.as_deref()),
+            _ => return Err(fail()),
+        };
+        let mut bound = |bound: Option<&Expr>, open: i64| match bound {
+            Some(bound) => self
+                .expression(bound, None, depth)?
+                .integer()
+                .and_then(|label| i64::try_from(label).ok())
+                .ok_or_else(fail),
+            None => Ok(open),
+        };
+        let (first, end) = (bound(lo, left)?, bound(hi, right)?);
+        // Both ends inside the table before any label between them is made.
+        if [first, end].into_iter().any(|label| {
+            array_offset(i128::from(label), left, descending).is_none_or(|at| at >= values.len())
+        }) {
+            return Err(fail());
+        }
+        let labels: Vec<i64> = if first <= end {
+            (first..=end).collect()
+        } else {
+            (end..=first).rev().collect()
+        };
+        let selected = labels
+            .into_iter()
+            .map(|label| {
+                values
+                    .get(array_offset(i128::from(label), left, descending)?)
+                    .cloned()
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(fail)?;
+        Ok(Value::Array {
+            element,
+            values: selected.into(),
+            left: first,
+            descending: first > end,
+        })
     }
 
     fn numeric_literal_parts(expression: &Expr) -> Option<(&str, bool)> {
@@ -1109,6 +1206,10 @@ impl<'a> Interpreter<'a> {
             return self.checked_value(value, span);
         }
         let (selected, receiver) = if let Expr::Field { base, field, .. } = callee {
+            // A packed word's number is no `integer` receiver.
+            if self.has_word(base) {
+                return Err(fail(Reason::Unsupported));
+            }
             let receiver = self.expression(base, None, depth + 1)?;
             (
                 environment.method_function(field, &receiver),
