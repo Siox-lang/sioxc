@@ -234,7 +234,7 @@ impl<'a> Checker<'a> {
             })
             // No exact overload: an `integer` adopts an overload's operand
             // that is the impl's own type parameter, bound from the receiver
-            // to a sized number (`m * 2` on a `Matrix<unsigned<8>, ..>` is its
+            // to a sized vector (`m * 2` on a `Matrix<unsigned<8>, ..>` is its
             // `Mul<T, ..>`). A concrete operand type still needs that type
             // (`Vec2 * 3` against `Mul<unsigned<8>, Vec2>` stays an error).
             .or_else(|| {
@@ -267,13 +267,11 @@ impl<'a> Checker<'a> {
                         let (input, output) =
                             self.operator_operand_signature(implementation, left, None)?;
                         let input = input?;
-                        let numeric = matches!(&input, Ty::Array { len, family: Some(family), .. }
-                            if *len > 0
-                                && matches!(
-                                    self.key_leaf(family),
-                                    "unsigned" | "signed" | "ufixed" | "sfixed" | "float"
-                                ));
-                        numeric.then(|| {
+                        // The kernel coercion `integer` has beside any sized
+                        // family vector (`numeric_kernel_coercion`); no family
+                        // is named here.
+                        let sized_family = matches!(&input, Ty::Array { len, family: Some(_), .. } if *len > 0);
+                        sized_family.then(|| {
                             output.map(|output| self.operator_result_type(output, left, &input))
                         })
                     })
