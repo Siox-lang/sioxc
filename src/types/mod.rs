@@ -439,6 +439,15 @@ type GenericInstantiation = (DefId, Vec<(DefId, Ty)>);
 /// named types in scope, and declared numeric ranges.
 type ImplEnvironment = (PortDirs, HashMap<String, Ty>, HashMap<String, (i64, i64)>);
 
+/// Resolved owner of a collected method: the implementing declaration and,
+/// for a view applied to a backing type (`impl Source for Stream`), that
+/// backing declaration. Spelling, imports and module order never enter it.
+type MethodOwner = (DefId, Option<DefId>);
+
+/// An owner-qualified member. A `None` owner is a blanket `impl<T> Tr for T`,
+/// whose members every type has; only member labels are text.
+type MethodKey = (Option<MethodOwner>, String);
+
 /// Signature and implementation context belong to the original declarations.
 #[derive(Clone, Copy)]
 struct MethodContract<'a> {
@@ -476,8 +485,8 @@ struct MemberVisibility {
     /// Inherent members and representation fields belong to the owning type.
     /// Trait methods instead inherit the trait declaration's module boundary.
     type_private: bool,
-    /// Type or trait that declares the member.
-    owner: String,
+    /// Resolved type that declares the member; `None` for a blanket impl.
+    owner: Option<MethodOwner>,
     /// Module the visibility boundary is drawn around.
     module: String,
     /// Declaration span, so a violation can point at it.
@@ -600,14 +609,14 @@ struct Checker<'a> {
     /// length 8, while their valid labels are 8..15 rather than 0..7. The
     /// declaration is therefore authoritative for vectors and data arrays.
     array_bounds: std::cell::RefCell<HashMap<String, (i64, i64)>>,
-    /// Borrow original inherent/trait method contracts; owner-name keys remain debt.
-    methods: HashMap<(String, String), MethodContract<'a>>,
+    /// Original inherent/trait method contracts by resolved owner and member.
+    methods: HashMap<MethodKey, MethodContract<'a>>,
     /// Methods of blanket `impl .. for [T]` blocks, which every array has.
     array_methods: HashSet<String>,
     /// Every parameter list declared for a `(type, method)`: trait impls may
     /// overload one name by argument type (`Index<integer, _>` and
     /// `Index<Range, _>` both give `index`).
-    method_overloads: HashMap<(String, String), Vec<MethodContract<'a>>>,
+    method_overloads: HashMap<MethodKey, Vec<MethodContract<'a>>>,
     /// Entity implementation state is never part of the entity's structural
     /// interface. Keep its declaration site so `instance.hidden` is diagnosed
     /// as a privacy violation instead of falling through as an unchecked
@@ -636,7 +645,7 @@ struct Checker<'a> {
     /// Semantic impl target while checking an implementation. Applied views
     /// have the backing struct as `Self` but remain a distinct method owner,
     /// so privacy checks need both identities.
-    current_impl_owner: std::cell::RefCell<Option<String>>,
+    current_impl_owner: std::cell::RefCell<Option<MethodOwner>>,
     /// The actual implementation target, distinct from a view's backing Self.
     current_impl_target: std::cell::RefCell<Option<Ty>>,
     /// Whether the implementation being checked is an entity's inherent one,

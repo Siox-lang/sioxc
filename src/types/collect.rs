@@ -192,7 +192,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             })
         {
-            let Some(owner) = self.type_key(&implementation.target) else {
+            let Some(owner) = self.type_owner(&implementation.target) else {
                 continue;
             };
             let Some(contract) = implementation
@@ -205,7 +205,7 @@ impl<'a> Checker<'a> {
             };
             for function in contract.items.iter().filter(|method| method.body.is_some()) {
                 self.methods
-                    .entry((owner.clone(), function.name.text.clone()))
+                    .entry((Some(owner), function.name.text.clone()))
                     .or_insert(MethodContract {
                         function,
                         implementation,
@@ -309,9 +309,9 @@ impl<'a> Checker<'a> {
                 // A blanket impl's (`impl<T> ToString for T`) are every
                 // type's, under `*`.
                 let owner = if im.is_blanket() {
-                    Some("*".to_string())
+                    Some(None)
                 } else {
-                    self.type_key(&im.target)
+                    self.type_owner(&im.target).map(Some)
                 };
                 if let Some(ty) = owner {
                     let entity = self.declarations.entity_type_id(&im.target);
@@ -329,7 +329,7 @@ impl<'a> Checker<'a> {
                         }
                         match it {
                             ImplItem::Fn(f) => {
-                                let key = (ty.clone(), f.name.text.clone());
+                                let key = (ty, f.name.text.clone());
                                 let method = MethodContract {
                                     function: f,
                                     implementation: im,

@@ -1233,7 +1233,7 @@ impl Checker<'_> {
         }
         let returns = |ty: &Ty, method: &str| {
             let head = self.method_head(ty)?;
-            let contract = *self.methods.get(&(head, method.to_string()))?;
+            let contract = self.method(head, method)?;
             Some(self.ast_ty_for_method(contract.function.ret.as_ref()?, ty, contract))
         };
         let iterator = if self.implements_role(ty, "iterator") {

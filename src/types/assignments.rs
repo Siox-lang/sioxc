@@ -659,7 +659,7 @@ impl<'a> Checker<'a> {
         };
         if self
             .associated_owner_key(p)
-            .is_some_and(|owner| self.methods.contains_key(&(owner, name.text.clone())))
+            .is_some_and(|owner| self.has_method(owner, &name.text))
         {
             return;
         }

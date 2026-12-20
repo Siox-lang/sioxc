@@ -587,7 +587,11 @@ impl<'a> Checker<'a> {
         let nominal = self.is_struct_ty(left) || self.is_enum_ty(left);
         if owner == rhs
             || !nominal
-            || self.method_trait_ids(&owner, method).next().is_some()
+            || self.checked_nominal_owner(left).is_some_and(|owner| {
+                self.method_trait_ids((owner, None), method)
+                    .next()
+                    .is_some()
+            })
             || self.operator_accepts("<", right, left, false)
             || self.promotes_to_real(left, right)
         {
@@ -763,13 +767,11 @@ impl<'a> Checker<'a> {
             (self.callee_declaration(function)?, None)
         } else {
             let method_name = &path.segments.last()?.text;
-            let owner = self.associated_owner_key(path).or_else(|| {
-                if path.segments.len() != 1 {
-                    return None;
-                }
-                self.static_method_owner(method_name)?.map(str::to_owned)
-            })?;
-            let method = self.methods.get(&(owner, method_name.clone()))?;
+            let method = match self.associated_owner_key(path) {
+                Some(owner) => self.method(owner, method_name)?,
+                None if path.segments.len() == 1 => self.static_method_owner(method_name)??.1,
+                None => return None,
+            };
             if !method.function.is_static || method.has_receiver() {
                 return None;
             }

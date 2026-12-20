@@ -436,7 +436,7 @@ impl<'a> Checker<'a> {
                 };
                 let associated = self
                     .associated_owner_key(path)
-                    .is_some_and(|owner| self.methods.contains_key(&(owner, name.clone())));
+                    .is_some_and(|owner| self.has_method(owner, name));
                 !associated
                     && self.function_id(path).is_none()
                     && self.conversion_ty(path).is_some()
@@ -939,9 +939,7 @@ impl<'a> Checker<'a> {
             return;
         };
         if let Some(owner) = self.associated_owner_key(p) {
-            if self
-                .methods
-                .contains_key(&(owner.clone(), name.text.clone()))
+            if self.has_method(owner, &name.text)
                 || (matches!(name.text.as_str(), "default" | "new")
                     && self.associated_conversion_ty(p).is_some())
             {
@@ -978,7 +976,9 @@ impl<'a> Checker<'a> {
                         format!("`{}` is an associated function, not a function", name.text),
                         format!(
                             "call it through its type: `{}::{}({})`",
-                            owner.map_or("Type", |owner| self.key_leaf(owner)),
+                            owner.map_or("Type".to_string(), |(owner, _)| {
+                                self.key_leaf(&self.method_owner_name(owner)).to_string()
+                            }),
                             name.text,
                             shown(args)
                         ),
@@ -1134,9 +1134,7 @@ impl<'a> Checker<'a> {
             return;
         };
         if let Some(owner) = self.associated_owner_key(path) {
-            if self
-                .methods
-                .contains_key(&(owner.clone(), name.text.clone()))
+            if self.has_method(owner, &name.text)
                 || (matches!(name.text.as_str(), "default" | "new")
                     && self.associated_conversion_ty(path).is_some())
             {
@@ -1536,15 +1534,17 @@ impl<'a> Checker<'a> {
     }
 
     /// A unique static owner improves the suggestion; ambiguity must not pick one.
-    pub(super) fn static_method_owner(&self, name: &str) -> Option<Option<&str>> {
+    pub(super) fn static_method_owner(
+        &self,
+        name: &str,
+    ) -> Option<Option<(Option<MethodOwner>, MethodContract<'a>)>> {
         let mut owners = self
             .methods
             .iter()
-            .filter_map(|((owner, method), contract)| {
-                (method == name && contract.function.is_static).then_some(owner.as_str())
-            });
+            .filter(|((_, method), contract)| method == name && contract.function.is_static)
+            .map(|((owner, _), contract)| (*owner, *contract));
         let first = owners.next()?;
-        Some(owners.all(|owner| owner == first).then_some(first))
+        Some(owners.all(|(owner, _)| owner == first.0).then_some(first))
     }
 
     /// The definition a call's path names, when it resolves to a function.
