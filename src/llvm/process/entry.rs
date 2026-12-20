@@ -383,7 +383,9 @@ pub(super) fn process_entry<'ctx>(
             }
             let emitted = match instruction {
                 ProcessInstruction::Declare {
-                    local, initializer, ..
+                    local,
+                    initializer,
+                    span,
                 } => local_width(design, process.id, *local).and_then(|width| {
                     let metadata = design
                         .process_ir
@@ -466,6 +468,40 @@ pub(super) fn process_entry<'ctx>(
                             &local_meta_name(process.id, *local),
                             meta_width,
                             metadata,
+                        )?;
+                    }
+                    // A ranged local's initializer is checked as its later
+                    // writes are, before it is narrowed to the local.
+                    let root = StaticPlaceRoot::Local(process.id, *local);
+                    let ranged = super::metadata::ranged_places(design)
+                        .iter()
+                        .any(|(id, _, _)| *id == root);
+                    if let Some(initializer) = initializer.filter(|_| ranged) {
+                        let assigned_width = design
+                            .process_ir
+                            .values
+                            .get(initializer.0 as usize)?
+                            .bit_width?;
+                        let checked = process_value_at(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            initializer,
+                            assigned_width.max(64),
+                            true,
+                            None,
+                            index_sites,
+                            &mut cache,
+                        )?;
+                        latch_place_range_failure(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            root,
+                            checked,
+                            range_sites.get(span).copied().unwrap_or(0),
                         )?;
                     }
                     Some(())

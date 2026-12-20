@@ -1171,14 +1171,20 @@ pub(super) fn stage_signal_masked<'ctx>(
     }
 }
 
-/// How many index and arithmetic latches have been emitted: an instruction
-/// that emitted one checks them before anything after it runs (#903).
+/// How many index, arithmetic and immediate range latches have been
+/// emitted: an instruction that emitted one checks them before anything
+/// after it runs (#903).
 pub(super) static LATCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Leave the entry through `failed` when an index or arithmetic check of
-/// this activation has latched: a later write, print or loop test would run
-/// on the stand-in value, and a `while` over it never reached the scheduler
-/// that reports it (#903).
+/// Set by a write to a ranged local or testbench storage that left the
+/// range: it takes effect at once, so its process stops after it.
+pub(super) const RANGE_STOP: &str = "range_stop";
+
+/// Leave the entry through `failed` when an index or arithmetic check has
+/// latched, or a write that takes effect at once left its range: a later
+/// write, print or loop test would run on the stand-in value, and a `while`
+/// over it never reached the scheduler that reports it (#903). A ranged
+/// signal's check waits for its commit and does not stop a process.
 pub(super) fn exit_on_latched_failure<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -1187,7 +1193,7 @@ pub(super) fn exit_on_latched_failure<'ctx>(
 ) -> Option<()> {
     let i32 = context.i32_type();
     let mut any = None;
-    for name in ["index_error", "arith_error"] {
+    for name in ["index_error", "arith_error", RANGE_STOP] {
         let Some(global) = module.get_global(name) else {
             continue;
         };

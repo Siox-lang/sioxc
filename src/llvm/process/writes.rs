@@ -950,8 +950,10 @@ pub(super) fn emit_schedule_call<'ctx>(
 
 /// Latch the first range failure of a write to a ranged testbench storage or
 /// process local, as a ranged signal's commit does: its id after the
-/// signals', the value and the site.
-fn latch_place_range_failure<'ctx>(
+/// signals', the value and the site. The write takes effect at once, so the
+/// process stops after it, as after a failed index: a read of the place gets
+/// a value in its range.
+pub(super) fn latch_place_range_failure<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -965,6 +967,7 @@ fn latch_place_range_failure<'ctx>(
         return Some(());
     };
     let (_, left, right) = ranged[position];
+    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let i32 = context.i32_type();
     let i64 = context.i64_type();
     let value = fit_signed(builder, value, 64)?;
@@ -998,6 +1001,27 @@ fn latch_place_range_failure<'ctx>(
             "pv.range.first",
         )
         .ok()?;
+    // Whatever range failure was latched first, this write stops its
+    // process.
+    let stop = match module.get_global(RANGE_STOP) {
+        Some(stop) => stop,
+        None => {
+            let stop = module.add_global(i32, None, RANGE_STOP);
+            stop.set_initializer(&i32.const_zero());
+            stop.set_linkage(inkwell::module::Linkage::Internal);
+            stop
+        }
+    }
+    .as_pointer_value();
+    let stopped = builder
+        .build_load(i32, stop, "pv.range.stopped")
+        .ok()?
+        .into_int_value();
+    let stopped = builder
+        .build_select(outside, i32.const_int(1, false), stopped, "pv.range.stop")
+        .ok()?
+        .into_int_value();
+    builder.build_store(stop, stopped).ok()?;
     let fire = builder.build_and(outside, first, "pv.range.fire").ok()?;
     let id = u64::try_from(design.signals.len() + position + 1).ok()?;
     for (name, ty, fired) in [

@@ -12,10 +12,10 @@
 //! - arithmetic on constants is a constant, and a branch or `match` on one
 //!   takes its arm;
 //! - an index whose range is known to fit loses its check. A loop's variable
-//!   lies in the loop's range, a branch bounds what it compares, and a check
-//!   that passed holds until what it checked may change. A ranged local's
-//!   declared range is not one a read may count on: a write out of it
-//!   latches a failure and the process goes on;
+//!   lies in the loop's range, a branch bounds what it compares, a ranged
+//!   local holds a value of its range (its write stops the process
+//!   otherwise), and a check that passed holds until what it checked may
+//!   change;
 //! - what can no longer run, and a write nothing reads, are dropped, and a
 //!   branch left with nothing to do joins its arms.
 //!
@@ -109,6 +109,9 @@ struct Reducer<'a> {
     scalar: Vec<bool>,
     /// The locals whose writes stay: a ranged one checks its range there.
     ranged: Vec<bool>,
+    /// Each ranged local's range. Its write stops the process on a value
+    /// outside it, so a read gets one inside it.
+    declared: Vec<Option<(i128, i128)>>,
     /// [`flag`]s of each value, by value id.
     flags: Vec<u8>,
 }
@@ -119,6 +122,17 @@ impl<'a> Reducer<'a> {
             .locals
             .iter()
             .map(|local| matches!(local.ty, Some(Ty::Integer | Ty::Natural)))
+            .collect();
+        let declared: Vec<_> = process
+            .locals
+            .iter()
+            .map(|local| match local.layout.as_ref()?.kind {
+                LayoutKind::Scalar {
+                    value_range: Some((left, right)),
+                    ..
+                } => Some((i128::from(left.min(right)), i128::from(left.max(right)))),
+                _ => None,
+            })
             .collect();
         let scalar = process
             .locals
@@ -132,27 +146,14 @@ impl<'a> Reducer<'a> {
                         .is_some_and(|layout| matches!(layout.kind, LayoutKind::Scalar { .. }))
             })
             .collect();
-        let ranged = process
-            .locals
-            .iter()
-            .map(|local| {
-                local.layout.as_ref().is_some_and(|layout| {
-                    matches!(
-                        layout.kind,
-                        LayoutKind::Scalar {
-                            value_range: Some(_),
-                            ..
-                        }
-                    )
-                })
-            })
-            .collect();
+        let ranged = declared.iter().map(Option::is_some).collect();
         Self {
             ir,
             process,
             numeric,
             scalar,
             ranged,
+            declared,
             flags: Vec::new(),
         }
     }
@@ -406,9 +407,7 @@ impl<'a> Reducer<'a> {
                     Some(Known::Const(constant)) => (*constant, *constant),
                     Some(Known::Range(low, high)) => (*low, *high),
                     Some(Known::Value(value)) => range(*value)?,
-                    // A ranged local's write latches a failure and goes on,
-                    // so its range is not one a read may count on.
-                    None => type_range(node)?,
+                    None => self.declared[local.0 as usize].or_else(|| type_range(node))?,
                 };
                 intersect(known, type_range(node).unwrap_or((i128::MIN, i128::MAX)))?
             }
@@ -538,6 +537,10 @@ impl<'a> Reducer<'a> {
     /// What `local` is known to hold once it is known to lie in `range`:
     /// nothing when that is all its type allows.
     fn narrowed(&self, local: ProcessLocalId, range: (i128, i128)) -> Option<Known> {
+        let range = match self.declared[local.0 as usize] {
+            Some(declared) => intersect(range, declared)?,
+            None => range,
+        };
         let ty = self.process.locals[local.0 as usize].ty.as_ref();
         let whole = match ty {
             Some(Ty::Integer) => (i128::from(i64::MIN), i128::from(i64::MAX)),
@@ -1006,6 +1009,9 @@ impl<'a> Reducer<'a> {
             } => {
                 let known = initializer.and_then(|value| self.known(*local, value, env));
                 set(env, *local, known);
+                if let Some(value) = initializer {
+                    self.written_within(*local, *value, env);
+                }
             }
             ProcessInstruction::Assign {
                 semantics,
@@ -1026,6 +1032,7 @@ impl<'a> Reducer<'a> {
                     Some(local) => {
                         let known = self.known(local, *value, env);
                         set(env, local, known);
+                        self.written_within(local, *value, env);
                     }
                     None => {
                         let mut written = HashSet::new();
@@ -1072,9 +1079,24 @@ impl<'a> Reducer<'a> {
         if self.scalar[local.0 as usize] && self.forwardable(value) {
             return Some(Known::Value(value));
         }
-        // What a number is written from bounds it.
-        let bounds = numeric.then(|| self.bounds(value, env)).flatten()?;
-        self.narrowed(local, bounds)
+        // What a number is written from bounds it, and so does a ranged
+        // local's own check.
+        let bounds = numeric.then(|| self.bounds(value, env)).flatten();
+        match (bounds, self.declared[local.0 as usize]) {
+            (Some(range), _) | (None, Some(range)) => self.narrowed(local, range),
+            (None, None) => None,
+        }
+    }
+
+    /// A ranged local's write stops the process on a value outside its
+    /// range: past it, the value written lies in the range, wherever it is
+    /// read in the local's place.
+    fn written_within(&mut self, local: ProcessLocalId, value: ProcessValueId, env: &mut Env) {
+        if let Some(declared) = self.declared[local.0 as usize] {
+            if self.forwardable(value) {
+                self.check_value(value, declared, env);
+            }
+        }
     }
 
     /// Record that `value`, which reads no local, lies in `range`.

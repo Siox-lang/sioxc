@@ -404,10 +404,10 @@ impl T {{
 #[cfg(feature = "llvm")]
 #[test]
 fn an_index_whose_range_is_known_is_not_checked() {
-    // Left: `x[j]`, since nothing before it bounds `n` (`y[j]` then needs
-    // none), and `x[r]` and `y[r]`. `r`'s declared range is not one a read
-    // may count on: a write out of it is reported later, and goes on.
-    assert_eq!(index_checks("ranges_ll", &ranges(3), 1, false), 3);
+    // Left: `x[j]`, since nothing before it bounds `n`; `y[j]` then needs
+    // none. `r` holds a value of `0..7` once written, or its write stopped
+    // the process.
+    assert_eq!(index_checks("ranges_ll", &ranges(3), 1, false), 1);
 }
 
 #[cfg(feature = "llvm")]
@@ -425,11 +425,12 @@ fn known_ranges_read_what_they_did() {
     for expected in ["s=19", "c=4", "a='0' b='0'", "r='1' '1'", "1 passed"] {
         assert!(text.contains(expected), "no `{expected}` in\n{text}");
     }
-    // A ranged local written out of its range goes on to be read: the
-    // index check of that read still fails.
+    // A ranged local written out of its range stops the process at the
+    // write, before any read of it.
     let text = run("ranges_out", &ranges(6));
     assert!(
-        text.contains("index 8 is outside declared range 7..0"),
+        text.contains("`r` left its range 0..7 (it was 8)"),
         "{text}"
     );
+    assert!(!text.contains("r='"), "{text}");
 }

@@ -983,3 +983,13 @@ corpus, IR before LLVM's passes falls from 177,686 to 173,457 and grows in
 no file; machine code falls from 87,678 to 87,192. LLVM does not unroll
 std's bit loops: `count_ones` on an `unsigned<8>` is 191 machine
 instructions, as before the pass (46 with the unroller).
+
+Step 3: a write that takes a ranged local or testbench `let` out of its
+range stops the process at the write (it latched and went on; a local's
+declaration initializer was not checked at all), so the pass trusts a
+ranged local's declared range at a read. Touches `llvm/process/writes.rs`
+(`RANGE_STOP`), `state.rs` (`exit_on_latched_failure` checks it), `entry.rs`
+(a ranged `Declare` is checked) and `Design::range_sites` (a ranged local's
+writes are blamable sites; storage keeps site 0). Signals are unchanged.
+siox-paper's language.md 3.26 says the same, on its branch
+`docs/ranged-local-write-stops`. Tests: `tests/ranged_local_write.rs`.
