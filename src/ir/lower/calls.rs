@@ -3043,7 +3043,10 @@ impl<'a> Lowering<'a> {
         let extent = stmts.first().zip(stmts.last()).map(|(first, last)| {
             let first = ast::stmt_span(first);
             let last = ast::stmt_span(last);
-            crate::diag::Span::new(first.file, first.start..last.end)
+            crate::diag::Span {
+                end: last.end,
+                ..first
+            }
         });
         let _scope = self.source_lexical_scope(extent);
         // A long straight-line let chain is not recursion. Clone the lexical

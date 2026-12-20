@@ -469,7 +469,10 @@ impl<'a> Parser<'a> {
     fn cover_span(&self, first: Span, last: Span) -> Span {
         if first.file != last.file {
             if let Some(site) = self.expansion_site {
-                return site;
+                return Span {
+                    expansion: first.expansion.max(last.expansion),
+                    ..site
+                };
             }
         }
         first.to(last)
@@ -902,7 +905,11 @@ impl<'a> Parser<'a> {
             TokenKind::Entity => {
                 let entity = self.parse_entity(attrs, is_pub, is_extern);
                 let name = entity.name.text.clone();
-                let after = Span::new(entity.span.file, entity.span.end..entity.span.end);
+                let after = Span {
+                    start: entity.span.end,
+                    end: entity.span.end,
+                    ..entity.span
+                };
                 self.reject_metadata(
                     &entity.attrs,
                     Some(&name),
@@ -1904,7 +1911,11 @@ impl<'a> Parser<'a> {
             let target = self.parse_type();
             let inside = self.at(TokenKind::LBrace).then(|| {
                 let brace = self.span();
-                Span::new(brace.file, brace.end..brace.end)
+                Span {
+                    start: brace.end,
+                    end: brace.end,
+                    ..brace
+                }
             });
             let items = self.parse_impl_body();
             self.reject_metadata(&attrs, None, inside, "inside the impl, write");
@@ -1951,7 +1962,11 @@ impl<'a> Parser<'a> {
         }
         let inside = self.at(TokenKind::LBrace).then(|| {
             let brace = self.span();
-            Span::new(brace.file, brace.end..brace.end)
+            Span {
+                start: brace.end,
+                end: brace.end,
+                ..brace
+            }
         });
         let items = self.parse_impl_body();
         self.reject_metadata(&attrs, None, inside, "inside the impl, write");
@@ -2509,9 +2524,9 @@ impl<'a> Parser<'a> {
                 name: None,
                 ty: None,
                 span: Span {
-                    file: function.name.span.file,
                     start: at,
                     end: at,
+                    ..function.name.span
                 },
             },
         );
@@ -2754,7 +2769,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let member = self.parse_ident();
                 object.text = format!("{}.{}", object.text, member.text);
-                object.span = Span::new(object.span.file, object.span.start..member.span.end);
+                object.span = Span {
+                    end: member.span.end,
+                    ..object.span
+                };
             }
             Some(object)
         } else {
@@ -3889,7 +3907,11 @@ impl<'a> Parser<'a> {
                             text.split('.')
                                 .map(|digits| {
                                     let len = digits.len() as u32;
-                                    let span = Span::new(t.span.file, offset..offset + len);
+                                    let span = Span {
+                                        start: offset,
+                                        end: offset + len,
+                                        ..t.span
+                                    };
                                     offset += len + 1;
                                     Ident {
                                         text: digits.to_string(),
@@ -5442,7 +5464,11 @@ impl<'a> Parser<'a> {
             let sp = self.peek().span;
             self.tokens[self.pos] = Token {
                 kind: TokenKind::Gt,
-                span: Span::new(sp.file, sp.start + 1..sp.end),
+                span: Span {
+                    start: sp.start + 1,
+                    end: sp.end,
+                    ..sp
+                },
             };
             true
         } else {

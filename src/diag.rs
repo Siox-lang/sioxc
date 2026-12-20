@@ -27,6 +27,12 @@ pub struct Span {
     pub start: u32,
     /// Exclusive end byte offset.
     pub end: u32,
+    /// The macro expansion that generated the spanned code: 0 for written
+    /// source, otherwise `n` for the `n`th expansion made (the compiler's
+    /// expansion log at `n - 1`). Two expansions of one macro reuse the
+    /// body's byte ranges, so this keeps their nodes apart wherever later
+    /// stages key facts by span, and lets a diagnostic name the invocation.
+    pub expansion: u32,
 }
 
 impl Span {
@@ -36,16 +42,21 @@ impl Span {
             file,
             start: range.start,
             end: range.end,
+            expansion: 0,
         }
     }
 
     /// Smallest span covering both `self` and `other` (must share a file).
+    /// A node covering a macro argument and the body around it belongs to
+    /// the expansion; nested expansions are numbered after their parents,
+    /// so the larger id is the innermost.
     pub fn to(self, other: Span) -> Span {
         debug_assert_eq!(self.file, other.file);
         Span {
             file: self.file,
             start: self.start.min(other.start),
             end: self.end.max(other.end),
+            expansion: self.expansion.max(other.expansion),
         }
     }
 }
@@ -411,6 +422,9 @@ pub struct DiagnosticSink {
     /// Source regions whose diagnostics all get a note, such as a macro's
     /// body: "in an expansion of `name!`".
     regions: Vec<(Span, String)>,
+    /// Each macro expansion's call and macro name, indexed by
+    /// [`Span::expansion`] - 1.
+    expansions: Vec<(Span, String)>,
 }
 
 impl DiagnosticSink {
@@ -431,6 +445,24 @@ impl DiagnosticSink {
                     diag.notes.push(note.clone());
                 }
             }
+            // The invocations that produced the code, innermost first, as
+            // rustc's "in this macro invocation".
+            let mut id = primary.expansion;
+            while let Some((call, name)) = self.expansions.get((id as usize).wrapping_sub(1)) {
+                let message = format!("in this invocation of `{name}!`");
+                if !diag
+                    .labels
+                    .iter()
+                    .any(|l| l.span == *call && l.message == message)
+                {
+                    diag = diag.label(*call, message);
+                }
+                // A call was written before the expansion it makes.
+                if call.expansion >= id {
+                    break;
+                }
+                id = call.expansion;
+            }
         }
         let diag = match &mut self.lints {
             Some(levels) => match levels.apply(diag) {
@@ -446,6 +478,13 @@ impl DiagnosticSink {
     /// lies inside `region`.
     pub fn note_inside(&mut self, region: Span, note: impl Into<String>) {
         self.regions.push((region, note.into()));
+    }
+
+    /// Record the next macro expansion, the call at `call` to the macro
+    /// `name`; code it generates carries the returned [`Span::expansion`].
+    pub fn record_expansion(&mut self, call: Span, name: impl Into<String>) -> u32 {
+        self.expansions.push((call, name.into()));
+        self.expansions.len() as u32
     }
 
     /// Apply lint levels from the command line and the source's directives

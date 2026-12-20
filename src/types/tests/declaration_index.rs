@@ -1211,10 +1211,17 @@ fn generated_enum_members_keep_their_resolved_declaration_owner() {
         })
         .collect();
     assert_eq!(enums.len(), 3);
-    assert_eq!(
+    // The two expansions' variants share the body's bytes, told apart only
+    // by their expansion.
+    let (left_low, right_low) = (
         enums[0].variants[0].name.span,
-        enums[1].variants[0].name.span
+        enums[1].variants[0].name.span,
     );
+    assert_eq!(
+        (left_low.file, left_low.start, left_low.end),
+        (right_low.file, right_low.start, right_low.end)
+    );
+    assert_ne!(left_low.expansion, right_low.expansion);
     for enumeration in &enums[..2] {
         let owner = resolved.declared(enumeration.name.span).unwrap();
         for ((id, source), expected) in declarations

@@ -975,7 +975,11 @@ impl<'a> Lowering<'a> {
                             // expression lives there, so the part is typed by
                             // its own path.
                             let at = (span.start + index as u32).min(span.end);
-                            let at = crate::diag::Span::new(span.file, at..at);
+                            let at = crate::diag::Span {
+                                start: at,
+                                end: at,
+                                ..*span
+                            };
                             ast::Expr::Field {
                                 base: Box::new(whole.clone()),
                                 field: ast::Ident {
