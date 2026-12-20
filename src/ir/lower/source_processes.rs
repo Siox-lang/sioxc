@@ -280,15 +280,6 @@ fn process_functions<'a>(
     functions
 }
 
-fn type_leaf(ty: &ast::Type) -> Option<&str> {
-    match ty {
-        ast::Type::Path(path) => path.segments.last().map(|segment| segment.text.as_str()),
-        ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => type_leaf(base),
-        ast::Type::View { target, .. } => type_leaf(target),
-        ast::Type::Tuple { .. } => None,
-    }
-}
-
 /// Recover the concrete scalar/nominal portion of a function signature when
 /// the expression type table intentionally has no entry for an imported call.
 /// Indexed/generic substitution remains the type checker's job; this fallback
@@ -1318,7 +1309,14 @@ pub(super) fn fold_real_suffix<'a>(
         .params
         .iter()
         .find(|parameter| !parameter.is_self)?;
-    if parameter.ty.as_ref().and_then(type_leaf) != Some("real") {
+    let real = declarations.resolved().builtin("real");
+    if real.is_none()
+        || parameter
+            .ty
+            .as_ref()
+            .and_then(|ty| declarations.scalar_type_id(ty))
+            != real
+    {
         return None;
     }
     let suffix = ConstantSuffix {
@@ -11383,16 +11381,19 @@ fn lower_process_foreign_call(
         return None;
     }
 
-    // The declared type's leaf, through any aliases (`std::ffi::c_double`).
-    let alias_leaf = |declared: &ast::Type| {
-        let ty = context.functions.declarations().normalize_type(declared)?;
-        type_leaf(&ty).map(str::to_string)
+    // Whether the declared type is the kernel builtin `name`, by resolution
+    // through any aliases (`std::ffi::c_double`): a user type spelled like
+    // the kernel is not it.
+    let declares_kernel = |declared: Option<&ast::Type>, name: &str| {
+        declared
+            .and_then(|ty| context.functions.declarations().scalar_type_id(ty))
+            .is_some_and(|id| context.resolved.builtin(name) == Some(id))
     };
     let abi_kind = |declared: Option<&ast::Type>, actual: Option<&crate::types::Ty>| {
-        let leaf = declared.and_then(alias_leaf);
         (
-            leaf.as_deref() == Some("real") || matches!(actual, Some(crate::types::Ty::Real)),
-            leaf.as_deref() == Some("integer") || matches!(actual, Some(crate::types::Ty::Integer)),
+            declares_kernel(declared, "real") || matches!(actual, Some(crate::types::Ty::Real)),
+            declares_kernel(declared, "integer")
+                || matches!(actual, Some(crate::types::Ty::Integer)),
         )
     };
     let c_scalar = |ty: Option<&ast::Type>| {

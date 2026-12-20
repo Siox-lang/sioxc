@@ -76,6 +76,10 @@ pub struct Design {
     /// `signed_word` lang role), so a backend that sees only a checked type
     /// extends and exports its top bit as a sign.
     pub signed_families: std::collections::HashSet<crate::resolve::DefId>,
+    /// `[false, true]` discriminants of the condition type (core's `bool`
+    /// lang item), so a backend that sees only the `Design` builds a Boolean
+    /// without naming the enum.
+    pub bool_discriminants: Option<[u64; 2]>,
     /// Type name -> its `impl New for T` uninitialized default value (`Logic` ->
     /// `'U'`), so testbench-local seeding matches the hardware signal default.
     pub new_defaults: HashMap<String, u64>,
