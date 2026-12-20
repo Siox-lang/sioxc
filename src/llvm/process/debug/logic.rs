@@ -75,6 +75,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
                     name: format!("{name} bit positions"),
                     view: None,
                     owner: None,
+                    overlay: false,
                     fields: vec![siox::ir::LayoutField {
                         name: "bits".into(),
                         direction: None,

@@ -492,9 +492,9 @@ impl<'a> Lowering<'a> {
         }
         if width == 1 {
             if let ast::Expr::CharLit { ch, .. } = source {
-                if let Some(disc) = self.char_disc(*ch, DEFAULT_LOGIC_TYPE) {
+                if let Some(disc) = self.default_logic_disc(*ch) {
                     let meta = if self
-                        .logic_encoding(DEFAULT_LOGIC_TYPE)
+                        .default_logic_encoding()
                         .is_some_and(|encoding| !encoding.binary.contains(&disc))
                     {
                         disc

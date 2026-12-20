@@ -1018,6 +1018,7 @@ fn process_layout_for_type_inner(
                     })
                 })
                 .collect::<Option<Vec<_>>>()?,
+            overlay: false,
         },
         crate::types::Ty::Void | crate::types::Ty::Error => return None,
     };
@@ -1114,6 +1115,7 @@ fn struct_layout_with_arguments_inner(
                 name: context.functions.nominal_type_key(*definition)?,
                 view: None,
                 owner: Some(context.functions.impl_owner_of(*definition)),
+                overlay: context.functions.is_sum_overlay(&fields),
                 fields,
             },
         })
@@ -5572,7 +5574,7 @@ fn sum_type_text(
     else {
         return None;
     };
-    if !key.ends_with("__Tag") {
+    if !layout.is_overlay() {
         return None;
     }
     let mut variants: Vec<(u64, String)> = context
@@ -8786,6 +8788,7 @@ fn generic_struct_layout_inner(
                 name: context.functions.type_head_key(head)?,
                 view: None,
                 owner: context.functions.impl_owner(head),
+                overlay: context.functions.is_sum_overlay(&fields),
                 fields,
             },
         })
@@ -11631,8 +11634,10 @@ fn lower_process_file_call(
         _ => None,
     };
     let return_type = return_type.or(requested.as_ref());
-    let direct_string = matches!(type_args.as_slice(), [ast::GenericArg::PositionalType(requested)]
-            if type_leaf(requested) == Some("String"));
+    let direct_string = matches!(type_args.as_slice(),
+        [ast::GenericArg::PositionalType(ast::Type::Path(requested))]
+            if context.resolved.resolved(requested.span).is_some()
+                && context.resolved.resolved(requested.span) == context.resolved.lang("String"));
     let operation = if builtin_callee_is(callee, "read", context) {
         if process_type_is_string(return_type) || return_type.is_none() && direct_string {
             match return_type {
@@ -11931,6 +11936,7 @@ fn instance_array_layout(
                     view: None,
                     owner: None,
                     fields,
+                    overlay: false,
                 },
             }),
         },
@@ -17697,6 +17703,7 @@ fn value_ref_with_type_inner(
                     name: process_type_key(struct_type, context)?,
                     view: None,
                     owner: process_impl_owner(struct_type, context),
+                    overlay: context.functions.is_sum_overlay(&fields),
                     fields,
                 },
             })
@@ -18258,12 +18265,7 @@ fn runtime_array_text(
             let signed = crate::types::is_signed_word(context.resolved, *family);
             (if signed { 0 } else { 1 }, *len)
         }
-        Ty::Named(definition, ..)
-            if context
-                .resolved
-                .def(*definition)
-                .is_some_and(|d| d.name == "Bool") =>
-        {
+        Ty::Named(definition, ..) if context.resolved.lang_of(*definition) == Some("bool") => {
             (5, 1)
         }
         _ => return None,
@@ -19181,6 +19183,7 @@ mod tests {
                 name: "shapes::ForeignRecord".into(),
                 view: None,
                 owner: None,
+                overlay: false,
                 fields: vec![
                     scalar(
                         "quot",

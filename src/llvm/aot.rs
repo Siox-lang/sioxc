@@ -977,6 +977,7 @@ signed main(void) {
                 name: "Pair".into(),
                 view: None,
                 owner: None,
+                overlay: false,
                 fields: vec![
                     LayoutField {
                         name: "a".into(),
@@ -997,6 +998,7 @@ signed main(void) {
                 name: "Envelope".into(),
                 view: None,
                 owner: None,
+                overlay: false,
                 fields: vec![
                     LayoutField {
                         name: "pad".into(),

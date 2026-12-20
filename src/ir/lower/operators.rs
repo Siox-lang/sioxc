@@ -35,9 +35,27 @@ impl<'a> Lowering<'a> {
         self.char_disc_of(c, t).map(Expr::Const)
     }
 
+    /// The enum an otherwise-untyped logic literal takes: std's
+    /// `default_logic` lang item (`ULogic`). A typed context (an enum
+    /// signal/local or a comparison counterpart) overrides it.
+    pub(super) fn default_logic(&self) -> Option<DefId> {
+        self.resolved.lang("default_logic")
+    }
+
+    /// [`Self::char_disc_of`] in the default logic type.
+    pub(super) fn default_logic_disc(&self, ch: char) -> Option<u64> {
+        self.char_disc_of(ch, (self.default_logic()?, None))
+    }
+
+    /// The default logic type's std-derived encoding.
+    pub(super) fn default_logic_encoding(&self) -> Option<&LogicEncoding> {
+        self.logic_encoding(self.default_logic_key.as_deref()?)
+    }
+
     /// A char literal's value in enum `en` — its position in that enum's own
     /// declaration (VHDL `T'pos`), from shared enum facts. Char variants are keyed
     /// with quotes (`'g'`). `None` if `en` has no such variant.
+    #[cfg(test)]
     pub(super) fn char_disc(&self, ch: char, en: &str) -> Option<u64> {
         self.enum_variant(en, &format!("'{ch}'"))
     }
@@ -68,12 +86,14 @@ impl<'a> Lowering<'a> {
 
     /// The discriminant of `variant` in enum `en`, from std's declaration —
     /// the one place enum values come from. `None` if either is unknown.
+    #[cfg(test)]
     pub(super) fn enum_variant(&self, en: &str, variant: &str) -> Option<u64> {
         self.enum_members(en)?
             .find_map(|(name, value)| (name == variant).then_some(value))
     }
 
     /// [`Self::enum_members_of`] for the enum a layout's enum domain names.
+    #[cfg(test)]
     pub(super) fn enum_members(
         &self,
         en: &str,
@@ -153,9 +173,9 @@ impl<'a> Lowering<'a> {
         let mut discs = vec![0u64; n.saturating_mul(4).div_ceil(64).max(1)];
         for (i, ch) in digits.chars().enumerate() {
             let pos = n - 1 - i; // MSB-first: first digit is the top bit
-            let disc = self.char_disc(ch, DEFAULT_LOGIC_TYPE).unwrap_or(0);
+            let disc = self.default_logic_disc(ch).unwrap_or(0);
             let bit = self
-                .logic_encoding(DEFAULT_LOGIC_TYPE)
+                .default_logic_encoding()
                 .and_then(|encoding| encoding.value_bit(disc))
                 .unwrap_or(0);
             value[pos / 64] |= bit << (pos % 64);
@@ -219,7 +239,7 @@ impl<'a> Lowering<'a> {
     /// A logic discriminant's value-plane bit: the encoding's for it (`'X'`
     /// reads 0, as a literal's does), not its low bit.
     pub(super) fn logic_value_bit(&self, discriminant: &Expr, span: crate::diag::Span) -> Expr {
-        let Some(encoding) = self.logic_encoding(DEFAULT_LOGIC_TYPE) else {
+        let Some(encoding) = self.default_logic_encoding() else {
             return discriminant.clone();
         };
         let mut ones = encoding
@@ -260,7 +280,7 @@ impl<'a> Lowering<'a> {
     /// Whether any discriminant in the set is a metavalue, so a companion plane
     /// is needed.
     pub(super) fn has_metavalue(&self, discs: &[u64]) -> bool {
-        let Some(encoding) = self.logic_encoding(DEFAULT_LOGIC_TYPE) else {
+        let Some(encoding) = self.default_logic_encoding() else {
             return false;
         };
         (0..discs.len() * 16).any(|element| {
@@ -271,18 +291,19 @@ impl<'a> Lowering<'a> {
 
     /// The discriminant of `'X'`, from std's encoding rather than a constant.
     pub(super) fn x_disc(&self) -> u64 {
-        self.logic_encoding(DEFAULT_LOGIC_TYPE)
+        self.default_logic_encoding()
             .and_then(LogicEncoding::canonical_unknown)
             .unwrap_or(0)
     }
 
     /// Rewrite every `Expr::Logic(c)` left in the design — those a typed context
     /// (enum signal, comparison counterpart) did not already resolve — to its
-    /// position in std's [`DEFAULT_LOGIC_TYPE`]. After this the backends see
+    /// position in std's [`Self::default_logic`]. After this the backends see
     /// only `Const`s, so no engine hardcodes what `'0'`/`'Z'`/… mean.
     pub(super) fn normalize_logic_literals(&mut self) {
         let lut = self
-            .enum_members(DEFAULT_LOGIC_TYPE)
+            .default_logic()
+            .and_then(|owner| self.enum_members_of((owner, None)))
             .into_iter()
             .flatten()
             .map(|(name, value)| (name.to_owned(), value))

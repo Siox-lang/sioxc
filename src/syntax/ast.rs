@@ -460,6 +460,10 @@ pub struct EnumDecl {
     pub variants: Vec<EnumVariant>,
     /// `enum` keyword through the closing brace.
     pub span: Span,
+    /// The tag enum `syntax::sum` generates for a payload enum
+    /// (`Option__Tag`), set where it is generated; its struct's layout is an
+    /// overlay. A user enum, whatever its name, is never one.
+    pub sum_tag: bool,
 }
 
 /// A variant pattern's payload part.

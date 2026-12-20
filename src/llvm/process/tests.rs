@@ -322,6 +322,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
                 name: "Pair".into(),
                 view: None,
                 owner: None,
+                overlay: false,
                 fields: fields
                     .into_iter()
                     .enumerate()
@@ -518,6 +519,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                         name: "Bundle".into(),
                         view: None,
                         owner: None,
+                        overlay: false,
                         fields: ["used", "unused"]
                             .into_iter()
                             .map(|name| siox::ir::LayoutField {
@@ -813,6 +815,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
             name: "FixtureRecord".into(),
             view: None,
             owner: None,
+            overlay: false,
             fields: vec![
                 siox::ir::LayoutField {
                     name: "count".into(),

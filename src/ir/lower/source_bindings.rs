@@ -1315,10 +1315,12 @@ fn substitute_opaque(layout: SourceLayout, bound: &HashMap<String, SourceLayout>
             view,
             owner,
             fields,
+            overlay,
         } => LayoutKind::Struct {
             name,
             view,
             owner,
+            overlay,
             fields: fields
                 .into_iter()
                 .map(|field| crate::ir::LayoutField {

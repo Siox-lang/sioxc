@@ -2351,12 +2351,10 @@ impl<'a> Lowering<'a> {
                     // much as `'1'`: the value plane takes its bit, and the
                     // companion its discriminant (`merge_meta`).
                     let literal = match value {
-                        ast::Expr::CharLit { ch, .. } => {
-                            Some(self.char_disc(*ch, DEFAULT_LOGIC_TYPE)?)
-                        }
+                        ast::Expr::CharLit { ch, .. } => Some(self.default_logic_disc(*ch)?),
                         _ => None,
                     };
-                    let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE);
+                    let encoding = self.default_logic_encoding();
                     let element = match (literal, encoding) {
                         (Some(discriminant), Some(encoding)) => Expr::Const(u64::from(
                             encoding

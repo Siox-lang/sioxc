@@ -13,6 +13,9 @@ impl<'a> Lowering<'a> {
     pub(super) fn install_logic_encodings(&mut self) {
         let encodings = self.compute_logic_encodings();
         self.encoded_enum_owners = encodings.keys().copied().collect();
+        self.default_logic_key = self
+            .default_logic()
+            .and_then(|owner| self.free_fns.enum_id_key(owner));
         self.out.logic_encodings = encodings
             .into_iter()
             .filter_map(|(owner, encoding)| Some((self.free_fns.enum_id_key(owner)?, encoding)))
@@ -547,7 +550,7 @@ impl<'a> Lowering<'a> {
                 ]
                 .into_iter()
                 .filter_map(|(meta, operand_width)| {
-                    let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+                    let encoding = self.default_logic_encoding()?;
                     // `any_unknown` reads the operand once per element, so an
                     // inline operand is deep-copied `operand_width` times.
                     // Bind it once and let the unroll read a leaf.
@@ -658,7 +661,7 @@ impl<'a> Lowering<'a> {
             Expr::Unary { op: UnOp::Not, rhs } => {
                 let rhs_width = self.meta_expr_width(rhs, width);
                 let m = self.lower_meta_ir(rhs, rhs_width, temps)?;
-                let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+                let encoding = self.default_logic_encoding()?;
                 let table = encoding.unary_ops.get("not")?;
                 // Both planes are read once per element below; bind each once
                 // rather than deep-copying the operand `width` times.
@@ -818,7 +821,7 @@ impl<'a> Lowering<'a> {
         if ma.is_none() && mb.is_none() {
             return None;
         }
-        let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+        let encoding = self.default_logic_encoding()?;
         let symbol = match op {
             BinOp::And => "and",
             BinOp::Or => "or",
@@ -1272,7 +1275,7 @@ impl<'a> Lowering<'a> {
                     .map(|encoding| (companion, encoding))
             })
             .collect();
-        let default_encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE).cloned();
+        let default_encoding = self.default_logic_encoding().cloned();
         let mut elems = elems;
         let mut encodings = encodings;
         for &(companion, width) in self.compare_companions.values() {
