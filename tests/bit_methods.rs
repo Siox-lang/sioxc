@@ -1254,8 +1254,8 @@ fn emitted_on_this_thread(width: u32, method: &str) -> (usize, usize) {
     )
     .with_output(dir.join(&name))
     // The evaluator's driver graph, kept for comparison: as processes the
-    // count is a constant ~720 instructions, its std loops and masks
-    // inlined rather than folded.
+    // count is ~300 instructions whatever the width, std's loops kept as
+    // loops rather than unrolled and folded.
     .with_hardware_processes(false);
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(request);
     let _ = std::fs::remove_dir_all(&dir);

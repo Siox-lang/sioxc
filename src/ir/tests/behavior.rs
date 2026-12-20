@@ -836,6 +836,7 @@ fn process_assignment_snapshot_requires_capturable_operands() {
                 scope: None,
                 ty: None,
                 layout: None,
+                known: false,
             }],
             blocks: vec![ProcessBlock {
                 id: ProcessBlockId(0),

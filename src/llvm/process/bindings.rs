@@ -440,6 +440,10 @@ pub(super) fn local_meta_width(
         .get(process.0 as usize)?
         .locals
         .get(local.0 as usize)?;
+    // Only known elements are ever written to it.
+    if local.known {
+        return None;
+    }
     let layout = local
         .layout
         .as_ref()

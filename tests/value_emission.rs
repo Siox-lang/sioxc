@@ -395,6 +395,39 @@ fn a_run_time_element_write_is_one_masked_write_of_the_codes() {
     }
 }
 
+/// A vector local that only ever holds known elements keeps no codes beside
+/// it: numbers, arithmetic on them and a `'1'` written to an element have
+/// none. One written an element of unknown code keeps them. Std's bit
+/// counts kept codes for each of their locals, most of what they emitted.
+#[test]
+fn a_vector_local_of_known_elements_keeps_no_codes() {
+    let design = compile(
+        "known_locals",
+        "module known;\n\
+         use std::bits::unsigned;\n\
+         use std::logic::Logic;\n\
+         entity E { k: integer<0..7> in, v: Logic in, y: unsigned<8> out, z: unsigned<8> out }\n\
+         impl E {\n\
+         \x20   process { let s: unsigned<8> = 3; s = (s << 2) + s; s[k] = '1'; y = s; }\n\
+         \x20   process { let t: unsigned<8> = 0; t[k] = v; z = t; }\n\
+         }\n",
+        Emit::Ir,
+    );
+    let known = |name: &str| {
+        let locals = design
+            .process_ir
+            .processes
+            .iter()
+            .flat_map(|process| &process.locals)
+            .filter(|local| local.name == name)
+            .collect::<Vec<_>>();
+        assert_eq!(locals.len(), 1, "{name}");
+        locals[0].known
+    };
+    assert!(known("s"), "`s` is only ever written known elements");
+    assert!(!known("t"), "`t` is written an element of unknown code");
+}
+
 /// A logic type of the source's own, with tables unlike std's: `'Z'`
 /// dominates `and`, `'X'` dominates `or`, and `not` swaps `'X'` and `'Z'`.
 const OWN_LOGIC: &str = "use core::ops::LogicEncoding;\n\

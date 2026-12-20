@@ -623,6 +623,7 @@ fn result_local(
         scope: None,
         ty: node.ty.clone(),
         layout: layout.clone(),
+        known: false,
     });
     let result = push_value(
         node.span,

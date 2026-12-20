@@ -2769,6 +2769,9 @@ pub fn lower(
         crate::ir::reduce_processes(&mut process_ir);
     }
     design.process_ir = process_ir;
+    if !keep_calls {
+        crate::ir::mark_known_locals(design);
+    }
     crate::ir::companions::settle_procedural_companions(design);
     crate::ir::derive_scheduler_forms(design).map_err(|error| error.message)
 }
@@ -6522,6 +6525,7 @@ fn capture_into_local(
         scope: None,
         ty: node.ty.clone(),
         layout: layout.clone(),
+        known: false,
     });
     process.blocks[block.0 as usize]
         .instructions
@@ -9377,6 +9381,7 @@ fn lower_tuple_assign(
         scope: None,
         ty: Some(ty.clone()),
         layout: Some(layout),
+        known: false,
     });
     process.blocks[block.0 as usize]
         .instructions
@@ -10340,6 +10345,7 @@ fn lower_for(
         scope: Some(span),
         ty,
         layout: None,
+        known: false,
     });
     if let (ast::Expr::Range { lo, hi, .. }, false) = (iterable, context.frames.is_empty()) {
         return lower_framed_range_for(local, lo, hi, body, span, context, process, block);
@@ -10451,6 +10457,7 @@ fn lower_iterator_for(
             scope: Some(span),
             ty,
             layout,
+            known: false,
         });
         id
     };
@@ -10624,6 +10631,7 @@ fn lower_packed_for(
             scope: Some(span),
             ty,
             layout,
+            known: false,
         });
         id
     };
@@ -10722,6 +10730,7 @@ fn lower_framed_range_for(
             scope: Some(span),
             ty,
             layout: None,
+            known: false,
         });
         id
     };
@@ -11422,6 +11431,7 @@ fn push_local(
         scope: None,
         ty,
         layout,
+        known: false,
     });
     id
 }

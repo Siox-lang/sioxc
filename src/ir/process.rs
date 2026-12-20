@@ -342,6 +342,10 @@ pub struct ProcessLocal {
     pub ty: Option<crate::types::Ty>,
     /// The local's source layout, when one was derived.
     pub layout: Option<SourceLayout>,
+    /// A vector of a logic enum to which only known elements are ever
+    /// written ([`super::known_locals`]): it holds no codes, so it has no
+    /// companion.
+    pub known: bool,
 }
 
 /// One basic block: a straight-line instruction run ending in exactly one

@@ -1128,3 +1128,13 @@ literal operand's values no longer grow; the 1,024-bit write stages words.
 value_emission and word_access are back as they were before step 3. Left:
 bit counts (~715 instructions as loops, ~45% of it tracking codes of std
 locals that only ever hold '0'/'1').
+
+Follow-up 3, same branch: locals of known elements. After the reduction,
+`ir::mark_known_locals` marks each local to which only values without codes
+are ever written (numbers, arithmetic on them, a `'1'` into an element,
+other such locals; a `for` over a vector, or a local handed to C or the
+runtime, counts as unknown), and the emitter keeps no companion for it.
+count_ones over 64 bits went from 715 to 297 instructions as processes, the
+same at 8 bits; results match `-Z evaluator`, 'X'/'Z'/'H' inputs included.
+What is left of the bit counts is std's loops, kept as loops (NVC); the
+size test in bit_methods stays on the evaluator.
