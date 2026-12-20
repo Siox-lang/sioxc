@@ -85,7 +85,6 @@ impl<'a> Lowering<'a> {
             local_type_saves: std::cell::RefCell::new(Vec::new()),
             source_shapes: std::cell::RefCell::new(Vec::new()),
             source_calls: Vec::new(),
-            consts: HashMap::new(),
             const_values: HashMap::new(),
             const_arrays: HashMap::new(),
             cur_env: HashMap::new(),
@@ -121,7 +120,7 @@ impl<'a> Lowering<'a> {
     /// Index every declaration the lowering needs -- entities, structs, enums,
     /// functions and impls -- so later lookups are by definition rather than by
     /// name.
-    pub(super) fn collect(&mut self, modules: &'a [Module]) -> Vec<(String, &'a ast::ConstDecl)> {
+    pub(super) fn collect(&mut self, modules: &'a [Module]) -> Vec<(DefId, &'a ast::ConstDecl)> {
         let mut constant_decls = Vec::new();
         for m in modules {
             for item in &m.items {
@@ -134,7 +133,8 @@ impl<'a> Lowering<'a> {
                     // constants (`const BYTE: range = 7..0`) keep their
                     // written direction. Aliases substitute during lowering.
                     ast::Item::Const(c) => {
-                        constant_decls.push((self.free_fns.constant_decl_key(c), c));
+                        constant_decls
+                            .extend(self.free_fns.constant_decl_owner(c).map(|id| (id, c)));
                     }
                     ast::Item::Impl(im) if im.trait_.is_none() => {
                         self.register_static_fns(im);
@@ -146,7 +146,9 @@ impl<'a> Lowering<'a> {
                         if target_kind != Some(crate::resolve::DefKind::Entity) {
                             for item in &im.items {
                                 if let ast::ImplItem::Const(c) = item {
-                                    constant_decls.push((self.free_fns.constant_decl_key(c), c));
+                                    constant_decls.extend(
+                                        self.free_fns.constant_decl_owner(c).map(|id| (id, c)),
+                                    );
                                 }
                             }
                         }
@@ -297,15 +299,16 @@ impl<'a> Lowering<'a> {
     }
 
     /// Evaluate only after declaration-derived representation facts are available.
-    pub(super) fn fold_module_constants(&mut self, constant_decls: &[(String, &ast::ConstDecl)]) {
-        // Constants are order-independent. Keep the narrow signed value table
+    pub(super) fn fold_module_constants(&mut self, constant_decls: &[(DefId, &ast::ConstDecl)]) {
+        // Constants are order-independent. Keep the narrow signed word table
         // for widths/generate conditions, and a separate exact literal table
         // for signal values so a 128-bit constant never passes through i64.
+        // Both are read by identity, so a module scope binds no names.
+        let scope = HashMap::new();
         for _ in 0..=constant_decls.len() {
             let mut progressed = false;
-            for (key, constant) in constant_decls {
-                let scope = self.consts.clone();
-                progressed |= self.fold_const(key, constant, &scope);
+            for (owner, constant) in constant_decls {
+                progressed |= self.fold_const(*owner, constant, &scope);
             }
             if !progressed {
                 break;
@@ -315,9 +318,8 @@ impl<'a> Lowering<'a> {
         // does not end, past the evaluator's depth) was dropped in silence:
         // a width read from it was "unresolved", and a test did not lower
         // (#174). Say so at the constant.
-        let scope = self.consts.clone();
-        for (key, constant) in constant_decls {
-            self.report_unfolded_constant(key, constant, &scope);
+        for (owner, constant) in constant_decls {
+            self.report_unfolded_constant(*owner, constant, &scope);
         }
     }
 
@@ -344,11 +346,11 @@ impl<'a> Lowering<'a> {
     /// of it (`K.a`, `M[0]`).
     pub(super) fn report_unfolded_constant(
         &mut self,
-        key: &str,
+        owner: DefId,
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) {
-        if self.has_const_leaves(key, constant)
+        if self.has_const_leaves(owner)
             || !self.calls_a_function(&constant.value)
             || eval_declared_const(constant, scope, &self.free_fns).is_some_and(|value| {
                 self.free_fns
@@ -405,13 +407,11 @@ impl<'a> Lowering<'a> {
         if edecl.is_extern {
             return;
         }
-        let mut env = self.consts.clone();
-        env.extend(
-            self.entity_params
-                .get(&entity_id)
-                .cloned()
-                .unwrap_or_default(),
-        );
+        let env = self
+            .entity_params
+            .get(&entity_id)
+            .cloned()
+            .unwrap_or_default();
         if is_test_entity(edecl, self.resolved) {
             // A testbench: lower only its DUT instances, each per-instance under
             // the testbench path (`CounterTest.dut.*`), so two instances of one
@@ -421,13 +421,13 @@ impl<'a> Lowering<'a> {
             // values still need concrete layouts: the native runner consumes
             // the finished IR rather than independently specializing AST
             // declarations.
-            let saved_consts = self.consts.clone();
+            let saved_consts = self.free_fns.constant_words.clone();
             let saved_const_values = self.const_values.clone();
             let saved_const_arrays = self.const_arrays.clone();
-            self.fold_impl_constants(entity_id, &mut env);
+            self.fold_impl_constants(entity_id, &env);
             self.persist_testbench_layouts(entity_id, root_path, &env);
             self.lower_testbench_duts(entity_id, root_path, &env);
-            self.consts = saved_consts;
+            self.free_fns.constant_words = saved_consts;
             self.const_values = saved_const_values;
             self.const_arrays = saved_const_arrays;
             return;
@@ -560,8 +560,7 @@ impl<'a> Lowering<'a> {
         for (instance_name, cty, args) in instances {
             if let Some(sub) = self.free_fns.entity_type_id(&cty) {
                 let sub_path = format!("{name}.{instance_name}");
-                let mut sub_env = self.consts.clone();
-                sub_env.extend(self.construct_params(&cty, sub, env));
+                let sub_env = self.construct_params(&cty, sub, env);
                 let sub_tenv = self.construct_type_params(&cty, sub);
                 let sub_ports =
                     self.lower_body(sub, &sub_path, &sub_env, &sub_tenv, &HashMap::new(), false);
@@ -927,14 +926,14 @@ impl<'a> Lowering<'a> {
     /// module-level spelling of it worked.
     pub(super) fn fold_const(
         &mut self,
-        name: &str,
+        owner: DefId,
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) -> bool {
-        if self.has_const_leaves(name, constant) {
+        if self.has_const_leaves(owner) {
             return false;
         }
-        if self.fold_typed_constant(name, constant, scope) {
+        if self.fold_typed_constant(owner, constant, scope) {
             return true;
         }
         let declared = self.resolve_alias(&constant.ty);
@@ -944,29 +943,39 @@ impl<'a> Lowering<'a> {
         {
             return false;
         }
-        self.fold_const_literal(name, constant, scope)
-            || (!self.has_const_leaves(name, constant)
-                && self.fold_aggregate_const(name, constant, scope))
+        self.fold_const_literal(owner, constant, scope)
+            || (!self.has_const_leaves(owner) && self.fold_aggregate_const(owner, constant, scope))
     }
 
     /// Whether a constant is already folded, whole or as leaves (`K.a`,
     /// `M[0][1]`).
-    pub(super) fn has_const_leaves(&self, name: &str, constant: &ast::ConstDecl) -> bool {
-        let member = |key: &String| {
-            key.strip_prefix(name).is_some_and(|rest| {
-                rest.is_empty() || rest.starts_with('.') || rest.starts_with('[')
-            })
-        };
-        if self.consts.contains_key(name)
-            || self.const_values.contains_key(name)
+    pub(super) fn has_const_leaves(&self, owner: DefId) -> bool {
+        self.const_arrays.contains_key(&owner)
+            || self.const_values.keys().any(|(key, _)| *key == owner)
             || self
-                .resolved
-                .declared(constant.name.span)
-                .is_some_and(|id| self.const_arrays.contains_key(&id))
-        {
-            return true;
+                .free_fns
+                .constant_words
+                .keys()
+                .any(|(key, _)| *key == owner)
+    }
+
+    /// Remove every folded fact of one constant, before an instance refolds it.
+    pub(super) fn forget_constant(&mut self, owner: DefId) {
+        self.const_values.retain(|(key, _), _| *key != owner);
+        self.free_fns
+            .constant_words
+            .retain(|(key, _), _| *key != owner);
+        self.const_arrays.remove(&owner);
+    }
+
+    /// Record one folded member: its exact value and, when it has one, its word.
+    fn insert_const_member(&mut self, owner: DefId, member: String, value: Expr) {
+        if let Some(word) = self.constant_expr(&value) {
+            self.free_fns
+                .constant_words
+                .insert((owner, member.clone()), word);
         }
-        self.const_values.keys().any(member)
+        self.const_values.insert((owner, member), value);
     }
 
     /// Any other constant of an aggregate type: an alias (`P2 = P1`), a call
@@ -977,7 +986,7 @@ impl<'a> Lowering<'a> {
     /// table, which a runtime index selects from.
     fn fold_aggregate_const(
         &mut self,
-        name: &str,
+        owner: DefId,
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) -> bool {
@@ -1013,19 +1022,18 @@ impl<'a> Lowering<'a> {
                 return false;
             }
         };
-        self.insert_const_leaves(name, constant, leaves)
+        self.insert_const_leaves(owner, leaves)
     }
 
     pub(super) fn insert_const_leaves(
         &mut self,
-        name: &str,
-        declaration: &ast::ConstDecl,
+        owner: DefId,
         leaves: Vec<(String, Expr)>,
     ) -> bool {
         let mut tables: HashMap<String, Vec<(i64, Expr)>> = HashMap::new();
         for (leaf, value) in leaves {
             let separator = if leaf.starts_with('[') { "" } else { "." };
-            let key = format!("{name}{separator}{leaf}");
+            let member = format!("{separator}{leaf}");
             if let Some((table, label)) = leaf
                 .strip_suffix(']')
                 .and_then(|rest| rest.rsplit_once('['))
@@ -1038,10 +1046,7 @@ impl<'a> Lowering<'a> {
             }
             // A leaf bound through its layout is canonical, not a bare
             // `Const`, and was left out: `M[0][1] + 1` named nothing (#701).
-            if let Some(narrow) = self.constant_expr(&value) {
-                self.consts.insert(key.clone(), narrow);
-            }
-            self.const_values.insert(key, value);
+            self.insert_const_member(owner, member, value);
         }
         for (table, elements) in tables {
             let Some(((left, _), (right, _))) = elements.first().zip(elements.last()) else {
@@ -1054,15 +1059,13 @@ impl<'a> Lowering<'a> {
                 .windows(2)
                 .all(|pair| pair[0].0.checked_add(step) == Some(pair[1].0))
             {
-                if let Some(owner) = self.resolved.declared(declaration.name.span) {
-                    self.const_arrays.entry(owner).or_default().insert(
-                        table,
-                        ConstArray::new(
-                            elements.into_iter().map(|(_, value)| value).collect(),
-                            Some(bounds),
-                        ),
-                    );
-                }
+                self.const_arrays.entry(owner).or_default().insert(
+                    table,
+                    ConstArray::new(
+                        elements.into_iter().map(|(_, value)| value).collect(),
+                        Some(bounds),
+                    ),
+                );
             }
         }
         true
@@ -1073,7 +1076,7 @@ impl<'a> Lowering<'a> {
     /// constant to the aggregate fold (#293).
     fn insert_const_fields(
         &mut self,
-        name: &str,
+        owner: DefId,
         fields: Vec<(String, ast::Expr)>,
         scope: &HashMap<String, i64>,
     ) -> bool {
@@ -1082,35 +1085,38 @@ impl<'a> Lowering<'a> {
             let Some(lowered) = self.lower_const_value(&value, scope) else {
                 return false;
             };
-            folded.push((
-                format!("{name}.{field}"),
-                self.eval_const(&value, scope),
-                lowered,
-            ));
+            folded.push((format!(".{field}"), self.eval_const(&value, scope), lowered));
         }
-        for (key, narrow, lowered) in folded {
-            if let Some(narrow) = narrow {
-                self.consts.insert(key.clone(), narrow);
-            }
-            self.const_values.insert(key, lowered);
-        }
+        self.insert_folded(owner, folded);
         true
+    }
+
+    /// Members folded as an exact value and, separately, a narrow word.
+    fn insert_folded(&mut self, owner: DefId, folded: Vec<(String, Option<i64>, Expr)>) {
+        for (member, narrow, lowered) in folded {
+            if let Some(narrow) = narrow {
+                self.free_fns
+                    .constant_words
+                    .insert((owner, member.clone()), narrow);
+            }
+            self.const_values.insert((owner, member), lowered);
+        }
     }
 
     /// The constant forms written out in source: literals, tables, struct
     /// literals, aliases and table slices.
     fn fold_const_literal(
         &mut self,
-        name: &str,
+        owner: DefId,
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) -> bool {
-        if self.consts.contains_key(name)
-            || self.const_values.contains_key(name)
+        let whole = (owner, String::new());
+        if self.free_fns.constant_words.contains_key(&whole)
+            || self.const_values.contains_key(&whole)
             || self
-                .resolved
-                .declared(constant.name.span)
-                .and_then(|id| self.const_arrays.get(&id))
+                .const_arrays
+                .get(&owner)
                 .is_some_and(|tables| tables.contains_key(""))
         {
             return false;
@@ -1125,10 +1131,9 @@ impl<'a> Lowering<'a> {
         };
         if let Some(value) = scalar {
             if let Ok(narrow) = i64::try_from(value) {
-                self.consts.insert(name.to_string(), narrow);
+                self.free_fns.constant_words.insert(whole.clone(), narrow);
             }
-            self.const_values
-                .insert(name.to_string(), Expr::Const(value));
+            self.const_values.insert(whole, Expr::Const(value));
             return true;
         }
         if let ast::Expr::Array { elems, .. } = &constant.value {
@@ -1169,7 +1174,7 @@ impl<'a> Lowering<'a> {
                 // The values run from `'left`: `[3..0]` holds 3 first, and
                 // read as `0..3` its elements were reversed (#619).
                 let table = self.constant_array(constant, values, scope);
-                self.insert_const_array(name, self.resolved.declared(constant.name.span), table);
+                self.insert_const_array(owner, table);
                 return true;
             }
             // A table of structs (`const SA: [S; 2] = [S { .a = 1 }, ..]`):
@@ -1208,19 +1213,14 @@ impl<'a> Lowering<'a> {
                             return false;
                         };
                         folded.push((
-                            format!("{name}[{label}].{field}"),
+                            format!("[{label}].{field}"),
                             self.eval_const(&value, scope),
                             lowered,
                         ));
                     }
                 }
                 if !folded.is_empty() {
-                    for (key, narrow, lowered) in folded {
-                        if let Some(narrow) = narrow {
-                            self.consts.insert(key.clone(), narrow);
-                        }
-                        self.const_values.insert(key, lowered);
-                    }
+                    self.insert_folded(owner, folded);
                     return true;
                 }
             }
@@ -1231,7 +1231,7 @@ impl<'a> Lowering<'a> {
             if type_head_name(base) == Some("Char") {
                 let values = text.chars().map(|ch| Expr::Const(ch as u64)).collect();
                 let table = self.constant_array(constant, values, scope);
-                self.insert_const_array(name, self.resolved.declared(constant.name.span), table);
+                self.insert_const_array(owner, table);
                 return true;
             }
         } else if let Some(args) = self
@@ -1245,7 +1245,7 @@ impl<'a> Lowering<'a> {
             let Some(fields) = self.const_struct_fields(&constant.ty, &args) else {
                 return false;
             };
-            return self.insert_const_fields(name, fields, scope);
+            return self.insert_const_fields(owner, fields, scope);
         } else if let ast::Expr::Construct {
             args, spread: None, ..
         } = &constant.value
@@ -1260,24 +1260,20 @@ impl<'a> Lowering<'a> {
             let Some(fields) = self.const_struct_fields(&constant.ty, args) else {
                 return false;
             };
-            return self.insert_const_fields(name, fields, scope);
+            return self.insert_const_fields(owner, fields, scope);
         } else if let ast::Expr::Int { text, .. } = &constant.value {
             if text.contains('.') {
                 if let Ok(value) = text.replace('_', "").parse::<f64>() {
-                    self.const_values
-                        .insert(name.to_string(), Expr::Real(value));
+                    self.const_values.insert(whole, Expr::Real(value));
                     return true;
                 }
             } else if let Some(value) = integer_const(text) {
                 if let Expr::Const(word) = value {
                     if let Ok(narrow) = i64::try_from(word) {
-                        self.consts.insert(name.to_string(), narrow);
+                        self.free_fns.constant_words.insert(whole.clone(), narrow);
                     }
-                    self.const_values
-                        .insert(name.to_string(), Expr::Const(word));
-                } else {
-                    self.const_values.insert(name.to_string(), value);
                 }
+                self.const_values.insert(whole, value);
                 return true;
             }
         } else if let ast::Expr::Path(path) = &constant.value {
@@ -1288,28 +1284,26 @@ impl<'a> Lowering<'a> {
             // work, which is what made it look supported.
             if path.segments.len() >= 2 {
                 if let Some(disc) = self.enum_variant_path(path) {
-                    self.consts.insert(name.to_string(), disc as i64);
-                    self.const_values
-                        .insert(name.to_string(), Expr::Const(disc));
+                    self.free_fns
+                        .constant_words
+                        .insert(whole.clone(), disc as i64);
+                    self.const_values.insert(whole, Expr::Const(disc));
                     return true;
                 }
             }
-            if let Some(source) = self.free_fns.constant_path_key(path) {
+            if let Some(source) = self.free_fns.constant_owner(path) {
+                let source = (source, String::new());
                 // `const COPY: [T; 4] = TABLE`: the same table (#261).
                 if let Some(table) = self.const_array_for(&constant.value) {
                     let table = self.constant_array(constant, table.values.clone(), scope);
-                    self.insert_const_array(
-                        name,
-                        self.resolved.declared(constant.name.span),
-                        table,
-                    );
+                    self.insert_const_array(owner, table);
                     return true;
                 }
                 if let Some(value) = self.const_values.get(&source).cloned() {
-                    self.const_values.insert(name.to_string(), value);
+                    self.const_values.insert(whole, value);
                     return true;
-                } else if let Some(&value) = self.consts.get(&source) {
-                    self.consts.insert(name.to_string(), value);
+                } else if let Some(&value) = self.free_fns.constant_words.get(&source) {
+                    self.free_fns.constant_words.insert(whole, value);
                     return true;
                 }
             }
@@ -1319,30 +1313,26 @@ impl<'a> Lowering<'a> {
             match folded {
                 Ok(values) => {
                     let table = self.constant_array(constant, values, scope);
-                    self.insert_const_array(
-                        name,
-                        self.resolved.declared(constant.name.span),
-                        table,
-                    );
+                    self.insert_const_array(owner, table);
                 }
                 Err(value) => {
                     if let Expr::Const(word) = &value {
                         if let Ok(narrow) = i64::try_from(*word) {
-                            self.consts.insert(name.to_string(), narrow);
+                            self.free_fns.constant_words.insert(whole.clone(), narrow);
                         }
                     }
-                    self.const_values.insert(name.to_string(), value);
+                    self.const_values.insert(whole, value);
                 }
             }
             return true;
         } else if let Some(value) = self.lower_const_value(&constant.value, scope) {
-            self.const_values.insert(name.to_string(), value);
             if let Some(narrow) = self.eval_const(&constant.value, scope) {
-                self.consts.insert(name.to_string(), narrow);
+                self.free_fns.constant_words.insert(whole.clone(), narrow);
             }
+            self.const_values.insert(whole, value);
             return true;
         } else if let Some(value) = self.eval_const(&constant.value, scope) {
-            self.consts.insert(name.to_string(), value);
+            self.free_fns.constant_words.insert(whole, value);
             return true;
         }
         false
@@ -1359,20 +1349,20 @@ impl<'a> Lowering<'a> {
     }
 
     /// Width evaluation can read a labelled element regardless of how its table folded.
-    fn insert_const_array(&mut self, name: &str, owner: Option<DefId>, table: ConstArray) {
+    fn insert_const_array(&mut self, owner: DefId, table: ConstArray) {
         for (label, value) in table.labelled() {
             if let Expr::Const(word) = value {
                 if let Ok(narrow) = i64::try_from(*word) {
-                    self.consts.insert(format!("{name}[{label}]"), narrow);
+                    self.free_fns
+                        .constant_words
+                        .insert((owner, format!("[{label}]")), narrow);
                 }
             }
         }
-        if let Some(owner) = owner {
-            self.const_arrays
-                .entry(owner)
-                .or_default()
-                .insert(String::new(), table);
-        }
+        self.const_arrays
+            .entry(owner)
+            .or_default()
+            .insert(String::new(), table);
     }
 
     /// Resolve the table's source owner once; field names and labels are
@@ -1598,10 +1588,11 @@ mod tests {
         let ast::Item::Const(table) = modules[0].items.last().unwrap() else {
             panic!("expected a constant");
         };
+        let owner = resolved.declared(table.name.span).unwrap();
         let mut lowering = Lowering::new(&mut sink, &resolved);
         let _ = lowering.collect(&modules);
-        assert!(!lowering.fold_const("bounds::TABLE", table, &HashMap::new()));
-        assert!(!lowering.has_const_leaves("bounds::TABLE", table));
+        assert!(!lowering.fold_const(owner, table, &HashMap::new()));
+        assert!(!lowering.has_const_leaves(owner));
     }
 
     #[test]
@@ -1627,16 +1618,24 @@ mod tests {
         assert!(malformed.get(0).is_none());
 
         let mut sink = DiagnosticSink::default();
-        let resolved = crate::resolve::resolve(&mut [], &mut sink);
+        let mut modules = [crate::syntax::parse_module(
+            crate::diag::FileId(0),
+            "module bounds; const widths: [integer; 8..7] = [12, 6];",
+            &mut sink,
+        )];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let ast::Item::Const(widths) = &modules[0].items[0] else {
+            panic!("expected a constant");
+        };
+        let owner = resolved.declared(widths.name.span).unwrap();
         let mut lowering = Lowering::new(&mut sink, &resolved);
         lowering.insert_const_array(
-            "widths",
-            None,
+            owner,
             ConstArray::new(vec![Expr::Const(12), Expr::Const(6)], Some((8, 7))),
         );
-        assert_eq!(lowering.consts.get("widths[8]"), Some(&12));
-        assert_eq!(lowering.consts.get("widths[7]"), Some(&6));
-        assert!(!lowering.consts.contains_key("widths[0]"));
+        assert_eq!(lowering.free_fns.constant_word(owner, "[8]"), Some(12));
+        assert_eq!(lowering.free_fns.constant_word(owner, "[7]"), Some(6));
+        assert_eq!(lowering.free_fns.constant_word(owner, "[0]"), None);
     }
 
     #[test]
@@ -1656,7 +1655,7 @@ mod tests {
         let constants = lowering.collect(&modules);
         for (key, declaration) in constants {
             // Deliberately enter the compatibility path, not the typed interpreter.
-            assert!(lowering.fold_const_literal(&key, declaration, &HashMap::new()));
+            assert!(lowering.fold_const_literal(key, declaration, &HashMap::new()));
             let expected = if declaration.name.text == "Desc" {
                 [(5, 19), (4, 23)]
             } else {
@@ -1664,11 +1663,13 @@ mod tests {
             };
             for (label, value) in expected {
                 assert_eq!(
-                    lowering.consts.get(&format!("{key}[{label}].value")),
-                    Some(&value)
+                    lowering
+                        .free_fns
+                        .constant_word(key, &format!("[{label}].value")),
+                    Some(value)
                 );
             }
-            assert!(!lowering.consts.contains_key(&format!("{key}[0].value")));
+            assert_eq!(lowering.free_fns.constant_word(key, "[0].value"), None);
         }
     }
 
@@ -1785,8 +1786,9 @@ mod tests {
                 for item in &module.items {
                     match item {
                         ast::Item::Const(constant) => {
-                            let key = lowering.free_fns.constant_decl_key(constant);
-                            assert!(lowering.has_const_leaves(&key, constant));
+                            let owner = lowering.free_fns.constant_decl_owner(constant).unwrap();
+                            let key = (owner, String::new());
+                            assert!(lowering.has_const_leaves(owner));
                             let expected = if constant.name.text == "NEG" {
                                 -0.5
                             } else {
@@ -1799,7 +1801,7 @@ mod tests {
                             if constant.name.text == "VALUE" {
                                 lowering.const_values.remove(&key);
                                 assert!(lowering.fold_const_literal(
-                                    &key,
+                                    owner,
                                     constant,
                                     &HashMap::new()
                                 ));

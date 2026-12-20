@@ -201,27 +201,31 @@ impl<'a> Lowering<'a> {
         // `TABLE: [Entry; 2]`) is folded leaf by leaf (`MATRIX[0][1]`,
         // `TABLE[0].a`), not as one row, and seeded nothing (#618): each
         // leaf seeds the signal's leaf of the same path.
-        if let Some(key) = self.free_fns.constant_expr_key(value) {
+        if let Some((owner, member)) = self.free_fns.constant_member(value) {
+            let leaf = |key: &ConstMember| {
+                (key.0 == owner)
+                    .then(|| key.1.strip_prefix(member.as_str()))
+                    .flatten()
+                    .filter(|rest| rest.starts_with('['))
+                    .map(str::to_string)
+            };
             let mut leaves: Vec<(String, u64)> = self
                 .const_values
                 .iter()
-                .filter_map(|(name, value)| {
-                    let rest = name
-                        .strip_prefix(&key)
-                        .filter(|rest| rest.starts_with('['))?;
+                .filter_map(|(key, value)| {
                     let word = match value {
                         Expr::Const(word) => *word,
                         other => self.constant_expr(other)? as u64,
                     };
-                    Some((rest.to_string(), word))
+                    Some((leaf(key)?, word))
                 })
                 .collect();
-            leaves.extend(self.consts.iter().filter_map(|(name, value)| {
-                let rest = name
-                    .strip_prefix(&key)
-                    .filter(|rest| rest.starts_with('['))?;
-                Some((rest.to_string(), *value as u64))
-            }));
+            leaves.extend(
+                self.free_fns
+                    .constant_words
+                    .iter()
+                    .filter_map(|(key, value)| Some((leaf(key)?, *value as u64))),
+            );
             let mut seeded = false;
             for (rest, word) in leaves {
                 let Some(&id) = self.locals.get(&format!("{prefix}{rest}")) else {
@@ -544,9 +548,8 @@ impl<'a> Lowering<'a> {
     pub(super) fn seed_from_struct_const(&mut self, prefix: &str, value: &ast::Expr) -> bool {
         let Some(fields) = self
             .free_fns
-            .constant_expr_key(value)
-            .and_then(|key| self.const_struct_value(&key))
-            .or_else(|| expr_path(value).and_then(|name| self.const_struct_value(&name)))
+            .constant_member(value)
+            .and_then(|member| self.const_struct_value(&member))
         else {
             return false;
         };
@@ -687,13 +690,17 @@ impl<'a> Lowering<'a> {
     /// A struct constant's folded fields, keyed off the dotted entries
     /// `fold_const` left in the constant table. `None` when `name` names no
     /// struct constant.
-    pub(super) fn const_struct_value(&self, name: &str) -> Option<Vec<(String, Expr)>> {
+    pub(super) fn const_struct_value(
+        &self,
+        (owner, member): &ConstMember,
+    ) -> Option<Vec<(String, Expr)>> {
         // `K.a` is field `a`; `[T; 0].x` is leaf `[0].x` of `T`.
         let mut fields: Vec<(String, Expr)> = self
             .const_values
             .iter()
-            .filter_map(|(key, value)| {
-                let rest = key.strip_prefix(name)?;
+            .filter(|((key, _), _)| key == owner)
+            .filter_map(|((_, key), value)| {
+                let rest = key.strip_prefix(member.as_str())?;
                 let leaf = match rest.strip_prefix('.') {
                     Some(field) => field,
                     None if rest.starts_with('[') => rest,
@@ -766,12 +773,22 @@ impl<'a> Lowering<'a> {
                 text.replace('_', "").parse().ok().map(Expr::Real)
             }
             ast::Expr::Int { text, .. } => integer_const(text),
-            ast::Expr::Path(path) => self.free_fns.constant_path_key(path).and_then(|key| {
-                self.const_values
-                    .get(&key)
+            ast::Expr::Path(path) => match self.free_fns.constant_owner(path) {
+                Some(owner) => self
+                    .const_values
+                    .get(&(owner, String::new()))
                     .cloned()
-                    .or_else(|| scope.get(&key).map(|value| Expr::Const(*value as u64)))
-            }),
+                    .or_else(|| {
+                        let word = self.free_fns.constant_word(owner, "")?;
+                        Some(Expr::Const(word as u64))
+                    }),
+                None => match path.segments.as_slice() {
+                    [name] => scope
+                        .get(&name.text)
+                        .map(|value| Expr::Const(*value as u64)),
+                    _ => None,
+                },
+            },
             ast::Expr::Unary { op, rhs, .. } => {
                 let rhs = self.lower_const_value(rhs, scope)?;
                 let operation = match op {

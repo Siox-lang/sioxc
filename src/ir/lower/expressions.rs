@@ -136,13 +136,16 @@ impl<'a> Lowering<'a> {
                 // implementation constants and parameters retain a local leaf
                 // key. This lookup intentionally precedes enum variants so
                 // `a::VALUE` is not mistaken for `Enum::Variant`.
-                if let Some(key) = self.free_fns.constant_path_key(path) {
-                    if let Some(value) = self.const_values.get(&key) {
+                if let Some(owner) = self.free_fns.constant_owner(path) {
+                    if let Some(value) = self.const_values.get(&(owner, String::new())) {
                         return value.clone();
                     }
-                    if let Some(&v) = self.cur_env.get(&key) {
+                    if let Some(v) = self.free_fns.constant_word(owner, "") {
                         return Expr::Const(v as u64);
                     }
+                } else if let Some(&v) = self.cur_env.get(leaf).filter(|_| path.segments.len() == 1)
+                {
+                    return Expr::Const(v as u64);
                 }
                 if path.segments.len() >= 2 {
                     return self
@@ -185,7 +188,7 @@ impl<'a> Lowering<'a> {
                 let table = self.const_array_for(base).unwrap();
                 // An index is a label, from the table's `'left` in its
                 // direction: `ROM[1]` of `[1..4]` is the first value (#619).
-                if let Some(i) = self.eval_const(index, &self.consts) {
+                if let Some(i) = self.eval_const(index, &HashMap::new()) {
                     return table
                         .get(i)
                         .cloned()
@@ -277,8 +280,8 @@ impl<'a> Lowering<'a> {
                 // is, one entry per field.
                 if let Some(value) = self
                     .free_fns
-                    .constant_expr_key(e)
-                    .and_then(|key| self.const_values.get(&key))
+                    .constant_member(e)
+                    .and_then(|member| self.const_values.get(&member))
                 {
                     return value.clone();
                 }

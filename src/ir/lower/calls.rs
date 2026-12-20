@@ -3443,7 +3443,7 @@ mod tests {
                 };
                 assert!(
                     matches!(lowering.lower_new(callee, &[]), Some(Val::Scalar(Expr::Const(value))) if value == expected),
-                    "{key} must use its own declaration's first member, not zero or the minimum"
+                    "{key:?} must use its own declaration's first member, not zero or the minimum"
                 );
             }
             for module in &modules {
@@ -3469,7 +3469,7 @@ mod tests {
                 let layout = lowering.source_layout(&declaration.ty, &HashMap::new());
                 assert!(
                     matches!(lowering.layout_default(&layout), Val::Scalar(Expr::Const(value)) if value == expected),
-                    "{key}'s compatibility layout must keep the same first value"
+                    "{key:?}'s compatibility layout must keep the same first value"
                 );
             }
         }

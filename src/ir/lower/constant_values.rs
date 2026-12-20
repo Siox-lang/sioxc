@@ -8,7 +8,7 @@ impl Lowering<'_> {
     /// Consume the interpreter's checked value, rather than re-lowering its AST.
     pub(super) fn fold_typed_constant(
         &mut self,
-        name: &str,
+        owner: DefId,
         declaration: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) -> bool {
@@ -19,6 +19,7 @@ impl Lowering<'_> {
         let Some(value) = self.materialize_constant(&value, &mut layout) else {
             return false;
         };
+        let mut words = Vec::new();
         match &value {
             Val::Scalar(value) => match value {
                 Expr::Const(word) => {
@@ -30,12 +31,12 @@ impl Lowering<'_> {
                         }
                     );
                     if signed {
-                        self.consts.insert(name.to_string(), *word as i64);
+                        words.push((String::new(), *word as i64));
                     } else if let Ok(word) = i64::try_from(*word) {
-                        self.consts.insert(name.to_string(), word);
+                        words.push((String::new(), word));
                     }
                 }
-                Expr::Real(_) => {}
+                Expr::Real(_) | Expr::WideConst(_) => {}
                 _ => return false,
             },
             Val::Fields(fields) => {
@@ -43,20 +44,22 @@ impl Lowering<'_> {
                     if let Expr::Const(word) = value {
                         if let Ok(word) = i64::try_from(*word) {
                             let separator = if field.starts_with('[') { "" } else { "." };
-                            self.consts
-                                .insert(format!("{name}{separator}{field}"), word);
+                            words.push((format!("{separator}{field}"), word));
                         }
                     }
                 }
             }
         }
+        for (member, word) in words {
+            self.free_fns.constant_words.insert((owner, member), word);
+        }
         let value = self.bind_value_layout(value, layout, ast::expr_span(&declaration.value));
         match value {
             Val::Scalar(value) => {
-                self.const_values.insert(name.to_string(), value);
+                self.const_values.insert((owner, String::new()), value);
                 true
             }
-            Val::Fields(fields) => self.insert_const_leaves(name, declaration, fields),
+            Val::Fields(fields) => self.insert_const_leaves(owner, fields),
         }
     }
 
@@ -126,6 +129,15 @@ pub(super) fn materialize_value<T: ConstantTarget>(
                 ..
             },
         ) => ProcessNumber::Real(value.to_bits()),
+        // A packed word's bits, low word first, already wrapped at its width.
+        (Value::Integer(value), LayoutKind::Packed { width, .. }) => {
+            let value = u128::try_from(*value).ok()?;
+            if *width > u128::BITS || (*width < u128::BITS && value >> *width != 0) {
+                return None;
+            }
+            let words = usize::try_from(width.div_ceil(64).max(1)).ok()?;
+            ProcessNumber::Integer([value as u64, (value >> 64) as u64][..words].to_vec())
+        }
         (
             Value::Character(value),
             LayoutKind::Scalar {
@@ -233,12 +245,7 @@ impl ConstantTarget for FlatConstant {
         number: ProcessNumber,
     ) -> Option<Val> {
         Some(Val::Scalar(match number {
-            ProcessNumber::Integer(words) => {
-                let [word] = words.as_slice() else {
-                    return None;
-                };
-                Expr::Const(*word)
-            }
+            ProcessNumber::Integer(words) => words_const(words),
             ProcessNumber::Real(bits) => Expr::Real(f64::from_bits(bits)),
         }))
     }

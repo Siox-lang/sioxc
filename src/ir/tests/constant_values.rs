@@ -439,7 +439,9 @@ fn const_context_ir_queries_keep_enum_parameters_and_boolean_encodings() {
         eval_condition_fns(&constants[1].value, &env, &functions, 0),
         Some(false)
     );
-    let env = HashMap::from([(functions.constant_decl_key(constants[2]), 10)]);
+    // A folded word answers for its constant by identity, not by name.
+    let mode = functions.constant_decl_owner(constants[2]).unwrap();
+    functions.constant_words.insert((mode, String::new()), 10);
     assert_eq!(
         eval_const_fns(&constants[3].value, &env, &functions, 0),
         Some(10)

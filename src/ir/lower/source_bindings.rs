@@ -1019,8 +1019,8 @@ impl Lowering<'_> {
             return None;
         }
         let declaration = self.free_fns.declarations().constant_path(path)?;
-        let key = self.free_fns.constant_decl_key(declaration);
-        let value = Val::Fields(self.const_struct_value(&key)?);
+        let owner = self.free_fns.constant_decl_owner(declaration)?;
+        let value = Val::Fields(self.const_struct_value(&(owner, String::new()))?);
         let layout = self.source_layout(&declaration.ty, &self.cur_env);
         self.source_access_value(expression, env, value, Some(layout))
     }

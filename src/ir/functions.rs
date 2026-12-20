@@ -75,7 +75,16 @@ pub struct FunctionIndex<'a> {
     /// Functions of an `extern "intrinsic"` block (`core::intrinsics`): the
     /// compiler emits them natively instead of calling a foreign symbol.
     intrinsics: std::collections::HashSet<DefId>,
+    /// Folded constant words by resolved owner and member projection (`""`,
+    /// `.a`, `[3]`). Lowering scopes an implementation's constants to the
+    /// instance being lowered; every width environment reads them by
+    /// identity, never by a declaration's name.
+    pub(in crate::ir) constant_words: HashMap<ConstMember, i64>,
 }
+
+/// A resolved constant and a member projection inside it (`""` for the
+/// whole value, `.a`, `[3]`, `[0].a`).
+pub(crate) type ConstMember = (DefId, String);
 
 impl<'a> FunctionIndex<'a> {
     /// Build the index over one resolution's definitions.
@@ -89,6 +98,7 @@ impl<'a> FunctionIndex<'a> {
             blanket_array_operators: HashMap::new(),
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
+            constant_words: HashMap::new(),
         }
     }
 
@@ -825,51 +835,48 @@ impl<'a> FunctionIndex<'a> {
         None
     }
 
-    /// Declaration-selected key for the legacy string-keyed constant tables.
-    /// Impl members may share both a leaf name and a module-qualified name.
-    pub fn constant_decl_key(&self, constant: &ast::ConstDecl) -> String {
+    /// The resolved constant a declaration introduces.
+    pub(crate) fn constant_decl_owner(&self, constant: &ast::ConstDecl) -> Option<DefId> {
         self.resolved
             .declared(constant.name.span)
             .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Const))
-            .map(|id| format!("@const:{}", id.0))
-            .unwrap_or_else(|| constant.name.text.clone())
     }
 
-    /// Resolver-selected key for a constant path. A function parameter or an
-    /// unresolved synthetic local retains its leaf spelling;
-    /// multi-segment non-constant paths (notably enum variants) return `None`.
-    pub fn constant_path_key(&self, path: &ast::Path) -> Option<String> {
-        if let Some(id) = self.resolved.resolved(path.span) {
-            if self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Const) {
-                return Some(format!("@const:{}", id.0));
-            }
-        }
-        match path.segments.as_slice() {
-            [name] => Some(name.text.clone()),
-            _ => None,
-        }
+    /// The resolved constant a path names; a parameter or local is none.
+    pub(crate) fn constant_owner(&self, path: &ast::Path) -> Option<DefId> {
+        self.resolved
+            .resolved(path.span)
+            .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Const))
     }
 
-    /// Constant key for scalar/struct paths (`N`, `a::N`, `K.field`). Indexing
-    /// is handled by the separate constant-array table, whose base uses this
-    /// same helper.
-    pub fn constant_expr_key(&self, expression: &ast::Expr) -> Option<String> {
+    /// A constant and the member a read projects (`N`, `a::N`, `K.field`,
+    /// `SA[0].a`, #229). Indexing by a computed label is the constant-array
+    /// table's, whose base uses this same helper.
+    pub(crate) fn constant_member(&self, expression: &ast::Expr) -> Option<ConstMember> {
         match expression {
-            ast::Expr::Path(path) => self.constant_path_key(path),
+            ast::Expr::Path(path) => Some((self.constant_owner(path)?, String::new())),
             ast::Expr::Field { base, field, .. } => {
-                Some(format!("{}.{}", self.constant_expr_key(base)?, field.text))
+                let (owner, member) = self.constant_member(base)?;
+                Some((owner, format!("{member}.{}", field.text)))
             }
-            // An element of a constant struct table, `SA[0].a` (#229).
             ast::Expr::Index { base, index, .. } => match index.as_ref() {
-                ast::Expr::Int { text, .. } => Some(format!(
-                    "{}[{}]",
-                    self.constant_expr_key(base)?,
-                    text.replace('_', "").parse::<i64>().ok()?
-                )),
+                ast::Expr::Int { text, .. } => {
+                    let (owner, member) = self.constant_member(base)?;
+                    let label = text.replace('_', "").parse::<i64>().ok()?;
+                    Some((owner, format!("{member}[{label}]")))
+                }
                 _ => None,
             },
             _ => None,
         }
+    }
+
+    /// A folded constant's word, for the width environments the shared
+    /// interpreter cannot type it in (`signed<8>`, a call-built word).
+    pub(crate) fn constant_word(&self, owner: DefId, member: &str) -> Option<i64> {
+        self.constant_words
+            .get(&(owner, member.to_string()))
+            .copied()
     }
 
     /// Stable table key for a module type-alias declaration.
