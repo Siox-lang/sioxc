@@ -326,7 +326,7 @@ pub fn eval_const_fns(
     fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<i64> {
-    let environment = WordConstants { env, fns };
+    let environment = WordConstants::words(env, fns);
     let value = consteval::evaluate_value(e, &environment, None, depth);
     fns.constant_source().word(value.ok()?)
 }
@@ -336,7 +336,7 @@ pub(in crate::ir) fn eval_declared_const(
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
 ) -> Option<consteval::Value> {
-    consteval::evaluate_constant(declaration, &WordConstants { env, fns }, 0).ok()
+    consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).ok()
 }
 
 /// Type arguments keep semantic literal rules, not native-word wrapping.
@@ -356,7 +356,7 @@ pub(in crate::ir) fn eval_applied_constant(
     fns: &FunctionIndex<'_>,
     arguments: &[(DefId, crate::types::TypeArgument)],
 ) -> Option<consteval::Value> {
-    let environment = TypeConstants(WordConstants { env, fns }, arguments);
+    let environment = TypeConstants(WordConstants::words(env, fns), arguments);
     match ty {
         Some(ty) => consteval::evaluate_typed(expression, ty, &environment, 0),
         None => consteval::evaluate_value(expression, &environment, None, 0),
@@ -370,7 +370,7 @@ pub(in crate::ir) fn eval_default_value(
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
 ) -> Result<consteval::Value, consteval::NotConstant> {
-    consteval::evaluate_default(ty, &TypeConstants(WordConstants { env, fns }, &[]), 0)
+    consteval::evaluate_default(ty, &TypeConstants(WordConstants::words(env, fns), &[]), 0)
 }
 
 /// A checked index may be either a scalar or an inclusive ordered range.
@@ -390,7 +390,8 @@ pub(in crate::ir) fn eval_index_fns(
             eval_const_fns(hi, env, fns, 0)?,
         ));
     }
-    let value = consteval::evaluate_value(expression, &WordConstants { env, fns }, None, 0).ok()?;
+    let value =
+        consteval::evaluate_value(expression, &WordConstants::words(env, fns), None, 0).ok()?;
     let source = fns.constant_source();
     if let Some((left, right)) = source.range_bounds(&value) {
         return Some(EvaluatedIndex::Range(
@@ -418,7 +419,7 @@ pub(in crate::ir) fn eval_condition_fns(
     fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<bool> {
-    consteval::evaluate_condition(expression, &WordConstants { env, fns }, depth).ok()
+    consteval::evaluate_condition(expression, &WordConstants::numbers(env, fns), depth).ok()
 }
 
 pub(in crate::ir) fn eval_range_order_fns(
@@ -428,7 +429,14 @@ pub(in crate::ir) fn eval_range_order_fns(
     fns: &FunctionIndex<'_>,
     expected_enum: Option<DefId>,
 ) -> Option<consteval::RangeOrder> {
-    consteval::evaluate_range_order(left, right, &WordConstants { env, fns }, expected_enum, 0).ok()
+    consteval::evaluate_range_order(
+        left,
+        right,
+        &WordConstants::numbers(env, fns),
+        expected_enum,
+        0,
+    )
+    .ok()
 }
 
 pub(in crate::ir) fn eval_call_fns(
@@ -439,7 +447,7 @@ pub(in crate::ir) fn eval_call_fns(
     depth: u32,
 ) -> Option<i64> {
     let value =
-        consteval::evaluate_call(callee, arguments, &WordConstants { env, fns }, depth).ok()?;
+        consteval::evaluate_call(callee, arguments, &WordConstants::words(env, fns), depth).ok()?;
     fns.constant_source().word(value)
 }
 
@@ -450,7 +458,7 @@ pub fn eval_const_stmts(
     fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<i64> {
-    consteval::evaluate_value_statements(stmts, &WordConstants { env, fns }, None, depth)
+    consteval::evaluate_value_statements(stmts, &WordConstants::words(env, fns), None, depth)
         .ok()
         .flatten()
         .and_then(|value| fns.constant_source().word(value))
@@ -459,6 +467,21 @@ pub fn eval_const_stmts(
 struct WordConstants<'a, 'r> {
     env: &'a HashMap<String, i64>,
     fns: &'a FunctionIndex<'r>,
+    domain: IntegerDomain,
+}
+
+impl<'a, 'r> WordConstants<'a, 'r> {
+    /// Narrow words, in the kernel integer ABI.
+    fn words(env: &'a HashMap<String, i64>, fns: &'a FunctionIndex<'r>) -> Self {
+        let domain = IntegerDomain::NativeWord;
+        Self { env, fns, domain }
+    }
+
+    /// Exact numbers, as elaboration evaluates the same conditions.
+    fn numbers(env: &'a HashMap<String, i64>, fns: &'a FunctionIndex<'r>) -> Self {
+        let domain = IntegerDomain::Analysis;
+        Self { env, fns, domain }
+    }
 }
 
 struct TypeConstants<'a, 'r>(
@@ -494,11 +517,16 @@ impl Environment for WordConstants<'_, '_> {
     }
 
     fn domain(&self) -> IntegerDomain {
-        IntegerDomain::NativeWord
+        self.domain
     }
 
+    /// A narrow word reads a literal as its ABI word (`u64::MAX` is -1); a
+    /// condition reads it as the number elaboration reads.
     fn literal(&self, text: &str) -> Option<i128> {
-        parse_int(text).map(|value| i128::from(value as i64))
+        match self.domain {
+            IntegerDomain::NativeWord => parse_int(text).map(|value| i128::from(value as i64)),
+            IntegerDomain::Analysis => consteval::literal_number(text),
+        }
     }
 
     fn binding(&self, path: &ast::Path) -> Option<Binding<'_>> {

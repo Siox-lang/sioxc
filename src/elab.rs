@@ -1985,10 +1985,6 @@ impl<W: Copy + Into<i128>> Environment for Parameters<'_, '_, W> {
         IntegerDomain::Analysis
     }
 
-    fn literal(&self, text: &str) -> Option<i128> {
-        parse_int(text)
-    }
-
     fn binding(&self, path: &Path) -> Option<Binding<'_>> {
         self.source.binding(path).or_else(|| {
             let name = self.source.local_name(path)?;
@@ -2121,22 +2117,6 @@ fn render_expr(e: &Expr) -> String {
         Expr::Index { base, index, .. } => format!("{}[{}]", render_expr(base), render_expr(index)),
         _ => "?".to_string(),
     }
-}
-
-/// Parse an integer literal, honouring `0x`/`0b` prefixes and `_`
-/// separators. `None` when the text is not a literal.
-/// Keep an unsigned ABI word positive in the wider analysis domain (#624).
-fn parse_int(text: &str) -> Option<i128> {
-    let normalized = text.trim().replace('_', "");
-    let t = normalized.as_str();
-    let wide = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        u64::from_str_radix(h, 16).ok()
-    } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
-        u64::from_str_radix(b, 2).ok()
-    } else {
-        t.parse::<u64>().ok()
-    };
-    wide.map(i128::from)
 }
 
 /// Render the local signal a port connects to. Bare paths render as their name;
