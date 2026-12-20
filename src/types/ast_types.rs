@@ -258,10 +258,10 @@ impl<'a> Checker<'a> {
         {
             return self.ast_ty(&Type::Path(path.clone()));
         }
-        let Some(key) = self.path_key(path) else {
+        let Some(owner) = self.resolved.resolved(path.span) else {
             return self.named_ty(path.span);
         };
-        match self.is_array_family(&key) {
+        match self.is_array_family(owner) {
             // A nominal array family (`struct F([Logic])`): the first index
             // supplies its unconstrained base length.
             // A sized base (`struct Word([Logic; 15..8])`, `struct Byte(
@@ -269,9 +269,8 @@ impl<'a> Checker<'a> {
             // gave any width (#244).
             true => {
                 let base = self
-                    .resolved
-                    .resolved(path.span)
-                    .and_then(|owner| self.declarations.structure(owner))
+                    .declarations
+                    .structure(owner)
                     .and_then(|structure| structure.base.as_ref())
                     .and_then(|base| self.declarations.array_representation(base));
                 let sized = match base.as_deref() {
@@ -293,8 +292,8 @@ impl<'a> Checker<'a> {
                     .and_then(|(len, low)| Some((u32::try_from(len).ok()?, low)))
                     .unwrap_or((0, 0));
                 Ty::Array {
-                    elem: Box::new(self.array_element_ty(&key)),
-                    family: Some(key),
+                    elem: Box::new(self.array_element_ty(owner)),
+                    family: Some(owner),
                     len,
                     low,
                 }

@@ -981,7 +981,10 @@ fn nominal_array_shape_selects_array_family_not_a_trait_name() {
         .collect();
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let fns = FunctionIndex::new(&resolved);
-    let families = array_families(&modules, &fns);
+    let families: std::collections::HashSet<String> = array_families(&modules, &fns)
+        .into_iter()
+        .filter_map(|family| fns.nominal_type_key(family))
+        .collect();
     assert_eq!(
         sink.error_count(),
         0,
@@ -1021,7 +1024,10 @@ fn nominal_array_families_share_alias_and_applied_declaration_contracts() {
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
         let functions = FunctionIndex::new(&resolved);
         assert_eq!(
-            array_families(&modules, &functions),
+            array_families(&modules, &functions)
+                .into_iter()
+                .filter_map(|family| functions.nominal_type_key(family))
+                .collect::<std::collections::HashSet<_>>(),
             [
                 "left::Words",
                 "left::Chained",

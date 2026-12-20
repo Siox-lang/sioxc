@@ -402,8 +402,8 @@ impl<'a> Checker<'a> {
                 });
                 generic
                     || self
-                        .type_key(base)
-                        .is_some_and(|key| self.is_array_family(&key))
+                        .type_head_id(base)
+                        .is_some_and(|owner| self.is_array_family(owner))
             }
             _ => true,
         };
@@ -638,10 +638,10 @@ impl<'a> Checker<'a> {
                             structure.params.params.iter().any(|p| p.name.text == name)
                         };
                         let packed = match inner.as_ref() {
-                            Type::Path(path) => match self.path_key(path) {
-                                Some(key) => {
+                            Type::Path(path) => match self.resolved.resolved(path.span) {
+                                Some(owner) => {
                                     self.is_enum_ty(&self.path_ty(path))
-                                        || self.is_array_family(&key)
+                                        || self.is_array_family(owner)
                                         || path.segments.len() == 1
                                             && generic(&path.segments[0].text)
                                 }

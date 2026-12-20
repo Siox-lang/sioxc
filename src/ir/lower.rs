@@ -125,11 +125,19 @@ pub fn lower_in(
     // Record what each family's elements are, so a consumer that sees only
     // the finished `Design` (the testbench emitter) can type a bit of a
     // packed vector the same way lowering does.
-    for family in &l.array_families {
-        if let Some(element) = l.array_element_enum(family) {
-            l.out
-                .array_element_of_family
-                .insert(family.clone(), element);
+    l.out.signed_families = l
+        .array_families
+        .iter()
+        .copied()
+        .filter(|&family| l.family_signed(family))
+        .collect();
+    for &family in &l.array_families {
+        if let Some((key, element)) = l
+            .free_fns
+            .nominal_type_key(family)
+            .zip(l.family_element_enum(family))
+        {
+            l.out.array_element_of_family.insert(key, element);
         }
     }
     // Retain concrete declaration shapes even when no instance flattens that
@@ -563,9 +571,10 @@ struct Lowering<'a> {
     ctx_span: HashMap<u32, crate::diag::Span>,
     /// Signal -> declared type name (enum / unsigned / signed), for Resolve lookup.
     sig_type: HashMap<u32, String>,
-    /// Nominal array families (`struct F([Logic])`). Unsigned and signed are
-    /// just the first two; the family set is read from declarations.
-    array_families: std::collections::HashSet<String>,
+    /// Nominal array families (`struct F([Logic])`), by declaration. Unsigned
+    /// and signed are just the first two; the family set is read from
+    /// declarations, and a namesake is a different family.
+    array_families: std::collections::HashSet<DefId>,
     /// Numeric-vector locals -> the family name, for operator-impl dispatch
     /// (kernel `integer`/`real` keep builtin operators; unsigned/signed live in std).
     local_numeric: HashMap<String, String>,

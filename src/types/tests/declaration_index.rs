@@ -325,11 +325,7 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
                             .unwrap();
                         let element = Ty::named(level);
                         assert!(!checker.is_struct_ty(&element));
-                        let family = format!(
-                            "{}::{}",
-                            module.path.segments[0].text,
-                            if name == "words" { "Words" } else { "Chained" }
-                        );
+                        let family = checker.declarations.scalar_type_id(declared).unwrap();
                         let array_owner = checker.declarations.scalar_type_id(declared).unwrap();
                         assert_eq!(checker.array_elements.get(&array_owner), Some(&level));
                         assert_eq!(
@@ -383,7 +379,7 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
                             checked,
                             Ty::Array {
                                 elem: Box::new(checker.ast_ty(base)),
-                                family: Some("left::Applied".into()),
+                                family: checker.declarations.scalar_type_id(declared),
                                 len: 3,
                                 low: 0,
                             }

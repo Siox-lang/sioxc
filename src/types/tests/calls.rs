@@ -216,17 +216,17 @@ fn generic_type_equality_keeps_nominal_and_array_metadata_with_error_parts() {
         family,
         low,
     };
-    let unknown = array(Ty::Error, 3, Some("left::Bits".to_owned()), -2);
-    let known = array(Ty::Integer, 3, Some("left::Bits".to_owned()), -2);
+    let unknown = array(Ty::Error, 3, Some(DefId(1)), -2);
+    let known = array(Ty::Integer, 3, Some(DefId(1)), -2);
     assert!(unknown.contains_error());
     assert!(!known.contains_error());
     assert!(unknown.same_known_type(&known));
     assert!(known.same_known_type(&unknown));
     for other in [
-        array(Ty::Integer, 4, Some("left::Bits".to_owned()), -2),
-        array(Ty::Integer, 3, Some("right::Bits".to_owned()), -2),
+        array(Ty::Integer, 4, Some(DefId(1)), -2),
+        array(Ty::Integer, 3, Some(DefId(2)), -2),
         array(Ty::Integer, 3, None, -2),
-        array(Ty::Integer, 3, Some("left::Bits".to_owned()), -1),
+        array(Ty::Integer, 3, Some(DefId(1)), -1),
     ] {
         assert!(!unknown.same_known_type(&other), "{other:?}");
         assert!(!other.same_known_type(&unknown), "{other:?}");
@@ -887,7 +887,7 @@ fn ambiguous_trait_methods_keep_same_leaf_traits_distinct() {
 /// A function with a declared result must return on every path, including
 /// through matches and numeric domains.
 fn value_returning_functions_return_on_every_path() {
-    let missing = check_src(
+    let missing = check_numeric_src(
         "module m;\n\
              fn empty() -> unsigned<8> {}\n\
              fn partial(flag: Bool) -> unsigned<8> {\n\
@@ -905,7 +905,7 @@ fn value_returning_functions_return_on_every_path() {
         "empty, one-sided, non-exhaustive numeric, and generic bodies fall through"
     );
 
-    let complete = check_src(
+    let complete = check_numeric_src(
         "module m;\n\
              enum State { A, B, C }\n\
              fn branch(flag: Bool) -> unsigned<8> {\n\

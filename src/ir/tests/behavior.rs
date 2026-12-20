@@ -1326,6 +1326,7 @@ fn validate_accepts_good_and_flags_bad_ir() {
         testbench_nets: Default::default(),
         array_element_enums: Default::default(),
         array_element_of_family: Default::default(),
+        signed_families: Default::default(),
         source_layouts: Default::default(),
         type_layouts: Default::default(),
         arithmetic_sites: Default::default(),

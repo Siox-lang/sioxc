@@ -208,16 +208,7 @@ impl<'a> FunctionIndex<'a> {
     }
 
     fn conversion_head(&self, ty: &Ty) -> Option<ConversionHead> {
-        ConversionHead::checked(self.resolved, ty, &|family| {
-            self.declarations
-                .structures()
-                .find_map(|(id, declaration)| {
-                    (self.resolved.qualified_name_str(id) == Some(family)
-                        || declaration.name.text == family
-                            && self.struct_id_key(id).as_deref() == Some(family))
-                    .then_some(id)
-                })
-        })
+        ConversionHead::checked(self.resolved, ty)
     }
 
     /// Register an `extern` block's functions; an `"intrinsic"` one's are
@@ -924,7 +915,7 @@ impl<'a> FunctionIndex<'a> {
     }
 
     /// The declaration a type path names, as [`Self::type_path_key`] selects it.
-    fn type_path_id(&self, path: &ast::Path) -> Option<DefId> {
+    pub(crate) fn type_path_id(&self, path: &ast::Path) -> Option<DefId> {
         use crate::resolve::DefKind;
         let id = self
             .resolved
@@ -1357,6 +1348,21 @@ impl<'a> FunctionIndex<'a> {
                 base, index: None, ..
             } => Some(format!("{}[]", self.type_head_key(base)?)),
             other => self.type_head_key(other),
+        }
+    }
+
+    /// The declaration a type expression's head names: its resolution, or
+    /// for an internal path that carries a type key, that key's declaration.
+    /// The identity [`Self::type_head_key`] spells; views and tuples have none.
+    pub(crate) fn type_head_id(&self, ty: &ast::Type) -> Option<DefId> {
+        match ty {
+            ast::Type::Path(path) => self
+                .type_path_id(path)
+                .or_else(|| self.type_key_id(&self.type_path_key(path)?)),
+            ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
+                self.type_head_id(base)
+            }
+            ast::Type::View { .. } | ast::Type::Tuple { .. } => None,
         }
     }
 

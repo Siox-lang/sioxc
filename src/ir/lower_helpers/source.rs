@@ -151,7 +151,7 @@ pub(in crate::ir) fn access_steps(e: &ast::Expr) -> Option<(String, Vec<AccessSt
 pub(in crate::ir) fn array_of<'t>(
     ty: &'t ast::Type,
     env: &HashMap<String, i64>,
-    families: &std::collections::HashSet<String>,
+    families: &std::collections::HashSet<DefId>,
     fns: &FunctionIndex<'_>,
 ) -> Option<(&'t ast::Type, Vec<i64>)> {
     let ast::Type::Indexed {
@@ -168,7 +168,7 @@ pub(in crate::ir) fn array_of<'t>(
     let base_is_family = *vector
         && matches!(base.as_ref(), ast::Type::Path(_))
         && fns
-            .type_head_key(base)
+            .type_head_id(base)
             .is_some_and(|head| families.contains(&head));
     if base_is_family {
         return None;

@@ -1186,6 +1186,7 @@ mod tests {
             kind: LayoutKind::Packed {
                 width: 81,
                 family: "UserWord".to_string(),
+                signed: false,
                 range: Some(crate::ir::LayoutRange { left: 80, right: 0 }),
                 element_enum: None,
             },
@@ -1209,18 +1210,21 @@ mod tests {
             LayoutKind::Packed {
                 width: 80,
                 family: "UserWord".to_string(),
+                signed: false,
                 range: Some(crate::ir::LayoutRange { left: 79, right: 0 }),
                 element_enum: None,
             },
             LayoutKind::Packed {
                 width: 81,
                 family: "OtherWord".to_string(),
+                signed: false,
                 range: Some(crate::ir::LayoutRange { left: 80, right: 0 }),
                 element_enum: None,
             },
             LayoutKind::Packed {
                 width: 81,
                 family: "UserWord".to_string(),
+                signed: false,
                 range: Some(crate::ir::LayoutRange { left: 0, right: 80 }),
                 element_enum: None,
             },

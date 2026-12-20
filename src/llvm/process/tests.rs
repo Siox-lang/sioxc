@@ -831,6 +831,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                                 kind: LayoutKind::Packed {
                                     width,
                                     family: "FixtureWord".into(),
+                                    signed: false,
                                     range: Some(LayoutRange {
                                         left: i64::from(width) - 1,
                                         right: 0,
@@ -928,6 +929,7 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
         kind: LayoutKind::Packed {
             width: 128,
             family: "FixtureWord".into(),
+            signed: false,
             range: Some(LayoutRange {
                 left: 127,
                 right: 0,

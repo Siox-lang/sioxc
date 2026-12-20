@@ -435,18 +435,9 @@ impl Lowering<'_> {
             ..
         }) = self.promotion_of(expression)
         {
-            let family = self.free_fns.canonical_type_key(family);
             return Some(SourceLayout {
                 span: ast::expr_span(expression),
-                kind: LayoutKind::Packed {
-                    width: *len,
-                    range: Some(crate::ir::LayoutRange {
-                        left: low + i64::from(*len) - 1,
-                        right: *low,
-                    }),
-                    element_enum: self.array_element_enum(&family),
-                    family,
-                },
+                kind: self.family_packed_kind(*family, *len, *low)?,
             });
         }
         if let Some(layout) = self.source_call_layout(expression) {
@@ -509,9 +500,15 @@ impl Lowering<'_> {
                             (path.segments.len() == 1).then(|| path.segments[0].text.clone())
                         }),
                     ) {
-                        if self.array_families.contains(&family) {
+                        if self.is_family_key(&family) {
                             let mut layout = self.source_operand_layout(argument, env)?;
-                            if let LayoutKind::Packed { family: target, .. } = &mut layout.kind {
+                            if let LayoutKind::Packed {
+                                family: target,
+                                signed,
+                                ..
+                            } = &mut layout.kind
+                            {
+                                *signed = self.family_key_signed(&family);
                                 *target = family;
                             }
                             return Some(layout);
@@ -526,7 +523,7 @@ impl Lowering<'_> {
                         if let Some(family) = self.free_fns.struct_path_key(path).or_else(|| {
                             (path.segments.len() == 1).then(|| path.segments[0].text.clone())
                         }) {
-                            if self.array_families.contains(&family) {
+                            if self.is_family_key(&family) {
                                 let (left, right) = match index.as_ref() {
                                     ast::Expr::Range { lo, hi, .. } => (
                                         self.eval_const(lo, &self.cur_env)?,
@@ -540,6 +537,7 @@ impl Lowering<'_> {
                                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
                                         range: Some(crate::ir::LayoutRange { left, right }),
                                         element_enum: self.array_element_enum(&family),
+                                        signed: self.family_key_signed(&family),
                                         family,
                                     },
                                 });
@@ -872,6 +870,7 @@ impl Lowering<'_> {
             let width = left.abs_diff(right).checked_add(1)?;
             let LayoutKind::Packed {
                 family,
+                signed,
                 element_enum,
                 ..
             } = &layout.kind
@@ -881,6 +880,7 @@ impl Lowering<'_> {
             LayoutKind::Packed {
                 width,
                 family: family.clone(),
+                signed: *signed,
                 range: Some(LayoutRange {
                     left: i64::from(width - 1),
                     right: 0,

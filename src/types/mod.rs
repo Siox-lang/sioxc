@@ -84,9 +84,11 @@ pub enum Ty {
         elem: Box<Ty>,
         /// Element count. Widths are concrete by this stage.
         len: u32,
-        /// The nominal family for a library newtype such as `unsigned`, which
-        /// drives method and operator dispatch. `None` for a plain array.
-        family: Option<String>,
+        /// The nominal family declaration for a library newtype such as
+        /// `unsigned`, which drives method and operator dispatch. `None` for
+        /// a plain array. An identity, never a spelling: a user namesake of
+        /// a std family is a different family.
+        family: Option<DefId>,
         /// The lowest declared index of any array: 10 for `integer[10..11]`,
         /// 0 for `unsigned<8>` (`7..0`), -4 for `sfixed<8, 4>` (`3..-4`).
         /// With `len` it is the whole index domain, which
@@ -207,6 +209,47 @@ impl Ty {
             Ty::Named(_, _) | Ty::Void | Ty::Error => None,
         }
     }
+}
+
+/// The rungs of the numeric promotion ladder (spec 3.17), each the std
+/// family that registers the lang role: `(role, rung, signed)`. Rung 1 is
+/// an integer word, 2 fixed point, 3 floating point. The role, never the
+/// spelling, makes a family numeric: a user `signed` is an ordinary family.
+const NUMERIC_ROLES: [(&str, u8, bool); 5] = [
+    ("packed_word", 1, false),
+    ("signed_word", 1, true),
+    ("unsigned_fixed", 2, false),
+    ("signed_fixed", 2, true),
+    ("floating_point", 3, true),
+];
+
+/// The `(rung, signed)` a family's lang role places it on the numeric
+/// promotion ladder, if any.
+pub(crate) fn numeric_rung(resolved: &Resolved, family: DefId) -> Option<(u8, bool)> {
+    let role = resolved.lang_of(family)?;
+    NUMERIC_ROLES
+        .iter()
+        .find(|(name, ..)| *name == role)
+        .map(|&(_, rung, signed)| (rung, signed))
+}
+
+/// The family registered for one rung of the numeric ladder.
+pub(crate) fn numeric_family(resolved: &Resolved, rung: u8, signed: bool) -> Option<DefId> {
+    let (role, ..) = NUMERIC_ROLES
+        .iter()
+        .find(|(_, r, s)| *r == rung && *s == signed)?;
+    resolved.lang(role)
+}
+
+/// Whether a family is the two's-complement integer word (`signed`), whose
+/// top bit is a sign: by its lang role, never by its name.
+pub(crate) fn is_signed_word(resolved: &Resolved, family: DefId) -> bool {
+    numeric_rung(resolved, family) == Some((1, true))
+}
+
+/// Whether a family is either integer word (`unsigned` or `signed`).
+pub(crate) fn is_integer_word(resolved: &Resolved, family: DefId) -> bool {
+    numeric_rung(resolved, family).is_some_and(|(rung, _)| rung == 1)
 }
 
 /// The scheduler's delay operand follows the registered duration type.
@@ -575,7 +618,7 @@ struct Checker<'a> {
         conversion_heads::ConversionHead,
     )>,
     /// Nominal newtypes whose representation is an array (`struct F([T])`).
-    array_families: HashMap<String, DefId>,
+    array_families: HashSet<DefId>,
     /// Resolved array owner -> resolved element, following derived array bases.
     array_elements: HashMap<DefId, DefId>,
     /// Trait/operator keys implemented generically for an unconstrained array

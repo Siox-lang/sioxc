@@ -153,9 +153,9 @@ impl<'a> Lowering<'a> {
         // has no metavalues, so nothing is unknown (#561). One of a single
         // variant or more than 16 is reported instead
         // (`report_unpackable_enum_families`, #775).
-        let families: Vec<String> = self.array_families.iter().cloned().collect();
+        let families: Vec<DefId> = self.array_families.iter().copied().collect();
         for family in families {
-            let Some(element) = self.array_element_enum(&family) else {
+            let Some(element) = self.family_element_enum(family) else {
                 continue;
             };
             let Some(owner) = self.free_fns.enum_key_id(&element) else {
@@ -193,10 +193,14 @@ impl<'a> Lowering<'a> {
     /// elements were silently truncated to their value bit, or a testbench
     /// write aborted the run (#775).
     pub(super) fn report_unpackable_enum_families(&mut self) {
-        let mut families: Vec<String> = self.array_families.iter().cloned().collect();
-        families.sort();
-        for family in families {
-            let Some(element) = self.array_element_enum(&family) else {
+        let mut families: Vec<(String, DefId)> = self
+            .array_families
+            .iter()
+            .filter_map(|&owner| Some((self.free_fns.nominal_type_key(owner)?, owner)))
+            .collect();
+        families.sort_by(|left, right| left.0.cmp(&right.0));
+        for (family, owner) in families {
+            let Some(element) = self.family_element_enum(owner) else {
                 continue;
             };
             if self.logic_encoding(&element).is_some() {
@@ -210,7 +214,7 @@ impl<'a> Lowering<'a> {
                 continue;
             };
             let count = members.len();
-            let Some(declaration) = self.free_fns.structure_by_key(&family) else {
+            let Some(declaration) = self.free_fns.declarations().structure(owner) else {
                 continue;
             };
             if (2..=16).contains(&count) {

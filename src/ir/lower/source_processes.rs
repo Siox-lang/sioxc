@@ -17,7 +17,7 @@ use crate::ir::{
     ProcessStorageId, ProcessSuspendOp, ProcessTerminator, ProcessTest, ProcessUnaryOp,
     ProcessValue, ProcessValueId, ProcessValueKind, ProcessValueMatchArm, SignalId, SourceLayout,
 };
-use crate::resolve::Resolved;
+use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::{self, ElseBranch, ImplItem, Stmt};
 use crate::syntax::Module;
 use crate::testbench::TestPlan;
@@ -444,8 +444,6 @@ fn process_declared_type_inner(
                     .resolved
                     .resolved(path.span)
                     .or_else(|| context.resolved.declared(path.span))?;
-                // Semantic identity is not the compact function-dispatch key.
-                let family = context.resolved.qualified_name(owner)?;
                 if declarations.structure(owner).is_some() {
                     if !aliases.insert(owner) {
                         return None;
@@ -459,7 +457,7 @@ fn process_declared_type_inner(
                         elem,
                         len,
                         low,
-                        family: Some(family),
+                        family: Some(owner),
                     });
                 }
             }
@@ -695,6 +693,7 @@ fn process_type_from_layout(
             family,
             range,
             element_enum,
+            ..
         } => Some(crate::types::Ty::Array {
             elem: Box::new(
                 element_enum
@@ -706,14 +705,10 @@ fn process_type_from_layout(
                 .and_then(|range| range.len())
                 .and_then(|length| u32::try_from(length).ok())
                 .unwrap_or(*width),
-            family: Some(
-                nominal_type_from_name(family, resolved)
-                    .and_then(|ty| match ty {
-                        crate::types::Ty::Named(owner, _) => resolved.qualified_name(owner),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| family.clone()),
-            ),
+            family: nominal_type_from_name(family, resolved).and_then(|ty| match ty {
+                crate::types::Ty::Named(owner, _) => Some(owner),
+                _ => None,
+            }),
             low: range.map_or(0, |range| range.left.min(range.right)),
         }),
         LayoutKind::Array { range, element } => Some(crate::types::Ty::Array {
@@ -814,12 +809,14 @@ pub(super) fn process_layout_same_shape(
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
+                ..
             },
             LayoutKind::Packed {
                 width: right_width,
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
+                ..
             },
         ) => {
             left_width == right_width
@@ -921,24 +918,15 @@ fn process_layout_for_type_inner(
             family: Some(family),
             low,
         } => {
-            let element_enum = context
-                .design
-                .array_element_of_family
-                .get(family)
-                .or_else(|| {
-                    family
-                        .rsplit("::")
-                        .next()
-                        .and_then(|leaf| context.design.array_element_of_family.get(leaf))
-                })
-                .cloned();
+            let key = context.functions.nominal_type_key(*family)?;
+            let element_enum = context.design.array_element_of_family.get(&key).cloned();
             // A format's range is its type (`float<32, 23>` is `8..-23`):
             // a local of a type parameter bound to one is laid out from this
             // type alone, and read `self::low` as 0 (#887). It descends, as
             // a width-only `unsigned<8>` does (#853); a newtype over a sized
             // array (`struct States([State; 3])`) is that array, ascending.
             let (first, last) = (*low, low.checked_add(i64::from(len.saturating_sub(1)))?);
-            let range = if sized_array_family(family, context) {
+            let range = if sized_array_family(*family, context) {
                 crate::ir::LayoutRange {
                     left: first,
                     right: last,
@@ -951,7 +939,8 @@ fn process_layout_for_type_inner(
             };
             LayoutKind::Packed {
                 width: *len,
-                family: context.functions.canonical_type_key(family),
+                family: key,
+                signed: crate::types::is_signed_word(context.resolved, *family),
                 range: (*len != 0).then_some(range),
                 element_enum,
             }
@@ -4979,10 +4968,11 @@ fn write_family_elements(
 /// Whether `family` is a newtype over a sized array (`struct
 /// States([State; 3]);`), which indexes as that array does, rather than a
 /// vector family whose width a use gives (`unsigned<8>`).
-fn sized_array_family(family: &str, context: &LoweringContext<'_>) -> bool {
+fn sized_array_family(family: DefId, context: &LoweringContext<'_>) -> bool {
     context
         .functions
-        .structure_by_key(family)
+        .declarations()
+        .structure(family)
         .and_then(|declaration| declaration.base.as_ref())
         .and_then(|base| context.functions.declarations().array_representation(base))
         .is_some_and(|ty| {
@@ -5020,15 +5010,8 @@ fn packed_enum_elements<'d>(
         return None;
     }
     let definition = context.resolved.resolved(path.span)?;
-    let family = context.resolved.qualified_name(definition)?;
-    let element = context
-        .design
-        .array_element_of_family
-        .get(&family)
-        .or_else(|| {
-            let leaf = family.rsplit("::").next()?;
-            context.design.array_element_of_family.get(leaf)
-        })?;
+    let family = context.functions.nominal_type_key(definition)?;
+    let element = context.design.array_element_of_family.get(&family)?;
     context
         .design
         .logic_encodings
@@ -5347,7 +5330,10 @@ fn lower_format_value(
     let debug = spec.kind == crate::syntax::format::FormatKind::Debug;
     // `{:?}` is the built-in form, whatever `Display` says.
     let display = (!debug).then(|| display_function(value, context)).flatten();
-    let composite = display.is_some() || layout.as_ref().is_some_and(is_composite_layout);
+    let composite = display.is_some()
+        || layout
+            .as_ref()
+            .is_some_and(|layout| is_composite_layout(layout, context.functions));
     let kind = if composite {
         None
     } else {
@@ -5540,9 +5526,12 @@ fn lower_format_write(
 }
 
 /// Whether a value of this layout prints as its parts rather than as one
-/// number: a struct or view, an array, or a vector of logic symbols. Numeric
-/// vector families (`unsigned`, `signed`) stay numbers.
-fn is_composite_layout(layout: &crate::ir::SourceLayout) -> bool {
+/// number: a struct or view, an array, or a vector of logic symbols. The
+/// integer words (`unsigned`, `signed`, by their lang roles) stay numbers.
+fn is_composite_layout(
+    layout: &crate::ir::SourceLayout,
+    functions: &crate::ir::FunctionIndex<'_>,
+) -> bool {
     match &layout.kind {
         // A `Char` array is a string, printed as text.
         LayoutKind::Array { element, .. } => !matches!(
@@ -5557,10 +5546,7 @@ fn is_composite_layout(layout: &crate::ir::SourceLayout) -> bool {
             family,
             element_enum,
             ..
-        } => {
-            element_enum.is_some()
-                && !matches!(family.rsplit("::").next(), Some("unsigned" | "signed"))
-        }
+        } => element_enum.is_some() && integer_word_key_signedness(family, functions).is_none(),
         _ => false,
     }
 }
@@ -6069,6 +6055,7 @@ fn packed_slice_layout(
 ) -> Option<crate::ir::SourceLayout> {
     let LayoutKind::Packed {
         family,
+        signed,
         element_enum,
         ..
     } = &layout.kind
@@ -6080,6 +6067,7 @@ fn packed_slice_layout(
         kind: LayoutKind::Packed {
             width: u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?,
             family: family.clone(),
+            signed: *signed,
             range: Some(crate::ir::LayoutRange { left, right }),
             element_enum: element_enum.clone(),
         },
@@ -6266,7 +6254,8 @@ fn process_display_kind_for_type(
         crate::types::Ty::Array { elem, family, .. } => {
             if family.is_none() && matches!(elem.as_ref(), crate::types::Ty::Char) {
                 Some(ProcessDisplayKind::String)
-            } else if family.as_deref().and_then(|name| name.rsplit("::").next()) == Some("signed")
+            } else if family
+                .is_some_and(|family| crate::types::is_signed_word(context.resolved, family))
             {
                 Some(ProcessDisplayKind::Signed)
             } else {
@@ -6598,7 +6587,7 @@ fn widen_operand(
     };
     let source_type = operand_type(expression, process, context)?;
     let source = process_type_key(&source_type, context)?;
-    let owner = context.functions.canonical_type_key(family);
+    let owner = context.functions.nominal_type_key(*family)?;
     let Some(function) = context.functions.get_conversion(target, &source_type) else {
         // Within one family with no `From` of its own (`unsigned`), widening
         // is the kernel's raw resize, as `unsigned<32>(x)` is: `total +
@@ -6639,7 +6628,7 @@ fn widen_operand(
     };
     inline_with_self_format(
         function,
-        family.clone(),
+        *family,
         &index,
         &[operand],
         span,
@@ -7530,7 +7519,12 @@ fn compare_values(
             }
         }
     }
-    let operation = lower_binary_operator(&operator, left_type.as_ref(), right_type.as_ref());
+    let operation = lower_binary_operator(
+        context.resolved,
+        &operator,
+        left_type.as_ref(),
+        right_type.as_ref(),
+    );
     Some(bool_binary(operation, left, right, span, context))
 }
 
@@ -7784,6 +7778,7 @@ fn pattern_condition(
                 );
                 let kind = ProcessValueKind::Binary {
                     operation: lower_binary_operator(
+                        context.resolved,
                         &ast::BinOp::Sub,
                         scrutinee_type,
                         scrutinee_type,
@@ -9391,7 +9386,7 @@ fn process_type_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Opt
         crate::types::Ty::Array {
             family: Some(family),
             ..
-        } => Some(context.functions.canonical_type_key(family)),
+        } => context.functions.nominal_type_key(*family),
         // A runtime store of elements dispatches to std's `Vec` (proposal
         // `vec`); a fixed array and a string have no owner.
         crate::types::Ty::Array {
@@ -9948,7 +9943,7 @@ fn lower_process_named_conversion(
             ) => crate::types::Ty::Array {
                 elem: elem.clone(),
                 len: *len,
-                family: family.clone(),
+                family: *family,
                 low: 0,
             },
             _ => target_type,
@@ -10082,7 +10077,7 @@ fn lower_process_raw_resize(
                 if let Some(function) = function {
                     if let Some(value) = inline_with_self_format(
                         function,
-                        family.clone(),
+                        *family,
                         &args[1],
                         &[operand],
                         *span,
@@ -10187,7 +10182,7 @@ fn lower_process_raw_resize(
                 return None;
             };
             let definition = context.resolved.resolved(path.span)?;
-            let family = context.resolved.qualified_name(definition)?;
+            let family = definition;
             let family_key = context.functions.nominal_type_key(definition)?;
             let element = context.design.array_element_of_family.get(&family_key)?;
             // A bound is a constant, or a function's value parameter bound
@@ -10225,7 +10220,7 @@ fn lower_process_raw_resize(
                     elem,
                     family: Some(target_family),
                     ..
-                }) => (elem.clone(), target_family.clone()),
+                }) => (elem.clone(), *target_family),
                 _ => (
                     Box::new(nominal_type_from_name(element, context.resolved)?),
                     family,
@@ -10245,7 +10240,7 @@ fn lower_process_raw_resize(
             }
             // `unsigned(v)` on a `signed`: a packed family without a width
             // changes the family and keeps the operand's width.
-            let family = context.resolved.qualified_name(definition)?;
+            let family = definition;
             let family_key = context.functions.nominal_type_key(definition)?;
             let packed = context
                 .design
@@ -10270,7 +10265,7 @@ fn lower_process_raw_resize(
                         } else {
                             *len
                         },
-                        family: family.clone(),
+                        family: *family,
                         low: *low,
                     }),
                     _ => context
@@ -10340,7 +10335,7 @@ fn lower_process_raw_resize(
                     vector @ crate::types::Ty::Array {
                         family: Some(name), ..
                     },
-                ) if context.functions.canonical_type_key(name) == family_key => vector.clone(),
+                ) if *name == family => vector.clone(),
                 None | Some(crate::types::Ty::Error) => crate::types::Ty::named(definition),
                 _ => return None,
             }
@@ -10722,13 +10717,13 @@ fn lower_process_family_from(
         return None;
     };
     let definition = context.resolved.resolved(path.span)?;
-    let family = context.resolved.qualified_name(definition)?;
+    let family = definition;
     let first_value = context.process_ir.values.len();
     // The checker reads `family[range](x)` as a kernel conversion and records
     // no type for a literal argument, so the value says what it is.
     let checked = operand_type(argument, process, context);
     if let Some(value) = lower_process_wide_packed_resize(
-        &family,
+        family,
         index,
         argument,
         checked.as_ref(),
@@ -10780,7 +10775,7 @@ fn lower_process_family_from(
                 }),
             ) if operand_len > 0 && operand_len != *len => Some(crate::types::Ty::Array {
                 elem: elem.clone(),
-                family: family.clone(),
+                family: *family,
                 len: operand_len,
                 low: 0,
             }),
@@ -10828,22 +10823,24 @@ fn lower_process_family_from(
     )
 }
 
-/// The leaf name of a std `signed`/`unsigned` family key, if it is one.
-pub(super) fn std_integer_vector_family(
+/// Whether a family is one of the integer words, by its lang role
+/// (`packed_word`/`signed_word`): `Some(signed)`. Never by its name.
+pub(super) fn integer_word_signedness(
+    family: DefId,
+    functions: &crate::ir::FunctionIndex<'_>,
+) -> Option<bool> {
+    match crate::types::numeric_rung(functions.resolved(), family)? {
+        (1, signed) => Some(signed),
+        _ => None,
+    }
+}
+
+/// [`integer_word_signedness`] of the family a lowering type key names.
+pub(super) fn integer_word_key_signedness(
     family: &str,
     functions: &crate::ir::FunctionIndex<'_>,
-) -> Option<&'static str> {
-    let (leaf, qualified) = match family {
-        "signed" | "std::bits::signed" => ("signed", "std::bits::signed"),
-        "unsigned" | "std::bits::unsigned" => ("unsigned", "std::bits::unsigned"),
-        _ => return None,
-    };
-    if family == qualified {
-        return Some(leaf);
-    }
-    let declaration = functions.structure_by_key(family)?;
-    let owner = functions.resolved().declared(declaration.name.span)?;
-    (functions.resolved().qualified_name_str(owner) == Some(qualified)).then_some(leaf)
+) -> Option<bool> {
+    integer_word_signedness(functions.type_key_id(family)?, functions)
 }
 
 /// `signed<N>(x)` / `unsigned<N>(x)` for a packed `signed`/`unsigned` `x`
@@ -10851,7 +10848,7 @@ pub(super) fn std_integer_vector_family(
 /// truncate) the word itself. A signed widening is left to std's body.
 #[allow(clippy::too_many_arguments)]
 fn lower_process_wide_packed_resize(
-    family: &str,
+    family: DefId,
     index: &ast::Expr,
     argument: &ast::Expr,
     checked: Option<&crate::types::Ty>,
@@ -10860,7 +10857,7 @@ fn lower_process_wide_packed_resize(
     context: &mut LoweringContext<'_>,
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
-    std_integer_vector_family(family, context.functions)?;
+    integer_word_signedness(family, context.functions)?;
     let Some(crate::types::Ty::Array {
         family: Some(source_family),
         len: source_len,
@@ -10869,7 +10866,7 @@ fn lower_process_wide_packed_resize(
     else {
         return None;
     };
-    let source_signed = std_integer_vector_family(source_family, context.functions)? == "signed";
+    let source_signed = integer_word_signedness(*source_family, context.functions)?;
     let eval = |bound: &ast::Expr| {
         crate::ir::eval_const_fns(bound, context.parameters, context.functions, 0)
     };
@@ -10900,7 +10897,7 @@ fn lower_process_wide_packed_resize(
     };
     let target_type = crate::types::Ty::Array {
         elem,
-        family: Some(family.to_owned()),
+        family: Some(family),
         len: target_width,
         low: left.min(right),
     };
@@ -10971,7 +10968,7 @@ fn returns_self_format(function: &ast::FnDecl, layout: &SourceLayout) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn inline_with_self_format(
     function: &ast::FnDecl,
-    family: String,
+    family: DefId,
     index: &ast::Expr,
     operands: &[ProcessValueId],
     span: crate::diag::Span,
@@ -11128,8 +11125,7 @@ fn lower_process_qualified_call(
         return None;
     };
     let function = context.functions.get(callee)?;
-    let definition = context.resolved.resolved(path.span)?;
-    let family = context.resolved.qualified_name(definition)?;
+    let family = context.resolved.resolved(path.span)?;
     let first_value = context.process_ir.values.len();
     let operands: Vec<ProcessValueId> = args
         .iter()
@@ -14904,7 +14900,7 @@ fn inline_process_comparison(
                 let sized = crate::types::Ty::Array {
                     elem: elem.clone(),
                     len: width,
-                    family: Some(family.clone()),
+                    family: Some(*family),
                     low: *low,
                 };
                 let layout = process_value_source_layout(id, context.process_ir)
@@ -14940,10 +14936,9 @@ fn inline_process_comparison(
     let own = own && !holds_unsized_call(left) && !holds_unsized_call(right);
     let numeric_family = own
         && matches!(left_type, crate::types::Ty::Array { family: Some(family), .. }
-        if context.design.array_element_of_family.contains_key(family)
-            || family.rsplit("::").next().is_some_and(|leaf| {
-                context.design.array_element_of_family.contains_key(leaf)
-            }));
+        if context.functions.nominal_type_key(*family).is_some_and(|key| {
+            context.design.array_element_of_family.contains_key(&key)
+        }));
     // The rule reads each operand's companion through its layout; a computed
     // one (`(a or b) != a`) has none of its own.
     if numeric_family {
@@ -15040,11 +15035,24 @@ fn inherit_receiver_layout(
     // The same nominal type, sized or not: a product typed `float` takes the
     // format of its `float<32, 23>` operand.
     let same_type = {
-        let key = |id: ProcessValueId| {
-            let ty = context.process_ir.values.get(id.0 as usize)?.ty.as_ref()?;
-            process_type_key(ty, context)
-        };
-        key(result).is_some() && key(result) == key(receiver)
+        let ty = |id: ProcessValueId| context.process_ir.values.get(id.0 as usize)?.ty.as_ref();
+        match (ty(result), ty(receiver)) {
+            // One family, by identity, whatever its format.
+            (
+                Some(crate::types::Ty::Array {
+                    family: Some(left), ..
+                }),
+                Some(crate::types::Ty::Array {
+                    family: Some(right),
+                    ..
+                }),
+            ) => left == right,
+            (Some(left), Some(right)) => {
+                let left = process_type_key(left, context);
+                left.is_some() && left == process_type_key(right, context)
+            }
+            _ => false,
+        }
     };
     let Some(layout) = process_value_source_layout(receiver, context.process_ir).cloned() else {
         return result;
@@ -15566,7 +15574,9 @@ fn inline_pattern_condition(
         ast::Pattern::Range { lo, hi, span } => {
             let node = context.process_ir.values.get(scrutinee.0 as usize)?;
             let (ty, width) = (node.ty.clone(), node.bit_width);
-            let signed = ty.as_ref().is_some_and(process_type_is_signed);
+            let signed = ty
+                .as_ref()
+                .is_some_and(|ty| process_type_is_signed(ty, context.resolved));
             if !signed && *lo < 0 {
                 return None;
             }
@@ -17090,9 +17100,9 @@ fn value_ref_with_type_inner(
                 process_value_is_real(left, context) || process_value_is_real(right, context);
             let real_type = Some(crate::types::Ty::Real);
             let operation = if real_operand {
-                lower_binary_operator(op, real_type.as_ref(), right_type.as_ref())
+                lower_binary_operator(context.resolved, op, real_type.as_ref(), right_type.as_ref())
             } else {
-                lower_binary_operator(op, left_type.as_ref(), right_type.as_ref())
+                lower_binary_operator(context.resolved, op, left_type.as_ref(), right_type.as_ref())
             };
             let (left, right) = if is_float_operation(&operation) {
                 (
@@ -18187,7 +18197,7 @@ fn runtime_array_text(
             family: Some(family),
             ..
         } if (1..=64).contains(len) => {
-            let signed = family.rsplit("::").next() == Some("signed");
+            let signed = crate::types::is_signed_word(context.resolved, *family);
             (if signed { 0 } else { 1 }, *len)
         }
         Ty::Named(definition, ..)
@@ -18836,7 +18846,7 @@ fn lower_process_real_promotion(
         (converted, real_value)
     };
     let kind = ProcessValueKind::Binary {
-        operation: lower_binary_operator(op, Some(&real), Some(&real)),
+        operation: lower_binary_operator(context.resolved, op, Some(&real), Some(&real)),
         left,
         right,
     };
@@ -18846,6 +18856,7 @@ fn lower_process_real_promotion(
 }
 
 fn lower_binary_operator(
+    resolved: &Resolved,
     operator: &ast::BinOp,
     left: Option<&crate::types::Ty>,
     right: Option<&crate::types::Ty>,
@@ -18866,14 +18877,14 @@ fn lower_binary_operator(
             crate::types::Ty::Array {
                 family: Some(family),
                 ..
-            } => Some(family.rsplit("::").next() == Some("signed")),
+            } => Some(crate::types::is_signed_word(resolved, *family)),
             crate::types::Ty::Natural => Some(false),
             _ => None,
         })
-        .unwrap_or_else(|| types.iter().copied().any(process_type_is_signed));
+        .unwrap_or_else(|| types.iter().any(|ty| process_type_is_signed(ty, resolved)));
     let signed_vector = types.iter().any(|ty| {
         matches!(ty, crate::types::Ty::Array { family: Some(family), .. }
-            if family.rsplit("::").next() == Some("signed"))
+            if crate::types::is_signed_word(resolved, *family))
     });
     match operator {
         ast::BinOp::Add if real => ProcessBinaryOp::FloatAdd,
@@ -18923,14 +18934,14 @@ fn lower_binary_operator(
 /// Whether a checked source type carries signed numeric semantics. The
 /// compiler is allowed to identify type families; their values and operator
 /// tables remain owned by std.
-fn process_type_is_signed(ty: &crate::types::Ty) -> bool {
+fn process_type_is_signed(ty: &crate::types::Ty, resolved: &Resolved) -> bool {
     matches!(ty, crate::types::Ty::Integer)
         || matches!(
             ty,
             crate::types::Ty::Array {
                 family: Some(family),
                 ..
-            } if family.rsplit("::").next() == Some("signed")
+            } if crate::types::is_signed_word(resolved, *family)
         )
 }
 
@@ -19287,6 +19298,7 @@ mod tests {
                         kind: LayoutKind::Packed {
                             width: 9,
                             family: physical.into(),
+                            signed: false,
                             range: Some(crate::ir::LayoutRange { left: 8, right: 0 }),
                             element_enum: Some("model::Cell".into()),
                         },
@@ -19297,7 +19309,12 @@ mod tests {
                     else {
                         panic!("packed layout must recover an array");
                     };
-                    assert_eq!(family.as_deref(), Some(semantic));
+                    // A family is an identity: an unknown or ambiguous
+                    // spelling recovers none.
+                    assert_eq!(
+                        family.and_then(|family| resolved.qualified_name(family)),
+                        semantic.contains("::").then(|| semantic.to_string())
+                    );
                     assert_eq!(len, 9);
                     assert_eq!(
                         Some(*elem),
@@ -19753,7 +19770,7 @@ mod tests {
         let ty = crate::types::Ty::Array {
             elem: Box::new(crate::types::Ty::Error),
             len: 8,
-            family: Some("Format".into()),
+            family: Some(crate::resolve::DefId(0)),
             low: 0,
         };
         let layout = SourceLayout {
@@ -19761,6 +19778,7 @@ mod tests {
             kind: LayoutKind::Packed {
                 width: 8,
                 family: "Format".into(),
+                signed: false,
                 range: Some(crate::ir::LayoutRange { left: 3, right: -4 }),
                 element_enum: None,
             },

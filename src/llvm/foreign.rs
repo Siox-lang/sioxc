@@ -219,9 +219,7 @@ fn aggregate_type<'c>(
         } => int(*width, false),
         // A packed vector's value plane holds one bit per element, whatever
         // its element type (`unsigned`'s are `Bit`).
-        LayoutKind::Packed { width, family, .. } if *width <= 64 => {
-            int(*width, family.rsplit("::").next() == Some("signed"))
-        }
+        LayoutKind::Packed { width, signed, .. } if *width <= 64 => int(*width, *signed),
         // Wider than a word: little-endian 64-bit words, the low word first.
         LayoutKind::Packed { width, .. } => {
             let words = width.div_ceil(64);

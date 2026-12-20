@@ -24,7 +24,7 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 family: Some(family),
                 ..
-            } => self.is_array_family(family),
+            } => self.is_array_family(*family),
             _ => false,
         }
     }
@@ -178,6 +178,23 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The declaration a (possibly applied or indexed) type expression's
+    /// head resolves to.
+    pub(super) fn type_head_id(&self, ty: &Type) -> Option<DefId> {
+        match ty {
+            Type::Path(path) => self.resolved.resolved(path.span),
+            Type::Generic { base, .. } | Type::Indexed { base, .. } => self.type_head_id(base),
+            Type::View { .. } | Type::Tuple { .. } => None,
+        }
+    }
+
+    /// Whether a path resolves to a nominal array family.
+    pub(super) fn is_array_family_path(&self, path: &Path) -> bool {
+        self.resolved
+            .resolved(path.span)
+            .is_some_and(|owner| self.is_array_family(owner))
+    }
+
     /// The key for a trait path.
     pub(super) fn trait_key(&self, path: &Path) -> Option<String> {
         let id = self.resolved.resolved(path.span)?;
@@ -311,15 +328,14 @@ impl<'a> Checker<'a> {
     }
 
     /// Compiler-created packed words use the library's designated owner.
-    pub(super) fn default_packed_word(&self) -> (Option<&str>, Ty) {
+    pub(super) fn default_packed_word(&self) -> (Option<DefId>, Ty) {
         let family = self
             .resolved
             .lang("packed_word")
-            .and_then(|owner| self.definition_key_str(owner))
-            .filter(|key| self.is_array_family(key));
+            .filter(|owner| self.is_array_family(*owner));
         (
             family,
-            family.map_or(Ty::Error, |key| self.array_element_ty(key)),
+            family.map_or(Ty::Error, |owner| self.array_element_ty(owner)),
         )
     }
 
@@ -448,8 +464,9 @@ impl<'a> Checker<'a> {
             Ty::Natural => "natural".to_string(),
             Ty::Char => "Char".to_string(),
             Ty::Array {
-                family: Some(name), ..
-            } => name.clone(),
+                family: Some(family),
+                ..
+            } => self.definition_key(*family)?,
             _ => return None,
         })
     }
@@ -482,7 +499,7 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 family: Some(family),
                 ..
-            } => self.array_families.get(family).copied(),
+            } => Some(*family),
             _ => None,
         }
     }
@@ -511,7 +528,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The element type of an array family.
-    pub(super) fn array_element_ty(&self, family: &str) -> Ty {
+    pub(super) fn array_element_ty(&self, family: DefId) -> Ty {
         let Some(id) = self.array_element_id(family) else {
             return Ty::Error;
         };
@@ -528,10 +545,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn array_element_id(&self, family: &str) -> Option<DefId> {
-        self.array_elements
-            .get(self.array_families.get(family)?)
-            .copied()
+    fn array_element_id(&self, family: DefId) -> Option<DefId> {
+        self.array_elements.get(&family).copied()
     }
 
     /// The declared name of an operand's type when it is a user struct/enum
@@ -545,8 +560,9 @@ impl<'a> Checker<'a> {
                     .then(|| self.definition_key(id))?
             }
             Ty::Array {
-                family: Some(name), ..
-            } => Some(name),
+                family: Some(family),
+                ..
+            } => self.definition_key(family),
             _ => None,
         }
     }
@@ -554,8 +570,14 @@ impl<'a> Checker<'a> {
     /// Whether a nominal array family is represented by one packed word
     /// sequence rather than flattened aggregate fields. These newtypes retain
     /// the backend's intrinsic arithmetic fallback.
-    pub(super) fn is_packed_array_newtype(&self, name: &str) -> bool {
-        self.is_array_family(name)
+    pub(super) fn is_packed_array_newtype(&self, ty: &Ty) -> bool {
+        self.checked_nominal_owner(ty)
+            .is_some_and(|owner| self.is_array_family(owner))
+    }
+
+    /// A family's declared name, as diagnostics spell it (`unsigned`).
+    pub(super) fn family_name(&self, family: DefId) -> &str {
+        self.resolved.def(family).map_or("", |d| d.name.as_str())
     }
 
     /// A constant initializer must lie inside a value-range-constrained

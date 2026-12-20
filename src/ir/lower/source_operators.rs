@@ -139,12 +139,12 @@ impl Lowering<'_> {
                         Some(family)
                     }
                 })
-                .filter(|family| self.array_families.contains(family))
+                .filter(|family| self.is_family_key(family))
                 .or_else(|| {
                     operand
                         .family
                         .as_ref()
-                        .filter(|family| self.array_families.contains(*family))
+                        .filter(|family| self.is_family_key(family))
                         .cloned()
                 });
             let layout = family
@@ -161,6 +161,7 @@ impl Lowering<'_> {
                             width: operand.width,
                             range: operand.range.map(|(left, right)| LayoutRange { left, right }),
                             element_enum: self.array_element_enum(&family),
+                            signed: self.family_key_signed(&family),
                             family,
                         },
                     }

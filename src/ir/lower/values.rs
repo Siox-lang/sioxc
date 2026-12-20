@@ -23,7 +23,7 @@ impl<'a> Lowering<'a> {
             ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. } => {
                 self.block_local_type(rhs)
                     .and_then(|ty| self.free_fns.type_head_key(&ty))
-                    .is_some_and(|family| self.array_families.contains(&family))
+                    .is_some_and(|family| self.is_family_key(&family))
                     || expr_path(rhs)
                         .and_then(|p| self.locals.get(&p))
                         .map(|&id| self.out.signals[id.0 as usize].enum_type.is_none())
@@ -99,21 +99,10 @@ impl<'a> Lowering<'a> {
                             ..
                         },
                         None,
-                    ) if *len > 0 => {
-                        let family = self.free_fns.canonical_type_key(family);
-                        Some(SourceLayout {
-                            span,
-                            kind: LayoutKind::Packed {
-                                width: *len,
-                                range: Some(crate::ir::LayoutRange {
-                                    left: low + i64::from(*len) - 1,
-                                    right: *low,
-                                }),
-                                element_enum: self.array_element_enum(&family),
-                                family,
-                            },
-                        })
-                    }
+                    ) if *len > 0 => Some(SourceLayout {
+                        span,
+                        kind: self.family_packed_kind(*family, *len, *low)?,
+                    }),
                     _ => None,
                 };
                 let source = if let Some(element) = conversion.source_key.strip_suffix("[]") {

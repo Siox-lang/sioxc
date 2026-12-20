@@ -106,7 +106,7 @@ impl<'a> Checker<'a> {
                 ) {
                     let base_ty = self.type_of(base, sym);
                     let shapeless = match &base_ty {
-                        Ty::Tuple(_) => Some(ty_name(&base_ty)),
+                        Ty::Tuple(_) => Some(self.ty_name(&base_ty)),
                         Ty::Named(owner, _) if !self.base_struct_fields_of(*owner).is_empty() => {
                             self.ty_head(&base_ty)
                         }
@@ -137,7 +137,7 @@ impl<'a> Checker<'a> {
                             format!(
                                 "`::{}` requires a digital value, found {}",
                                 attr.text,
-                                ty_name(&base_ty)
+                                self.ty_name(&base_ty)
                             ),
                         );
                     }
@@ -310,10 +310,9 @@ impl<'a> Checker<'a> {
                         let is_struct = self.resolved.kind_of(definition) == Some(DefKind::Struct);
                         // Impls are keyed by the qualified name: the bare
                         // one found none, so `-p` was refused (#171).
-                        let key = self.definition_key(definition).unwrap_or_default();
                         if let Some(owner) = owner.filter(|_| {
                             is_struct
-                                && !self.is_packed_array_newtype(&key)
+                                && !self.is_array_family(definition)
                                 && !self.implements_role(&Ty::named(definition), "neg")
                         }) {
                             self.error(
@@ -653,7 +652,7 @@ impl<'a> Checker<'a> {
                                     | BinOp::Shl
                                     | BinOp::Shr
                             ))
-                            && self.is_packed_array_newtype(&name);
+                            && self.is_packed_array_newtype(&self.type_of(lhs, sym));
                         if !intrinsic_enum_equality && !intrinsic_vector_operator {
                             let operator = if is_comparison(op) {
                                 super::operators::comparison_symbol(op)

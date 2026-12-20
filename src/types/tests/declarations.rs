@@ -373,33 +373,46 @@ fn array_aliases_preserve_declared_index_bounds() {
 /// underlying array.
 fn vector_names_its_real_family() {
     // A known family displays by name; anonymous vectors fall back to unsigned.
+    let (signed, byte, unsigned) = (
+        crate::resolve::DefId(1),
+        crate::resolve::DefId(2),
+        crate::resolve::DefId(3),
+    );
+    let names = |family: crate::resolve::DefId| {
+        match family.0 {
+            1 => "signed",
+            2 => "Byte",
+            _ => "unsigned",
+        }
+        .to_string()
+    };
     let int8 = Ty::Array {
         elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-        family: Some("signed".to_string()),
+        family: Some(signed),
         len: 8,
         low: 0,
     };
-    assert_eq!(ty_name(&int8), "signed<8>");
+    assert_eq!(ty_name(&int8, &names), "signed<8>");
     let byte = Ty::Array {
         elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-        family: Some("Byte".to_string()),
+        family: Some(byte),
         len: 0,
         low: 0,
     };
-    assert_eq!(ty_name(&byte), "Byte");
+    assert_eq!(ty_name(&byte, &names), "Byte");
     let anon = Ty::Array {
         elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-        family: Some("unsigned".to_string()),
+        family: Some(unsigned),
         len: 4,
         low: 0,
     };
-    assert_eq!(ty_name(&anon), "unsigned<4>");
+    assert_eq!(ty_name(&anon, &names), "unsigned<4>");
     // Width still ignores the family: unsigned<8> and signed<8> stay compatible.
     assert!(compatible(
         &int8,
         &Ty::Array {
             elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-            family: Some("unsigned".to_string()),
+            family: Some(unsigned),
             len: 8,
             low: 0,
         },

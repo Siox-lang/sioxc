@@ -80,7 +80,10 @@ fn radix_prefix_results_follow_borrowed_registered_contracts() {
                 typed.expr_type(expr_span(literal)),
                 Some(&Ty::Array {
                     elem: Box::new(Ty::named(element)),
-                    family: Some("numbers::Word".to_string()),
+                    family: provider.items.iter().find_map(|item| match item {
+                        Item::Struct(declaration) => resolved.declared(declaration.name.span),
+                        _ => None,
+                    }),
                     len: 8,
                     low: if fixed { 2 } else { 0 },
                 })
@@ -480,7 +483,7 @@ fn suffix_contracts_follow_aliases_and_module_order() {
                     "from_array",
                     Ty::Array {
                         elem: Box::new(Ty::named(owner("left", "Cell"))),
-                        family: Some("left::Word".to_string()),
+                        family: Some(owner("left", "Word")),
                         len: 0,
                         low: 0,
                     },
@@ -584,7 +587,7 @@ fn resize_preserves_its_operands_element_identity() {
                 panic!("resize call")
             };
             let (elem, family) = match typed.expr_type(expr_span(&args[0])) {
-                Some(Ty::Array { elem, family, .. }) => (elem.clone(), family.clone()),
+                Some(Ty::Array { elem, family, .. }) => (elem.clone(), *family),
                 Some(Ty::Integer) => (Box::new(element.clone()), None),
                 _ => panic!("typed resize input"),
             };

@@ -48,7 +48,7 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 family: Some(family),
                 ..
-            } => self.array_families.get(family).copied(),
+            } => Some(*family),
             Ty::Integer => self.resolved.builtin("integer"),
             Ty::Natural => self.resolved.builtin("natural"),
             Ty::Real => self.resolved.builtin("real"),
@@ -230,8 +230,8 @@ impl<'a> Checker<'a> {
                 crate::syntax::ast::expr_span(value),
                 format!(
                     "type attribute `::{name}` is declared {} but its value is {}",
-                    ty_name(&expected),
-                    ty_name(&self.type_of(value, &sym))
+                    self.ty_name(&expected),
+                    self.ty_name(&self.type_of(value, &sym))
                 ),
             );
         }

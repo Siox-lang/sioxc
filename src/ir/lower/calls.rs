@@ -156,9 +156,9 @@ impl<'a> Lowering<'a> {
                 _ => "integer".to_string(),
             },
         };
-        if let (Some(_target_std), Some(source_std)) = (
-            super::source_processes::std_integer_vector_family(&target, &self.free_fns),
-            super::source_processes::std_integer_vector_family(&source, &self.free_fns),
+        if let (Some(_), Some(source_signed)) = (
+            super::source_processes::integer_word_key_signedness(&target, &self.free_fns),
+            super::source_processes::integer_word_key_signedness(&source, &self.free_fns),
         ) {
             let (left, right) = match index.as_ref() {
                 ast::Expr::Range { lo, hi, .. } => (
@@ -177,7 +177,7 @@ impl<'a> Lowering<'a> {
                 .unwrap_or_else(|| self.ast_width(arg));
             // A signed widening is std's `From<signed> for signed`, whose
             // element writes carry each element's metavalue into the fill.
-            let sign_fill = source_std == "signed" && target_width > source_width;
+            let sign_fill = source_signed && target_width > source_width;
             if target_width > 64 && source_width > 0 && !sign_fill {
                 return self.lower_wide_packed_resize(
                     arg,
@@ -222,9 +222,10 @@ impl<'a> Lowering<'a> {
                 _ => None,
             })
             .unwrap_or(crate::types::Ty::Error);
+        let family = self.family_of_key(target);
         let target_type = Some(crate::types::Ty::Array {
             elem: Box::new(elem),
-            family: Some(target.to_string()),
+            family,
             len: target_width,
             low: left.min(right),
         });
@@ -233,8 +234,9 @@ impl<'a> Lowering<'a> {
             kind: LayoutKind::Packed {
                 width: target_width,
                 family: target.to_string(),
+                signed: self.family_key_signed(target),
                 range: Some(LayoutRange { left, right }),
-                element_enum: self.array_element_enum(target),
+                element_enum: family.and_then(|family| self.family_element_enum(family)),
             },
         });
         let mut source_values = self.source_values.borrow_mut();
@@ -347,6 +349,7 @@ impl<'a> Lowering<'a> {
                     kind: LayoutKind::Packed {
                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
                         family: target.clone(),
+                        signed: self.family_key_signed(target),
                         range: Some(LayoutRange { left, right }),
                         element_enum: self.array_element_enum(target),
                     },
@@ -630,9 +633,8 @@ impl<'a> Lowering<'a> {
         if let Some(fields) = self.struct_default_leaves(&name, "") {
             return Some(Val::Fields(fields));
         }
-        (self.array_families.contains(&name)
-            || matches!(name.as_str(), "integer" | "Char" | "real"))
-        .then_some(Val::Scalar(Expr::Const(0)))
+        (self.is_family_key(&name) || matches!(name.as_str(), "integer" | "Char" | "real"))
+            .then_some(Val::Scalar(Expr::Const(0)))
     }
 
     /// A struct's derived default as flattened `(leaf-dotted-name, expr)` pairs
@@ -1296,7 +1298,7 @@ impl<'a> Lowering<'a> {
                             // (`a < 3` on `ufixed` is 3.0).
                             && self.promotion_of(a).is_none_or(|ty| {
                                 matches!(ty, crate::types::Ty::Array { family: Some(family), .. }
-                                    if matches!(family.rsplit("::").next(), Some("signed" | "unsigned")))
+                                    if crate::types::is_integer_word(self.free_fns.resolved(), *family))
                             })
                             && self.eval_const(a, &self.cur_env).is_some()
                             && self.literal_aware_width(a, receiver_width) > 0 =>
@@ -1568,9 +1570,7 @@ impl<'a> Lowering<'a> {
                 (Some(w), true)
             }
             ast::Expr::Index { base, index, .. }
-                if head(base)
-                    .as_deref()
-                    .is_some_and(|h| self.array_families.contains(h)) =>
+                if head(base).as_deref().is_some_and(|h| self.is_family_key(h)) =>
             {
                 let w = match index.as_ref() {
                     ast::Expr::Range { lo, hi, .. } => {
@@ -1665,7 +1665,7 @@ impl<'a> Lowering<'a> {
         // one-bit enum discriminant must not become signed -1 in its resolver.
         let raw_operand = target_w.is_none()
             && (self.operand_type_name(arg).is_some_and(|name| {
-                self.array_families.contains(&name) || self.out.enum_syms.contains_key(&name)
+                self.is_family_key(&name) || self.out.enum_syms.contains_key(&name)
             }) || self
                 .source_evaluated_width(&v)
                 .is_some_and(|width| width < 64));
@@ -1685,7 +1685,7 @@ impl<'a> Lowering<'a> {
             ..
         }) = self.promotion_of(e)
         {
-            return Some(self.free_fns.canonical_type_key(family));
+            return self.free_fns.nominal_type_key(*family);
         }
         if let Some(family) = self.source_call_family(e) {
             return Some(family);
@@ -1750,13 +1750,12 @@ impl<'a> Lowering<'a> {
                 if let Some(result) = l
                     .as_ref()
                     .filter(|l| {
-                        !self.array_families.contains(*l)
-                            && self.free_fns.structure_by_key(l).is_some()
+                        !self.is_family_key(l) && self.free_fns.structure_by_key(l).is_some()
                     })
                     .and_then(|_| self.argument_written_type(e))
                     .and_then(|ty| self.free_fns.type_head_key(&ty))
                     .filter(|result| {
-                        self.array_families.contains(result)
+                        self.is_family_key(result)
                             || self.enum_members(result).is_some()
                             || self.free_fns.structure_by_key(result).is_some()
                     })
@@ -1785,7 +1784,7 @@ impl<'a> Lowering<'a> {
                 Some(crate::types::Ty::Array {
                     family: Some(family),
                     ..
-                }) => Some(self.free_fns.canonical_type_key(family)),
+                }) => self.free_fns.nominal_type_key(*family),
                 Some(crate::types::Ty::Named(definition, ..)) => {
                     self.free_fns.nominal_type_key(*definition)
                 }
@@ -1814,7 +1813,7 @@ impl<'a> Lowering<'a> {
                     if ret == "Self" {
                         return Some(ty);
                     }
-                    return (self.array_families.contains(&ret)
+                    return (self.is_family_key(&ret)
                         || self.enum_members(&ret).is_some()
                         || self.free_fns.structure_by_key(&ret).is_some())
                     .then_some(ret);
@@ -1837,7 +1836,7 @@ impl<'a> Lowering<'a> {
                 // A conversion reads as its target: a nominal array family
                 // (`signed<32>(a)`) or an enum (`ULogic(b)` inside
                 // `Logic(ULogic(b))`).
-                if self.array_families.contains(&head) || self.enum_members(&head).is_some() {
+                if self.is_family_key(&head) || self.enum_members(&head).is_some() {
                     return Some(head);
                 }
                 // Otherwise it is an ordinary call, and its declared return
@@ -1852,7 +1851,7 @@ impl<'a> Lowering<'a> {
                 // A struct return counts too: `twice(v) + v` needs a type for
                 // its left operand before any operator impl can be found,
                 // and without one the whole expression produced nothing.
-                (self.array_families.contains(&ret)
+                (self.is_family_key(&ret)
                     || self.enum_members(&ret).is_some()
                     || self.free_fns.structure_by_key(&ret).is_some())
                 .then_some(ret)
@@ -1882,7 +1881,7 @@ impl<'a> Lowering<'a> {
                 if matches!(
                     index.as_ref(),
                     ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                ) && self.array_families.contains(&family)
+                ) && self.is_family_key(&family)
                 {
                     return Some(family);
                 }

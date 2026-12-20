@@ -549,7 +549,11 @@ fn process_value_signed_here(
                 _ => {}
             }
         }
-        if value.ty.as_ref().is_some_and(process_type_is_signed) {
+        if value
+            .ty
+            .as_ref()
+            .is_some_and(|ty| process_type_is_signed(design, ty))
+        {
             return Ok(true);
         }
     }
@@ -642,14 +646,14 @@ pub(super) fn process_value_is_real(design: &Design, id: ProcessValueId) -> bool
     }
 }
 
-pub(super) fn process_type_is_signed(ty: &siox::types::Ty) -> bool {
+pub(super) fn process_type_is_signed(design: &Design, ty: &siox::types::Ty) -> bool {
     matches!(ty, siox::types::Ty::Integer)
         || matches!(
             ty,
             siox::types::Ty::Array {
                 family: Some(family),
                 ..
-            } if family.rsplit("::").next() == Some("signed")
+            } if design.signed_families.contains(family)
         )
 }
 
@@ -660,7 +664,7 @@ pub(super) fn process_layout_is_signed(layout: &SourceLayout) -> bool {
             value_range,
             ..
         } => value_range.is_none_or(|(left, _)| left < 0),
-        LayoutKind::Packed { family, .. } => family.rsplit("::").next() == Some("signed"),
+        LayoutKind::Packed { signed, .. } => *signed,
         _ => false,
     }
 }
@@ -1021,12 +1025,14 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
+                ..
             },
             LayoutKind::Packed {
                 width: right_width,
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
+                ..
             },
         ) => {
             left_width == right_width

@@ -952,7 +952,7 @@ pub(super) fn process_value<'ctx>(
         }
         ProcessValueKind::BitSlice { base, high, low } => {
             // A slice introduced for a packed conversion is a raw resize even
-            // when its family is named `signed`; its high bit is data. A
+            // when its family is `signed`; its high bit is data. A
             // kernel-integer expression, including the select synthesized by
             // `sext`, is mathematical and must instead keep its sign while it
             // is evaluated at the selected width.
@@ -2038,7 +2038,7 @@ pub(super) fn process_value<'ctx>(
                 Some(siox::types::Ty::Array {
                     family: Some(family),
                     ..
-                }) if family.rsplit("::").next() == Some("signed")
+                }) if design.signed_families.contains(family)
             );
             let operand = process_value(
                 context,

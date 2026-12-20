@@ -162,7 +162,7 @@ impl<'a> Checker<'a> {
         // Nominal packed-array newtypes use the same explicit raw-resize
         // constructor as their underlying family (`Byte(201)`). They are not
         // trait conversions and therefore have no `From` route to validate.
-        if self.is_packed_array_newtype(&target) {
+        if self.is_packed_array_newtype(&target_ty) {
             return;
         }
         let source_ty = self.type_of(argument, sym);
@@ -360,11 +360,10 @@ impl<'a> Checker<'a> {
         // Target family + width from the conversion callee shape.
         let width = match callee {
             Expr::Index { base, index, .. } => {
-                let head = match base.as_ref() {
-                    Expr::Path(path) => self.path_key(path),
-                    _ => return,
+                let Expr::Path(path) = base.as_ref() else {
+                    return;
                 };
-                if !head.is_some_and(|key| self.is_array_family(&key)) {
+                if !self.is_array_family_path(path) {
                     return;
                 }
                 // A named constant or constant expression (`unsigned<W>`)
@@ -558,7 +557,7 @@ impl<'a> Checker<'a> {
                     .resolved
                     .def(*id)
                     .map(|d| d.name.clone())
-                    .unwrap_or_else(|| ty_name(t));
+                    .unwrap_or_else(|| self.ty_name(t));
                 // A value argument tells two instances apart, so it is shown:
                 // `SrcPkt<8>`, not a bare `SrcPkt` for both (#779). Type
                 // arguments alone are not: diagnostics name `Source`.
@@ -585,25 +584,25 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 elem: _,
                 len: 0,
-                family: Some(name),
+                family: Some(family),
                 ..
-            } => self.key_leaf(name).to_string(),
+            } => self.family_name(*family).to_string(),
             // A format family (`struct ufixed<W, F>([Logic; W - F - 1 .. 0 - F])`)
             // shows its parameters: the length and the fraction width.
             Ty::Array {
                 elem: _,
                 len,
-                family: Some(name),
+                family: Some(family),
                 low,
-            } if *low < 0 => format!("{}<{len}, {}>", self.key_leaf(name), -low),
+            } if *low < 0 => format!("{}<{len}, {}>", self.family_name(*family), -low),
             Ty::Array {
                 elem: _,
                 len,
-                family: Some(name),
+                family: Some(family),
                 ..
             } => {
                 // A vector family's width is written `unsigned<8>`.
-                format!("{}<{len}>", self.key_leaf(name))
+                format!("{}<{len}>", self.family_name(*family))
             }
             Ty::Array {
                 elem,
@@ -619,8 +618,13 @@ impl<'a> Checker<'a> {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            _ => ty_name(t),
+            _ => self.ty_name(t),
         }
+    }
+
+    /// [`ty_name`] with this checker's family keys.
+    pub(super) fn ty_name(&self, t: &Ty) -> String {
+        ty_name(t, &|family| self.definition_key(family).unwrap_or_default())
     }
 
     /// Resolve a declared free-function return at its call site. Concrete

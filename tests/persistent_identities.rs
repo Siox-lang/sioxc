@@ -45,11 +45,14 @@ fn checked(sources: &[(&str, &str)], identity: &CrateIdentity) -> (Resolved, Typ
     (resolved, typed)
 }
 
-fn family_type(typed: &Typed, key: &str) -> Ty {
+fn family_type(typed: &Typed, resolved: &Resolved, key: &str) -> Ty {
     typed
         .expr_types()
         .values()
-        .find(|ty| matches!(ty, Ty::Array { family: Some(family), .. } if family == key))
+        .find(|ty| {
+            matches!(ty, Ty::Array { family: Some(family), .. }
+            if resolved.qualified_name_str(*family) == Some(key))
+        })
         .unwrap()
         .clone()
 }
@@ -336,11 +339,9 @@ fn imported_nominal_type_projection_is_consumer_independent_and_version_specific
             compilation.failure
         );
         let typed = compilation.typed.as_ref().unwrap();
+        let resolved = compilation.resolved.as_ref().unwrap();
         typed
-            .persistent_type(
-                &family_type(typed, "vendor::Word"),
-                compilation.resolved.as_ref().unwrap(),
-            )
+            .persistent_type(&family_type(typed, resolved, "vendor::Word"), resolved)
             .unwrap()
     };
     assert_eq!(persistent(&first), persistent(&relocated));
@@ -779,7 +780,7 @@ fn checked_array_families_keep_defining_identity_through_imports_and_derivation(
     ] {
         let id = item(&resolved, module, name, DefKind::Struct);
         let PersistentTy::Array { family, len, .. } = typed
-            .persistent_type(&family_type(&typed, key), &resolved)
+            .persistent_type(&family_type(&typed, &resolved, key), &resolved)
             .unwrap()
         else {
             panic!("array");
@@ -788,8 +789,8 @@ fn checked_array_families_keep_defining_identity_through_imports_and_derivation(
         assert_eq!(len, 16);
     }
     assert_ne!(
-        typed.persistent_type(&family_type(&typed, "a::Word"), &resolved),
-        typed.persistent_type(&family_type(&typed, "b::Word"), &resolved),
+        typed.persistent_type(&family_type(&typed, &resolved, "a::Word"), &resolved),
+        typed.persistent_type(&family_type(&typed, &resolved, "b::Word"), &resolved),
     );
 }
 
@@ -809,8 +810,8 @@ fn persistent_checked_types_survive_relocation_and_distinguish_crate_versions() 
         &[("version.siox", source)],
         &CrateIdentity::new("library", "v2"),
     );
-    let first_ty = family_type(&first_typed, "m::Word");
-    let second_ty = family_type(&second_typed, "m::Word");
+    let first_ty = family_type(&first_typed, &first, "m::Word");
+    let second_ty = family_type(&second_typed, &second, "m::Word");
     assert_ne!(first_ty, second_ty, "element DefIds are session-local");
     let persistent = first_typed.persistent_type(&first_ty, &first).unwrap();
     assert_eq!(
@@ -820,7 +821,7 @@ fn persistent_checked_types_survive_relocation_and_distinguish_crate_versions() 
     assert_ne!(
         persistent,
         third_typed
-            .persistent_type(&family_type(&third_typed, "m::Word"), &third)
+            .persistent_type(&family_type(&third_typed, &third, "m::Word"), &third)
             .unwrap()
     );
 }
@@ -838,7 +839,7 @@ fn persistent_types_preserve_nested_shapes_bounds_and_primitives() {
     let packed = Ty::Array {
         elem: Box::new(nominal),
         len: 32,
-        family: Some("m::Word".into()),
+        family: Some(item(&resolved, "m", "Word", DefKind::Struct)),
         low: -8,
     };
     let shape = Ty::Tuple(vec![
@@ -908,15 +909,18 @@ fn persistent_types_reject_unchecked_types_and_never_guess_family_leaf_names() {
         typed.persistent_type(&Ty::named(DefId(u32::MAX)), &resolved),
         Err(TypeIdentityError::MissingDefinition(DefId(u32::MAX)))
     );
+    // A family is a checked declaration identity; any other declaration,
+    // whatever it is called, is not one.
+    let element = item(&resolved, "m", "Element", DefKind::Enum);
     let guessed = Ty::Array {
         elem: Box::new(Ty::Integer),
         len: 8,
-        family: Some("Word".into()),
+        family: Some(element),
         low: 0,
     };
     assert_eq!(
         typed.persistent_type(&guessed, &resolved),
-        Err(TypeIdentityError::UnknownArrayFamily("Word".into()))
+        Err(TypeIdentityError::UnknownArrayFamily(element))
     );
     let nested_error = Ty::Tuple(vec![
         Ty::Integer,
@@ -955,7 +959,7 @@ fn portable_types_restore_consumer_allocations_and_canonical_family_keys() {
             Ty::Array {
                 elem: Box::new(Ty::named(item(resolved, "m", "Element", DefKind::Enum))),
                 len: 32,
-                family: Some("m::Word".into()),
+                family: Some(item(resolved, "m", "Word", DefKind::Struct)),
                 low: -8,
             },
             Ty::named(item(resolved, "m", "Value", DefKind::Struct)),

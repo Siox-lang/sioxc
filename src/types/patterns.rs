@@ -39,14 +39,14 @@ impl<'a> Checker<'a> {
         if width == 0 || width > 127 {
             return None;
         }
-        match family.as_deref().map(|name| self.key_leaf(name)) {
-            Some("signed") => {
+        match numeric_rung(self.resolved, (*family)?)? {
+            (1, true) => {
                 let half = 1i128 << (width - 1);
                 Some((-half, half - 1))
             }
             // `2^width - 1` without the shift into the sign bit, which
             // overflowed at 127 bits (#409).
-            Some("unsigned") => Some((0, i128::MAX >> (127 - width))),
+            (1, false) => Some((0, i128::MAX >> (127 - width))),
             _ => None,
         }
     }
@@ -897,8 +897,9 @@ impl<'a> Checker<'a> {
             Ty::Char => Some("Char".to_string()),
             Ty::Named(id, _) => self.definition_key(*id),
             Ty::Array {
-                family: Some(name), ..
-            } => Some(name.clone()),
+                family: Some(family),
+                ..
+            } => self.definition_key(*family),
             Ty::Array { .. } | Ty::Tuple(_) | Ty::Void | Ty::Error => None,
         }
     }

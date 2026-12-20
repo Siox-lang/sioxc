@@ -676,15 +676,7 @@ impl<'a> Lowering<'a> {
                 self.ast_width(self.generic_return_argument(callee, args).unwrap())
             }
             ast::Expr::Call { callee, args, .. } => match callee.as_ref() {
-                ast::Expr::Index { base, index, .. }
-                    if match base.as_ref() {
-                        ast::Expr::Path(path) => self.free_fns.struct_path_key(path),
-                        _ => None,
-                    }
-                    .or_else(|| expr_path(base))
-                    .as_deref()
-                    .is_some_and(|h| self.array_families.contains(h)) =>
-                {
+                ast::Expr::Index { base, index, .. } if self.family_of_expr(base).is_some() => {
                     // A width (`unsigned<8>`) or a range (`sfixed[3..-4]`).
                     match index.as_ref() {
                         ast::Expr::Range { lo, hi, .. } => self
@@ -700,14 +692,7 @@ impl<'a> Lowering<'a> {
                 }
                 // `unsigned(v)`: a packed family without a width keeps its
                 // argument's.
-                ast::Expr::Path(p)
-                    if args.len() == 1
-                        && self
-                            .free_fns
-                            .struct_path_key(p)
-                            .or_else(|| (p.segments.len() == 1).then(|| p.segments[0].text.clone()))
-                            .is_some_and(|family| self.array_families.contains(&family)) =>
-                {
+                ast::Expr::Path(p) if args.len() == 1 && self.family_of_path(p).is_some() => {
                     self.ast_width(&args[0])
                 }
                 ast::Expr::Path(p) if p.segments.len() == 1 && p.segments[0].text == "resize" => {
@@ -798,16 +783,11 @@ impl<'a> Lowering<'a> {
         // Test families before lowering either operand. An integer literal
         // takes the other operand's family and width, on either side
         // (`255 xor a` as `a xor 255`).
-        // The family as the element table keys it, whole or by its leaf.
-        let known = |family: &str| -> Option<String> {
-            if self.out.array_element_of_family.contains_key(family) {
-                return Some(family.to_string());
-            }
-            let leaf = family.rsplit("::").next()?;
-            self.out
-                .array_element_of_family
-                .contains_key(leaf)
-                .then(|| leaf.to_string())
+        // The family as the element table keys it.
+        let known = |family: crate::resolve::DefId| -> Option<String> {
+            self.free_fns
+                .nominal_type_key(family)
+                .filter(|key| self.out.array_element_of_family.contains_key(key))
         };
         let vector = |expression: &ast::Expr| {
             self.operand_type_name(expression)
@@ -821,7 +801,7 @@ impl<'a> Lowering<'a> {
                         family: Some(family),
                         len,
                         ..
-                    }) if *len > 0 => known(family).map(|family| (family, *len)),
+                    }) if *len > 0 => known(*family).map(|family| (family, *len)),
                     _ => None,
                 })
         };
@@ -1112,7 +1092,7 @@ impl<'a> Lowering<'a> {
                 ast::Expr::Path(path)
                     if args.len() == 1
                         && path.segments.len() == 1
-                        && self.array_families.contains(&path.segments[0].text) =>
+                        && self.family_of_path(path).is_some() =>
                 {
                     self.operand_range(&args[0], env)
                 }

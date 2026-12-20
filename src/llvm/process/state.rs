@@ -558,7 +558,12 @@ pub(super) fn process_storage_state_value<'ctx>(
                 .get(storage.0 as usize)
                 .is_some_and(|storage| {
                     storage.layout.as_ref().map_or_else(
-                        || storage.ty.as_ref().is_some_and(process_type_is_signed),
+                        || {
+                            storage
+                                .ty
+                                .as_ref()
+                                .is_some_and(|ty| process_type_is_signed(design, ty))
+                        },
                         process_layout_is_signed,
                     )
                 });
