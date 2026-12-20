@@ -730,6 +730,7 @@ signed main(void) {
             kind: LayoutKind::Packed {
                 width: 8,
                 family: "unsigned".into(),
+                owner: None,
                 signed: false,
                 range: None,
                 element_enum: None,
@@ -966,6 +967,7 @@ signed main(void) {
                 width: 8,
                 domain: ScalarDomain::Bits,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };
@@ -974,6 +976,7 @@ signed main(void) {
             kind: LayoutKind::Struct {
                 name: "Pair".into(),
                 view: None,
+                owner: None,
                 fields: vec![
                     LayoutField {
                         name: "a".into(),
@@ -993,6 +996,7 @@ signed main(void) {
             kind: LayoutKind::Struct {
                 name: "Envelope".into(),
                 view: None,
+                owner: None,
                 fields: vec![
                     LayoutField {
                         name: "pad".into(),
@@ -1328,6 +1332,7 @@ signed main(void) {
             kind: LayoutKind::Packed {
                 width: 8,
                 family: "unsigned".into(),
+                owner: None,
                 signed: false,
                 range: None,
                 element_enum: None,

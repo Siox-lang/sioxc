@@ -538,6 +538,7 @@ impl Lowering<'_> {
                                         range: Some(crate::ir::LayoutRange { left, right }),
                                         element_enum: self.array_element_enum(&family),
                                         signed: self.family_key_signed(&family),
+                                        owner: self.family_of_key(&family),
                                         family,
                                     },
                                 });
@@ -870,6 +871,7 @@ impl Lowering<'_> {
             let width = left.abs_diff(right).checked_add(1)?;
             let LayoutKind::Packed {
                 family,
+                owner,
                 signed,
                 element_enum,
                 ..
@@ -880,6 +882,7 @@ impl Lowering<'_> {
             LayoutKind::Packed {
                 width,
                 family: family.clone(),
+                owner: *owner,
                 signed: *signed,
                 range: Some(LayoutRange {
                     left: i64::from(width - 1),
@@ -892,6 +895,7 @@ impl Lowering<'_> {
                 width: 1,
                 domain: ScalarDomain::Bits,
                 nominal: None,
+                owner: None,
                 value_range: None,
             }
         };
@@ -1309,9 +1313,15 @@ fn substitute_opaque(layout: SourceLayout, bound: &HashMap<String, SourceLayout>
         LayoutKind::Opaque { name, .. } if bound.contains_key(&name) => {
             return bound[&name].clone()
         }
-        LayoutKind::Struct { name, view, fields } => LayoutKind::Struct {
+        LayoutKind::Struct {
             name,
             view,
+            owner,
+            fields,
+        } => LayoutKind::Struct {
+            name,
+            view,
+            owner,
             fields: fields
                 .into_iter()
                 .map(|field| crate::ir::LayoutField {

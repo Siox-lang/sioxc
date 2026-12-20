@@ -221,29 +221,6 @@ impl<'a> Lowering<'a> {
                                     crate::syntax::ast::operator_trait_symbol(tr)
                                         .map(str::to_string)
                                 };
-                                let input_index = usize::from(custom);
-                                let rhs_arg = (!unary_custom)
-                                    .then(|| im.trait_args.get(input_index))
-                                    .flatten()
-                                    .and_then(|a| match a {
-                                        ast::GenericArg::Positional(ast::Expr::Path(p))
-                                            if crate::ir::functions::impl_type_parameter(im, p) =>
-                                        {
-                                            Some("*".to_string())
-                                        }
-                                        ast::GenericArg::PositionalType(ast::Type::Path(p))
-                                            if crate::ir::functions::impl_type_parameter(im, p) =>
-                                        {
-                                            Some("*".to_string())
-                                        }
-                                        ast::GenericArg::Positional(ast::Expr::Path(p)) => {
-                                            self.free_fns.type_path_key(p)
-                                        }
-                                        ast::GenericArg::PositionalType(ty) => {
-                                            self.free_fns.trait_arg_key(ty)
-                                        }
-                                        _ => None,
-                                    });
                                 let operator = op_symbol.unwrap_or_else(|| tr.clone());
                                 if is_blanket_array_impl(im) {
                                     self.free_fns.insert_operator_impl(im);
@@ -252,6 +229,10 @@ impl<'a> Lowering<'a> {
                                 let Some(owner) = self.free_fns.impl_owner(&im.target) else {
                                     continue;
                                 };
+                                let rhs_arg = (!unary_custom)
+                                    .then(|| im.trait_args.get(usize::from(custom)))
+                                    .flatten()
+                                    .and_then(|a| self.free_fns.operator_input(im, a, owner));
                                 for it in &im.items {
                                     if let ast::ImplItem::Fn(f) = it {
                                         self.op_impls.entry(&operator, owner).push((

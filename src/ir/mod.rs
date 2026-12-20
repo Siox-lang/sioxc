@@ -79,7 +79,30 @@ pub(crate) type ImplOwner = (DefId, Option<DefId>);
 struct OperatorImpls<'a>(HashMap<String, HashMap<ImplOwner, OperatorCandidates<'a>>>);
 
 /// The implementations of one operator or hook trait for one owner type.
-type OperatorCandidates<'a> = Vec<(&'a ast::FnDecl, Option<String>, &'a ast::ImplDecl)>;
+type OperatorCandidates<'a> = Vec<(&'a ast::FnDecl, Option<OperatorInput>, &'a ast::ImplDecl)>;
+
+/// A right operand (or conversion source) by identity: one an implementation
+/// declares (`Add<integer, _>`, `From<[Logic]>`, its own type parameter),
+/// or one an operand has. A written `Self` is recorded as the owner's type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OperatorInput {
+    /// A declaration: a nominal type or a kernel builtin.
+    Type(DefId),
+    /// An unconstrained array of a declaration's values (`[Logic]`).
+    Array(DefId),
+    /// The implementation's own type parameter, which takes any operand.
+    Any,
+    /// A written type no declaration answers, which takes no operand.
+    Unresolved,
+}
+
+impl OperatorInput {
+    /// Whether this declared input is exactly `operand`. An unresolved type
+    /// is no operand's, not even another unresolved one's.
+    pub(crate) fn is(&self, operand: &OperatorInput) -> bool {
+        self == operand && *self != OperatorInput::Unresolved
+    }
+}
 
 impl<'a> OperatorImpls<'a> {
     /// The implementations of `name` for `owner`.

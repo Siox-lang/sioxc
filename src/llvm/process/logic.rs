@@ -862,6 +862,7 @@ fn process_packed_meta_uncached<'ctx>(
         ProcessValueKind::Concat(parts) => {
             let LayoutKind::Packed {
                 family,
+                owner,
                 signed,
                 element_enum,
                 ..
@@ -880,6 +881,7 @@ fn process_packed_meta_uncached<'ctx>(
                     kind: LayoutKind::Packed {
                         width: part_width,
                         family: family.clone(),
+                        owner: *owner,
                         signed: *signed,
                         range: Some(LayoutRange {
                             left: 0,

@@ -433,6 +433,7 @@ fn applied_view_flattens_its_backing_struct_fields() {
             name,
             view: Some(view),
             fields,
+            ..
         }) if name == "HandshakeBus"
             && view == "Handshake@HandshakeBus"
             && fields.iter().map(|field| field.direction.clone()).collect::<Vec<_>>()

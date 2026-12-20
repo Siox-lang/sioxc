@@ -166,6 +166,7 @@ pub(super) fn packed_resize_operand_layout(
 ) -> Option<SourceLayout> {
     let LayoutKind::Packed {
         family,
+        owner,
         signed,
         element_enum: Some(element_enum),
         ..
@@ -178,6 +179,7 @@ pub(super) fn packed_resize_operand_layout(
         kind: LayoutKind::Packed {
             width,
             family: family.clone(),
+            owner: *owner,
             signed: *signed,
             range: Some(LayoutRange {
                 left: 0,

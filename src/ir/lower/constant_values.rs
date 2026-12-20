@@ -346,7 +346,11 @@ impl<'l, 'a> EnumConstants<'l, 'a> {
 
     pub(super) fn binary(
         &self,
-        functions: &[(&ast::FnDecl, Option<String>, &ast::ImplDecl)],
+        functions: &[(
+            &ast::FnDecl,
+            Option<crate::ir::OperatorInput>,
+            &ast::ImplDecl,
+        )],
         owner: DefId,
         left: u64,
         right: u64,
@@ -506,6 +510,7 @@ mod tests {
                 width: 64,
                 domain: ScalarDomain::Integer,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };
@@ -547,6 +552,7 @@ mod tests {
                 width: 64,
                 domain: ScalarDomain::Real,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };

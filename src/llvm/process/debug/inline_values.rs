@@ -419,6 +419,7 @@ pub(super) fn aggregate_returns(
             carrier.kind = LayoutKind::Struct {
                 name: "<partial return>".into(),
                 view: None,
+                owner: None,
                 fields: retained_fields,
             };
         }
@@ -3207,6 +3208,7 @@ mod demand_tests {
                 width: 64,
                 domain: ScalarDomain::Integer,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };
@@ -3215,6 +3217,7 @@ mod demand_tests {
             kind: LayoutKind::Struct {
                 name: "Triple".into(),
                 view: None,
+                owner: None,
                 fields: ["left", "unused", "right"]
                     .into_iter()
                     .map(|name| siox::ir::LayoutField {

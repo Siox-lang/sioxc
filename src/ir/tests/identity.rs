@@ -97,11 +97,13 @@ fn renamed_trait_hook_keeps_its_operator_without_granting_it_to_a_namesake() {
             _ => None,
         }) {
             index.insert_operator_impl(implementation);
-            let owner = index.type_head_key(&implementation.target).unwrap();
+            let owner = index.impl_owner(&implementation.target).unwrap();
             let role = index
                 .trait_path_key(implementation.trait_.as_ref().unwrap())
                 .unwrap();
-            let executable = index.get_binary_operator("+", &owner, Some(&owner));
+            let executable = index
+                .select_binary_operator("+", owner, Some(&index.type_input(owner.0)))
+                .map(|selected| selected.function);
             if role == "Add" {
                 let expected = implementation
                     .items

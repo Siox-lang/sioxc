@@ -1397,7 +1397,7 @@ impl<'a> Lowering<'a> {
                 .select_binary_operator(
                     "[]",
                     self.free_fns.type_key_owner(&owner)?,
-                    input.as_deref(),
+                    input.map(|input| self.key_input(&input)).as_ref(),
                 )?
                 .function;
             let parameter = function

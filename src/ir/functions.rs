@@ -7,7 +7,7 @@ use crate::resolve::{compiler_trait_key, DefId, Resolved};
 use crate::syntax::ast;
 use crate::types::{conversion_heads::ConversionHead, Ty};
 
-use super::{ImplOwner, OperatorImpls};
+use super::{ImplOwner, OperatorCandidates, OperatorImpls, OperatorInput};
 
 /// One selected body can belong to several implementations through a default.
 #[derive(Clone, Copy)]
@@ -413,25 +413,11 @@ impl<'a> FunctionIndex<'a> {
         let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
-        // `Not<Out>` and `Neg<Out>` have no `Rhs`. A right operand that is
-        // the impl's own type parameter (`impl<T> Add<T, ..> for Box<T>`)
-        // takes whatever the checker bound it to: `*`, matched after the
-        // exact inputs (#608).
-        let type_parameter = |path: &ast::Path| impl_type_parameter(implementation, path);
+        // `Not<Out>` and `Neg<Out>` have no `Rhs`.
         let input = (!matches!(trait_key.as_str(), "Not" | "Neg") && !unary_custom)
             .then(|| implementation.trait_args.get(usize::from(custom)))
             .flatten()
-            .and_then(|argument| match argument {
-                ast::GenericArg::Positional(ast::Expr::Path(path)) if type_parameter(path) => {
-                    Some("*".to_string())
-                }
-                ast::GenericArg::PositionalType(ast::Type::Path(path)) if type_parameter(path) => {
-                    Some("*".to_string())
-                }
-                ast::GenericArg::Positional(ast::Expr::Path(path)) => self.type_path_key(path),
-                ast::GenericArg::PositionalType(ty) => self.type_head_key(ty),
-                _ => None,
-            });
+            .and_then(|argument| self.operator_input(implementation, argument, owner));
         for item in &implementation.items {
             let ast::ImplItem::Fn(function) = item else {
                 continue;
@@ -454,7 +440,7 @@ impl<'a> FunctionIndex<'a> {
         let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
-        let input = self.comparison_input(implementation);
+        let input = self.comparison_input(implementation, owner);
         for item in &implementation.items {
             let ast::ImplItem::Fn(function) = item else {
                 continue;
@@ -484,110 +470,151 @@ impl<'a> FunctionIndex<'a> {
             return;
         };
         if !overridden {
-            let input = self.comparison_input(implementation);
+            let input = self.comparison_input(implementation, owner);
             self.operators
                 .entry(symbol, owner)
                 .push((function, input, implementation));
         }
     }
 
-    /// The right operand type of `impl Eq<Rhs>` / `impl Ord<Rhs>`.
-    fn comparison_input(&self, implementation: &ast::ImplDecl) -> Option<String> {
+    /// The right operand type of `impl Eq<Rhs>` / `impl Ord<Rhs>`. The
+    /// impl's own type parameter (`Eq<T>` of `impl<T: Eq<T>>`) takes any
+    /// operand: as `T` it matched none, and `p == 7` compared raw bits (#777).
+    fn comparison_input(
+        &self,
+        implementation: &ast::ImplDecl,
+        owner: ImplOwner,
+    ) -> Option<OperatorInput> {
         implementation
             .trait_args
             .first()
-            .and_then(|argument| match argument {
-                // The impl's own type parameter (`Eq<T>` of `impl<T: Eq<T>>`)
-                // takes any operand, as `insert_operator_impl` records it: as
-                // `T` it matched none, and `p == 7` compared raw bits (#777).
-                ast::GenericArg::Positional(ast::Expr::Path(path))
-                    if impl_type_parameter(implementation, path) =>
-                {
-                    Some("*".to_string())
-                }
-                ast::GenericArg::Positional(ast::Expr::Path(path)) => self.type_path_key(path),
-                ast::GenericArg::PositionalType(ast::Type::Path(path))
-                    if impl_type_parameter(implementation, path) =>
-                {
-                    Some("*".to_string())
-                }
-                ast::GenericArg::PositionalType(ty) => self.type_head_key(ty),
-                _ => None,
-            })
+            .and_then(|argument| self.operator_input(implementation, argument, owner))
+    }
+
+    /// The right operand a trait argument declares, by identity. A right
+    /// operand that is the impl's own type parameter (`impl<T> Add<T, ..>
+    /// for Box<T>`) takes whatever the checker bound it to: `Any`, matched
+    /// after the exact inputs (#608).
+    pub(crate) fn operator_input(
+        &self,
+        implementation: &ast::ImplDecl,
+        argument: &ast::GenericArg,
+        owner: ImplOwner,
+    ) -> Option<OperatorInput> {
+        let ty = match argument {
+            ast::GenericArg::Positional(ast::Expr::Path(path)) => ast::Type::Path(path.clone()),
+            ast::GenericArg::PositionalType(ty) => ty.clone(),
+            _ => return None,
+        };
+        if matches!(&ty, ast::Type::Path(path) if impl_type_parameter(implementation, path)) {
+            return Some(OperatorInput::Any);
+        }
+        Some(self.written_input(&ty, owner))
+    }
+
+    /// The operand a written type takes, by its declaration: an
+    /// unconstrained array keeps its `[]` (`From<[Logic]>` is not
+    /// `From<Logic>`), a written `Self` is the owner's type.
+    pub(crate) fn written_input(&self, ty: &ast::Type, owner: ImplOwner) -> OperatorInput {
+        match ty {
+            ast::Type::Indexed {
+                base, index: None, ..
+            } => match self.written_input(base, owner) {
+                OperatorInput::Type(element) => OperatorInput::Array(element),
+                _ => OperatorInput::Unresolved,
+            },
+            ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
+                self.written_input(base, owner)
+            }
+            ast::Type::Path(path) if matches!(path.segments.as_slice(), [only] if only.text == "Self") => {
+                OperatorInput::Type(owner.0)
+            }
+            ast::Type::Path(path) => self
+                .type_path_id(path)
+                .map_or(OperatorInput::Unresolved, OperatorInput::Type),
+            ast::Type::View { .. } | ast::Type::Tuple { .. } => self
+                .impl_owner(ty)
+                .map_or(OperatorInput::Unresolved, |(head, _)| {
+                    OperatorInput::Type(head)
+                }),
+        }
+    }
+
+    /// The operand a value of `id`'s type is, for selecting an impl's input.
+    pub(crate) fn type_input(&self, id: DefId) -> OperatorInput {
+        OperatorInput::Type(self.canonical_owner(id))
+    }
+
+    /// The input a candidate declares, else its first parameter's type.
+    pub(crate) fn declared_input(
+        &self,
+        function: &ast::FnDecl,
+        declared: &Option<OperatorInput>,
+        owner: ImplOwner,
+    ) -> Option<OperatorInput> {
+        declared.clone().or_else(|| {
+            let parameter = function
+                .params
+                .iter()
+                .find(|parameter| !parameter.is_self)?;
+            Some(self.written_input(parameter.ty.as_ref()?, owner))
+        })
     }
 
     /// Select a binary operator body by exact right-operand type. A kernel
     /// integer literal may adopt the owner type, matching the type checker's
     /// contextual literal rule. A missing actual type is accepted only when
     /// the owner has one candidate, so ambiguity never depends on declaration
-    /// order.
-    pub fn get_binary_operator(
+    /// order; a kernel owner needs a known right operand (#530).
+    pub(crate) fn select_operator_input<'c>(
         &self,
-        symbol: &str,
-        owner: &str,
-        input: Option<&str>,
-    ) -> Option<&'a ast::FnDecl> {
-        self.select_binary_operator(symbol, self.type_key_owner(owner)?, input)
-            .map(|selected| selected.function)
-    }
-
-    /// [`Self::get_binary_operator`] for a resolved owner. Declared right
-    /// operands are still lowering keys; `Self` and an adopting literal read
-    /// as the owner's key.
-    pub(crate) fn select_binary_operator(
-        &self,
-        symbol: &str,
-        owner_id: ImplOwner,
-        input: Option<&str>,
-    ) -> Option<SelectedOperator<'a>> {
-        let candidates = self.operators.get(symbol, owner_id)?;
-        let owner_key = self.owner_key(owner_id)?;
-        let owner = owner_key.as_str();
-        // The impl's declared input, else its parameter's type; `Self` is
-        // the owner. Borrowed where it can be: this runs per candidate.
-        let matches = |function: &ast::FnDecl, declared: &Option<String>, wanted: &str| {
-            let from_parameter;
-            let input = match declared {
-                Some(declared) => declared.as_str(),
-                None => {
-                    from_parameter = function
-                        .params
-                        .iter()
-                        .find(|parameter| !parameter.is_self)
-                        .and_then(|parameter| parameter.ty.as_ref())
-                        .and_then(|ty| self.type_head_key(ty));
-                    match &from_parameter {
-                        Some(input) => input.as_str(),
-                        None => return false,
-                    }
-                }
-            };
-            (if input == "Self" { owner } else { input }) == wanted
+        candidates: &'c OperatorCandidates<'a>,
+        owner: ImplOwner,
+        input: Option<&OperatorInput>,
+    ) -> Option<&'c (&'a ast::FnDecl, Option<OperatorInput>, &'a ast::ImplDecl)> {
+        let declared = |function: &ast::FnDecl, declared: &Option<OperatorInput>| {
+            self.declared_input(function, declared, owner)
         };
-        let selected = match input {
+        match input {
             Some(input) => candidates
                 .iter()
-                .find(|(function, declared, _)| matches(function, declared, input))
+                .find(|(function, declared_input, _)| {
+                    declared(function, declared_input).is_some_and(|declared| declared.is(input))
+                })
                 .or_else(|| {
                     candidates
                         .iter()
-                        .find(|(_, declared, _)| declared.as_deref() == Some("*"))
+                        .find(|(_, declared, _)| declared == &Some(OperatorInput::Any))
                 })
                 .or_else(|| {
-                    if input == "integer" {
-                        candidates
-                            .iter()
-                            .find(|(function, declared, _)| matches(function, declared, owner))
-                    } else {
-                        None
-                    }
+                    (Some(input) == self.kernel_input("integer").as_ref())
+                        .then(|| {
+                            candidates.iter().find(|(function, declared_input, _)| {
+                                declared(function, declared_input)
+                                    == Some(OperatorInput::Type(owner.0))
+                            })
+                        })
+                        .flatten()
                 }),
-            // Kernel owners need a known right operand (#530).
-            None if candidates.len() == 1 && !self.is_kernel_number(owner_id.0) => {
-                candidates.first()
-            }
+            None if candidates.len() == 1 && !self.is_kernel_number(owner.0) => candidates.first(),
             None => None,
-        }?;
+        }
+    }
+
+    /// The operand a kernel builtin (`integer`) is.
+    pub(crate) fn kernel_input(&self, name: &str) -> Option<OperatorInput> {
+        self.resolved.builtin(name).map(OperatorInput::Type)
+    }
+
+    /// [`Self::select_operator_input`] among `owner`'s `symbol` impls.
+    pub(crate) fn select_binary_operator(
+        &self,
+        symbol: &str,
+        owner: ImplOwner,
+        input: Option<&OperatorInput>,
+    ) -> Option<SelectedOperator<'a>> {
+        let candidates = self.operators.get(symbol, owner)?;
+        let selected = self.select_operator_input(candidates, owner, input)?;
         Some(SelectedOperator {
             function: selected.0,
             implementation: selected.2,
@@ -597,12 +624,6 @@ impl<'a> FunctionIndex<'a> {
     /// Select the receiver-only `apply(self)` implementation of a unary
     /// operator. Input/output trait parameters describe its contract but do
     /// not add a runtime argument.
-    pub fn get_unary_operator(&self, symbol: &str, owner: &str) -> Option<&'a ast::FnDecl> {
-        self.select_unary_operator(symbol, self.type_key_owner(owner)?)
-            .map(|selected| selected.function)
-    }
-
-    /// [`Self::get_unary_operator`] for a resolved owner.
     pub(crate) fn select_unary_operator(
         &self,
         symbol: &str,
@@ -776,42 +797,30 @@ impl<'a> FunctionIndex<'a> {
     pub(crate) fn get_index_assignment(
         &self,
         owner: Option<ImplOwner>,
-        input: Option<&str>,
-        value: Option<&str>,
+        input: Option<&OperatorInput>,
+        value: Option<&OperatorInput>,
     ) -> Option<&'a ast::FnDecl> {
-        let Some(candidates) = owner.and_then(|owner| self.operators.get("[]=", owner)) else {
+        let Some((owner, candidates)) =
+            owner.and_then(|owner| Some((owner, self.operators.get("[]=", owner)?)))
+        else {
             return self.associated_of(owner, "index_assign");
         };
         if let [(function, _, _)] = candidates.as_slice() {
             return Some(function);
         }
-        let owner_key = owner.and_then(|owner| self.owner_key(owner));
-        let owner = owner_key.as_deref();
-        let matches = |wanted: Option<&str>, declared: Option<&str>| {
-            wanted.is_none_or(|wanted| {
-                declared.is_some_and(|declared| {
-                    declared == wanted || (declared == "Self" && Some(wanted) == owner)
-                })
-            })
+        let matches = |wanted: Option<&OperatorInput>, declared: Option<OperatorInput>| {
+            wanted.is_none_or(|wanted| declared.is_some_and(|declared| declared.is(wanted)))
         };
         let mut matching = candidates.iter().filter(|(function, declared, _)| {
-            let mut parameters = function
+            let value_type = function
                 .params
                 .iter()
-                .filter(|parameter| !parameter.is_self);
-            let parameter_type = |parameter: Option<&ast::FnParam>| {
-                parameter
-                    .and_then(|parameter| parameter.ty.as_ref())
-                    .and_then(|ty| self.type_head_key(ty))
-            };
-            let index_parameter = parameters.next();
-            let inferred_index = declared
-                .is_none()
-                .then(|| parameter_type(index_parameter))
-                .flatten();
-            let index_type = declared.as_deref().or(inferred_index.as_deref());
-            let value_type = parameter_type(parameters.next());
-            matches(input, index_type) && matches(value, value_type.as_deref())
+                .filter(|parameter| !parameter.is_self)
+                .nth(1)
+                .and_then(|parameter| parameter.ty.as_ref())
+                .map(|ty| self.written_input(ty, owner));
+            matches(input, self.declared_input(function, declared, owner))
+                && matches(value, value_type)
         });
         let function = matching.next()?.0;
         matching.next().is_none().then_some(function)
@@ -889,6 +898,31 @@ impl<'a> FunctionIndex<'a> {
             .any(|name| self.resolved.builtin(name) == Some(id))
     }
 
+    /// The element enum of an array family (`Logic` of `struct Word([Logic])`,
+    /// through nested newtypes), so companions can render variants.
+    pub(crate) fn family_element_enum(&self, family: DefId) -> Option<DefId> {
+        let mut current = family;
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(current) {
+            let base = self.declarations.structure(current)?.base.as_ref()?;
+            let representation = self
+                .declarations
+                .array_representation(base)
+                .or_else(|| self.normalize_type(base))?;
+            let element = match representation.as_ref() {
+                ast::Type::Indexed { base, .. } => base.as_ref(),
+                base @ ast::Type::Path(_) => base,
+                _ => return None,
+            };
+            let head = self.type_head_id(element)?;
+            if self.resolved.kind_of(head) == Some(crate::resolve::DefKind::Enum) {
+                return Some(head);
+            }
+            current = head;
+        }
+        None
+    }
+
     /// Whether `function` is declared to return `owner` itself: a written
     /// `Self`, or a return type resolving to that declaration. A namesake
     /// that merely shares its spelling (`a::Word` returned from an impl on
@@ -960,11 +994,16 @@ impl<'a> FunctionIndex<'a> {
                     .then_some(())?;
                 Some((self.canonical_owner(view), Some(self.impl_owner(target)?.0)))
             }
-            ast::Type::Tuple { elems, .. } => Some((
-                self.type_key_id(&crate::types::tuple_struct_name(elems.len()))?,
-                None,
-            )),
+            ast::Type::Tuple { elems, .. } => self.tuple_owner(elems.len()),
         }
+    }
+
+    /// The owner of the struct a tuple of `arity` elements lowers to.
+    pub(crate) fn tuple_owner(&self, arity: usize) -> Option<ImplOwner> {
+        Some((
+            self.type_key_id(&crate::types::tuple_struct_name(arity))?,
+            None,
+        ))
     }
 
     /// The declaration a type path names, as [`Self::type_path_key`] selects it.
