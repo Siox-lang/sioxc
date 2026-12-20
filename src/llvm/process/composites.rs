@@ -187,7 +187,12 @@ pub(super) fn composite_stored<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     let (base, index, layout, _, field) = composite_index(design, id)?;
-    dynamic_index_region(
+    // A value whose checks are deferred is built where its checks see it.
+    let key = (!cache.deferring(id)).then(|| cache.key(id, active, None));
+    if let Some(read) = key.and_then(|key| cache.composite_elements.get(&(key.0, key.1))) {
+        return Some(*read);
+    }
+    let read = dynamic_index_region(
         context,
         module,
         builder,
@@ -199,7 +204,11 @@ pub(super) fn composite_stored<'ctx>(
         active,
         index_sites,
         cache,
-    )
+    )?;
+    if let Some((id, active, _)) = key {
+        cache.composite_elements.insert((id, active), read);
+    }
+    Some(read)
 }
 
 /// The value the index `id` reads of an array of vectors or structs, and

@@ -280,6 +280,89 @@ pub(super) fn extract_dynamic_aligned<'ctx>(
     fit(builder, shifted, width)
 }
 
+/// Element `position` of the constant `table`, `width` bits each, read from
+/// a constant array of its elements: one load whatever the table's size,
+/// where a shift through its words grew with the words it has. The array is
+/// named by what it holds, so each read of the same table shares it.
+pub(super) fn constant_table_element<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    table: IntValue<'ctx>,
+    position: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    use inkwell::values::BasicValue;
+    use std::hash::{Hash, Hasher};
+    let ty = table.get_type();
+    let total = ty.get_bit_width();
+    if !table.is_const()
+        || width == 0
+        || width > super::super::ABI_WORD_BITS
+        || !total.is_multiple_of(width)
+    {
+        return None;
+    }
+    let storage = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width.next_power_of_two().max(8))?)
+        .ok()?;
+    let mask = u64::MAX >> (64 - width);
+    // Constant operands fold: no instruction is built.
+    let values = (0..total / width)
+        .map(|element| {
+            let shifted = builder
+                .build_right_shift(
+                    table,
+                    ty.const_int(u64::from(element * width), false),
+                    false,
+                    "",
+                )
+                .ok()?;
+            let word = builder
+                .build_int_truncate_or_bit_cast(shifted, context.i64_type(), "")
+                .ok()?;
+            Some(word.get_zero_extended_constant()? & mask)
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    let elements: Vec<IntValue<'ctx>> = (values.iter())
+        .map(|value| storage.const_int(*value, false))
+        .collect();
+    let array = storage.const_array(&elements);
+    let mut hasher = std::hash::DefaultHasher::new();
+    (width, &values).hash(&mut hasher);
+    let name = format!("sx.table.{:016x}", hasher.finish());
+    let global = match module.get_global(&name) {
+        Some(global) => global
+            .get_initializer()
+            .filter(|held| *held == array.as_basic_value_enum())
+            .map(|_| global)?,
+        None => {
+            let global = module.add_global(array.get_type(), None, &name);
+            global.set_initializer(&array);
+            global.set_constant(true);
+            global.set_linkage(Linkage::Private);
+            global.set_unnamed_addr(true);
+            global
+        }
+    };
+    let position = fit(builder, position, 64)?;
+    let pointer = unsafe {
+        builder
+            .build_in_bounds_gep(
+                array.get_type(),
+                global.as_pointer_value(),
+                &[context.i64_type().const_zero(), position],
+                "pv.table.pointer",
+            )
+            .ok()?
+    };
+    let element = builder
+        .build_load(storage, pointer, "pv.table.element")
+        .ok()?
+        .into_int_value();
+    fit(builder, element, width)
+}
+
 /// Variable-offset counterpart of [`insert_region`]. `offset` is already
 /// bounded by the place layout, so neither shift can reach the root width.
 pub(super) fn insert_dynamic_region<'ctx>(

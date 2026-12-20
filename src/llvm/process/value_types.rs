@@ -30,6 +30,10 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Distinct arena leaves can refer to the same physical state. Reuse its
     /// assembled ABI words until an immediate write or foreign call occurs.
     pub(super) signals: HashMap<(SignalId, ProcessSignalState, u32), IntValue<'ctx>>,
+    /// The stored element an index of an array of vectors or structs reads,
+    /// read once for its values and its codes.
+    pub(super) composite_elements:
+        HashMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
     /// What a value gives per element, the same wherever it is emitted.
     pub(super) elementwise: HashMap<(ProcessValueId, SourceLayout), Elementwise<ElementInput>>,
     pub(super) activity_sensitive: &'checks [bool],
@@ -139,6 +143,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             contextual: HashMap::new(),
             metadata: HashMap::new(),
             signals: HashMap::new(),
+            composite_elements: HashMap::new(),
             elementwise: HashMap::new(),
             activity_sensitive,
             meta_free,
@@ -310,6 +315,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.contextual.clear();
         self.metadata.clear();
         self.signals.clear();
+        self.composite_elements.clear();
         self.source_results.clear();
         self.inherited = None;
         self.forget_checks();
@@ -476,6 +482,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             .chain(self.contextual.values())
             .chain(self.metadata.values())
             .chain(self.signals.values())
+            .chain(self.composite_elements.values())
             .chain(self.evaluated_calls.values())
             .copied()
             .chain(
@@ -492,6 +499,8 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.contextual.retain(|_, value| values.contains(value));
         self.metadata.retain(|_, value| values.contains(value));
         self.signals.retain(|_, value| values.contains(value));
+        self.composite_elements
+            .retain(|_, value| values.contains(value));
         self.evaluated_calls
             .retain(|_, value| values.contains(value));
         self.source_results

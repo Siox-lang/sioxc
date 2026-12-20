@@ -1105,3 +1105,13 @@ field of a constant table (152 vs 100: the entry built whole twice).
 Open for the owner: whether "value graphs no larger" must hold before the
 flip lands; `integer(s)` of a signed vector (spec: raw bits; the evaluator
 sign-extends, the processes follow the spec).
+
+Follow-up, same branch: a constant table read at a run-time index is now a
+lookup per field. A table of struct literals becomes a table per field
+(`TABLE[i].v` reads the `v`s alone), a struct literal written to a struct
+of signals is a write per field, a wide constant read at a run-time index
+loads from a constant array (`sx.table.*`), and an element's stored value
+is read once for its values and codes. Constant table reads: 20/38/11/17
+LLVM instructions over 8 entries and 20/36/10/16 over 128, where they were
+152 and more; the table-cost test runs as processes again. Next: the
+element write's emission (zero bases, code decodes).

@@ -1113,7 +1113,6 @@ pub(super) fn dynamic_index_region<'ctx>(
         let element = read_window(builder, &words, offset()?, element_width, straddle, true)?;
         return fit(builder, element, result_width);
     }
-    let offset = offset()?;
     let base = process_value_in_layout(
         context,
         module,
@@ -1125,7 +1124,14 @@ pub(super) fn dynamic_index_region<'ctx>(
         index_sites,
         cache,
     )?;
-    let element = extract_dynamic_aligned(builder, base, offset, element_width, aligned)?;
+    if base.get_type().get_bit_width() > NARROW_BITS {
+        let element =
+            constant_table_element(context, module, builder, base, safe_position, element_width);
+        if let Some(element) = element {
+            return fit(builder, element, result_width);
+        }
+    }
+    let element = extract_dynamic_aligned(builder, base, offset()?, element_width, aligned)?;
     fit(builder, element, result_width)
 }
 

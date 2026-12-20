@@ -1022,11 +1022,7 @@ fn design(name: &str, source: &str) -> siox::ir::Design {
             SourceInput::memory(dir.join(format!("{name}.siox")), source),
             Emit::Ir,
         )
-        .with_output(dir.join(name))
-        // The evaluator's driver graph, kept for comparison: as a process a
-        // field of a table is 152 instructions at any size, the entry looked
-        // up and built whole once for its values and once for its codes.
-        .with_hardware_processes(false),
+        .with_output(dir.join(name)),
     );
     let _ = std::fs::remove_dir_all(dir);
     assert!(
@@ -1077,7 +1073,8 @@ fn table_read_costs(entries: usize) -> Vec<usize> {
     );
     let ir = siox::llvm::emit_module_ir(&design(&format!("table{entries}"), &source)).unwrap();
     let body = |process: usize| {
-        let start = ir.find(&format!("@sx.process.{process}("))?;
+        // Its definition: `sx_settle` calls it too.
+        let start = ir.find(&format!("define internal i8 @sx.process.{process}("))?;
         let body = &ir[start..];
         let body = &body[..body.find("\n}").unwrap()];
         Some(body.lines().filter(|line| line.starts_with("  ")).count())

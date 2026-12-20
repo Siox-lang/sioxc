@@ -2749,6 +2749,7 @@ pub fn lower(
         }
     }
 
+    split_struct_writes(&mut process_ir, design);
     // A value of an array of vectors or structs, or one holding such an array,
     // is as wide as the fields it is stored in, whatever its type counts.
     let widths: Vec<Option<u32>> = (0..process_ir.values.len() as u32)
@@ -7518,13 +7519,25 @@ fn checked_process_index(
         )
     };
     let (low, high) = (range.left.min(range.right), range.left.max(range.right));
+    // A ranged integer signal holds a value of its range: a settled value
+    // outside it fails the run as it commits (spec 3.26).
+    let declared = match &context.process_ir.values[index.0 as usize].kind {
+        ProcessValueKind::Signal {
+            signals,
+            state: ProcessSignalState::Current | ProcessSignalState::Old,
+        } if signals.len() == 1 => (context.design.signals.get(signals[0].0 as usize))
+            .and_then(|signal| signal.range)
+            .map(|(left, right)| (i128::from(left.min(right)), i128::from(left.max(right)))),
+        _ => None,
+    };
     // A bound the index cannot pass needs no compare. A sized index holds
     // the values of its own bits, and a label past them did not fit them:
     // `"hello"[idx]` with `idx: unsigned<2>` compared with 4 in two bits.
-    let (least, most) = match ty {
-        Some(crate::types::Ty::Integer) => (i128::MIN, i128::MAX),
+    let (least, most) = match (declared, &ty) {
+        (Some(declared), _) => declared,
+        (None, Some(crate::types::Ty::Integer)) => (i128::MIN, i128::MAX),
         _ if width >= 126 => (i128::MIN, i128::MAX),
-        Some(ref ty) if process_type_is_signed(ty) => {
+        (None, Some(ty)) if process_type_is_signed(ty) => {
             (-(1i128 << (width - 1)), (1i128 << (width - 1)) - 1)
         }
         _ => (0, (1i128 << width) - 1),
@@ -7576,6 +7589,235 @@ fn checked_process_index(
         },
         context,
     )
+}
+
+/// A struct literal written to a struct of signals is each field written to
+/// its own: `w = TABLE[i]` stages each field's lookup, where the struct was
+/// built whole, values and codes apart, and taken apart into its signals.
+fn split_struct_writes(process_ir: &mut ProcessIr, design: &Design) {
+    if process_ir.value_layouts.len() != process_ir.values.len() {
+        process_ir
+            .value_layouts
+            .resize(process_ir.values.len(), None);
+    }
+    // The writes of `value` to the signals of `target`, field by field.
+    fn split(
+        process_ir: &mut ProcessIr,
+        design: &Design,
+        target: ProcessValueId,
+        value: ProcessValueId,
+        out: &mut Vec<(ProcessValueId, ProcessValueId)>,
+    ) {
+        let parts = (|| {
+            let node = process_ir.values.get(target.0 as usize)?;
+            let ProcessValueKind::Signal {
+                signals,
+                state: ProcessSignalState::Current,
+            } = &node.kind
+            else {
+                return None;
+            };
+            if signals.len() < 2
+                || !matches!(
+                    process_ir.values.get(value.0 as usize)?.kind,
+                    ProcessValueKind::Construct { .. }
+                )
+            {
+                return None;
+            }
+            let LayoutKind::Struct { fields, .. } =
+                &process_value_source_layout(target, process_ir)?.kind
+            else {
+                return None;
+            };
+            let mut at = 0usize;
+            let mut parts = Vec::new();
+            for field in fields {
+                let count = usize::try_from(field.layout.leaf_count()?).ok()?;
+                let leaves = signals.get(at..at + count)?.to_vec();
+                at += count;
+                let written = constructed_field(value, &field.name, process_ir)?;
+                parts.push((leaves, field.layout.clone(), written));
+            }
+            (at == signals.len()).then_some((node.span, parts))
+        })();
+        let Some((span, parts)) = parts else {
+            out.push((target, value));
+            return;
+        };
+        for (leaves, layout, written) in parts {
+            let width = leaves.iter().try_fold(0u32, |width, signal| {
+                width.checked_add(design.signal_width(*signal)?)
+            });
+            let ty = process_ir.values[written.0 as usize].ty.clone();
+            let id = ProcessValueId(process_ir.values.len() as u32);
+            process_ir.values.push(ProcessValue {
+                span,
+                ty,
+                bit_width: width,
+                kind: ProcessValueKind::Signal {
+                    signals: leaves,
+                    state: ProcessSignalState::Current,
+                },
+            });
+            process_ir.value_layouts.push(Some(layout));
+            split(process_ir, design, id, written, out);
+        }
+    }
+    let mut processes = std::mem::take(&mut process_ir.processes);
+    for process in &mut processes {
+        for block in &mut process.blocks {
+            let instructions = std::mem::take(&mut block.instructions);
+            for instruction in instructions {
+                let ProcessInstruction::Assign {
+                    semantics: ProcessAssignment::StagedSignal,
+                    driver_context,
+                    target,
+                    value,
+                    span,
+                } = instruction
+                else {
+                    block.instructions.push(instruction);
+                    continue;
+                };
+                let mut writes = Vec::new();
+                split(process_ir, design, target, value, &mut writes);
+                block
+                    .instructions
+                    .extend(
+                        writes
+                            .into_iter()
+                            .map(|(target, value)| ProcessInstruction::Assign {
+                                semantics: ProcessAssignment::StagedSignal,
+                                driver_context,
+                                target,
+                                value,
+                                span,
+                            }),
+                    );
+            }
+        }
+    }
+    process_ir.processes = processes;
+}
+
+/// A field of a struct literal is the value written for it.
+fn constructed_field(
+    base: ProcessValueId,
+    name: &str,
+    process_ir: &ProcessIr,
+) -> Option<ProcessValueId> {
+    let ProcessValueKind::Construct { fields, .. } = &process_ir.values.get(base.0 as usize)?.kind
+    else {
+        return None;
+    };
+    if let Some(field) = fields
+        .iter()
+        .find(|field| field.name.as_deref() == Some(name))
+    {
+        return field.value;
+    }
+    // Positional fields in the order the struct declares them.
+    let LayoutKind::Struct {
+        fields: declared, ..
+    } = &process_value_source_layout(base, process_ir)?.kind
+    else {
+        return None;
+    };
+    let position = declared.iter().position(|field| field.name == name)?;
+    let field = fields.get(position).filter(|field| field.name.is_none())?;
+    field.value
+}
+
+/// A table of struct literals read at a run-time index is a table per field,
+/// as the evaluator reads one: the entry is built of a lookup of each field,
+/// so `TABLE[i].v` looks up the `v`s alone. Looked up whole, an entry was
+/// built, its values and codes apart, to be taken apart again.
+fn tabulated_entry(
+    table: ProcessValueId,
+    index: ProcessValueId,
+    span: crate::diag::Span,
+    ty: &Option<crate::types::Ty>,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let ProcessValueKind::Concat(entries) = &context.process_ir.values.get(table.0 as usize)?.kind
+    else {
+        return None;
+    };
+    let entries = entries.clone();
+    let layout = process_value_source_layout(table, context.process_ir)?;
+    let (range, element) = match &layout.kind {
+        LayoutKind::Packed {
+            range,
+            element: Some(element),
+            ..
+        } => (*range, &**element),
+        _ => return None,
+    };
+    let LayoutKind::Struct { fields, .. } = &element.kind else {
+        return None;
+    };
+    let fields: Vec<(String, SourceLayout)> = (fields.iter())
+        .map(|field| (field.name.clone(), field.layout.clone()))
+        .collect();
+    // Every entry a literal of every field.
+    let columns = (fields.iter())
+        .map(|(name, _)| {
+            (entries.iter())
+                .map(|entry| constructed_field(*entry, name, context.process_ir))
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let holds = crate::ir::storage::codes_held(&context.design.logic_encodings);
+    let mut built = Vec::new();
+    for ((name, field_layout), column) in fields.into_iter().zip(columns) {
+        let element_type = context.process_ir.values[column[0].0 as usize].ty.clone();
+        let column_layout =
+            crate::ir::SourceLayout::array(span, range, field_layout.clone(), &holds);
+        let column_type = element_type.clone().map(|element| crate::types::Ty::Array {
+            elem: Box::new(element),
+            len: column.len() as u32,
+            family: None,
+            low: range.map_or(0, |range| range.left.min(range.right)),
+        });
+        let width = column_layout.packed_width();
+        // Elements that share a register are joined, the first one highest;
+        // others are an array literal's, in source order.
+        let column = match column_layout.kind {
+            LayoutKind::Packed { .. } => ProcessValueKind::Concat(column),
+            _ => ProcessValueKind::Array(column),
+        };
+        let column = push_value(span, column_type, width, column, context);
+        context.process_ir.value_layouts[column.0 as usize] = Some(column_layout);
+        context.process_ir.values[column.0 as usize].bit_width = width;
+        let read = push_value(
+            span,
+            element_type,
+            field_layout.packed_width(),
+            ProcessValueKind::Index {
+                base: column,
+                index,
+            },
+            context,
+        );
+        context.process_ir.value_layouts[read.0 as usize] = Some(field_layout);
+        built.push(crate::ir::ProcessAggregateField {
+            name: Some(name),
+            value: Some(read),
+            span,
+        });
+    }
+    Some(push_value(
+        span,
+        ty.clone(),
+        None,
+        ProcessValueKind::Construct {
+            ty: ty.clone(),
+            fields: built,
+            spread: None,
+        },
+        context,
+    ))
 }
 
 /// The bits `value` takes as a signed number, its sign among them.
@@ -20300,6 +20542,19 @@ fn push_value(
     kind: ProcessValueKind,
     context: &mut LoweringContext<'_>,
 ) -> crate::ir::ProcessValueId {
+    match &kind {
+        ProcessValueKind::Index { base, index } => {
+            if let Some(entry) = tabulated_entry(*base, *index, span, &ty, context) {
+                return entry;
+            }
+        }
+        ProcessValueKind::Field { base, field } => {
+            if let Some(value) = constructed_field(*base, field, context.process_ir) {
+                return value;
+            }
+        }
+        _ => {}
+    }
     let id = crate::ir::ProcessValueId(context.process_ir.values.len() as u32);
     // Places and projections already have a declaration-owned layout whose
     // labels and direction are more precise than `Ty` (which stores only an
