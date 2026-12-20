@@ -2,7 +2,7 @@
 
 use super::wide::MAX_BITS;
 use super::*;
-use crate::syntax::ast::type_span;
+use crate::syntax::ast::{type_span, ConnectArg};
 
 impl<'a> Interpreter<'a> {
     pub(super) fn instantiated_type<'t>(&self, ty: &'t Type) -> Option<std::borrow::Cow<'t, Type>>
@@ -228,6 +228,33 @@ impl<'a> Interpreter<'a> {
                     | Expr::Construct { .. } => {
                         self.aggregate_expression(expression, Some(ty), receiver, depth)?
                     }
+                    // `{ 6, 7 }` against a struct type is its positional
+                    // literal, binding by declaration order; against a word
+                    // it stays a concatenation.
+                    Expr::Concat { parts, span }
+                        if self.environment.source().is_some_and(|source| {
+                            source.type_id(ty, receiver).is_some_and(|id| {
+                                source
+                                    .structure(id)
+                                    .is_some_and(|s| s.base.is_none() && s.params.params.is_empty())
+                            })
+                        }) =>
+                    {
+                        let literal = Expr::Construct {
+                            ty: None,
+                            args: parts
+                                .iter()
+                                .map(|part| ConnectArg {
+                                    field: None,
+                                    value: Some(part.clone()),
+                                    span: expr_span(part),
+                                })
+                                .collect(),
+                            spread: None,
+                            span: *span,
+                        };
+                        self.aggregate_expression(&literal, Some(ty), receiver, depth)?
+                    }
                     Expr::IfExpr {
                         cond, then, els, ..
                     } => {
@@ -422,10 +449,25 @@ impl<'a> Interpreter<'a> {
             } => {
                 let (len, left, descending) =
                     self.array_bounds(index.as_deref(), None, *vector, depth + 1, type_span(ty))?;
+                // A packed word is its family over the family's elements:
+                // `unsigned<8>` holds eight of `unsigned`'s `Logic`.
+                let family = source
+                    .packed_word_index(&normalized)
+                    .and_then(|_| source.type_id(base, receiver));
+                let element = match family
+                    .and_then(|family| source.structure(family)?.base.as_ref())
+                    .and_then(|base| source.normalized_type(base))
+                    .as_deref()
+                {
+                    Some(Type::Indexed { base: element, .. }) => {
+                        self.contract(element, receiver, depth + 1)?
+                    }
+                    _ => self.contract(base, receiver, depth + 1)?,
+                };
                 Ok(Ty::Array {
-                    elem: Box::new(self.contract(base, receiver, depth + 1)?),
+                    elem: Box::new(element),
                     len,
-                    family: None,
+                    family,
                     low: if descending {
                         left.checked_sub(i64::from(len) - 1).ok_or_else(fail)?
                     } else {
@@ -554,6 +596,17 @@ impl<'a> Interpreter<'a> {
             reason: Reason::Unsupported,
         };
         let source = self.environment.source().unwrap();
+        // A packed word's number, already wrapped at its width by
+        // `packed_word`: a table element or a struct field of one.
+        if let Some((Some(index), signed)) = source.packed_word_index(ty) {
+            let exact = value.exact().ok_or_else(fail)?;
+            let (width, _, _) = self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+            return if exact.wrap(width, signed) == exact {
+                Ok(value)
+            } else {
+                Err(fail())
+            };
+        }
         let normalized = source.normalized_type(ty).ok_or_else(fail)?;
         if let (
             Type::Indexed {
@@ -857,9 +910,18 @@ impl<'a> Interpreter<'a> {
                     Some(ty) => self.contract(ty, receiver, depth + 1)?,
                     None => Value::ty(values.first().ok_or_else(fail)?).ok_or_else(fail)?,
                 };
-                if values
-                    .iter()
-                    .any(|value| Value::ty(value).as_ref() != Some(&element))
+                // A packed word's value is its number, typed by the table.
+                let packed = base.is_some_and(|ty| {
+                    source.is_some_and(|source| {
+                        source
+                            .packed_word_index(ty)
+                            .is_some_and(|(index, _)| index.is_some())
+                    })
+                });
+                if !packed
+                    && values
+                        .iter()
+                        .any(|value| Value::ty(value).as_ref() != Some(&element))
                 {
                     return Err(fail());
                 }

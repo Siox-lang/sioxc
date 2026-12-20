@@ -611,7 +611,7 @@ impl<'i, 'a> Source<'i, 'a> {
         }) {
             // A packed word (`MASK: unsigned<64> = 1 << 63`) is evaluated at
             // its declared width by the interpreter, like any typed constant.
-            if !self.supported(&constant.ty, None)
+            if !self.supported_constant(&constant.ty)
                 && (self.packed_word_index(&constant.ty).is_none()
                     || !self.closed_word(&constant.value, &mut HashSet::new()))
             {
@@ -624,6 +624,28 @@ impl<'i, 'a> Source<'i, 'a> {
         }
         let (owner, variant) = self.declarations.enum_variant(path)?;
         Some(Binding::Value(Value::Variant { owner, variant }))
+    }
+
+    /// A constant's type the interpreter folds: a supported type, or an
+    /// array or tuple holding sized packed words (`[unsigned<8>; 4]`). A
+    /// packed scalar itself folds only from a closed initializer.
+    fn supported_constant(&self, ty: &Type) -> bool {
+        let Some(normalized) = self.declarations.normalize_type(ty) else {
+            return false;
+        };
+        match normalized.as_ref() {
+            Type::Indexed { base, .. } if self.packed_word_index(ty).is_none() => {
+                self.packed_word_index(base)
+                    .is_some_and(|(index, _)| index.is_some())
+                    || self.supported_constant(base)
+            }
+            Type::Tuple { elems, .. } => elems.iter().all(|ty| {
+                self.packed_word_index(ty)
+                    .is_some_and(|(index, _)| index.is_some())
+                    || self.supported_constant(ty)
+            }),
+            _ => self.supported(ty, None),
+        }
     }
 
     /// The width index of a registered integer word and whether it is two's

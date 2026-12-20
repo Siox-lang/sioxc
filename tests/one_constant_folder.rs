@@ -196,3 +196,72 @@ impl Probe {
     );
     assert_values(&lines, "gen", "'1'", 7);
 }
+
+/// A table of packed words and a struct with packed fields fold in the
+/// shared evaluator: elaboration places the generate branch an element or
+/// a field selects, a packed constant derived from an element folds, and
+/// hardware and the testbench read the same values.
+#[test]
+fn packed_members_of_aggregate_constants_fold_in_the_shared_evaluator() {
+    let source = r#"module packed_members;
+
+use std::bits::{unsigned, signed};
+
+struct Pair { pub a: unsigned<8>, pub b: unsigned<8> }
+
+const K: Pair = { .a = 4, .b = 5 };
+const P: Pair = { 6, 7 };
+const TABLE: [unsigned<8>; 4] = [10, 20, 30, 0xFF];
+const DOWN: [unsigned<8>; 3..0] = [10, 20, 30, 40];
+const NEST: [[unsigned<8>; 2]; 2] = [[1, 2], [3, 4]];
+const SIGNED: [signed<8>; 2] = [-1, 200];
+const S: [Pair; 2] = [Pair { .a = 1, .b = 2 }, Pair { .a = 3, .b = 4 }];
+const IDX: unsigned<8> = TABLE[1] + 1;
+
+entity Leaf { val: Bit out }
+impl Leaf { val = '1'; }
+
+entity Top { y: unsigned<8> out, z: unsigned<8> out, g: [Bit; 7] out }
+impl Top {
+    y = K.a + TABLE[1];
+    z = S[1].b + IDX;
+    if TABLE[1] == 20 { let l0: Leaf = {}; g[0] = l0.val; } else { g[0] = '0'; }
+    if K.b == 5 { let l1: Leaf = {}; g[1] = l1.val; } else { g[1] = '0'; }
+    if DOWN[3] == 10 { let l2: Leaf = {}; g[2] = l2.val; } else { g[2] = '0'; }
+    if NEST[1][0] == 3 { let l3: Leaf = {}; g[3] = l3.val; } else { g[3] = '0'; }
+    if SIGNED[1] < 0 { let l4: Leaf = {}; g[4] = l4.val; } else { g[4] = '0'; }
+    if S[1].a == 3 { let l5: Leaf = {}; g[5] = l5.val; } else { g[5] = '0'; }
+    if P.b == 7 { let l6: Leaf = {}; g[6] = l6.val; } else { g[6] = '0'; }
+}
+
+#[test] entity Probe {}
+impl Probe {
+    let y: unsigned<8>;
+    let z: unsigned<8>;
+    let g: [Bit; 7];
+    let top: Top = { .y = y, .z = z, .g = g };
+    run: process {
+        await 1ns;
+        print!("y {} {}", y, K.a + TABLE[1]);
+        print!("z {} {}", z, S[1].b + IDX);
+        print!("t {}", TABLE[3]);
+        print!("s {}", SIGNED[1]);
+        print!("p {}", P.b);
+        print!("n {}", NEST[1][1]);
+        print!("d {}", DOWN[0]);
+        print!("g {:?}", g);
+        finish();
+    }
+}
+"#;
+    let (dir, _) = compile("members", source);
+    let lines = run(&dir);
+    assert_values(&lines, "y", "24", 2);
+    assert_values(&lines, "z", "25", 2);
+    assert_values(&lines, "t", "255", 1);
+    assert_values(&lines, "s", "-56", 1);
+    assert_values(&lines, "p", "7", 1);
+    assert_values(&lines, "n", "4", 1);
+    assert_values(&lines, "d", "40", 1);
+    assert_values(&lines, "g", "1111111", 1);
+}
