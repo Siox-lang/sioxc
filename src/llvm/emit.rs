@@ -1495,6 +1495,89 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     )
                     .unwrap();
                 self.builder.build_return(None).unwrap();
+
+                // Bits of one word, merged as `sx.process.stage.masked.N`
+                // merges bits of the whole: the first write of a delta
+                // stages the committed value to merge into, and each write
+                // then changes its word alone.
+                let function = self.module.add_function(
+                    &format!("sx.process.stage.word.masked.{signal}"),
+                    void.fn_type(
+                        &[
+                            self.ctx.i32_type().into(),
+                            self.i64t().into(),
+                            self.i64t().into(),
+                        ],
+                        false,
+                    ),
+                    Some(Linkage::Internal),
+                );
+                let entry = self.ctx.append_basic_block(function, "entry");
+                let fill = self.ctx.append_basic_block(function, "fill");
+                let patch = self.ctx.append_basic_block(function, "patch");
+                let [word, value, mask] = [0, 1, 2].map(|at| {
+                    function
+                        .get_nth_param(at)
+                        .expect("masked word stage helper has its parameters")
+                        .into_int_value()
+                });
+                self.builder.position_at_end(entry);
+                let valid_pointer = self.process_flag_ptr("sx.process.valid", signal);
+                let valid = self
+                    .builder
+                    .build_load(byte, valid_pointer, "process.word.valid")
+                    .unwrap()
+                    .into_int_value();
+                let staged = self
+                    .builder
+                    .build_int_compare(
+                        IntPredicate::NE,
+                        valid,
+                        byte.const_zero(),
+                        "process.word.has.pending",
+                    )
+                    .unwrap();
+                self.builder
+                    .build_conditional_branch(staged, patch, fill)
+                    .unwrap();
+                self.builder.position_at_end(fill);
+                self.store("pending", id, self.load("cur", id));
+                self.builder
+                    .build_store(valid_pointer, byte.const_int(1, false))
+                    .unwrap();
+                self.builder.build_unconditional_branch(patch).unwrap();
+                self.builder.position_at_end(patch);
+                let pointer = self.word_slot_ptr("pending", id, word);
+                let held = self
+                    .builder
+                    .build_load(self.i64t(), pointer, "process.word.held")
+                    .unwrap();
+                inkwell::values::BasicValue::as_instruction_value(&held)
+                    .expect("a load")
+                    .set_alignment(1)
+                    .unwrap();
+                let kept = self
+                    .builder
+                    .build_and(
+                        held.into_int_value(),
+                        self.builder.build_not(mask, "process.word.keep").unwrap(),
+                        "process.word.kept",
+                    )
+                    .unwrap();
+                let replaced = self
+                    .builder
+                    .build_and(value, mask, "process.word.replaced")
+                    .unwrap();
+                let merged = self
+                    .builder
+                    .build_or(kept, replaced, "process.word.merged")
+                    .unwrap();
+                self.builder
+                    .build_store(pointer, merged)
+                    .unwrap()
+                    .set_alignment(1)
+                    .unwrap();
+                self.builder.build_return(None).unwrap();
             }
 
             // Masked staging composes scalar-subelement transactions that

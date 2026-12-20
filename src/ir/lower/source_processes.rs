@@ -7701,6 +7701,109 @@ fn split_struct_writes(process_ir: &mut ProcessIr, design: &Design) {
     process_ir.processes = processes;
 }
 
+/// Whether `value` and `other` are the same constant: literals, and what
+/// resizes, joins and computes them, alike node for node.
+fn same_constant(ir: &ProcessIr, value: ProcessValueId, other: ProcessValueId) -> bool {
+    if value == other {
+        return true;
+    }
+    let (Some(node), Some(other_node)) = (
+        ir.values.get(value.0 as usize),
+        ir.values.get(other.0 as usize),
+    ) else {
+        return false;
+    };
+    if !matches!(
+        node.kind,
+        ProcessValueKind::Number(_)
+            | ProcessValueKind::Suffixed { .. }
+            | ProcessValueKind::BitString { .. }
+            | ProcessValueKind::Char(_)
+            | ProcessValueKind::String(_)
+            | ProcessValueKind::Default
+            | ProcessValueKind::RawResize { .. }
+            | ProcessValueKind::Unary { .. }
+            | ProcessValueKind::Binary { .. }
+            | ProcessValueKind::Concat(_)
+            | ProcessValueKind::Array(_)
+            | ProcessValueKind::Construct { .. }
+    ) {
+        return false;
+    }
+    // Its shape: a layout's span is the literal it was made for.
+    let layout = |id: ProcessValueId| {
+        (ir.value_layouts.get(id.0 as usize))
+            .and_then(Option::as_ref)
+            .map(|layout| &layout.kind)
+    };
+    if node.ty != other_node.ty
+        || node.bit_width != other_node.bit_width
+        || layout(value) != layout(other)
+    {
+        return false;
+    }
+    let (operands, others) = (
+        crate::ir::process::process_value_dependencies(&node.kind),
+        crate::ir::process::process_value_dependencies(&other_node.kind),
+    );
+    if operands.len() != others.len()
+        || !(operands.iter().zip(&others)).all(|(a, b)| same_constant(ir, *a, *b))
+    {
+        return false;
+    }
+    // Alike but for the operands, which are alike.
+    let mut kind = node.kind.clone();
+    let mut by_position = others.into_iter();
+    crate::ir::process::remap_process_value_dependencies(&mut kind, |_| {
+        by_position.next().unwrap_or(ProcessValueId(u32::MAX))
+    });
+    kind == other_node.kind
+}
+
+/// How far lowering has filled each table that holds what it built: an
+/// expression whose lowering moved only the first, the values, left nothing
+/// behind that refers to them.
+fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 14] {
+    let ir = &*context.process_ir;
+    [
+        ir.values.len(),
+        ir.processes.len(),
+        ir.tests.len(),
+        ir.storages.len(),
+        ir.functions.len(),
+        ir.calls.len(),
+        context.constant_lets.len(),
+        context.shared_calls.len(),
+        context.self_calls.borrow().len(),
+        context.rejected.borrow().len(),
+        context.value_bindings.iter().map(|scope| scope.len()).sum(),
+        context.self_formats.len(),
+        context.inline_value_locals.iter().map(Vec::len).sum(),
+        context.inline_value_branches.iter().map(Vec::len).sum(),
+    ]
+}
+
+/// An element of an array literal that is a constant another element of it
+/// already is (`["1111", "1XZ0", "1111"]`): the earlier one, with what its
+/// lowering built taken back out of the arena, where nothing reads it.
+fn repeated_literal(
+    value: ProcessValueId,
+    earlier: &[ProcessValueId],
+    before: [usize; 14],
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let after = lowering_marks(context);
+    if after[1..] != before[1..] || (value.0 as usize) < before[0] {
+        return None;
+    }
+    let ir = &*context.process_ir;
+    let same = (earlier.iter().copied()).find(|other| same_constant(ir, value, *other))?;
+    context.process_ir.values.truncate(before[0]);
+    context.process_ir.value_layouts.truncate(before[0]);
+    context.cfg_call_cache.truncate(before[0]);
+    Some(same)
+}
+
 /// A field of a struct literal is the value written for it.
 fn constructed_field(
     base: ProcessValueId,
@@ -19963,20 +20066,18 @@ fn value_ref_with_type_inner(
                     });
                 }
             }
-            ProcessValueKind::Array(
-                elems
-                    .iter()
-                    .map(|element| {
-                        let lowered =
-                            value_ref_with_type(element, process, context, element_type.as_ref());
-                        if runtime_elem {
-                            runtime_array_copy(lowered, element_type.as_ref(), context)
-                        } else {
-                            lowered
-                        }
-                    })
-                    .collect(),
-            )
+            let mut lowered: Vec<ProcessValueId> = Vec::with_capacity(elems.len());
+            for element in elems {
+                let before = lowering_marks(context);
+                let value = value_ref_with_type(element, process, context, element_type.as_ref());
+                let value = if runtime_elem {
+                    runtime_array_copy(value, element_type.as_ref(), context)
+                } else {
+                    repeated_literal(value, &lowered, before, context).unwrap_or(value)
+                };
+                lowered.push(value);
+            }
+            ProcessValueKind::Array(lowered)
         }
     };
 

@@ -1115,3 +1115,16 @@ is read once for its values and codes. Constant table reads: 20/38/11/17
 LLVM instructions over 8 entries and 20/36/10/16 over 128, where they were
 152 and more; the table-cost test runs as processes again. Next: the
 element write's emission (zero bases, code decodes).
+
+Follow-up 2, same branch: element writes and literal operands. A dynamic
+insert into a zero base keeps nothing to clear; a code's bit that is one
+bit of the code is that bit (else one mask test, for a narrow code); an
+index whose unsigned width keeps it in range needs no wrap; companion
+groups into a zero companion are joined. A write of bits in one word of a
+wide unranged signal stages that word (`sx.process.stage.word.masked.N`),
+codes too. Repeated constant elements of an array literal are one value.
+The 8-bit element write is 39 beyond a copy (was 87, budget 50); the
+literal operand's values no longer grow; the 1,024-bit write stages words.
+value_emission and word_access are back as they were before step 3. Left:
+bit counts (~715 instructions as loops, ~45% of it tracking codes of std
+locals that only ever hold '0'/'1').

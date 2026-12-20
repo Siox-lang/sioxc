@@ -979,12 +979,8 @@ pub(super) fn dynamic_index_position<'ctx>(
     // At the index's own width, at least a word's: a valid index's position
     // is below `count` there too. It was the width of the whole array, so an
     // `i640` urem found an element of ten words.
-    let width = design
-        .process_ir
-        .values
-        .get(index.0 as usize)?
-        .bit_width?
-        .max(super::super::ABI_WORD_BITS);
+    let index_width = design.process_ir.values.get(index.0 as usize)?.bit_width?;
+    let width = index_width.max(super::super::ABI_WORD_BITS);
     let index = process_value_at(
         context,
         module,
@@ -1005,6 +1001,18 @@ pub(super) fn dynamic_index_position<'ctx>(
     } else {
         (range.right, range.ascending())
     };
+    // The positions an unsigned index of its width can take: when all lie in
+    // the range, none wraps.
+    let within = (!signed && index_width < 63).then(|| {
+        let most = (1i128 << index_width) - 1;
+        let (origin, count) = (i128::from(origin), i128::from(count));
+        let (low, high) = if down {
+            (origin - most, origin)
+        } else {
+            (-origin, most - origin)
+        };
+        low >= 0 && high < count
+    });
     let origin = ty.const_int(origin as u64, true);
     let position = if !down && origin.get_zero_extended_constant() == Some(0) {
         index
@@ -1017,6 +1025,9 @@ pub(super) fn dynamic_index_position<'ctx>(
             .build_int_sub(index, origin, "pv.index.position")
             .ok()?
     };
+    if within == Some(true) {
+        return Some(position);
+    }
     builder
         .build_int_unsigned_rem(
             position,

@@ -403,6 +403,23 @@ pub(super) fn insert_dynamic_aligned<'ctx>(
             "pv.dynamic.low_mask",
         )
         .ok()?;
+    // A part no wider than its region has no bits past it to clear.
+    let narrow = part.get_type().get_bit_width() <= width;
+    let part = fit(builder, part, total)?;
+    let part = if narrow {
+        part
+    } else {
+        builder
+            .build_and(part, low_mask, "pv.dynamic.part.masked")
+            .ok()?
+    };
+    let placed = builder
+        .build_left_shift(part, offset, "pv.dynamic.place")
+        .ok()?;
+    // Nothing of a zero base is kept.
+    if base.is_null() {
+        return Some(placed);
+    }
     let mask = builder
         .build_left_shift(low_mask, offset, "pv.dynamic.mask")
         .ok()?;
@@ -412,13 +429,6 @@ pub(super) fn insert_dynamic_aligned<'ctx>(
             builder.build_not(mask, "pv.dynamic.keep").ok()?,
             "pv.dynamic.clear",
         )
-        .ok()?;
-    let part = fit(builder, part, total)?;
-    let part = builder
-        .build_and(part, low_mask, "pv.dynamic.part.masked")
-        .ok()?;
-    let placed = builder
-        .build_left_shift(part, offset, "pv.dynamic.place")
         .ok()?;
     builder.build_or(cleared, placed, "pv.dynamic.insert").ok()
 }
@@ -540,6 +550,9 @@ fn companion_offset<'ctx>(
     position: IntValue<'ctx>,
     part: CompanionPart,
 ) -> Option<IntValue<'ctx>> {
+    if part.whole == 0 {
+        return Some(position);
+    }
     let start = position.get_type().const_int(u64::from(part.whole), false);
     builder
         .build_int_add(position, start, "pv.meta.offset")
@@ -616,11 +629,23 @@ pub(super) fn insert_dynamic_companion<'ctx>(
 ) -> Option<IntValue<'ctx>> {
     let (total, width) = (companion_elements(companion)?, companion_elements(part)?);
     let position = fit(builder, position, companion.get_type().get_bit_width())?;
+    // The groups go to places apart: into a zero companion they are joined,
+    // with no place of one to clear for the next.
+    let zero = companion.is_null();
     let mut result = companion;
-    for place in companion_parts(total, 0, width) {
+    for (at, place) in companion_parts(total, 0, width).enumerate() {
         let offset = companion_offset(builder, position, place)?;
         let bits = extract_region(builder, part, place.alone, place.width)?;
-        result = insert_dynamic_aligned(builder, result, bits, offset, place.width, 0)?;
+        result = match (zero, at) {
+            (true, 0) | (false, _) => {
+                insert_dynamic_aligned(builder, result, bits, offset, place.width, 0)?
+            }
+            (true, _) => {
+                let placed =
+                    insert_dynamic_aligned(builder, companion, bits, offset, place.width, 0)?;
+                builder.build_or(result, placed, "pv.meta.join").ok()?
+            }
+        };
     }
     Some(result)
 }

@@ -1141,6 +1141,34 @@ fn logic_bit<'ctx>(
         .copied()
         .collect::<Vec<_>>();
     high.sort_unstable();
+    let width = value.get_type().get_bit_width();
+    // The bit is bit `at` of every code.
+    let at = (0..width.min(64)).filter(|_| !codes.is_empty()).find(|at| {
+        codes
+            .keys()
+            .all(|code| bit(*code) == Some((code >> at) & 1))
+    });
+    if let Some(at) = at {
+        let shifted = match at {
+            0 => value,
+            _ => builder
+                .build_right_shift(
+                    value,
+                    value.get_type().const_int(u64::from(at), false),
+                    false,
+                    "pv.logic.value.down",
+                )
+                .ok()?,
+        };
+        return builder
+            .build_int_truncate(shifted, context.bool_type(), "pv.logic.value.bit")
+            .ok();
+    }
+    if high.len() > 1 {
+        if let Some(bit) = code_in(context, builder, value, &high, "pv.logic.value.bit") {
+            return Some(bit);
+        }
+    }
     let mut result = context.bool_type().const_zero();
     for discriminant in high {
         let member = builder
@@ -1158,6 +1186,38 @@ fn logic_bit<'ctx>(
     Some(result)
 }
 
+/// Whether the narrow code `value` is one of `members`: the bit of a mask
+/// at the code, past a comparison per member. `None` for a code too wide
+/// for a word of its members.
+fn code_in<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    value: IntValue<'ctx>,
+    members: &[u64],
+    name: &str,
+) -> Option<IntValue<'ctx>> {
+    let width = value.get_type().get_bit_width();
+    if width > 6 {
+        return None;
+    }
+    let lanes = 1u32 << width;
+    let mask = (members.iter())
+        .filter(|member| **member < u64::from(lanes))
+        .fold(0u64, |mask, member| mask | (1 << member));
+    let ty = context
+        .custom_width_int_type(std::num::NonZeroU32::new(lanes.max(8))?)
+        .ok()?;
+    let at = builder
+        .build_int_z_extend_or_bit_cast(value, ty, "pv.code.at")
+        .ok()?;
+    let shifted = builder
+        .build_right_shift(ty.const_int(mask, false), at, false, "pv.code.in")
+        .ok()?;
+    builder
+        .build_int_truncate(shifted, context.bool_type(), name)
+        .ok()
+}
+
 /// The companion of one element that is `value`.
 pub(super) fn compact_discriminant<'ctx>(
     context: &'ctx Context,
@@ -1169,6 +1229,15 @@ pub(super) fn compact_discriminant<'ctx>(
         .custom_width_int_type(std::num::NonZeroU32::new(CODE_BITS)?)
         .ok()?;
     let value = fit(builder, value, CODE_BITS)?;
+    // Where no binary code has a companion bit, the field is the code's.
+    let shift = CODE_BITS - GROUPS;
+    if encoding
+        .binary
+        .iter()
+        .all(|discriminant| discriminant >> shift == 0)
+    {
+        return extract_region(builder, value, shift, GROUPS);
+    }
     let mut binary = context.bool_type().const_zero();
     for discriminant in &encoding.binary {
         let member = builder

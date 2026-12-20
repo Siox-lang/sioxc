@@ -11,15 +11,6 @@
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
 fn compile(name: &str, source: &str, emit: Emit) -> siox::ir::Design {
-    compile_as(name, source, emit, true)
-}
-
-/// As [`compile`], hardware as processes or, with `processes` false, as the
-/// evaluator's driver graph, which it keeps for comparison: what some of
-/// these costs were measured on, and the processes do not yet match (an
-/// element write is 107 instructions beyond a copy, and a literal operand's
-/// values grow with its elements).
-fn compile_as(name: &str, source: &str, emit: Emit, processes: bool) -> siox::ir::Design {
     let directory = std::env::temp_dir().join(format!("siox_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
@@ -27,8 +18,7 @@ fn compile_as(name: &str, source: &str, emit: Emit, processes: bool) -> siox::ir
             SourceInput::memory(directory.join(format!("{name}.siox")), source),
             emit,
         )
-        .with_output(directory.join(name))
-        .with_hardware_processes(processes),
+        .with_output(directory.join(name)),
     );
     assert!(
         compilation.succeeded(),
@@ -349,7 +339,7 @@ fn process_cost(ports: &str, body: &str, copy: &str) -> [usize; 2] {
              entity E {{ clk: Bit in, i: integer<0..7> in, v: Logic in, {ports} }}\n\
              impl E {{ process {{ {body} }} }}\n"
         );
-        let design = compile_as(&name, &source, Emit::Ir, false);
+        let design = compile(&name, &source, Emit::Ir);
         let ir = siox::llvm::emit_module_ir(&design).unwrap();
         let start = ir.find("define internal i8 @sx.process.0(").unwrap();
         let body = &ir[start..];
@@ -443,11 +433,7 @@ const OWN_LOGIC: &str = "use core::ops::LogicEncoding;\n\
 /// What the compiler emits for the hardware driver `y = operation` over
 /// values of the array type `ty` beyond a copy: IR values, and LLVM
 /// instructions before LLVM's passes.
-fn hardware_array_cost(ty: &str, operation: &str) -> [usize; 2] {
-    array_cost(ty, operation, true)
-}
-
-fn array_cost(ty: &str, operation: &str, processes: bool) -> [usize; 2] {
+fn array_cost(ty: &str, operation: &str) -> [usize; 2] {
     let cost = |operation: &str| {
         let name = format!(
             "array_{}_{}",
@@ -470,7 +456,7 @@ fn array_cost(ty: &str, operation: &str, processes: bool) -> [usize; 2] {
              \x20   check: process {{ x = y; z = y; await 1ns; }}\n\
              }}\n"
         );
-        let design = compile_as(&name, &source, Emit::TestExecutable, processes);
+        let design = compile(&name, &source, Emit::TestExecutable);
         let ir = siox::llvm::emit_module_ir(&design).unwrap();
         let body = |process: usize| {
             let start = ir.find(&format!("define internal i8 @sx.process.{process}("))?;
@@ -509,7 +495,7 @@ fn an_operator_on_an_array_of_a_logic_enum_is_one_table() {
         ("[unsigned<4>; 4]", "x xor z", [44, 28]),
         ("[unsigned<4>; 4]", "not x", [28, 16]),
     ] {
-        let [value_cost, cost] = array_cost(ty, operation, true);
+        let [value_cost, cost] = array_cost(ty, operation);
         assert!(
             value_cost <= values && cost <= instructions,
             "{operation} over {ty} takes {value_cost} IR values and {cost} instructions, \
@@ -587,7 +573,7 @@ fn a_testbench_operator_on_an_array_of_a_logic_enum_is_one_table() {
 #[test]
 fn an_array_operator_emits_as_much_for_any_number_of_elements() {
     for operation in ["x xnor z", "not x", "(not x) and z"] {
-        for cost in [hardware_array_cost, testbench_array_cost] {
+        for cost in [array_cost, testbench_array_cost] {
             let [few, some, many] = [4, 16, 64].map(|n| cost(&format!("[Logic; {n}]"), operation));
             assert_eq!(few[0], some[0], "IR values of `{operation}` over 4 and 16");
             assert_eq!(
@@ -616,11 +602,7 @@ fn a_literal_operand_of_an_array_of_vectors_is_one_table() {
     ] {
         let [few, many] = [2, 8].map(|count| {
             let ty = format!("[unsigned<4>; {count}]");
-            array_cost(
-                &ty,
-                &format!("x {operator} {}", literal(spelled, count)),
-                false,
-            )
+            array_cost(&ty, &format!("x {operator} {}", literal(spelled, count)))
         });
         assert_eq!(few[0], many[0], "IR values of `{operator}` on {spelled:?}");
         assert!(

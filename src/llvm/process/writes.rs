@@ -167,6 +167,25 @@ pub(super) fn write_static_place<'ctx>(
         }
         StaticPlaceRoot::Signal(signal) => {
             let whole = place.offset == 0 && place.width == place.root_width;
+            let word = super::super::ABI_WORD_BITS;
+            if !whole
+                && place.reverse.is_none()
+                && place.offset % word + place.width <= word
+                && stage_words(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    signal,
+                    value,
+                    metadata,
+                    root_offset(context, place.root_width, place.offset)?,
+                    place.width,
+                )
+                .is_some()
+            {
+                return Some(());
+            }
             let value = if whole {
                 value
             } else {
@@ -321,6 +340,104 @@ fn place_companion<'ctx>(
         Some(metadata) => resize_companion(builder, metadata, width),
         None => Some(companion_type(context, width)?.const_zero()),
     }
+}
+
+/// The stage of one word of `signal`, where it is held as words.
+fn word_stage<'ctx>(
+    module: &Module<'ctx>,
+    signal: SignalId,
+) -> Option<inkwell::values::FunctionValue<'ctx>> {
+    // The words are lanes as memory holds them, the low one first only on a
+    // little-endian target.
+    module
+        .get_function(&format!("sx.process.stage.word.masked.{}", signal.0))
+        .filter(|_| cfg!(target_endian = "little"))
+}
+
+/// Stage `width` bits of a wide, unranged `signal` at `offset`, which lie in
+/// one word, and their codes in each group of its companion: the words that
+/// change, where a masked whole value and mask moved all of it. `None`, with
+/// nothing built, where it is not held as words.
+#[allow(clippy::too_many_arguments)]
+fn stage_words<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+    metadata: Option<IntValue<'ctx>>,
+    offset: IntValue<'ctx>,
+    width: u32,
+) -> Option<()> {
+    let total = design.signal_width(signal)?;
+    let stage = word_stage(module, signal)?;
+    if design.signals.get(signal.0 as usize)?.range.is_some() {
+        return None;
+    }
+    // A group of the companion starts a word when the signal fills words.
+    let companion = match (design.meta_of.get(&signal.0), metadata) {
+        (Some(&companion), Some(metadata)) => {
+            let companion = SignalId(companion);
+            Some((word_stage(module, companion)?, metadata))
+        }
+        _ => None,
+    };
+    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
+    stage_word(context, builder, stage, value, offset, width)?;
+    if let Some((stage, metadata)) = companion {
+        let region = place_companion(context, builder, Some(metadata), width)?;
+        for part in companion_parts(total, 0, width) {
+            let bits = extract_region(builder, region, part.alone, part.width)?;
+            let at = match part.whole {
+                0 => offset,
+                whole => builder
+                    .build_int_add(
+                        offset,
+                        offset.get_type().const_int(u64::from(whole), false),
+                        "process.word.group",
+                    )
+                    .ok()?,
+            };
+            stage_word(context, builder, stage, bits, at, part.width)?;
+        }
+    }
+    Some(())
+}
+
+/// Stage `width` bits of `value` at bit `offset` (an `i64`) of the word they
+/// lie in.
+fn stage_word<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    stage: inkwell::values::FunctionValue<'ctx>,
+    value: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+) -> Option<()> {
+    let word = context.i64_type();
+    let lane = builder
+        .build_right_shift(offset, word.const_int(6, false), false, "process.word.lane")
+        .ok()?;
+    let lane = builder
+        .build_int_truncate(lane, context.i32_type(), "process.word.lane")
+        .ok()?;
+    let bit = builder
+        .build_and(offset, word.const_int(63, false), "process.word.bit")
+        .ok()?;
+    let low = u64::MAX >> (super::super::ABI_WORD_BITS - width);
+    let value = fit(builder, value, width)?;
+    let value = fit(builder, value, super::super::ABI_WORD_BITS)?;
+    let placed = builder
+        .build_left_shift(value, bit, "process.word.value")
+        .ok()?;
+    let mask = builder
+        .build_left_shift(word.const_int(low, false), bit, "process.word.mask")
+        .ok()?;
+    builder
+        .build_call(stage, &[lane.into(), placed.into(), mask.into()], "")
+        .ok()?;
+    Some(())
 }
 
 /// An offset into a value of `width` bits.
@@ -535,9 +652,13 @@ pub(super) fn dynamic_place_offset<'ctx>(
                 )
                 .ok()?
         };
-        offset = builder
-            .build_int_add(offset, contribution, "process.place.offset")
-            .ok()?;
+        offset = if offset.is_null() {
+            contribution
+        } else {
+            builder
+                .build_int_add(offset, contribution, "process.place.offset")
+                .ok()?
+        };
     }
     Some(offset)
 }
@@ -628,6 +749,28 @@ pub(super) fn write_dynamic_place<'ctx>(
             Some(())
         }
         StaticPlaceRoot::Signal(signal) => {
+            // Each write lies in a word: the constant part of its offset and
+            // every stride are whole elements, and a word holds whole ones.
+            let within = place.width <= super::super::ABI_WORD_BITS
+                && super::super::ABI_WORD_BITS.is_multiple_of(place.width)
+                && place.constant_offset.is_multiple_of(place.width)
+                && (place.indices.iter()).all(|index| index.stride.is_multiple_of(place.width));
+            if within
+                && stage_words(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    signal,
+                    value,
+                    metadata,
+                    offset,
+                    place.width,
+                )
+                .is_some()
+            {
+                return Some(());
+            }
             let value =
                 stage_signal_part(context, module, builder, signal, value, offset, place.width)?;
             // Its companion takes the codes of what is written there, as at
