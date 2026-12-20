@@ -93,7 +93,7 @@ impl<'a> Checker<'a> {
             operator_precedence: HashMap::new(),
             conversion_sigs: HashSet::new(),
             array_bounds: std::cell::RefCell::new(HashMap::new()),
-            array_families: HashMap::new(),
+            array_families: HashSet::new(),
             array_elements: HashMap::new(),
             blanket_array_impls: HashMap::new(),
             void_extern_fns: HashSet::new(),
@@ -150,7 +150,7 @@ impl<'a> Checker<'a> {
         Typed {
             array_families: self
                 .array_families
-                .into_values()
+                .into_iter()
                 .filter_map(|id| Some((id, self.resolved.persistent_id(id)?.clone())))
                 .collect(),
             enum_values: std::sync::Arc::new(self.enum_values),
@@ -740,11 +740,11 @@ impl<'a> Checker<'a> {
         self.declarations.structure(owner).map(|_| owner)
     }
 
-    /// Whether `name` is a nominal newtype over an array, directly or through
-    /// another nominal array family. There is no signedness — that lives in
-    /// the family's operator impls.
-    pub(super) fn is_array_family(&self, name: &str) -> bool {
-        self.array_families.contains_key(name)
+    /// Whether `owner` is a nominal newtype over an array, directly or through
+    /// another nominal array family. Signedness is no part of a family: it
+    /// lives in its operator impls and, for std's words, a lang role.
+    pub(super) fn is_array_family(&self, owner: DefId) -> bool {
+        self.array_families.contains(&owner)
     }
 
     /// Fieldless nominal bases borrow their array representation, independent
@@ -760,16 +760,14 @@ impl<'a> Checker<'a> {
             {
                 continue;
             }
-            if let Some(name) = self.definition_key(owner) {
-                self.array_families.insert(name, owner);
-            }
+            self.array_families.insert(owner);
         }
     }
 
     /// Resolve each array family's element type, following newtype chains to the
     /// underlying element.
     pub(super) fn resolve_array_elements(&mut self) {
-        for &owner in self.array_families.values() {
+        for &owner in &self.array_families {
             let mut current = owner;
             let mut seen = HashSet::new();
             while seen.insert(current) {
@@ -789,10 +787,7 @@ impl<'a> Checker<'a> {
                 let Some(element) = self.declarations.scalar_type_id(head) else {
                     break;
                 };
-                if self
-                    .definition_key_str(element)
-                    .is_some_and(|key| self.is_array_family(key))
-                {
+                if self.is_array_family(element) {
                     current = element;
                 } else {
                     self.array_elements.insert(owner, element);
@@ -855,7 +850,7 @@ fn runtime_representation(ty: &Ty, vec: Option<DefId>, string: Option<DefId>) ->
         } => runtime_representation(elem, vec, string).map(|elem| Ty::Array {
             elem: Box::new(elem),
             len: *len,
-            family: family.clone(),
+            family: *family,
             low: *low,
         }),
         Ty::Tuple(elements) => {

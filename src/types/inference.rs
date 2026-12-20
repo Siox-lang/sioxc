@@ -333,7 +333,7 @@ impl<'a> Checker<'a> {
                 let (family, element) = self.default_packed_word();
                 Ty::Array {
                     elem: Box::new(element),
-                    family: family.map(str::to_owned),
+                    family,
                     len,
                     low: 0,
                 }
@@ -438,7 +438,7 @@ impl<'a> Checker<'a> {
                         };
                         Ty::Array {
                             elem: elem.clone(),
-                            family: family.clone(),
+                            family: *family,
                             len: width,
                             low,
                         }
@@ -486,13 +486,13 @@ impl<'a> Checker<'a> {
                 match callee.as_ref() {
                     Expr::Index { base, index, .. } => {
                         let head = match base.as_ref() {
-                            Expr::Path(path) => self.path_key(path),
+                            Expr::Path(path) => self.resolved.resolved(path.span),
                             _ => None,
                         };
                         let (w, low) = self.index_shape(index);
-                        match head.filter(|key| self.is_array_family(key)) {
+                        match head.filter(|owner| self.is_array_family(*owner)) {
                             Some(head) => Ty::Array {
-                                elem: Box::new(self.array_element_ty(&head)),
+                                elem: Box::new(self.array_element_ty(head)),
                                 family: Some(head),
                                 len: w,
                                 low,

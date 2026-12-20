@@ -171,7 +171,7 @@ fn string_literal_gets_a_targeted_hint() {
     let h = strlit_help(
         &Ty::Array {
             elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-            family: Some("unsigned".to_string()),
+            family: Some(crate::resolve::DefId(1)),
             len: 4,
             low: 0,
         },

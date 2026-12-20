@@ -130,6 +130,10 @@ pub enum LayoutKind {
         width: u32,
         /// The nominal vector family, such as `unsigned`.
         family: String,
+        /// Whether the value is two's complement (`signed`, by the family's
+        /// lang role), so resizing extends its top bit and debuggers and C
+        /// read it as a signed integer.
+        signed: bool,
         /// The declared index range, when it is known.
         range: Option<LayoutRange>,
         /// The element enum, when elements render as variants.

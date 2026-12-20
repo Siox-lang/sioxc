@@ -346,11 +346,8 @@ impl<'a> Lowering<'a> {
             base, index: None, ..
         } = &ty
         {
-            let base_is_family = matches!(base.as_ref(), ast::Type::Path(_))
-                && self
-                    .free_fns
-                    .type_head_key(base)
-                    .is_some_and(|head| self.array_families.contains(&head));
+            let base_is_family =
+                matches!(base.as_ref(), ast::Type::Path(_)) && self.family_of_type(base).is_some();
             if !base_is_family {
                 return SourceLayout {
                     span,
@@ -377,7 +374,10 @@ impl<'a> Lowering<'a> {
             };
         }
 
-        if let Some(family) = self.packed_family(&ty, env) {
+        if let Some((owner, family)) = self
+            .packed_family(&ty, env)
+            .and_then(|owner| Some((owner, self.free_fns.nominal_type_key(owner)?)))
+        {
             let range = self.layout_range(&ty, env);
             let width = range
                 .and_then(|range| range.len())
@@ -388,8 +388,9 @@ impl<'a> Lowering<'a> {
                 kind: LayoutKind::Packed {
                     width,
                     range,
-                    element_enum: self.array_element_enum(&family),
+                    element_enum: self.family_element_enum(owner),
                     family,
+                    signed: self.family_signed(owner),
                 },
             };
         }
@@ -494,22 +495,17 @@ impl<'a> Lowering<'a> {
         &self,
         ty: &ast::Type,
         env: &HashMap<String, i64>,
-    ) -> Option<String> {
+    ) -> Option<DefId> {
         match ty {
             ast::Type::Indexed {
                 base, vector: true, ..
-            } => {
-                let name = self.free_fns.type_head_key(base)?;
-                self.array_families.contains(&name).then_some(name)
-            }
+            } => self.family_of_type(base),
             ast::Type::Path(_) => {
-                let name = self.free_fns.type_head_key(ty)?;
-                (self.array_families.contains(&name)
-                    && self
-                        .layout_range(ty, env)
-                        .and_then(|range| range.len())
-                        .is_some_and(|length| length > 0))
-                .then_some(name)
+                let family = self.family_of_type(ty)?;
+                self.layout_range(ty, env)
+                    .and_then(|range| range.len())
+                    .is_some_and(|length| length > 0)
+                    .then_some(family)
             }
             _ => None,
         }
@@ -529,12 +525,44 @@ impl<'a> Lowering<'a> {
         Some(LayoutRange { left, right })
     }
 
+    /// The array family a lowering type key names, by its declaration.
+    pub(super) fn family_of_key(&self, key: &str) -> Option<DefId> {
+        self.free_fns
+            .type_key_id(key)
+            .filter(|owner| self.array_families.contains(owner))
+    }
+
+    /// The array family a type expression's head names, by its declaration.
+    pub(super) fn family_of_type(&self, ty: &ast::Type) -> Option<DefId> {
+        self.free_fns
+            .type_head_id(ty)
+            .filter(|owner| self.array_families.contains(owner))
+    }
+
+    /// The array family a path names, by its declaration.
+    pub(super) fn family_of_path(&self, path: &ast::Path) -> Option<DefId> {
+        self.family_of_type(&ast::Type::Path(path.clone()))
+    }
+
+    /// The array family a callee path names (`unsigned(x)`), if any.
+    pub(super) fn family_of_expr(&self, e: &ast::Expr) -> Option<DefId> {
+        match e {
+            ast::Expr::Path(path) => self.family_of_path(path),
+            _ => None,
+        }
+    }
+
     /// The element enum of an array family, so companions can render variants.
-    pub(super) fn array_element_enum(&self, family: &str) -> Option<String> {
-        let mut current = family.to_string();
+    pub(super) fn family_element_enum(&self, family: DefId) -> Option<String> {
+        let mut current = family;
         let mut seen = HashSet::new();
-        while seen.insert(current.clone()) {
-            let base = self.free_fns.structure_by_key(&current)?.base.as_ref()?;
+        while seen.insert(current) {
+            let base = self
+                .free_fns
+                .declarations()
+                .structure(current)?
+                .base
+                .as_ref()?;
             let representation = self
                 .free_fns
                 .declarations()
@@ -545,30 +573,52 @@ impl<'a> Lowering<'a> {
                 base @ ast::Type::Path(_) => base,
                 _ => return None,
             };
-            if let ast::Type::Path(path) = element {
-                if let Some(key) = self.free_fns.enum_path_key(path) {
-                    if self
-                        .free_fns
-                        .enum_key_id(&key)
-                        .and_then(|owner| self.free_fns.enum_width(owner))
-                        .is_some()
-                    {
-                        return Some(key);
-                    }
-                }
-            }
-            let head = self.free_fns.type_head_key(element)?;
-            if self
-                .free_fns
-                .enum_key_id(&head)
-                .and_then(|owner| self.free_fns.enum_width(owner))
-                .is_some()
-            {
-                return Some(head);
+            let head = self.free_fns.type_head_id(element)?;
+            if self.free_fns.enum_width(head).is_some() {
+                return self.free_fns.enum_id_key(head);
             }
             current = head;
         }
         None
+    }
+
+    /// A family's packed layout at `len` elements labelled down to `low`.
+    pub(super) fn family_packed_kind(
+        &self,
+        family: DefId,
+        len: u32,
+        low: i64,
+    ) -> Option<LayoutKind> {
+        Some(LayoutKind::Packed {
+            width: len,
+            family: self.free_fns.nominal_type_key(family)?,
+            signed: self.family_signed(family),
+            range: Some(LayoutRange {
+                left: low + i64::from(len) - 1,
+                right: low,
+            }),
+            element_enum: self.family_element_enum(family),
+        })
+    }
+
+    /// Whether a family is two's complement, by its lang role.
+    pub(super) fn family_signed(&self, family: DefId) -> bool {
+        crate::types::is_signed_word(self.free_fns.resolved(), family)
+    }
+
+    /// Whether a lowering type key names an array family.
+    pub(super) fn is_family_key(&self, key: &str) -> bool {
+        self.family_of_key(key).is_some()
+    }
+
+    /// Whether the family a lowering type key names is two's complement.
+    pub(super) fn family_key_signed(&self, family: &str) -> bool {
+        super::source_processes::integer_word_key_signedness(family, &self.free_fns) == Some(true)
+    }
+
+    /// [`Self::family_element_enum`] of the family a lowering type key names.
+    pub(super) fn array_element_enum(&self, family: &str) -> Option<String> {
+        self.family_element_enum(self.free_fns.type_key_id(family)?)
     }
 
     /// The storage width of a value-range-constrained numeric type

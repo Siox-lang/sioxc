@@ -37,11 +37,12 @@ impl<'a> Checker<'a> {
                             .is_some_and(|(left, right)| left == right),
                         _ => self.const_int(index) == Some(1),
                     };
-                    // shortcut: retain upstream's signed-width hook until numeric roles are registered.
                     if *vector
                         && one_bit
                         && matches!(base.as_ref(), Type::Path(path)
-                        if path.segments.last().is_some_and(|name| name.text == "signed"))
+                        if self.resolved.resolved(path.span).is_some_and(|family| {
+                            is_signed_word(self.resolved, family)
+                        }))
                     {
                         self.error_with_help(
                             codes::TYPE_MISMATCH,

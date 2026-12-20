@@ -340,11 +340,16 @@ pub(super) fn strlit_help(lhs: &Ty, value: &Expr) -> Option<String> {
     let Expr::StrLit { text, .. } = value else {
         return None;
     };
+    let scalar = if matches!(lhs, Ty::Char) {
+        "Char"
+    } else {
+        "a named type"
+    };
     match lhs {
         Ty::Char | Ty::Named(_, _) => Some(if text.chars().count() == 1 {
-            format!("`\"{text}\"` is a string; for a single {} value use a character literal `'{text}'`", ty_name(lhs))
+            format!("`\"{text}\"` is a string; for a single {scalar} value use a character literal `'{text}'`")
         } else {
-            format!("`\"{text}\"` is a string (a `Char` array); a {} is one character, written `'c'`", ty_name(lhs))
+            format!("`\"{text}\"` is a string (a `Char` array); a {scalar} is one character, written `'c'`")
         }),
         Ty::Array {
             family: Some(_),
@@ -357,8 +362,9 @@ pub(super) fn strlit_help(lhs: &Ty, value: &Expr) -> Option<String> {
     }
 }
 
-/// Render a checked type the way the source spells it, for diagnostics.
-pub(super) fn ty_name(t: &Ty) -> String {
+/// Render a checked type the way the source spells it, for diagnostics;
+/// `family` gives a family declaration's key (`std::bits::unsigned`).
+pub(super) fn ty_name(t: &Ty, family: &dyn Fn(DefId) -> String) -> String {
     match t {
         Ty::Real => "real".to_string(),
         Ty::Integer => "integer".to_string(),
@@ -366,22 +372,27 @@ pub(super) fn ty_name(t: &Ty) -> String {
         Ty::Char => "Char".to_string(),
         Ty::Named(_, _) => "a named type".to_string(),
         Ty::Array {
-            family: Some(name),
+            family: Some(id),
             len: 0,
             ..
-        } => name.clone(),
+        } => family(*id),
         Ty::Array {
-            family: Some(name),
+            family: Some(id),
             len,
             ..
         } => {
             // A vector family's width is written `unsigned<8>`.
-            format!("{}<{len}>", name.rsplit("::").next().unwrap_or(name))
+            let name = family(*id);
+            format!("{}<{len}>", name.rsplit("::").next().unwrap_or(&name))
         }
         Ty::Array { .. } => "an array".to_string(),
         Ty::Tuple(elems) => format!(
             "({})",
-            elems.iter().map(ty_name).collect::<Vec<_>>().join(", ")
+            elems
+                .iter()
+                .map(|elem| ty_name(elem, family))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         Ty::Void => "no value".to_string(),
         Ty::Error => "<unknown>".to_string(),
@@ -488,7 +499,7 @@ mod tests {
         ));
         let packed = |len| Ty::Array {
             elem: Box::new(Ty::Integer),
-            family: Some("model::Bits".into()),
+            family: Some(DefId(30)),
             len,
             low: 0,
         };

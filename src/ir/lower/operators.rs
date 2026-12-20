@@ -331,7 +331,7 @@ impl<'a> Lowering<'a> {
         let span = ast::expr_span(e);
         self.widening.borrow_mut().insert(span);
         let result = (|| {
-            let target = self.free_fns.canonical_type_key(&family);
+            let target = self.free_fns.nominal_type_key(family)?;
             let source = self.operand_type_name(e)?;
             let function = self.conversion_impl(&target, &source)?;
             let number = |value: i64| {

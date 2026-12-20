@@ -12,7 +12,6 @@ src/ir/design.rs:Design.testbench_nets | output | emitted testbench signal paths
 src/ir/design.rs:LogicEncoding.binary_ops | symbol | operator symbols select elaborated discriminant tables
 src/ir/design.rs:LogicEncoding.unary_ops | symbol | operator symbols select elaborated discriminant tables
 src/ir/functions.rs:FunctionIndex.blanket_array_operators | symbol | array operator symbols retain arity and resolved element trait requirements
-src/ir/lower.rs:Lowering.array_families | migration | nominal family classification must retain source owner identities
 src/ir/lower.rs:Lowering.block_scopes | state | lexical hardware function locals within selected source call frames
 src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and child names already allocated by elaboration
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
@@ -46,7 +45,6 @@ src/types/helpers.rs:PortDirs.illegal | state | concrete current-entity input va
 src/types/helpers.rs:PortDirs.loop_vars | state | local loop bindings for current-scope direction analysis
 src/types/helpers.rs:PortDirs.plain_in_roots | state | current entity's concrete input roots, not global declarations
 src/types/mod.rs:Checker.array_bounds | state | lexical local value labels and their concrete written index bounds
-src/types/mod.rs:Checker.array_families | migration | packed family keys still cross the checked type boundary as strings
 src/types/mod.rs:Checker.array_methods | symbol | blanket-array member labels, with trait/receiver selection checked separately
 src/types/mod.rs:Checker.blanket_array_impls | symbol | array forwarding symbols select resolved element trait declarations
 src/types/mod.rs:Checker.operator_precedence | symbol | operator spelling is a language-level grouping key

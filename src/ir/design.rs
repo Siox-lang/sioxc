@@ -71,6 +71,10 @@ pub struct Design {
     /// of a packed scalar array is not a signal of its own, so an operator on one has no
     /// type to dispatch by unless the family says what its elements are.
     pub array_element_of_family: HashMap<String, String>,
+    /// The two's-complement array families (std's `signed`, by its
+    /// `signed_word` lang role), so a backend that sees only a checked type
+    /// extends and exports its top bit as a sign.
+    pub signed_families: std::collections::HashSet<crate::resolve::DefId>,
     /// Type name -> its `impl New for T` uninitialized default value (`Logic` ->
     /// `'U'`), so testbench-local seeding matches the hardware signal default.
     pub new_defaults: HashMap<String, u64>,

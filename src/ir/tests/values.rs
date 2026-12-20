@@ -76,6 +76,7 @@ fn constant_storage_queries_use_each_declared_layout() {
                 kind: LayoutKind::Packed {
                     width,
                     family: "UserWord".to_string(),
+                    signed: false,
                     range: None,
                     element_enum: None,
                 },

@@ -191,7 +191,15 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.base_struct_fields_of(owner)
-        } else if self.is_array_family(&head) {
+        } else if through_view.is_none()
+            && matches!(
+                &base_ty,
+                Ty::Array {
+                    family: Some(_),
+                    ..
+                }
+            )
+        {
             Vec::new()
         } else {
             return;

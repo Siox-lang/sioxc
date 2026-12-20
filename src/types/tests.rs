@@ -55,6 +55,26 @@ const VEC: &str = "\n\
         impl Ord<unsigned> for unsigned { fn lt(rhs: unsigned) -> Bool { return false; } fn le(rhs: unsigned) -> Bool { return true; } }\n\
         struct signed([Logic]);\n";
 
+/// `module m` with [`VEC`] appended, whose integer words come from a
+/// `std::bits` that registers their lang roles: a numeric domain or
+/// promotion is the role's, never the spelling `unsigned`/`signed`'s.
+fn numeric_modules(src: &str, sink: &mut DiagnosticSink) -> Vec<Module> {
+    let vec = VEC
+        .replace("enum Logic", "pub enum Logic")
+        .replace("struct unsigned([Logic]);", "use std::bits::unsigned;")
+        .replace("struct signed([Logic]);", "use std::bits::signed;");
+    let words = "module std::bits; use m::Logic;
+        pub struct unsigned([Logic]); pub struct signed([Logic]);
+        attr lang for unsigned = \"packed_word\"; attr lang for signed = \"signed_word\";";
+    with_core(
+        vec![
+            crate::syntax::parse_module(FileId(0), &format!("{src}{vec}"), sink),
+            crate::syntax::parse_module(FileId(1), words, sink),
+        ],
+        sink,
+    )
+}
+
 /// Type-check `src` with the vector prelude appended and return its error
 /// count.
 fn check_src(src: &str) -> usize {
@@ -62,7 +82,18 @@ fn check_src(src: &str) -> usize {
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
     let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
-    let mut modules = with_core(vec![module], &mut sink);
+    let modules = with_core(vec![module], &mut sink);
+    check_parsed(modules, sink, src)
+}
+
+/// [`check_src`] over [`numeric_modules`].
+fn check_numeric_src(src: &str) -> usize {
+    let mut sink = DiagnosticSink::new();
+    let modules = numeric_modules(src, &mut sink);
+    check_parsed(modules, sink, src)
+}
+
+fn check_parsed(mut modules: Vec<Module>, mut sink: DiagnosticSink, src: &str) -> usize {
     assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
@@ -109,7 +140,18 @@ fn warnings(src: &str, code: &str) -> usize {
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
     let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
-    let mut modules = with_core(vec![module], &mut sink);
+    let modules = with_core(vec![module], &mut sink);
+    count_warnings(modules, sink, code)
+}
+
+/// [`warnings`] over [`numeric_modules`].
+fn numeric_warnings(src: &str, code: &str) -> usize {
+    let mut sink = DiagnosticSink::new();
+    let modules = numeric_modules(src, &mut sink);
+    count_warnings(modules, sink, code)
+}
+
+fn count_warnings(mut modules: Vec<Module>, mut sink: DiagnosticSink, code: &str) -> usize {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
     crate::resolve::attributes::fold_reads(&mut modules, &resolved, &mut sink);

@@ -862,6 +862,7 @@ fn process_packed_meta_uncached<'ctx>(
         ProcessValueKind::Concat(parts) => {
             let LayoutKind::Packed {
                 family,
+                signed,
                 element_enum,
                 ..
             } = &layout.kind
@@ -879,6 +880,7 @@ fn process_packed_meta_uncached<'ctx>(
                     kind: LayoutKind::Packed {
                         width: part_width,
                         family: family.clone(),
+                        signed: *signed,
                         range: Some(LayoutRange {
                             left: 0,
                             right: i64::from(part_width).checked_sub(1)?,

@@ -388,18 +388,17 @@ impl<'a> Checker<'a> {
         let Expr::Path(called) = callee.as_ref() else {
             return;
         };
-        let same_family = matches!(
-            (family.segments.last(), called.segments.as_slice()),
-            (Some(declared), [name]) if declared.text == name.text
-        );
+        // The call names the declared family itself, whatever either spelling.
+        let declared = self.resolved.resolved(family.span);
+        let same_family = called.segments.len() == 1
+            && declared.is_some()
+            && self.resolved.resolved(called.span) == declared;
         // Only a target written with a range, as a format (`ufixed<8, 4>` is
         // `ufixed[3..-4]` by here): std reads a value's raw bits as
         // `let bits: unsigned<N> = unsigned(value);`, an unsized constructor
         // into a width that must stay a reinterpretation.
         let ranged = matches!(index.as_ref(), Expr::Range { .. });
-        let family_key = self
-            .type_key(base)
-            .is_some_and(|key| self.is_array_family(&key));
+        let family_key = declared.is_some_and(|owner| self.is_array_family(owner));
         if same_family && type_args.is_empty() && arguments.len() == 1 && ranged && family_key {
             self.constructor_formats
                 .insert(*span, index.as_ref().clone());

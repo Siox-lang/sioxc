@@ -372,6 +372,7 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -722,6 +723,7 @@ signed main(void) {
             kind: LayoutKind::Packed {
                 width: 8,
                 family: "unsigned".into(),
+                signed: false,
                 range: None,
                 element_enum: None,
             },
@@ -1319,6 +1321,7 @@ signed main(void) {
             kind: LayoutKind::Packed {
                 width: 8,
                 family: "unsigned".into(),
+                signed: false,
                 range: None,
                 element_enum: None,
             },
@@ -1790,6 +1793,7 @@ signed main(void) {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),

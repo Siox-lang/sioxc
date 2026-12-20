@@ -29,7 +29,7 @@ pub fn derived_widths(modules: &[Module], fns: &FunctionIndex<'_>) -> HashMap<St
 pub fn array_families(
     modules: &[Module],
     fns: &FunctionIndex<'_>,
-) -> std::collections::HashSet<String> {
+) -> std::collections::HashSet<DefId> {
     let declarations =
         crate::resolve::declarations::DeclarationIndex::collect(fns.resolved(), modules);
     declarations
@@ -42,7 +42,7 @@ pub fn array_families(
                     .and_then(|base| declarations.array_representation(base))
                     .is_some()
         })
-        .filter_map(|(owner, _)| fns.nominal_type_key(owner))
+        .map(|(owner, _)| owner)
         .collect()
 }
 

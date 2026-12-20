@@ -1043,7 +1043,7 @@ impl Checker<'_> {
                 format!(
                     "give it a width, e.g. `{}: {}<8>`{}",
                     name.text,
-                    ty_name(ty),
+                    self.ty_name(ty),
                     if signal { "" } else { ", or an initializer" }
                 ),
             );

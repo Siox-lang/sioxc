@@ -65,7 +65,10 @@ fn concatenation_uses_selected_family_element_without_logic_name_fallback() {
         let mut checker = Checker::new(&mut sink, &resolved, &modules);
         checker.collect(&modules);
         let (family, expected) = checker.default_packed_word();
-        assert_eq!(family, Some("std::bits::Word"));
+        assert_eq!(
+            family.and_then(|family| resolved.qualified_name(family)),
+            Some("std::bits::Word".to_string())
+        );
         assert!(!matches!(expected, Ty::Error));
         let decoy = resolved
             .defs()
@@ -128,7 +131,7 @@ fn concatenation_uses_selected_family_element_without_logic_name_fallback() {
                 panic!("concat array")
             };
             assert_eq!(*elem, expected);
-            assert_eq!(selected.as_deref(), expected_family);
+            assert_eq!(selected, expected_family);
             assert_eq!(len, width);
             assert_eq!(low, 0);
             assert_eq!(
