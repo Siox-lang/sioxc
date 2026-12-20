@@ -131,6 +131,13 @@ pub fn lower_in(
         .copied()
         .filter(|&family| l.family_signed(family))
         .collect();
+    l.out.bool_discriminants = resolved.lang("bool").and_then(|owner| {
+        let value = |name| {
+            l.free_fns
+                .enum_value(owner, resolved.enum_variant(owner, name)?)
+        };
+        Some([value("false")?, value("true")?])
+    });
     for &family in &l.array_families {
         if let Some(element) = l.family_element_enum(family) {
             l.out.array_element_of_family.insert(family, element);

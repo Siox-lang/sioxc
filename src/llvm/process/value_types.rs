@@ -961,16 +961,9 @@ pub(super) fn process_layout_attribute(
     Some(u64::from_ne_bytes(signed.to_ne_bytes()))
 }
 
-/// Resolve a Boolean through the elaborated std enum table. The compiler may
-/// name `Bool`, but its source declaration owns both discriminants.
+/// A Boolean's discriminant, from the `bool` lang item lowering recorded.
 pub(super) fn process_bool_discriminant(design: &Design, value: bool) -> Option<u64> {
-    let symbol = if value { "true" } else { "false" };
-    design
-        .enum_syms
-        .get("core::primitive::Bool")
-        .or_else(|| design.enum_syms.get("Bool"))?
-        .iter()
-        .find_map(|(discriminant, candidate)| (candidate == symbol).then_some(*discriminant))
+    Some(design.bool_discriminants?[usize::from(value)])
 }
 
 pub(super) fn process_constant_i64(design: &Design, id: ProcessValueId) -> Option<i64> {
