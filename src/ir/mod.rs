@@ -32,6 +32,7 @@ use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::{self, BinOp as AstBinOp};
 use crate::syntax::Module;
 
+mod companions;
 mod derive;
 pub(crate) mod design;
 mod element_loops;

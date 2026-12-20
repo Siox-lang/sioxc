@@ -1051,3 +1051,31 @@ same output and the same waveform with `-Z hardware-processes`; build time
 
 Default mode still cannot build `matrix[index] = [..]` written directly in an
 impl (E-P017, older builds too); the switch can.
+
+### 2026-12-20 — Claude — step 2: value graphs and LLVM size (feat/hw-processes)
+
+Measured the proposal's "value graphs no larger" over the corpus (IR values
+and LLVM instructions before LLVM's passes, both modes, same build). Before
+this entry the switch gave -1.2% values but +14.6% LLVM instructions. Two
+causes, both fixed:
+
+- A write through a runtime index into one packed signal (`word[i] = d`)
+  became an `if` chain over every label (`dynamic_signal_write`, meant for
+  arrays of signals): 128 branches for an `unsigned<128>`. It now keeps
+  the label chain for two or more signals; one signal takes the dynamic
+  place, whose signal write now stages its codes too (`llvm/process/writes.rs`).
+- Every Logic signal a procedural item wrote got a metavalue companion.
+  Lowering now gives one at once only where a driver reads the signal; the
+  new `ir/companions.rs` decides the rest from the lowered processes: a
+  process that reads a signal with codes (a companion, a scalar enum, an
+  array kept whole that carries them) or makes a metavalue (a non-binary
+  literal, a default, an uninitialized local, a call it does not look into)
+  gives its written signals companions, to a fixpoint. Companions are
+  appended; nothing is renumbered.
+
+Now: 244 of 244 the same output and waveform; build time equal (17.95 s on,
+18.08 s off); IR values -2.4%, LLVM instructions before passes +1.2%, larger
+in 104 tests. What stays larger is mostly loops kept as loops (the step-1
+direction: simulate as GHDL/NVC do; std's `count_ones` and friends, a
+`for` filling an array) where the evaluator folds or rewrites them, and a
+heavy generic word-insert for a runtime-indexed element write.

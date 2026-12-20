@@ -2729,6 +2729,7 @@ pub fn lower(
         crate::ir::reduce_processes(&mut process_ir);
     }
     design.process_ir = process_ir;
+    crate::ir::companions::settle_procedural_companions(design);
     crate::ir::derive_scheduler_forms(design).map_err(|error| error.message)
 }
 
@@ -13242,7 +13243,8 @@ fn runtime_symbols(
 /// child's array port, an instance array): the staged write has a form only
 /// at a constant element, so it is an `if` chain over the array's labels,
 /// each branch writing one element (#309, #310, #312). `None` for any other
-/// target.
+/// target, and for one signal (`word[i]` of a packed `word`), which a write
+/// through a runtime index selects in as it is.
 fn dynamic_signal_write(
     target: &ast::Expr,
     value: &ast::Expr,
@@ -13266,7 +13268,9 @@ fn dynamic_signal_write(
         }
     }
     let (base, index) = first_dynamic(target)?;
-    signal_reference(base, process, context)?;
+    if signal_reference(base, process, context)?.len() < 2 {
+        return None;
+    }
     let path = format!(
         "{}.{}",
         context.root_path,

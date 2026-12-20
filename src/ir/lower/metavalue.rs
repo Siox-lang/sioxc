@@ -494,11 +494,31 @@ impl<'a> Lowering<'a> {
             self.driven_companion(SignalId(input));
         }
         // A signal a procedural process writes holds what the process
-        // computes, metavalues included, as a test input holds its stimulus.
+        // computes, metavalues included. One a driver reads has its
+        // companion now, for the driver to carry the codes on; the processes
+        // decide the rest once they are lowered
+        // (`companions::settle_procedural_companions`).
+        let mut read = Vec::new();
+        for driver in &self.hardware.drivers {
+            crate::ir::query::read_set(&driver.expr, &mut read);
+            if let Some(condition) = &driver.cond {
+                crate::ir::query::read_set(condition, &mut read);
+            }
+        }
+        for block in &self.hardware.event_blocks {
+            crate::ir::query::read_set(&block.condition, &mut read);
+            for update in &block.updates {
+                crate::ir::query::read_set(&update.expr, &mut read);
+                if let Some(condition) = &update.cond {
+                    crate::ir::query::read_set(condition, &mut read);
+                }
+            }
+        }
+        let read: HashSet<u32> = read.into_iter().map(|signal| signal.0).collect();
         let mut written: Vec<u32> = self.procedural_driven.iter().copied().collect();
         written.sort_unstable();
         for signal in written {
-            if self.carries_metavalues(SignalId(signal)) {
+            if self.carries_metavalues(SignalId(signal)) && read.contains(&signal) {
                 self.driven_companion(SignalId(signal));
             }
             if self.composite_holds_codes(SignalId(signal)) {

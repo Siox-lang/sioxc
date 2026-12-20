@@ -631,6 +631,16 @@ pub(super) fn write_dynamic_place<'ctx>(
         StaticPlaceRoot::Signal(signal) => {
             let value =
                 stage_signal_part(context, module, builder, signal, value, offset, place.width)?;
+            // Its companion takes the codes of what is written there, as at
+            // a constant place.
+            if let (Some(&companion), Some(metadata)) = (design.meta_of.get(&signal.0), metadata) {
+                let region = place_companion(context, builder, Some(metadata), place.width)?;
+                let root = companion_type(context, place.root_width)?.const_zero();
+                let ones = companion_type(context, place.width)?.const_all_ones();
+                let value = insert_dynamic_companion(builder, root, region, offset)?;
+                let mask = insert_dynamic_companion(builder, root, ones, offset)?;
+                stage_signal_masked(module, builder, SignalId(companion), value, mask)?;
+            }
             if design.signals.get(signal.0 as usize)?.range.is_some() {
                 let checked_width = place.root_width.max(64);
                 let checked = if design.signals.get(signal.0 as usize)?.integer {

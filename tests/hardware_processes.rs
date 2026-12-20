@@ -6,8 +6,10 @@
 //! process leaves unwritten, an `inout` port sharing its parent's net, an
 //! element's `::event` and `::old`, a function parameter named as a signal of
 //! the instance, an integer promoted to `real`, element-wise operators on
-//! arrays, a write through a runtime index into a row of a 2-D array, and a
-//! trait method called through a view port.
+//! arrays, a write through a runtime index into a row of a 2-D array, a
+//! trait method called through a view port, and a write through a runtime
+//! index into one packed signal. A process that can make no metavalue writes
+//! no codes.
 #![cfg(feature = "llvm")]
 
 use std::process::Command;
@@ -43,6 +45,23 @@ fn run(name: &str, source: &str, processes: bool, wave: Option<&std::path::Path>
         text += &String::from_utf8_lossy(&ran.stderr);
     }
     text
+}
+
+/// The IR `source`'s tests are built from, with hardware as processes.
+fn ir(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_hw_processes_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.siox"));
+    std::fs::write(&file, source).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["-Z", "hardware-processes"])
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "--emit", "ir"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{name} did not lower");
+    String::from_utf8_lossy(&built.stdout).to_string()
 }
 
 fn have_clang() -> bool {
@@ -393,4 +412,67 @@ impl T {
 ",
         &["sender heard 40 receiver heard 3"],
     );
+}
+
+#[test]
+fn a_runtime_index_into_one_signal_keeps_its_codes() {
+    both(
+        "dynx",
+        "module dynx;
+use std::bits::unsigned;
+use std::logic::Logic;
+entity W { clk: Bit in, index: integer in, data: Logic in, q: Logic out }
+impl W {
+    let word: unsigned<7..0> = \"00000000\";
+    if clk.rising() { word[index] = data; }
+    q = word[index];
+}
+#[test]
+entity T {}
+impl T {
+    let clk: Bit = '0';
+    let index: integer = 2;
+    let data: Logic = 'X';
+    let q: Logic;
+    let w: W = { .clk = clk, .index = index, .data = data, .q = q };
+    await 1ns;
+    clk = '1';
+    await 1ns;
+    print!(\"q {}\", q);
+    index = 3;
+    await 1ns;
+    print!(\"other {}\", q);
+}
+",
+        &["q 'X'", "other '0'"],
+    );
+}
+
+#[test]
+fn a_process_that_makes_no_metavalue_keeps_no_codes() {
+    let source = "module clean;
+use std::bits::unsigned;
+entity Count { clk: Bit in, q: unsigned<8> out }
+impl Count {
+    let n: unsigned<8> = 0;
+    if clk.rising() { n = n + 1; }
+    q = n;
+}
+#[test]
+entity T {}
+impl T {
+    let clk: Bit = '0';
+    let c: Count = { .clk = clk };
+    await 1ns;
+    clk = '1';
+    await 1ns;
+    print!(\"q {}\", c.q);
+}
+";
+    let lowered = ir("clean", source);
+    assert!(
+        !lowered.contains("$meta"),
+        "a counter of a `Bit` clock has no companion:\n{lowered}"
+    );
+    both("clean", source, &["q 1"]);
 }
