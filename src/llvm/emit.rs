@@ -274,6 +274,19 @@ pub(crate) fn build_module_with_debug<'ctx>(
     sources: Option<&siox::diag::SourceMap>,
     debug: bool,
 ) -> Result<Module<'ctx>, String> {
+    build_module_guarded(ctx, design, sources, sources, debug)
+}
+
+/// Build a module whose process code `guard` locates when it has no native
+/// lowering. Only `sources` reaches the module itself: runtime diagnostic
+/// locations, and source DWARF when `debug`.
+pub(crate) fn build_module_guarded<'ctx>(
+    ctx: &'ctx Context,
+    design: &Design,
+    guard: Option<&siox::diag::SourceMap>,
+    sources: Option<&siox::diag::SourceMap>,
+    debug: bool,
+) -> Result<Module<'ctx>, String> {
     // Reject IR a backend can't compile (bad ids, Unknown, unknown widths)
     // with a clear message rather than emitting malformed LLVM (B0).
     let issues = design.validate();
@@ -351,8 +364,8 @@ pub(crate) fn build_module_with_debug<'ctx>(
     // A compiled source's process code that has no native lowering is a
     // compile error. Hand-built fixtures without sources still reach the
     // runtime's own `PROCESS_UNSUPPORTED` status, which stays transactional.
-    if sources.is_some() {
-        super::process::reject_unsupported_blocks(design, sources, &cg.canonical)?;
+    if guard.is_some() {
+        super::process::reject_unsupported_blocks(design, guard, &cg.canonical)?;
     }
     super::process::declare_state(ctx, &cg.module, design);
     cg.declare();
@@ -376,8 +389,8 @@ pub(crate) fn build_module_with_debug<'ctx>(
         &cg.canonical,
         debug_info.as_ref(),
     );
-    if sources.is_some() {
-        super::process::reject_unlowered_returns(&cg.module, design, sources)?;
+    if guard.is_some() {
+        super::process::reject_unlowered_returns(&cg.module, design, guard)?;
     }
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);
