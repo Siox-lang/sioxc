@@ -7,7 +7,8 @@ use super::{Binding, Environment, LocalKey, Reason, SelectedFunction, Value};
 use crate::resolve::declarations::{AppliedArguments, DeclarationIndex};
 use crate::resolve::{DefId, DefKind, Resolved};
 use crate::syntax::ast::{
-    BinOp, Expr, FnDecl, FnParam, GenericArg, Ident, ImplItem, Path, StructDecl, Type, UnOp,
+    BinOp, ConstDecl, Expr, FnDecl, FnParam, GenericArg, Ident, ImplItem, Path, StructDecl, Type,
+    UnOp,
 };
 use crate::types::enum_values::EnumValues;
 
@@ -59,7 +60,7 @@ impl<'i, 'a> Source<'i, 'a> {
     pub(crate) fn word(&self, value: Value) -> Option<i64> {
         match value {
             Value::Integer(value) => i64::try_from(value).ok(),
-            Value::Natural(_) | Value::Real(_) => None,
+            Value::Wide(_) | Value::Natural(_) | Value::Real(_) => None,
             Value::Character(ch) => Some(i64::from(u32::from(ch))),
             Value::Enum { discriminant, .. } => Some(discriminant as i64),
             Value::Variant { owner, variant } => Some(self.enums?.value(owner, variant)? as i64),
@@ -437,7 +438,7 @@ impl<'i, 'a> Source<'i, 'a> {
 
     pub(super) fn value_type(&self, value: &Value) -> Option<DefId> {
         match value {
-            Value::Integer(_) => self.resolved().builtin("integer"),
+            Value::Integer(_) | Value::Wide(_) => self.resolved().builtin("integer"),
             Value::Natural(_) => self.resolved().builtin("natural"),
             Value::Real(_) => self.resolved().builtin("real"),
             Value::Character(_) => self.resolved().builtin("Char"),
@@ -643,6 +644,14 @@ impl<'i, 'a> Source<'i, 'a> {
         let family = self.declarations.scalar_type_id(base)?;
         let (rung, signed) = crate::types::numeric_rung(self.resolved(), family)?;
         (rung == 1).then(|| (index.as_deref().cloned(), signed))
+    }
+
+    /// Whether the interpreter alone folds this constant: a sized packed
+    /// word whose initializer is closed. No stage may fold it another way.
+    pub(crate) fn owns_word(&self, constant: &ConstDecl) -> bool {
+        self.packed_word_index(&constant.ty)
+            .is_some_and(|(index, _)| index.is_some())
+            && self.closed_word(&constant.value, &mut HashSet::new())
     }
 
     /// Whether a packed word's initializer folds at a width: literals,
@@ -1234,6 +1243,14 @@ impl<'i, 'a> Source<'i, 'a> {
                 BinOp::Or => return Some(Value::Integer(left | right)),
                 _ => left.cmp(right),
             },
+            (Value::Integer(_) | Value::Wide(_), Value::Integer(_) | Value::Wide(_)) => {
+                let (left, right) = (left.exact()?, right.exact()?);
+                match op {
+                    BinOp::And => return Some(Value::from_exact(left.and(&right))),
+                    BinOp::Or => return Some(Value::from_exact(left.or(&right))),
+                    _ => left.cmp(&right),
+                }
+            }
             (Value::Natural(left), Value::Natural(right)) => match op {
                 BinOp::And => return Some(Value::Natural(left & right)),
                 BinOp::Or => return Some(Value::Natural(left | right)),

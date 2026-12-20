@@ -140,19 +140,14 @@ pub(super) fn materialize_value<T: ConstantTarget>(
         ) => ProcessNumber::Real(value.to_bits()),
         // A packed word's bits, low word first, already wrapped at its width:
         // a signed word's negative value is its two's complement.
-        (Value::Integer(value), LayoutKind::Packed { width, signed, .. }) => {
-            let value = match u128::try_from(*value) {
-                Ok(value) => value,
-                Err(_) if *signed && (1..=u128::BITS).contains(width) => {
-                    *value as u128 & (u128::MAX >> (u128::BITS - *width))
-                }
-                Err(_) => return None,
-            };
-            if *width > u128::BITS || (*width < u128::BITS && value >> *width != 0) {
+        (Value::Integer(_) | Value::Wide(_), LayoutKind::Packed { width, signed, .. }) => {
+            let value = value.exact()?;
+            // The interpreter already wrapped it: a value that does not
+            // round-trip through the word is not this word's.
+            if value.wrap(*width, *signed) != value {
                 return None;
             }
-            let words = usize::try_from(width.div_ceil(64).max(1)).ok()?;
-            ProcessNumber::Integer([value as u64, (value >> 64) as u64][..words].to_vec())
+            ProcessNumber::Integer(value.words(*width))
         }
         (
             Value::Character(value),
@@ -467,6 +462,7 @@ impl<'l, 'a> EnumConstants<'l, 'a> {
                         Value::Integer(_) => self.primitive_type(ty, "integer"),
                         Value::Character(_) => self.primitive_type(ty, "Char"),
                         Value::Natural(_)
+                        | Value::Wide(_)
                         | Value::Real(_)
                         | Value::Array { .. }
                         | Value::Record { .. }
