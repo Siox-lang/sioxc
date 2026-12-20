@@ -2431,10 +2431,7 @@ fn instance_array_statements(
             body,
             ..
         } if touches(statement) => {
-            let (Some(left), Some(right)) = (literal_arithmetic(lo), literal_arithmetic(hi)) else {
-                return vec![statement.clone()];
-            };
-            let (Ok(left), Ok(right)) = (i64::try_from(left), i64::try_from(right)) else {
+            let (Some(left), Some(right)) = (literal_i64(lo), literal_i64(hi)) else {
                 return vec![statement.clone()];
             };
             crate::ir::lower_helpers::loop_range(left, right)
@@ -15995,9 +15992,7 @@ fn value_ref_with_type_shared(
             && matches!(expression, ast::Expr::Unary { op: ast::UnOp::Neg, rhs, .. }
                 if matches!(rhs.as_ref(), ast::Expr::Int { .. }))
         {
-            if let Some(integer) =
-                literal_arithmetic(expression).and_then(|v| i64::try_from(v).ok())
-            {
+            if let Some(integer) = literal_i64(expression) {
                 let ty = crate::types::Ty::Integer;
                 let width = ty.bit_width();
                 return push_value(
@@ -16020,13 +16015,8 @@ fn value_ref_with_type_shared(
             Some(folded),
         ) = (target, literal_arithmetic(expression))
         {
-            if (1..=128).contains(&len) {
-                let pattern = if len == 128 {
-                    folded as u128
-                } else {
-                    (folded as u128) & ((1u128 << len) - 1)
-                };
-                let words = vec![pattern as u64, (pattern >> 64) as u64];
+            if len > 0 {
+                let words = folded.words(len);
                 let kind = ProcessValueKind::Number(ProcessNumber::Integer(words));
                 return push_value(span, Some(ty), Some(len), kind, context);
             }
@@ -18806,41 +18796,40 @@ fn parse_number(text: &str, ty: Option<&crate::types::Ty>) -> ProcessNumber {
     ProcessNumber::Integer(parse_digits_words(digits, radix))
 }
 
-/// The exact value of arithmetic on integer literals alone (`0 - 5`):
-/// `None` for anything else or on `i128` overflow. Division truncates toward
-/// zero and `%` takes the dividend's sign.
-pub(super) fn literal_arithmetic(expression: &ast::Expr) -> Option<i128> {
-    match expression {
-        ast::Expr::Int { text, .. } => {
-            let ProcessNumber::Integer(words) = parse_number(text, None) else {
-                return None;
-            };
-            let value = match words.as_slice() {
-                [] => 0u128,
-                [low] => u128::from(*low),
-                [low, high] => u128::from(*low) | (u128::from(*high) << 64),
-                _ => return None,
-            };
-            i128::try_from(value).ok()
-        }
-        ast::Expr::Unary {
-            op: ast::UnOp::Neg,
-            rhs,
-            ..
-        } => literal_arithmetic(rhs)?.checked_neg(),
-        ast::Expr::Binary { op, lhs, rhs, .. } => {
-            let (left, right) = (literal_arithmetic(lhs)?, literal_arithmetic(rhs)?);
-            match op {
-                ast::BinOp::Add => left.checked_add(right),
-                ast::BinOp::Sub => left.checked_sub(right),
-                ast::BinOp::Mul => left.checked_mul(right),
-                ast::BinOp::Div => left.checked_div(right),
-                ast::BinOp::Rem => left.checked_rem(right),
-                _ => None,
+/// The exact value of arithmetic on integer literals alone (`0 - 5`), from
+/// the shared constant evaluator, past `i128` too: `None` for anything
+/// else. Division truncates toward zero and `%` takes the dividend's sign.
+pub(super) fn literal_arithmetic(expression: &ast::Expr) -> Option<crate::types::consteval::Wide> {
+    fn closed(expression: &ast::Expr) -> bool {
+        match expression {
+            ast::Expr::Int { text, .. } => !text.contains('.'),
+            ast::Expr::Unary {
+                op: ast::UnOp::Neg,
+                rhs,
+                ..
+            } => closed(rhs),
+            ast::Expr::Binary { op, lhs, rhs, .. } => {
+                matches!(
+                    op,
+                    ast::BinOp::Add
+                        | ast::BinOp::Sub
+                        | ast::BinOp::Mul
+                        | ast::BinOp::Div
+                        | ast::BinOp::Rem
+                ) && closed(lhs)
+                    && closed(rhs)
             }
+            _ => false,
         }
-        _ => None,
     }
+    closed(expression)
+        .then(|| crate::types::consteval::exact_integer(expression))
+        .flatten()
+}
+
+/// A literal sum's number as an `i64`, when it is one.
+fn literal_i64(expression: &ast::Expr) -> Option<i64> {
+    i64::try_from(literal_arithmetic(expression)?.to_i128()?).ok()
 }
 
 /// Accumulate arbitrary-width digits into low-word-first storage.

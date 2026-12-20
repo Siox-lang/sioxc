@@ -426,6 +426,14 @@ pub(crate) fn integer<'a>(
     )
 }
 
+/// The exact number of closed integer arithmetic, past `i128` too.
+pub(crate) fn exact_integer(expression: &Expr) -> Option<Wide> {
+    let environment = ConstantExpressions(|_: &Path| None, std::marker::PhantomData);
+    evaluate_value(expression, &environment, None, 0)
+        .ok()?
+        .exact()
+}
+
 pub(crate) fn evaluate(
     expression: &Expr,
     environment: &dyn Environment,

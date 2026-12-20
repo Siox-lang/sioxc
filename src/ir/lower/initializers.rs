@@ -893,11 +893,7 @@ impl<'a> Lowering<'a> {
         // value is sign-extended; the caller truncates to the signal's width.
         if !matches!(expression, ast::Expr::Int { .. }) {
             if let Some(value) = super::source_processes::literal_arithmetic(expression) {
-                let pattern = value as u128;
-                let fill = if value < 0 { u64::MAX } else { 0 };
-                let mut words = vec![pattern as u64, (pattern >> 64) as u64];
-                words.resize(64, fill);
-                return Some(words);
+                return Some(value.words(64 * 64));
             }
         }
         // An element of a constant table (`= TABLE[1]`, #357).
