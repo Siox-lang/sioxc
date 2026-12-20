@@ -198,6 +198,11 @@ impl<'a> SelectedFunction<'a> {
     }
 }
 
+/// An integer literal's exact value, as every stage reads a number.
+pub(crate) fn literal_number(text: &str) -> Option<i128> {
+    i128::try_from(unsigned_lit_magnitude(text)?).ok()
+}
+
 /// A stage supplies declaration identities and bound values without upward
 /// dependencies. Unsupported operations remain unknown, never fabricated.
 pub(crate) trait Environment {
@@ -214,7 +219,7 @@ pub(crate) trait Environment {
     }
 
     fn literal(&self, text: &str) -> Option<i128> {
-        i128::try_from(unsigned_lit_magnitude(text)?).ok()
+        literal_number(text)
     }
 
     fn literal_value(&self, text: &str) -> Option<Value> {
@@ -612,7 +617,12 @@ impl<'a> Interpreter<'a> {
                     .ok_or_else(|| fail(Reason::Unsupported))?,
                 None => Value::Character(*ch),
             },
-            Expr::Path(path) => self.path_value(path, depth)?,
+            Expr::Path(path) => match self.path_value(path, depth)? {
+                // A packed word already holds its declared width, which is
+                // no native integer word: a `signed<65>` reads in full.
+                (value, true) => return Ok(value),
+                (value, false) => value,
+            },
             Expr::Range { lo, hi, .. } => {
                 let left = self.expression(lo, None, depth + 1)?;
                 let right = self.expression(hi, None, depth + 1)?;
@@ -803,7 +813,8 @@ impl<'a> Interpreter<'a> {
         self.expression(expression, peer.enum_owner(), depth)
     }
 
-    fn path_value(&mut self, path: &Path, depth: u32) -> Result<Value, NotConstant> {
+    /// A named value, and whether it is a constant packed word.
+    fn path_value(&mut self, path: &Path, depth: u32) -> Result<(Value, bool), NotConstant> {
         let fail = || NotConstant {
             span: path.span,
             reason: Reason::UnknownConstant,
@@ -819,16 +830,21 @@ impl<'a> Interpreter<'a> {
                 .map(|binding| binding.value.clone())
         });
         if let Some(value) = local {
-            value.ok_or_else(fail)
-        } else {
-            match environment.binding(path).ok_or_else(fail)? {
-                Binding::Value(value) => Ok(value),
-                Binding::Expression(value) => self.expression(value, None, depth + 1),
-                Binding::TypedExpression { value, ty } => {
-                    self.declared_expression(value, ty, None, depth + 1)
-                }
-            }
+            return Ok((value.ok_or_else(fail)?, false));
         }
+        Ok(match environment.binding(path).ok_or_else(fail)? {
+            Binding::Value(value) => (value, false),
+            Binding::Expression(value) => (self.expression(value, None, depth + 1)?, false),
+            Binding::TypedExpression { value, ty } => {
+                let packed = environment
+                    .source()
+                    .is_some_and(|source| source.packed_word_index(ty).is_some());
+                (
+                    self.declared_expression(value, ty, None, depth + 1)?,
+                    packed,
+                )
+            }
+        })
     }
 
     fn select_arm<'m>(
@@ -880,7 +896,7 @@ impl<'a> Interpreter<'a> {
                 Ok(false)
             }
             Pattern::Path(path) => {
-                let other = self.path_value(path, depth + 1)?;
+                let (other, _) = self.path_value(path, depth + 1)?;
                 let other = self.checked_value(other, path.span)?;
                 equivalent(&other).ok_or_else(fail)
             }

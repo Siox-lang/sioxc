@@ -190,12 +190,12 @@ impl<'a> Interpreter<'a> {
         let ty = self.instantiated_type(ty).ok_or_else(fail)?;
         let ty = ty.as_ref();
         // An unsized word (`rhs: unsigned`) keeps the general path.
-        if let Some(Some(index)) = self
+        if let Some((Some(index), signed)) = self
             .environment
             .source()
             .and_then(|source| source.packed_word_index(ty))
         {
-            return self.packed_word(expression, &index, ty, depth);
+            return self.packed_word(expression, &index, signed, ty, depth);
         }
         let expected = self.environment.source().and_then(|source| {
             let id = source.type_id(ty, receiver)?;
@@ -259,20 +259,22 @@ impl<'a> Interpreter<'a> {
         self.checked_value(value, expr_span(expression))
     }
 
-    /// A packed word stores the low bits of an unsigned number. An operator
-    /// keeps its receiver's format (language.md 3.25): each result wraps at
-    /// its receiver's width, and a literal takes its peer's. Arithmetic on
-    /// literals alone is exact, whatever the stage's native word.
+    /// A packed word stores the low bits of an unsigned or, two's
+    /// complement, a signed number. An operator keeps its receiver's format
+    /// (language.md 3.25): each result wraps at its receiver's width, and a
+    /// literal takes its peer's. Arithmetic on literals alone is exact,
+    /// whatever the stage's native word.
     fn packed_word(
         &mut self,
         expression: &Expr,
         index: &Expr,
+        signed: bool,
         ty: &Type,
         depth: u32,
     ) -> Result<Value, NotConstant> {
         let (width, _, _) = self.array_bounds(Some(index), None, true, depth + 1, type_span(ty))?;
         let (value, _) = self.packed_operand(expression, depth + 1)?;
-        wrap_word(value, width)
+        wrap_word(value, Word { width, signed })
             .map(Value::Integer)
             .ok_or(NotConstant {
                 span: expr_span(expression),
@@ -280,13 +282,13 @@ impl<'a> Interpreter<'a> {
             })
     }
 
-    /// One operand of a packed-word expression and its width, `None` for an
+    /// One operand of a packed-word expression and its format, `None` for an
     /// integer or a literal. Calls and locals are not evaluated at a width.
     fn packed_operand(
         &mut self,
         expression: &Expr,
         depth: u32,
-    ) -> Result<(i128, Option<u32>), NotConstant> {
+    ) -> Result<(i128, Option<Word>), NotConstant> {
         let fail = |reason| NotConstant {
             span: expr_span(expression),
             reason,
@@ -316,13 +318,13 @@ impl<'a> Interpreter<'a> {
                         .environment
                         .source()
                         .ok_or_else(|| fail(Reason::Unsupported))?;
-                    if let Some(index) = source.packed_word_index(ty) {
+                    if let Some((index, signed)) = source.packed_word_index(ty) {
                         let index = index.ok_or_else(|| fail(Reason::Unsupported))?;
                         let (width, _, _) =
                             self.array_bounds(Some(&index), None, true, depth + 1, path.span)?;
-                        let value = self.packed_word(value, &index, ty, depth + 1)?;
+                        let value = self.packed_word(value, &index, signed, ty, depth + 1)?;
                         let value = value.integer().ok_or_else(|| fail(Reason::Unsupported))?;
-                        return Ok((value, Some(width)));
+                        return Ok((value, Some(Word { width, signed })));
                     }
                 }
             }
@@ -331,14 +333,20 @@ impl<'a> Interpreter<'a> {
                 rhs,
                 ..
             } => {
-                let (value, width) = self.packed_operand(rhs, depth + 1)?;
-                if let Some(width) = width {
+                let (value, word) = self.packed_operand(rhs, depth + 1)?;
+                if let Some(word) = word {
                     let value = match op {
                         UnOp::Neg => value.wrapping_neg(),
                         _ => !value,
                     };
-                    let value = wrap_word(value, width).ok_or_else(|| fail(Reason::Overflow))?;
-                    return Ok((value, Some(width)));
+                    let value = wrap_word(value, word).ok_or_else(|| fail(Reason::Overflow))?;
+                    return Ok((value, Some(word)));
+                }
+                // A negative literal is exact, whatever the stage's native
+                // word: `-18446744073709551616` for a `signed<65>`.
+                if matches!(op, UnOp::Neg) {
+                    let value = value.checked_neg().ok_or_else(|| fail(Reason::Overflow))?;
+                    return Ok((value, None));
                 }
             }
             Expr::Binary { op, lhs, rhs, .. }
@@ -347,19 +355,28 @@ impl<'a> Interpreter<'a> {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 ) =>
             {
-                let (left, left_width) = self.packed_operand(lhs, depth + 1)?;
-                let (right, right_width) = self.packed_operand(rhs, depth + 1)?;
-                let width = match (left_width, right_width) {
-                    (Some(width), _) => Some(width),
-                    (None, Some(width)) if Self::numeric_literal_parts(lhs).is_some() => {
-                        Some(width)
-                    }
+                let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
+                let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+                let word = match (left_word, right_word) {
+                    (Some(word), _) => Some(word),
+                    (None, Some(word)) if Self::numeric_literal_parts(lhs).is_some() => Some(word),
                     // An integer receiver's result type is not a packed word.
                     (None, Some(_)) => return Err(fail(Reason::Unsupported)),
                     (None, None) => None,
                 };
-                let value = word_operation(op, left, right, width).map_err(fail)?;
-                return Ok((value, width));
+                // A literal operand is stored at its peer's format first:
+                // `200` beside a `signed<8>` is -56. A shift count is a count.
+                if let Some(word) = word.filter(|_| !matches!(op, BinOp::Shl | BinOp::Shr)) {
+                    let wrap = |value| wrap_word(value, word).unwrap_or(value);
+                    if left_word.is_none() {
+                        left = wrap(left);
+                    }
+                    if right_word.is_none() {
+                        right = wrap(right);
+                    }
+                }
+                let value = word_operation(op, left, right, word).map_err(fail)?;
+                return Ok((value, word));
             }
             Expr::IfExpr {
                 cond, then, els, ..
@@ -968,20 +985,43 @@ impl<'a> Interpreter<'a> {
     }
 }
 
-/// The low `width` bits of an unsigned number. Past 126 bits the value must
-/// already be a non-negative number, since it is not wrapped.
-fn wrap_word(value: i128, width: u32) -> Option<i128> {
-    if width < 127 {
-        Some(value.rem_euclid(1 << width))
-    } else {
-        (value >= 0).then_some(value)
+/// A packed word's format: its width and whether it is two's complement.
+#[derive(Clone, Copy)]
+struct Word {
+    width: u32,
+    signed: bool,
+}
+
+impl Word {
+    /// Whether every result wraps in the interpreter's 128-bit number.
+    fn modular(self) -> bool {
+        self.width < if self.signed { 129 } else { 127 }
     }
 }
 
-/// One operation at a packed width (wrapping, logical shifts that run out
-/// at the width) or, with no width, on exact integers.
-fn word_operation(op: &BinOp, left: i128, right: i128, width: Option<u32>) -> Result<i128, Reason> {
-    let modular = width.is_some_and(|width| width < 127);
+/// The value of a word's low `width` bits: unsigned, or two's complement.
+/// Past the modular widths the value must already fit, since it is not
+/// wrapped.
+fn wrap_word(value: i128, word: Word) -> Option<i128> {
+    let Word { width, signed } = word;
+    if width == 0 {
+        Some(0)
+    } else if signed && word.modular() {
+        let unused = i128::BITS - width;
+        Some(value.wrapping_shl(unused) >> unused)
+    } else if word.modular() {
+        Some(value.rem_euclid(1 << width))
+    } else {
+        (signed || value >= 0).then_some(value)
+    }
+}
+
+/// One operation at a packed format (wrapping; logical shifts, arithmetic
+/// for a signed word, that run out at the width) or, with no format, on
+/// exact integers. Signed `/` truncates and `%` takes the dividend's sign,
+/// as std::bits does.
+fn word_operation(op: &BinOp, left: i128, right: i128, word: Option<Word>) -> Result<i128, Reason> {
+    let modular = word.is_some_and(Word::modular);
     let value = match op {
         BinOp::Add if modular => left.wrapping_add(right),
         BinOp::Sub if modular => left.wrapping_sub(right),
@@ -990,17 +1030,18 @@ fn word_operation(op: &BinOp, left: i128, right: i128, width: Option<u32>) -> Re
         BinOp::Sub => left.checked_sub(right).ok_or(Reason::Overflow)?,
         BinOp::Mul => left.checked_mul(right).ok_or(Reason::Overflow)?,
         BinOp::Div | BinOp::Rem if right == 0 => return Err(Reason::DivisionByZero),
+        BinOp::Div if modular => left.wrapping_div(right),
+        BinOp::Rem if modular => left.wrapping_rem(right),
         BinOp::Div => left.checked_div(right).ok_or(Reason::Overflow)?,
         BinOp::Rem => left.checked_rem(right).ok_or(Reason::Overflow)?,
         BinOp::Shl | BinOp::Shr => {
             let shift = u32::try_from(right).map_err(|_| Reason::InvalidShift)?;
-            match (op, width) {
-                // A logical shift by the width or more produces zero.
-                (_, Some(width)) if shift >= width => 0,
-                (BinOp::Shl, Some(width)) if width < 127 => {
-                    left.rem_euclid(1 << (width - shift)) << shift
-                }
-                (BinOp::Shr, Some(_)) => left >> shift,
+            match (op, word) {
+                // Shifted out entirely: zero, or a signed word's sign.
+                (BinOp::Shr, Some(word)) if word.signed => left >> shift.min(i128::BITS - 1),
+                (_, Some(word)) if shift >= word.width => 0,
+                (BinOp::Shl, Some(_)) if modular => left.wrapping_shl(shift),
+                (BinOp::Shr, Some(_)) => left >> shift.min(i128::BITS - 1),
                 _ if shift >= i128::BITS => return Err(Reason::InvalidShift),
                 (BinOp::Shl, _) => left
                     .checked_mul(1 << shift)
@@ -1013,8 +1054,8 @@ fn word_operation(op: &BinOp, left: i128, right: i128, width: Option<u32>) -> Re
         BinOp::Or => left | right,
         _ => return Err(Reason::Unsupported),
     };
-    match width {
-        Some(width) => wrap_word(value, width).ok_or(Reason::Overflow),
+    match word {
+        Some(word) => wrap_word(value, word).ok_or(Reason::Overflow),
         None => Ok(value),
     }
 }

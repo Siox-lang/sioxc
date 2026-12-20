@@ -16,12 +16,20 @@ impl Lowering<'_> {
             return false;
         };
         let mut layout = self.source_layout(&declaration.ty, scope);
-        let Some(value) = self.materialize_constant(&value, &mut layout) else {
+        let Some(materialized) = self.materialize_constant(&value, &mut layout) else {
             return false;
         };
         let mut words = Vec::new();
-        match &value {
-            Val::Scalar(value) => match value {
+        match &materialized {
+            Val::Scalar(materialized) => match materialized {
+                // A signed word's narrow value is its number, not its bits.
+                Expr::Const(_)
+                    if matches!(layout.kind, LayoutKind::Packed { signed: true, .. }) =>
+                {
+                    if let Some(word) = value.integer().and_then(|v| i64::try_from(v).ok()) {
+                        words.push((String::new(), word));
+                    }
+                }
                 Expr::Const(word) => {
                     let signed = matches!(
                         layout.kind,
@@ -53,7 +61,8 @@ impl Lowering<'_> {
         for (member, word) in words {
             self.free_fns.constant_words.insert((owner, member), word);
         }
-        let value = self.bind_value_layout(value, layout, ast::expr_span(&declaration.value));
+        let value =
+            self.bind_value_layout(materialized, layout, ast::expr_span(&declaration.value));
         match value {
             Val::Scalar(value) => {
                 self.const_values.insert((owner, String::new()), value);
@@ -129,9 +138,16 @@ pub(super) fn materialize_value<T: ConstantTarget>(
                 ..
             },
         ) => ProcessNumber::Real(value.to_bits()),
-        // A packed word's bits, low word first, already wrapped at its width.
-        (Value::Integer(value), LayoutKind::Packed { width, .. }) => {
-            let value = u128::try_from(*value).ok()?;
+        // A packed word's bits, low word first, already wrapped at its width:
+        // a signed word's negative value is its two's complement.
+        (Value::Integer(value), LayoutKind::Packed { width, signed, .. }) => {
+            let value = match u128::try_from(*value) {
+                Ok(value) => value,
+                Err(_) if *signed && (1..=u128::BITS).contains(width) => {
+                    *value as u128 & (u128::MAX >> (u128::BITS - *width))
+                }
+                Err(_) => return None,
+            };
             if *width > u128::BITS || (*width < u128::BITS && value >> *width != 0) {
                 return None;
             }

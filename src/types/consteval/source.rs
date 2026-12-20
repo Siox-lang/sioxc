@@ -625,9 +625,11 @@ impl<'i, 'a> Source<'i, 'a> {
         Some(Binding::Value(Value::Variant { owner, variant }))
     }
 
-    /// The width index of the registered packed word (`unsigned<8>`), whose
-    /// storage is the low bits of an unsigned number. `Some(None)` is unsized.
-    pub(super) fn packed_word_index(&self, ty: &Type) -> Option<Option<Expr>> {
+    /// The width index of a registered integer word and whether it is two's
+    /// complement: `unsigned<8>` stores the low bits of an unsigned number,
+    /// `signed<8>` of a signed one, by their lang roles. `(None, _)` is
+    /// unsized.
+    pub(super) fn packed_word_index(&self, ty: &Type) -> Option<(Option<Expr>, bool)> {
         let normalized = self.declarations.normalize_type(ty)?;
         let Type::Indexed {
             base,
@@ -638,8 +640,9 @@ impl<'i, 'a> Source<'i, 'a> {
         else {
             return None;
         };
-        let word = self.resolved().lang("packed_word")?;
-        (self.declarations.scalar_type_id(base) == Some(word)).then(|| index.as_deref().cloned())
+        let family = self.declarations.scalar_type_id(base)?;
+        let (rung, signed) = crate::types::numeric_rung(self.resolved(), family)?;
+        (rung == 1).then(|| (index.as_deref().cloned(), signed))
     }
 
     /// Whether a packed word's initializer folds at a width: literals,
