@@ -1029,6 +1029,9 @@ fn word_operation(op: &BinOp, left: i128, right: i128, word: Option<Word>) -> Re
         BinOp::Add => left.checked_add(right).ok_or(Reason::Overflow)?,
         BinOp::Sub => left.checked_sub(right).ok_or(Reason::Overflow)?,
         BinOp::Mul => left.checked_mul(right).ok_or(Reason::Overflow)?,
+        // A packed word's quotient and remainder by zero are 0, as at run
+        // time (language.md 3.25); an exact integer's are an error.
+        BinOp::Div | BinOp::Rem if right == 0 && word.is_some() => 0,
         BinOp::Div | BinOp::Rem if right == 0 => return Err(Reason::DivisionByZero),
         BinOp::Div if modular => left.wrapping_div(right),
         BinOp::Rem if modular => left.wrapping_rem(right),

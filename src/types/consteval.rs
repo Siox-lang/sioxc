@@ -896,8 +896,11 @@ impl<'a> Interpreter<'a> {
                 Ok(false)
             }
             Pattern::Path(path) => {
-                let (other, _) = self.path_value(path, depth + 1)?;
-                let other = self.checked_value(other, path.span)?;
+                // A packed word holds its declared width, as an operand does.
+                let other = match self.path_value(path, depth + 1)? {
+                    (other, true) => other,
+                    (other, false) => self.checked_value(other, path.span)?,
+                };
                 equivalent(&other).ok_or_else(fail)
             }
             Pattern::CharLit { ch, .. } => {

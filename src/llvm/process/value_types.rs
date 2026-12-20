@@ -531,6 +531,17 @@ fn process_value_signed_here(
     let Some(value) = design.process_ir.values.get(id.0 as usize) else {
         return Ok(false);
     };
+    // A literal past the kernel word is the non-negative number it spells,
+    // though the checker names it `integer`: sign-extended, `0x7FFF..F`
+    // (127 bits) read as -1 and `0x7FFF..F + 1` came out 0.
+    if matches!(
+        value.kind,
+        ProcessValueKind::Number(ProcessNumber::Integer(_))
+    ) && matches!(value.ty, None | Some(siox::types::Ty::Integer))
+        && value.bit_width.is_some_and(|width| width > 64)
+    {
+        return Ok(false);
+    }
     let event = matches!(
         value.kind,
         ProcessValueKind::Signal {
