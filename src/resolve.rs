@@ -3462,9 +3462,8 @@ impl<'a> Resolver<'a> {
             return;
         };
         let at = Span {
-            file: p.span.file,
-            start: p.span.start,
             end: p.span.start,
+            ..p.span
         };
         self.out.uses.insert(at, receiver);
         self.out.implicit_fields.insert(p.span, field);
@@ -4223,9 +4222,8 @@ pub fn rewrite_implicit_fields(modules: &mut [Module], resolved: &Resolved) {
                     if let Some(field) = resolved.implicit_field(path.span) {
                         let span = path.span;
                         let at = Span {
-                            file: span.file,
-                            start: span.start,
                             end: span.start,
+                            ..span
                         };
                         *e = Expr::Field {
                             base: Box::new(Expr::Path(Path {

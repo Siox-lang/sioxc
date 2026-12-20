@@ -722,7 +722,10 @@ pub(in crate::ir) fn label_chain(
         }
     }
     let at = ast::expr_span(index);
-    let fresh = crate::diag::Span::new(at.file, at.start..at.start);
+    let fresh = crate::diag::Span {
+        end: at.start,
+        ..at
+    };
     let literal = |label: i64| {
         let int = ast::Expr::Int {
             text: label.unsigned_abs().to_string(),

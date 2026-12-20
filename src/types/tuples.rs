@@ -652,7 +652,11 @@ fn call_spans(e: &Expr) -> Vec<Span> {
 fn fresh(span: Span, offset: &mut u32) -> Span {
     *offset += 1;
     let at = span.start.saturating_add(*offset).min(span.end);
-    Span::new(span.file, at..at)
+    Span {
+        start: at,
+        end: at,
+        ..span
+    }
 }
 
 #[cfg(test)]

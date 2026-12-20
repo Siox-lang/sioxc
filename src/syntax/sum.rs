@@ -463,9 +463,8 @@ struct Lowering<'a> {
 /// collided. Kept in the user's file, as privacy reads a span's module.
 fn within_keyword(at: crate::diag::Span, length: u32) -> crate::diag::Span {
     crate::diag::Span {
-        file: at.file,
-        start: at.start,
         end: at.start + length,
+        ..at
     }
 }
 

@@ -349,11 +349,7 @@ mod tests {
     use crate::diag::{DiagnosticSink, FileId};
 
     fn span(start: u32, end: u32) -> Span {
-        Span {
-            file: FileId(0),
-            start,
-            end,
-        }
+        Span::new(FileId(0), start..end)
     }
 
     /// A directive at `at` (its own `#[...]`) governing `scope`.

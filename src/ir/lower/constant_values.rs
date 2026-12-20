@@ -499,11 +499,7 @@ mod tests {
     fn shared_constant_materialization_keeps_written_ranges_and_real_bits() {
         let resolved = Resolved::default();
         let functions = FunctionIndex::new(&resolved);
-        let span = crate::diag::Span {
-            file: crate::diag::FileId(0),
-            start: 0,
-            end: 1,
-        };
+        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
         let element = SourceLayout {
             span,
             kind: LayoutKind::Scalar {
