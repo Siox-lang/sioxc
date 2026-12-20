@@ -240,6 +240,18 @@ pub fn emit_module_ir(design: &Design) -> Result<String, String> {
     Ok(module.print_to_string().to_string())
 }
 
+/// Textual LLVM of the module a test executable links, as it is handed to
+/// LLVM's passes: what a testbench costs before optimization.
+pub fn emit_test_module_ir(
+    design: &Design,
+    sources: &siox::diag::SourceMap,
+    debug: bool,
+) -> Result<String, String> {
+    let ctx = Context::create();
+    let module = build_test_module(&ctx, design, Some(sources), debug)?;
+    Ok(module.print_to_string().to_string())
+}
+
 /// Textual LLVM with the same source DWARF as a native debug object.
 pub fn emit_module_ir_with_debug(
     design: &Design,

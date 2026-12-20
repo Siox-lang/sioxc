@@ -176,6 +176,10 @@ pub struct CompileRequest {
     /// Compile a library, as rustc's `--crate-type lib`: an object needs no
     /// single top, and holds every structural root (possibly none).
     pub library: bool,
+    /// Build the design a test executable runs, `#[test]` entities and all,
+    /// and emit it as `emit` asks: `--test --emit ir` prints the testbench's
+    /// Process IR. A test executable or test plan builds it regardless.
+    pub tests: bool,
 }
 
 impl CompileRequest {
@@ -195,7 +199,19 @@ impl CompileRequest {
             crate_identity: None,
             cfg: Vec::new(),
             library: false,
+            tests: false,
         }
+    }
+
+    /// Build the design a test executable runs, whatever is emitted.
+    pub fn with_tests(mut self, tests: bool) -> Self {
+        self.tests = tests;
+        self
+    }
+
+    /// Whether the `#[test]` entities are the roots, under `cfg(test)`.
+    fn builds_tests(&self) -> bool {
+        self.tests || matches!(self.emit, Emit::TestExecutable | Emit::TestPlan)
     }
 
     /// Compile a library (`--crate-type lib`): no single top is required.
@@ -531,9 +547,7 @@ impl Compiler {
                 return result;
             }
         }
-        if request.test_sources.is_some()
-            && !matches!(request.emit, Emit::TestPlan | Emit::TestExecutable)
-        {
+        if request.test_sources.is_some() && !request.builds_tests() {
             result.failure = Some(CompileFailure::new(
                 FailureKind::Input,
                 "test source selection requires a test-plan or test-executable artifact",
@@ -553,7 +567,7 @@ impl Compiler {
             Ok(set)
         };
         let mut entry_options = request.cfg.clone();
-        if matches!(request.emit, Emit::TestExecutable | Emit::TestPlan) {
+        if request.builds_tests() {
             entry_options.push("test".to_string());
         }
         let cfg_sets = cfg_set(&[]).and_then(|host| {
@@ -950,7 +964,7 @@ impl Compiler {
                 }
                 (hierarchy, None)
             }
-            Emit::TestExecutable | Emit::TestPlan => {
+            _ if request.builds_tests() => {
                 let selected = request.test_sources.as_ref().map(|paths| {
                     let key = |path: &Path| {
                         std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -1110,7 +1124,7 @@ impl Compiler {
         }
 
         match request.emit {
-            Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug),
+            Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug, request.tests),
             Emit::Object { .. } => {
                 let output = request
                     .output
@@ -1163,17 +1177,21 @@ impl Compiler {
     }
 
     #[cfg(feature = "llvm")]
-    /// Emit textual LLVM IR for the validated design.
-    fn emit_llvm_ir(&self, result: &mut Compilation, debug: bool) {
-        // The same actionable message `--emit object` gives (#147).
-        if !Self::reject_unresolved_widths(result) {
+    /// Emit textual LLVM IR for the validated design: the module a test
+    /// executable links when `tests` is set.
+    fn emit_llvm_ir(&self, result: &mut Compilation, debug: bool, tests: bool) {
+        // The same actionable message `--emit object` gives (#147). A test
+        // executable fixes its roots' parameters, as its build does.
+        if !tests && !Self::reject_unresolved_widths(result) {
             return;
         }
         if !Self::validate_design(result) {
             return;
         }
         let design = result.design.as_ref().expect("validated design");
-        let emitted = if debug {
+        let emitted = if tests {
+            crate::llvm::emit_test_module_ir(design, &result.sources, debug)
+        } else if debug {
             crate::llvm::emit_module_ir_with_debug(design, &result.sources)
         } else {
             crate::llvm::emit_module_ir(design)
@@ -1189,7 +1207,7 @@ impl Compiler {
     #[cfg(not(feature = "llvm"))]
     /// Stub for builds without the `llvm` feature: reports that the backend is
     /// unavailable rather than silently emitting nothing.
-    fn emit_llvm_ir(&self, result: &mut Compilation, _debug: bool) {
+    fn emit_llvm_ir(&self, result: &mut Compilation, _debug: bool, _tests: bool) {
         result.failure = Some(backend_unavailable());
     }
 

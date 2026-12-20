@@ -44,6 +44,7 @@ mod lower_helpers;
 mod passes;
 pub(crate) mod process;
 pub(crate) mod query;
+mod reduce;
 pub(crate) mod storage;
 
 pub(crate) use derive::derive_scheduler_forms;
@@ -66,6 +67,7 @@ pub use process::*;
 #[cfg(test)]
 use query::render;
 pub use query::{read_set, IndexSite, Process, ProcessKind};
+pub(crate) use reduce::reduce_processes;
 pub use storage::companion_width;
 
 /// `(operator trait, implementing type)` to the `fn` declarations that

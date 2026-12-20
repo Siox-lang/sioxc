@@ -18,7 +18,7 @@ mod process;
 pub use aot::{
     emit_assembly, emit_object, emit_object_with_debug, emit_object_with_sources, emit_test_object,
 };
-pub use emit::{emit_module_ir, emit_module_ir_with_debug};
+pub use emit::{emit_module_ir, emit_module_ir_with_debug, emit_test_module_ir};
 
 /// Width of one word in the native runtime ABI.
 pub const ABI_WORD_BITS: u32 = 64;

@@ -2648,6 +2648,10 @@ pub fn lower(
     }
     // Backends look calls up by value (`ProcessIr::call_of`).
     process_ir.calls.sort_unstable_by_key(|call| call.value.0);
+    // A debugger steps through a testbench as it is written.
+    if !keep_calls {
+        crate::ir::reduce_processes(&mut process_ir);
+    }
     design.process_ir = process_ir;
     crate::ir::derive_scheduler_forms(design).map_err(|error| error.message)
 }
@@ -20443,7 +20447,7 @@ mod tests {
                stimulus: process {\n\
                  let seen: Bool = flag;\n\
                  let mode: Mode = Mode::On;\n\
-                 if seen { print!(\"set\"); } else { warn!(true, \"clear\"); }\n\
+                 if seen { print!(\"set\"); } else { warn!(true, \"clear\"); mode = Mode::Off; }\n\
                  match mode {\n\
                    Mode::Off => { warn!(true, \"off\"); }\n\
                    Mode::On => { print!(\"on\"); }\n\
@@ -20451,7 +20455,7 @@ mod tests {
                  assert!(wrapped == Wrap(12), \"constructor without assignment context\");\n\
                  assert!((18446744073709551616 + 1) != 1, \"wide integer expression\");\n\
                  print!(\"before loop\");\n\
-                 for i in 0..2 { print!(\"loop {}\", i); }\n\
+                 for k in 0..i { print!(\"loop {}\", k); }\n\
                  i = 7;\n\
                  seen = false;\n\
                  { concat_high, concat_low } = 2;\n\

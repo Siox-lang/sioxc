@@ -943,3 +943,34 @@ coerces to an operator's owner is looked up as the owner, so `u and
 `u and 12` were; an array literal on the right of a custom operator is the
 left's array (`m xor ["1100", "0011"]`, as `m and [...]`). Both engines
 already lowered them once accepted. Test in `tests/operator_literals.rs`.
+
+### 2026-12-20 — Claude — one pipeline, step 1: the reduction (feat/one-pipeline)
+
+Starting `docs/proposals/one-pipeline.md` step 1 on `feat/one-pipeline`,
+branched from `feat/enum-backend` (#988). Touches: `src/ir/reduce.rs`
+(new), the end of `ir::lower::source_processes::lower` (calls it unless
+`-g`), and `--test` with `--emit ir` / `--emit llvm-ir` (`driver.rs`,
+`compiler.rs`, `llvm/emit.rs`) to see a testbench's IR. Hardware is not
+changed.
+
+What the pass does, per procedural process, by a forward dataflow over
+its blocks: a local is read as the number or value last written to it
+(never across an `await`, a call that may write it, or a write to what
+the value reads); a loop over a constant range with no `await` is
+unrolled (4,096 iterations a loop, 65,536 instructions a process);
+decided branches and `match`es become jumps; writes nobody reads are
+dropped; jumps chain. Index checks: a loop's variable lies in its range,
+a branch bounds what it compares, and a check that passed holds until
+what it checked changes, so later reads of that index go unchecked. A
+ranged local's declared range is *not* trusted at a read: a write out of
+it latches and the process goes on (`r: integer<0..7> = 8` then `x[r]`
+still fails on the index).
+
+Bugs the full suite found, fixed before commit, each with a test in
+`tests/reduction.rs`: a `String`'s type length (0) was read as its length,
+so std's `replace` looped until memory ran out (a length is now known only
+for a literal or a nonzero array type); a struct or vector value was
+forwarded into an operand's place the emitter cannot build it in ("direct
+Process IR lowering is incomplete"), so only scalar locals forward now; and
+an unrolled loop's copies shared an effectful call's value, which the
+emitter built once, so a loop with an effect stays a loop.
