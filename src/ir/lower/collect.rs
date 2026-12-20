@@ -173,14 +173,11 @@ impl<'a> Lowering<'a> {
                             self.free_fns.insert_operator_impl(im);
                         }
                         let target = self.free_fns.type_head_key(&im.target);
-                        if let (Some(tr), Some(ty)) = (
+                        if let (Some(tr), Some(owner)) = (
                             trait_path.and_then(|path| self.resolved.resolved(path.span)),
-                            target.as_ref(),
+                            self.free_fns.impl_owner(&im.target),
                         ) {
-                            self.implemented_traits
-                                .entry(ty.clone())
-                                .or_default()
-                                .push(tr);
+                            self.implemented_traits.entry(owner).or_default().push(tr);
                         }
                         self.register_static_fns(im);
                         if let (Some(tr), Some(_)) = (trait_key.as_ref(), target.as_ref()) {
@@ -278,6 +275,7 @@ impl<'a> Lowering<'a> {
         let inherited: Vec<(String, &'a ast::FnDecl)> = self
             .implemented_traits
             .iter()
+            .filter_map(|(owner, traits)| Some((self.free_fns.owner_key(*owner)?, traits)))
             .flat_map(|(ty, traits)| traits.iter().map(move |tr| (ty.clone(), tr)))
             .filter_map(|(ty, tr)| {
                 self.free_fns
@@ -1921,7 +1919,11 @@ mod tests {
                     .free_fns
                     .type_head_key(&implementation.target)
                     .unwrap();
-                assert_eq!(lowering.implemented_traits[&key], vec![trait_id]);
+                let owner = lowering
+                    .free_fns
+                    .impl_owner(&implementation.target)
+                    .unwrap();
+                assert_eq!(lowering.implemented_traits[&owner], vec![trait_id]);
                 let function = |member: &str| {
                     if name == "right" {
                         implementation

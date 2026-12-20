@@ -18,7 +18,6 @@ src/ir/lower.rs:Lowering.block_scopes | state | lexical hardware function locals
 src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and child names already allocated by elaboration
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
-src/ir/lower.rs:Lowering.implemented_traits | migration | trait IDs are resolved but applied receiver keys still need canonical identities
 src/ir/lower.rs:Lowering.instance_array_facts | state | concrete elaborated instance paths and their allocated array storage facts
 src/ir/lower.rs:Lowering.instance_arrays | state | flattened runtime instance-array paths in the current hierarchy
 src/ir/lower.rs:Lowering.local_array | state | current instance's flattened array value paths and concrete indices

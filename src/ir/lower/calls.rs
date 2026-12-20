@@ -1108,7 +1108,7 @@ impl<'a> Lowering<'a> {
         // implements. The impl's own methods are found above, so an override
         // always wins; this only supplies what the impl omitted.
         self.implemented_traits
-            .get(ty)?
+            .get(&owner)?
             .iter()
             .filter_map(|tr| self.free_fns.declarations().trait_decl(*tr))
             .flat_map(|t| t.items.iter())

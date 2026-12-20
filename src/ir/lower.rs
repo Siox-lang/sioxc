@@ -335,9 +335,10 @@ struct Lowering<'a> {
     /// hierarchy lowering, this distinguishes applied views of one view
     /// declaration over different backing structs.
     inherent_impls: HashMap<super::ImplOwner, Vec<&'a ast::ImplDecl>>,
-    /// Selected type head -> resolved traits; source defaults are borrowed
-    /// from the shared declaration index, never recovered by trait spelling.
-    implemented_traits: HashMap<String, Vec<DefId>>,
+    /// Resolved implementing owner -> resolved traits; source defaults are
+    /// borrowed from the shared declaration index, never recovered by
+    /// trait spelling.
+    implemented_traits: HashMap<super::ImplOwner, Vec<DefId>>,
     /// Entity name -> its instance's concrete parameter values.
     entity_params: HashMap<DefId, HashMap<String, i64>>,
     /// Explicit constant `Default` impls, keyed by their source owner. The
