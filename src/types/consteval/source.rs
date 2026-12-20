@@ -655,11 +655,14 @@ impl<'i, 'a> Source<'i, 'a> {
     }
 
     /// Whether a packed word's initializer folds at a width: literals,
-    /// operators, parameters and other such words. One built by a call or a
-    /// bit string keeps its stage's own fallback.
+    /// binary bit strings, operators, parameters and other such words. One
+    /// built by a call or holding a metavalue keeps its stage's own fallback.
     fn closed_word(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
         match expression {
             Expr::Int { text, .. } => !text.contains('.'),
+            Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
+                super::aggregates::bit_string_number(expression).is_some()
+            }
             Expr::Path(path) => {
                 let Some(owner) = self.resolved().resolved(path.span) else {
                     return true;

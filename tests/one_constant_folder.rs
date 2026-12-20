@@ -125,3 +125,74 @@ impl Probe {
     );
     assert_values(&lines, "g", "'1'", 1);
 }
+
+/// A packed constant written as a bit string (`x"A5"`, `"1010"`) is a
+/// number to the shared evaluator: elaboration places the generate branch
+/// it selects, an expression on it folds, and IR reads the same value.
+#[test]
+fn bit_string_constants_fold_in_the_shared_evaluator() {
+    let source = r#"module bit_strings;
+
+use std::bits::{unsigned, signed};
+
+pub const BX: unsigned<8> = x"A5";
+pub const BS: unsigned<4> = "1010";
+pub const BO: unsigned<9> = o"717";
+pub const SUM: unsigned<8> = BX + 1;
+pub const LEFT: unsigned<8> = x"0F" + BX;
+pub const SN: signed<8> = x"F6";
+pub const WIDE: unsigned<136> = x"80_0000_0000_0000_0000_0000_0000_0000_0001";
+
+entity Leaf { val: Bit out }
+impl Leaf { val = '1'; }
+
+entity Top { a: Bit out, b: Bit out, c: Bit out, d: Bit out, e: Bit out, f: Bit out, w: Bit out,
+             y: unsigned<8> out }
+impl Top {
+    if BX == 0xA5 { let c_a: Leaf = {}; a = c_a.val; } else { a = '0'; }
+    if BS == 10 { let c_b: Leaf = {}; b = c_b.val; } else { b = '0'; }
+    if BO == 0x1CF { let c_c: Leaf = {}; c = c_c.val; } else { c = '0'; }
+    if SUM == 0xA6 { let c_d: Leaf = {}; d = c_d.val; } else { d = '0'; }
+    if LEFT == 0xB4 { let c_e: Leaf = {}; e = c_e.val; } else { e = '0'; }
+    if SN < 0 { let c_f: Leaf = {}; f = c_f.val; } else { f = '0'; }
+    if (WIDE >> 135) == 1 { let c_w: Leaf = {}; w = c_w.val; } else { w = '0'; }
+    y = SUM;
+}
+
+#[test] entity Probe {}
+impl Probe {
+    let a: Bit; let b: Bit; let c: Bit; let d: Bit; let e: Bit; let f: Bit; let w: Bit;
+    let y: unsigned<8>;
+    let top: Top = { .a = a, .b = b, .c = c, .d = d, .e = e, .f = f, .w = w, .y = y };
+    run: process {
+        await 1ns;
+        let rx: unsigned<8> = x"A5";
+        let rs: signed<8> = x"F6";
+        print!("bx {} {}", BX, rx);
+        print!("sum {} {}", SUM, y);
+        print!("left {}", LEFT);
+        print!("sn {} {}", SN, rs);
+        print!("bs {}", BS);
+        print!("bo {}", BO);
+        print!("wide {}", WIDE);
+        print!("gen {} {} {} {} {} {} {}", a, b, c, d, e, f, w);
+        finish();
+    }
+}
+"#;
+    let (dir, _) = compile("bitstr", source);
+    let lines = run(&dir);
+    assert_values(&lines, "bx", "165", 2);
+    assert_values(&lines, "sum", "166", 2);
+    assert_values(&lines, "left", "180", 1);
+    assert_values(&lines, "sn", "-10", 2);
+    assert_values(&lines, "bs", "10", 1);
+    assert_values(&lines, "bo", "463", 1);
+    assert_values(
+        &lines,
+        "wide",
+        "43556142965880123323311949751266331066369",
+        1,
+    );
+    assert_values(&lines, "gen", "'1'", 7);
+}

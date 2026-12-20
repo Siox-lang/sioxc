@@ -297,6 +297,11 @@ impl<'a> Interpreter<'a> {
                 let value = Wide::parse_literal(text).ok_or_else(|| fail(Reason::Overflow))?;
                 return Ok((value, None));
             }
+            Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
+                let value =
+                    bit_string_number(expression).ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((value, None));
+            }
             Expr::Path(path) => {
                 let local = self.environment.local_key(path).is_some_and(|key| {
                     self.locals
@@ -351,7 +356,12 @@ impl<'a> Interpreter<'a> {
                 let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
                 let word = match (left_word, right_word) {
                     (Some(word), _) => Some(word),
-                    (None, Some(word)) if Self::numeric_literal_parts(lhs).is_some() => Some(word),
+                    (None, Some(word))
+                        if Self::numeric_literal_parts(lhs).is_some()
+                            || bit_string_number(lhs).is_some() =>
+                    {
+                        Some(word)
+                    }
                     // An integer receiver's result type is not a packed word.
                     (None, Some(_)) => return Err(fail(Reason::Unsupported)),
                     (None, None) => None,
@@ -992,6 +1002,25 @@ fn wrap_word(value: &Wide, word: Word) -> Wide {
 /// for a signed word, that run out at the width) or, with no format, on
 /// exact integers. Signed `/` truncates and `%` takes the dividend's sign,
 /// as std::bits does.
+/// A binary bit string's number (`x"A5"`, `"1010"`), as an unsigned
+/// literal. `None` with a metavalue or a don't-care, which no exact integer
+/// holds, and for anything that is not a bit string.
+pub(super) fn bit_string_number(expression: &Expr) -> Option<Wide> {
+    let (prefix, digits) = match expression {
+        Expr::BitStrLit { base, digits, .. } => (base.to_string(), digits.as_str()),
+        // A plain string is per character, and `_` is a character there.
+        Expr::StrLit { text, .. } if !text.contains('_') => (String::new(), text.as_str()),
+        _ => return None,
+    };
+    if digits.is_empty() || digits.contains(['?', '-']) {
+        return None;
+    }
+    let (_, mut words) = crate::syntax::bit_pattern_mask(&format!("{prefix}\"{digits}\""))?;
+    // Unsigned: a clear top word above the digits.
+    words.push(0);
+    Some(Wide::from_words(&words))
+}
+
 pub(super) fn word_operation(
     op: &BinOp,
     left: &Wide,
