@@ -101,9 +101,11 @@ pub(super) fn selected_call(
     let owner = context.functions.type_head_key(&implementation.target)?;
     let trait_path = implementation.trait_.as_ref()?;
     let trait_id = context.resolved.resolved(trait_path.span)?;
-    let selected = context
-        .functions
-        .get_trait_associated(&owner, trait_id, &function.name.text)?;
+    let selected = context.functions.get_trait_associated(
+        context.functions.impl_owner(&implementation.target)?,
+        trait_id,
+        &function.name.text,
+    )?;
     // The call's serialized name; its consumer selects by the same identities.
     let owner = format!("{owner}#{}", context.functions.trait_path_key(trait_path)?);
     if !std::ptr::eq(selected, function) {

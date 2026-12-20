@@ -348,13 +348,15 @@ fn index_assignment_selects_both_argument_types_without_declaration_order() {
             };
             functions.insert_operator_impl(implementations[position]);
         }
+        let buffer = functions.type_key_owner("Buffer");
+        assert!(buffer.is_some());
         for (input, value, expected) in [
             ("Bounds", "real", "1"),
             ("Bounds", "integer", "2"),
             ("Other", "integer", "3"),
         ] {
             let function = functions
-                .get_index_assignment("Buffer", Some(input), Some(value))
+                .get_index_assignment(buffer, Some(input), Some(value))
                 .unwrap();
             let ast::Stmt::Assign {
                 value: ast::Expr::Int { text, .. },
@@ -365,14 +367,12 @@ fn index_assignment_selects_both_argument_types_without_declaration_order() {
             };
             assert_eq!(text, expected);
         }
+        assert!(functions.get_index_assignment(buffer, None, None).is_none());
         assert!(functions
-            .get_index_assignment("Buffer", None, None)
+            .get_index_assignment(buffer, Some("Bounds"), None)
             .is_none());
         assert!(functions
-            .get_index_assignment("Buffer", Some("Bounds"), None)
-            .is_none());
-        assert!(functions
-            .get_index_assignment("Buffer", Some("Other"), Some("real"))
+            .get_index_assignment(buffer, Some("Other"), Some("real"))
             .is_none());
     }
 }

@@ -827,7 +827,7 @@ fn inline_call_once(
             (
                 match selected {
                     Some(id) => context.functions.impl_method(id),
-                    None => context.functions.get_associated(&owner, &field),
+                    None => context.functions.get_associated_of(owner, &field),
                 }?,
                 Some(base),
             )
@@ -843,9 +843,7 @@ fn inline_call_once(
         ProcessValueKind::Definition(definition)
             if context.functions.get_definition(definition).is_none() =>
         {
-            process_value_source_layout(call, context.process_ir)
-                .filter(|layout| returns_self_format(function, layout))
-                .map(|_| call)
+            returns_self_format(function, call, context).then_some(call)
         }
         _ => None,
     };
@@ -1559,7 +1557,7 @@ pub(super) fn call_generic_arguments(
             .filter(|ty| is_concrete_type(ty, context))
             .or_else(|| {
                 let layout = operand_source_layout(id, process, context)?;
-                process_type_from_layout(&layout, context.resolved)
+                process_type_from_layout(&layout, context.functions)
             })
     };
     if let Some((implementation, ty)) = implementation.zip(receiver.and_then(operand_type)) {

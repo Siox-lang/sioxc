@@ -961,11 +961,10 @@ impl<'a> Lowering<'a> {
         // width, as a call returns its declared type in the testbench. A raw
         // kernel product is twice as wide (fixed-point bodies need those
         // bits), so `(c * d) / b` divided the unwrapped product.
-        let own = function
-            .ret
-            .as_ref()
-            .and_then(crate::ir::lower_helpers::type_head_name)
-            .is_some_and(|head| head == "Self" || family.rsplit("::").next() == Some(head));
+        let own = self
+            .free_fns
+            .type_key_id(&family)
+            .is_some_and(|owner| self.free_fns.returns_owner(function, owner));
         let result_width = function
             .ret
             .as_ref()
@@ -1395,7 +1394,11 @@ impl<'a> Lowering<'a> {
             let input = self.operand_type_name(&self.index_argument(index)?);
             let function = self
                 .free_fns
-                .select_binary_operator("[]", &owner, input.as_deref())?
+                .select_binary_operator(
+                    "[]",
+                    self.free_fns.type_key_owner(&owner)?,
+                    input.as_deref(),
+                )?
                 .function;
             let parameter = function
                 .params

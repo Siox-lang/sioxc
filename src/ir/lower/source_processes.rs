@@ -631,39 +631,13 @@ fn bool_type(resolved: &Resolved) -> Option<crate::types::Ty> {
     resolved.lang("bool").map(crate::types::Ty::named)
 }
 
-fn nominal_type_from_name(name: &str, resolved: &Resolved) -> Option<crate::types::Ty> {
-    let type_definition = |definition: &&crate::resolve::DefInfo| {
-        matches!(
-            definition.kind,
-            crate::resolve::DefKind::Builtin
-                | crate::resolve::DefKind::Struct
-                | crate::resolve::DefKind::View
-                | crate::resolve::DefKind::Enum
-                | crate::resolve::DefKind::Entity
-                | crate::resolve::DefKind::TypeAlias
-        )
-    };
-    let exact = resolved
-        .defs()
-        .iter()
-        .enumerate()
-        .filter(|(_, definition)| type_definition(definition))
-        .find_map(|(index, _)| {
-            let definition = crate::resolve::DefId(u32::try_from(index).ok()?);
-            (resolved.qualified_name_str(definition) == Some(name)).then_some(definition)
-        });
-    let definition = exact.or_else(|| {
-        let leaf = name.rsplit("::").next()?;
-        let mut candidates = resolved
-            .defs()
-            .iter()
-            .enumerate()
-            .filter(|(_, definition)| definition.name == leaf && type_definition(definition))
-            .filter_map(|(index, _)| u32::try_from(index).ok().map(crate::resolve::DefId));
-        let first = candidates.next()?;
-        candidates.next().is_none().then_some(first)
-    })?;
-    Some(crate::types::Ty::named(definition))
+/// The type a layout's type key names: the declaration whose lowering key
+/// (or qualified name) it is, never a namesake that merely shares its leaf.
+fn layout_key_type(
+    key: &str,
+    functions: &crate::ir::FunctionIndex<'_>,
+) -> Option<crate::types::Ty> {
+    functions.type_key_id(key).map(crate::types::Ty::named)
 }
 
 /// Recover the checked value shape from the declaration-owned layout. This is
@@ -672,20 +646,20 @@ fn nominal_type_from_name(name: &str, resolved: &Resolved) -> Option<crate::type
 /// of `Bit` values in storage.
 fn process_type_from_layout(
     layout: &crate::ir::SourceLayout,
-    resolved: &Resolved,
+    functions: &crate::ir::FunctionIndex<'_>,
 ) -> Option<crate::types::Ty> {
     match &layout.kind {
         LayoutKind::Scalar {
             domain, nominal, ..
         } => nominal
             .as_deref()
-            .and_then(|name| nominal_type_from_name(name, resolved))
+            .and_then(|name| layout_key_type(name, functions))
             .or_else(|| match domain {
                 crate::ir::ScalarDomain::Integer => Some(crate::types::Ty::Integer),
                 crate::ir::ScalarDomain::Natural => Some(crate::types::Ty::Natural),
                 crate::ir::ScalarDomain::Real => Some(crate::types::Ty::Real),
                 crate::ir::ScalarDomain::Character => Some(crate::types::Ty::Char),
-                crate::ir::ScalarDomain::Enum(name) => nominal_type_from_name(name, resolved),
+                crate::ir::ScalarDomain::Enum(name) => layout_key_type(name, functions),
                 crate::ir::ScalarDomain::Bits => None,
             }),
         LayoutKind::Packed {
@@ -698,21 +672,21 @@ fn process_type_from_layout(
             elem: Box::new(
                 element_enum
                     .as_deref()
-                    .and_then(|name| nominal_type_from_name(name, resolved))
+                    .and_then(|name| layout_key_type(name, functions))
                     .unwrap_or(crate::types::Ty::Error),
             ),
             len: range
                 .and_then(|range| range.len())
                 .and_then(|length| u32::try_from(length).ok())
                 .unwrap_or(*width),
-            family: nominal_type_from_name(family, resolved).and_then(|ty| match ty {
+            family: layout_key_type(family, functions).and_then(|ty| match ty {
                 crate::types::Ty::Named(owner, _) => Some(owner),
                 _ => None,
             }),
             low: range.map_or(0, |range| range.left.min(range.right)),
         }),
         LayoutKind::Array { range, element } => Some(crate::types::Ty::Array {
-            elem: Box::new(process_type_from_layout(element, resolved)?),
+            elem: Box::new(process_type_from_layout(element, functions)?),
             len: range
                 .and_then(|range| range.len())
                 .and_then(|length| u32::try_from(length).ok())
@@ -725,11 +699,11 @@ fn process_type_from_layout(
         {
             fields
                 .iter()
-                .map(|field| process_type_from_layout(&field.layout, resolved))
+                .map(|field| process_type_from_layout(&field.layout, functions))
                 .collect::<Option<Vec<_>>>()
                 .map(crate::types::Ty::Tuple)
         }
-        LayoutKind::Struct { name, .. } => nominal_type_from_name(name, resolved),
+        LayoutKind::Struct { name, .. } => layout_key_type(name, functions),
         LayoutKind::Opaque { .. } => None,
     }
 }
@@ -1007,7 +981,7 @@ fn process_layout_for_type_inner(
                     .filter(|storage| storage.ty.as_ref() == Some(ty))
                     .filter_map(|storage| storage.layout.as_ref())
                     .chain(context.design.source_layouts.values().filter(|layout| {
-                        process_type_from_layout(layout, context.resolved).as_ref() == Some(ty)
+                        process_type_from_layout(layout, context.functions).as_ref() == Some(ty)
                     }));
                 let first = candidates.next()?.clone();
                 return candidates
@@ -1983,7 +1957,7 @@ fn register_test_storages(
         // kernel `integer` initializer (`0 - 5`) does not retype a declared
         // vector: a `signed<65>` stored as `integer` read its initializer at
         // 64 bits.
-        let from_layout = process_type_from_layout(layout, resolved);
+        let from_layout = process_type_from_layout(layout, types.functions);
         let ty = declaration
             .ty
             .as_ref()
@@ -2787,7 +2761,7 @@ fn lower_instance_value_connections(
                 .design
                 .source_layouts
                 .get(&signal.path)
-                .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                .and_then(|layout| process_type_from_layout(layout, context.functions))
                 .or_else(|| {
                     context
                         .typed
@@ -3250,7 +3224,7 @@ fn lower_statement_inner(
                     // `let top: T = self.data[0];` with `T` a `String`: the
                     // element is a runtime handle, and so is the local.
                     process.locals[local.0 as usize].ty =
-                        process_type_from_layout(&layout, context.resolved);
+                        process_type_from_layout(&layout, context.functions);
                     process.locals[local.0 as usize].layout = Some(layout);
                 }
             }
@@ -4035,11 +4009,13 @@ fn ufcs_method(
     // Typed as the method call types its receiver: by its lowered value.
     let value = value_ref(receiver, process, context);
     let ty = process_value_type(value, context)?;
-    let ty_key = process_type_key(&ty, context)?;
-    let by_name = context.functions.get_associated(&ty_key, &method.text)?;
+    let owner = process_impl_owner(&ty, context)?;
+    let by_name = context
+        .functions
+        .get_associated_of(Some(owner), &method.text)?;
     let qualified = context
         .functions
-        .get_trait_associated(&ty_key, trait_, &method.text);
+        .get_trait_associated(owner, trait_, &method.text);
     if qualified.is_some_and(|qualified| !std::ptr::eq(qualified, by_name)) {
         return None;
     }
@@ -4082,7 +4058,7 @@ fn lower_call(
             let first = context.process_ir.values.len();
             let handle = value_ref(base, process, context);
             let laid_out = store_field_layout(handle, process, context.process_ir)
-                .and_then(|layout| process_type_from_layout(layout, context.resolved));
+                .and_then(|layout| process_type_from_layout(layout, context.functions));
             truncate_process_values(context, first);
             if let Some(laid_out) = laid_out.filter(|ty| runtime_array_element(Some(ty)).is_some())
             {
@@ -4383,12 +4359,12 @@ fn inline_process_procedure_call(
                         .and_then(|ty| process_type_key(ty, context))
                 };
                 context.functions.get_index_assignment(
-                    &owner,
+                    owner,
                     argument_key(0).as_deref(),
                     argument_key(1).as_deref(),
                 )?
             } else {
-                context.functions.get_associated(&owner, &field.text)?
+                context.functions.get_associated_of(owner, &field.text)?
             };
             (function, Some(receiver))
         }
@@ -5032,7 +5008,7 @@ fn assign_construct_fields(
             continue;
         };
         let field_layout = fields.iter().find(|f| f.name == field.text)?.layout.clone();
-        let field_type = process_type_from_layout(&field_layout, context.resolved);
+        let field_type = process_type_from_layout(&field_layout, context.functions);
         let place = push_value(
             arg.span,
             field_type.clone(),
@@ -5402,8 +5378,8 @@ fn display_function<'a>(
     context: &LoweringContext<'a>,
 ) -> Option<&'a ast::FnDecl> {
     let ty = process_value_type(value, context)?;
-    let owner = process_type_key(&ty, context)?;
-    let function = context.functions.get_associated(&owner, "fmt")?;
+    let owner = process_impl_owner(&ty, context)?;
+    let function = context.functions.get_associated_of(Some(owner), "fmt")?;
     let formatter = function
         .params
         .iter()
@@ -5783,7 +5759,7 @@ fn lower_format_composite(
             // An element read is the element type's whole value (a `Logic`
             // discriminant, four bits), as in `element_match`: one bit made
             // `{:?}` of any newtype over `Logic[N]` fail to generate.
-            let element_layout = nominal_type_from_name(element, context.resolved)
+            let element_layout = layout_key_type(element, context.functions)
                 .and_then(|ty| process_layout_for_type(&ty, layout.span, context))
                 .unwrap_or_else(|| crate::ir::SourceLayout {
                     span: layout.span,
@@ -5848,7 +5824,7 @@ fn push_projection(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
-    let ty = process_type_from_layout(layout, context.resolved);
+    let ty = process_type_from_layout(layout, context.functions);
     let width = source_value_width(&kind, ty.as_ref(), process, context)
         .or_else(|| layout.packed_width())
         .or_else(|| runtime_handle_width(Some(layout)));
@@ -6376,11 +6352,11 @@ fn process_index_type(
     process_value_source_layout(base, context.process_ir)
         .and_then(|layout| match &layout.kind {
             LayoutKind::Array { element, .. } => {
-                process_type_from_layout(element, context.resolved)
+                process_type_from_layout(element, context.functions)
             }
             LayoutKind::Packed { element_enum, .. } => element_enum
                 .as_deref()
-                .and_then(|name| nominal_type_from_name(name, context.resolved)),
+                .and_then(|name| layout_key_type(name, context.functions)),
             _ => None,
         })
         .or_else(|| match process_value_type(base, context)? {
@@ -6441,7 +6417,7 @@ fn process_value_type_for_storage(
                 storage
                     .layout
                     .as_ref()
-                    .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                    .and_then(|layout| process_type_from_layout(layout, context.functions))
             })
         })
 }
@@ -6680,7 +6656,7 @@ fn process_value_type(
                         local
                             .layout
                             .as_ref()
-                            .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                            .and_then(|layout| process_type_from_layout(layout, context.functions))
                     })
                 }),
             ProcessValueKind::Signal {
@@ -6696,11 +6672,11 @@ fn process_value_type(
                     .design
                     .source_layouts
                     .get(path)
-                    .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                    .and_then(|layout| process_type_from_layout(layout, context.functions))
             }
             kind => process_kind_type(kind, context).or_else(|| {
                 process_value_source_layout(value, context.process_ir)
-                    .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                    .and_then(|layout| process_type_from_layout(layout, context.functions))
             }),
         })
 }
@@ -7063,7 +7039,7 @@ fn lower_tuple_assign(
     let ty = checked.or_else(|| {
         layout
             .as_ref()
-            .and_then(|layout| process_type_from_layout(layout, context.resolved))
+            .and_then(|layout| process_type_from_layout(layout, context.functions))
     });
     let (Some(ty), Some(layout)) = (ty, layout) else {
         // Fail closed: validation rejects the invalid value, rather than the
@@ -7290,10 +7266,10 @@ fn match_needs_guards(
     }
     let matches = scrutinee_type
         .and_then(|ty| match ty {
-            crate::types::Ty::Array { elem, .. } => process_type_key(elem, context),
+            crate::types::Ty::Array { elem, .. } => process_impl_owner(elem, context),
             _ => None,
         })
-        .and_then(|owner| context.functions.get_associated(&owner, "matches"))
+        .and_then(|owner| context.functions.get_associated_of(Some(owner), "matches"))
         .is_some();
     matches!(scrutinee_type, Some(crate::types::Ty::Tuple(_)))
         || arms.iter().any(|arm| guarded(&arm.pattern, matches))
@@ -7435,9 +7411,11 @@ fn element_match<'a>(
     else {
         return None;
     };
-    let element_type = nominal_type_from_name(element, context.resolved)?;
-    let owner = process_type_key(&element_type, context)?;
-    let function = context.functions.get_associated(&owner, "matches")?;
+    let element_type = layout_key_type(element, context.functions)?;
+    let owner = process_impl_owner(&element_type, context)?;
+    let function = context
+        .functions
+        .get_associated_of(Some(owner), "matches")?;
     // An element read is the element type's whole value (a `Logic`
     // discriminant), not the vector's one value bit.
     let element_layout = process_layout_for_type(&element_type, layout.span, context)?;
@@ -7493,14 +7471,14 @@ fn compare_values(
     let symbol = crate::syntax::pretty::bin_op(&operator);
     if let Some(owner) = left_type
         .as_ref()
-        .and_then(|ty| process_type_key(ty, context))
+        .and_then(|ty| process_impl_owner(ty, context))
     {
         let input = right_type
             .as_ref()
             .and_then(|ty| process_type_key(ty, context));
         if let Some(selected) = context
             .functions
-            .select_binary_operator(symbol, &owner, input.as_deref())
+            .select_binary_operator(symbol, owner, input.as_deref())
             .filter(|selected| {
                 !context.active_function(FunctionInstance::operator(*selected).key())
             })
@@ -7881,9 +7859,11 @@ fn match_metavalue_warning(
     else {
         return None;
     };
-    let element_type = nominal_type_from_name(element, context.resolved)?;
-    let owner = process_type_key(&element_type, context)?;
-    let check = context.functions.get_associated(&owner, "unknown")?;
+    let element_type = layout_key_type(element, context.functions)?;
+    let owner = process_impl_owner(&element_type, context)?;
+    let check = context
+        .functions
+        .get_associated_of(Some(owner), "unknown")?;
     // An element read is the element type's whole value (a `Logic`
     // discriminant), not the vector's one value bit.
     let element_layout = process_layout_for_type(&element_type, layout.span, context)?;
@@ -9075,7 +9055,7 @@ fn store_element_type(
         .filter(concrete)
         .or_else(|| {
             let layout = store_field_layout(receiver, process, context.process_ir)?;
-            process_type_from_layout(layout, context.resolved).filter(concrete)
+            process_type_from_layout(layout, context.functions).filter(concrete)
         })?;
     runtime_array_element(Some(&store)).cloned()
 }
@@ -9377,16 +9357,24 @@ fn conversion_source_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -
 }
 
 fn process_type_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<String> {
+    context
+        .functions
+        .type_id_key(process_type_owner(ty, context)?)
+}
+
+/// The declaration a checked value type's implementations belong to: a
+/// kernel number's builtin, a nominal type, or an array's family.
+fn process_type_owner(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<DefId> {
     match ty {
-        crate::types::Ty::Integer => Some("integer".into()),
-        crate::types::Ty::Natural => Some("natural".into()),
-        crate::types::Ty::Real => Some("real".into()),
-        crate::types::Ty::Char => Some("Char".into()),
-        crate::types::Ty::Named(definition, ..) => context.functions.nominal_type_key(*definition),
+        crate::types::Ty::Integer => context.resolved.builtin("integer"),
+        crate::types::Ty::Natural => context.resolved.builtin("natural"),
+        crate::types::Ty::Real => context.resolved.builtin("real"),
+        crate::types::Ty::Char => context.resolved.builtin("Char"),
+        crate::types::Ty::Named(definition, ..) => Some(*definition),
         crate::types::Ty::Array {
             family: Some(family),
             ..
-        } => context.functions.nominal_type_key(*family),
+        } => Some(*family),
         // A runtime store of elements dispatches to std's `Vec` (proposal
         // `vec`); a fixed array and a string have no owner.
         crate::types::Ty::Array {
@@ -9394,24 +9382,30 @@ fn process_type_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Opt
             len: 0,
             family: None,
             ..
-        } if !matches!(elem.as_ref(), crate::types::Ty::Char) => context
-            .resolved
-            .lang("vec")
-            .and_then(|definition| context.functions.nominal_type_key(definition)),
+        } if !matches!(elem.as_ref(), crate::types::Ty::Char) => context.resolved.lang("vec"),
         // A runtime string dispatches to std's `String` (alloc proposal).
         crate::types::Ty::Array {
             len: 0,
             family: None,
             ..
-        } => context
-            .resolved
-            .lang("String")
-            .and_then(|definition| context.functions.nominal_type_key(definition)),
+        } => context.resolved.lang("String"),
         crate::types::Ty::Array { family: None, .. }
         | crate::types::Ty::Tuple(_)
         | crate::types::Ty::Void
         | crate::types::Ty::Error => None,
     }
+}
+
+/// [`process_type_owner`] as the owner implementations are registered under.
+fn process_impl_owner(
+    ty: &crate::types::Ty,
+    context: &LoweringContext<'_>,
+) -> Option<crate::ir::ImplOwner> {
+    Some(
+        context
+            .functions
+            .impl_owner_of(process_type_owner(ty, context)?),
+    )
 }
 
 /// Method dispatch retains the applied view while value lowering retains the
@@ -9441,30 +9435,29 @@ fn process_method_owner(
     receiver: ProcessValueId,
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
-) -> String {
-    process_view_method_owner(receiver, process, context.process_ir)
-        .map(str::to_owned)
-        .or_else(|| {
-            let span = context.process_ir.values.get(receiver.0 as usize)?.span;
-            let Some(crate::types::Ty::Named(owner, _)) = context.typed.expr_type(span) else {
-                return None;
-            };
-            (context.resolved.kind_of(*owner) == Some(crate::resolve::DefKind::View))
-                .then(|| context.functions.nominal_type_key(*owner))
-                .flatten()
-        })
-        .or_else(|| process_type_key(&process_value_type(receiver, context)?, context))
+) -> Option<crate::ir::ImplOwner> {
+    // The applied view a layout records is its lowering key.
+    if let Some(view) = process_view_method_owner(receiver, process, context.process_ir) {
+        return context.functions.type_key_owner(view);
+    }
+    let span = context.process_ir.values.get(receiver.0 as usize)?.span;
+    if let Some(crate::types::Ty::Named(owner, _)) = context.typed.expr_type(span) {
+        if context.resolved.kind_of(*owner) == Some(crate::resolve::DefKind::View) {
+            return Some(context.functions.impl_owner_of(*owner));
+        }
+    }
+    process_value_type(receiver, context)
+        .and_then(|ty| process_impl_owner(&ty, context))
         .or_else(|| {
             // A runtime store in a generic body can still have an open
             // element type in the checker. Its storage supplies that shape.
             let layout = store_field_layout(receiver, process, context.process_ir)?;
-            process_type_key(
-                &process_type_from_layout(layout, context.resolved)?,
+            process_impl_owner(
+                &process_type_from_layout(layout, context.functions)?,
                 context,
             )
         })
-        // A fixed array has the blanket impls' methods only.
-        .unwrap_or_else(|| "*".to_string())
+    // None: a fixed array has the blanket impls' methods only.
 }
 
 fn inline_signal_state(
@@ -10222,7 +10215,7 @@ fn lower_process_raw_resize(
                     ..
                 }) => (elem.clone(), *target_family),
                 _ => (
-                    Box::new(nominal_type_from_name(element, context.resolved)?),
+                    Box::new(layout_key_type(element, context.functions)?),
                     family,
                 ),
             };
@@ -10366,7 +10359,7 @@ fn lower_process_raw_resize(
         (ast::Expr::StrLit { .. }, _) => {
             process_layout_for_type(&target, *span, context).and_then(|layout| match layout.kind {
                 LayoutKind::Struct { fields, .. } if fields.len() == 1 => {
-                    process_type_from_layout(&fields[0].layout, context.resolved)
+                    process_type_from_layout(&fields[0].layout, context.functions)
                 }
                 _ => None,
             })
@@ -10394,7 +10387,7 @@ fn lower_process_raw_resize(
                     if fields.len() == 1
                         && matches!(fields[0].layout.kind, LayoutKind::Array { .. }) =>
                 {
-                    process_type_from_layout(&fields[0].layout, context.resolved)
+                    process_type_from_layout(&fields[0].layout, context.functions)
                 }
                 _ => None,
             })
@@ -10656,7 +10649,7 @@ fn custom_index_value(
     if context.resolved.kind_of(definition) != Some(crate::resolve::DefKind::Struct) {
         return None;
     }
-    let owner = process_type_key(&ty, context)?;
+    let owner = process_impl_owner(&ty, context)?;
     let input = context
         .typed
         .expr_type(ast::expr_span(index))
@@ -10664,7 +10657,7 @@ fn custom_index_value(
         .or_else(|| (!matches!(index, ast::Expr::Range { .. })).then(|| "integer".to_string()))?;
     let selected = context
         .functions
-        .select_binary_operator("[]", &owner, Some(&input))?;
+        .select_binary_operator("[]", owner, Some(&input))?;
     let span = ast::expr_span(expression);
     let receiver = value_ref(base, process, context);
     // Integer literals fill the parameter's ABI width; ranges fill the
@@ -10950,15 +10943,20 @@ fn lower_logic_vector_call(
 }
 
 /// A family result uses its Self format; kernel-number helpers do not.
-fn returns_self_format(function: &ast::FnDecl, layout: &SourceLayout) -> bool {
-    let LayoutKind::Packed { family, .. } = &layout.kind else {
-        return false;
-    };
-    function
-        .ret
-        .as_ref()
-        .and_then(crate::ir::lower_helpers::type_head_name)
-        .is_some_and(|head| head == "Self" || family.rsplit("::").next() == Some(head))
+fn returns_self_format(
+    function: &ast::FnDecl,
+    format: ProcessValueId,
+    context: &LoweringContext<'_>,
+) -> bool {
+    let packed = process_value_source_layout(format, context.process_ir)
+        .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }));
+    match &context.process_ir.values[format.0 as usize].ty {
+        Some(crate::types::Ty::Array {
+            family: Some(family),
+            ..
+        }) if packed => context.functions.returns_owner(function, *family),
+        _ => false,
+    }
 }
 
 /// Inline `function` with `Self` standing for the format `family[index]`, as
@@ -11012,7 +11010,7 @@ fn inline_with_self_format(
     }
     // Only a result of the type itself is a word of the requested format;
     // an integer helper keeps its declared inspection type.
-    let in_format = returns_self_format(function, &layout);
+    let in_format = context.functions.returns_owner(function, family);
     let format = push_value(
         span,
         Some(target_type.clone()),
@@ -12665,7 +12663,7 @@ fn inline_process_call(
             (
                 match selected {
                     Some(id) => context.functions.impl_method(*id),
-                    None => context.functions.get_associated(&owner, &field.text),
+                    None => context.functions.get_associated_of(owner, &field.text),
                 }?,
                 Some(receiver),
             )
@@ -12688,15 +12686,15 @@ fn inline_process_call(
                 .values
                 .get(receiver.0 as usize)
                 .and_then(|value| value.ty.as_ref())
-                .and_then(|ty| process_type_key(ty, context))?;
+                .and_then(|ty| process_impl_owner(ty, context))?;
             let method = &path.segments[path.segments.len() - 1].text;
             args = &args[1..];
             let qualified = context
                 .resolved
                 .resolved(path.segments[path.segments.len() - 2].span)
-                .and_then(|id| context.functions.get_trait_associated(&owner, id, method));
+                .and_then(|id| context.functions.get_trait_associated(owner, id, method));
             (
-                qualified.or_else(|| context.functions.get_associated(&owner, method))?,
+                qualified.or_else(|| context.functions.get_associated_of(Some(owner), method))?,
                 Some(receiver),
             )
         }
@@ -13178,8 +13176,8 @@ fn shared_process_function(
     if let Some(layout) = context
         .self_formats
         .last()
-        .and_then(|value| process_value_source_layout(*value, context.process_ir))
-        .filter(|layout| returns_self_format(function, layout))
+        .filter(|format| returns_self_format(function, **format, context))
+        .and_then(|format| process_value_source_layout(*format, context.process_ir))
     {
         // Equal bit widths do not imply equal target formats (or source
         // return labels). Kernel-number helpers still share across formats.
@@ -14173,11 +14171,11 @@ fn inline_process_array_binary_operator(
     if left_len != right_len {
         return None;
     }
-    let owner = process_type_key(left_element, context)?;
+    let owner = process_impl_owner(left_element, context)?;
     let input = process_type_key(right_element, context)?;
     let selected = context
         .functions
-        .select_binary_operator(symbol, &owner, Some(&input))?;
+        .select_binary_operator(symbol, owner, Some(&input))?;
     if !context
         .functions
         .blanket_operator_accepts(symbol, 1, selected.implementation)
@@ -14229,8 +14227,8 @@ fn inline_process_array_unary_operator(
     else {
         return None;
     };
-    let owner = process_type_key(elem, context)?;
-    let selected = context.functions.select_unary_operator(symbol, &owner)?;
+    let owner = process_impl_owner(elem, context)?;
+    let selected = context.functions.select_unary_operator(symbol, owner)?;
     if !context
         .functions
         .blanket_operator_accepts(symbol, 0, selected.implementation)
@@ -14340,13 +14338,13 @@ fn inline_process_binary_operator(
             unsupported_process_value(ast::expr_span(lhs), return_type, context)
         }));
     }
-    let owner = process_type_key(&left_type, context)?;
+    let owner = process_impl_owner(&left_type, context)?;
     let input = right_type
         .as_ref()
         .and_then(|ty| process_type_key(ty, context));
     let selected = context
         .functions
-        .select_binary_operator(symbol, &owner, input.as_deref())?;
+        .select_binary_operator(symbol, owner, input.as_deref())?;
     let function = selected.function;
 
     let first_value = context.process_ir.values.len();
@@ -14396,11 +14394,8 @@ fn inline_process_binary_operator(
     // returns the left operand's, also where the checker recorded none (an
     // argument of a conversion): `float`'s bodies compute in kernel words,
     // and that word's type must not stand in for the format.
-    let own_type = function
-        .ret
-        .as_ref()
-        .and_then(crate::ir::lower_helpers::type_head_name)
-        .is_some_and(|head| head == "Self" || owner.rsplit("::").next() == Some(head));
+    let own_type = process_type_owner(&left_type, context)
+        .is_some_and(|owner| context.functions.returns_owner(function, owner));
     let return_type = return_type.or(own_type.then_some(&left_type));
     let instance = FunctionInstance::operator(selected);
     let result = inline_selected_function(
@@ -14774,11 +14769,11 @@ fn inline_process_comparison(
         }
         return Some(eq);
     }
-    let owner = process_type_key(left_type, context)?;
+    let owner = process_impl_owner(left_type, context)?;
     let input = right_type.and_then(|ty| process_type_key(ty, context));
     let selected = context
         .functions
-        .select_binary_operator(symbol, &owner, input.as_deref())?;
+        .select_binary_operator(symbol, owner, input.as_deref())?;
     if context.active_function(FunctionInstance::operator(selected).key()) {
         return None;
     }
@@ -15119,8 +15114,8 @@ fn inline_process_unary_operator(
             unsupported_process_value(ast::expr_span(rhs), return_type, context)
         }));
     }
-    let owner = process_type_key(&operand_type, context)?;
-    let selected = context.functions.select_unary_operator(symbol, &owner)?;
+    let owner = process_impl_owner(&operand_type, context)?;
+    let selected = context.functions.select_unary_operator(symbol, owner)?;
 
     let first_value = context.process_ir.values.len();
     let operand = value_ref_with_type(rhs, process, context, Some(&operand_type));
@@ -16748,7 +16743,7 @@ fn value_ref_with_type_inner(
                         })
                         .flatten();
                     if let Some(element) = element {
-                        let ty = process_type_from_layout(&element, context.resolved);
+                        let ty = process_type_from_layout(&element, context.functions);
                         let width = element.packed_width();
                         let value = push_value(index_span, ty, width, kind, context);
                         context.process_ir.value_layouts[value.0 as usize] = Some(element);
@@ -17331,7 +17326,7 @@ fn value_ref_with_type_inner(
                     let field_type = field_index
                         .and_then(|index| layout_fields.as_ref()?.get(index))
                         .and_then(|field| {
-                            process_type_from_layout(&field.layout, context.resolved)
+                            process_type_from_layout(&field.layout, context.functions)
                         });
                     ProcessAggregateField {
                         name: field.field.as_ref().map(|name| name.text.clone()),
@@ -17391,7 +17386,7 @@ fn value_ref_with_type_inner(
                             .as_ref()
                             .and_then(|fields| fields.get(index))
                             .and_then(|field| {
-                                process_type_from_layout(&field.layout, context.resolved)
+                                process_type_from_layout(&field.layout, context.functions)
                             });
                         ProcessAggregateField {
                             name: None,
@@ -17477,7 +17472,7 @@ fn value_ref_with_type_inner(
                     local
                         .layout
                         .as_ref()
-                        .and_then(|layout| process_type_from_layout(layout, context.resolved))
+                        .and_then(|layout| process_type_from_layout(layout, context.functions))
                 })
             });
         }
@@ -19287,6 +19282,7 @@ mod tests {
                     .collect::<Vec<_>>();
                 let resolved = crate::resolve::resolve(&mut modules, &mut sink);
                 assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+                let functions = crate::ir::FunctionIndex::new(&resolved);
                 let span = crate::diag::Span::new(FileId(0), 0..1);
                 for (physical, semantic) in [
                     ("model::Word", "model::Word"),
@@ -19305,7 +19301,7 @@ mod tests {
                     };
                     let crate::types::Ty::Array {
                         elem, len, family, ..
-                    } = process_type_from_layout(&layout, &resolved).unwrap()
+                    } = process_type_from_layout(&layout, &functions).unwrap()
                     else {
                         panic!("packed layout must recover an array");
                     };
@@ -19316,10 +19312,7 @@ mod tests {
                         semantic.contains("::").then(|| semantic.to_string())
                     );
                     assert_eq!(len, 9);
-                    assert_eq!(
-                        Some(*elem),
-                        nominal_type_from_name("model::Cell", &resolved)
-                    );
+                    assert_eq!(Some(*elem), layout_key_type("model::Cell", &functions));
                 }
             }
             sources.reverse();
@@ -19397,12 +19390,12 @@ mod tests {
             }
             let mut keys = Vec::new();
             for implementation in implementations {
-                let owner = functions.type_head_key(&implementation.target).unwrap();
+                let owner = functions.impl_owner(&implementation.target).unwrap();
                 let input = functions
                     .trait_arg_key(&implementation.trait_args[0].as_type().unwrap())
                     .unwrap();
                 let selected = functions
-                    .select_binary_operator("!=", &owner, Some(&input))
+                    .select_binary_operator("!=", owner, Some(&input))
                     .unwrap();
                 assert!(std::ptr::eq(selected.function, default));
                 assert!(std::ptr::eq(selected.implementation, implementation));

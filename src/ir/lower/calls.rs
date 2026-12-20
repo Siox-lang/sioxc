@@ -199,7 +199,14 @@ impl<'a> Lowering<'a> {
                 _ => None,
             };
         }
-        self.inline_in_format(f, index, callee, args, env)
+        self.inline_in_format(
+            f,
+            self.free_fns.type_path_id(path),
+            index,
+            callee,
+            args,
+            env,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -262,6 +269,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn inline_in_format(
         &self,
         f: &ast::FnDecl,
+        family: Option<DefId>,
         index: &ast::Expr,
         callee: &ast::Expr,
         args: &[ast::Expr],
@@ -313,27 +321,12 @@ impl<'a> Lowering<'a> {
         if params.len() != args.len() {
             return None;
         }
-        let family = match callee {
-            ast::Expr::Index { base, .. } => match base.as_ref() {
-                ast::Expr::Path(path) => self
-                    .free_fns
-                    .struct_path_key(path)
-                    .or_else(|| expr_path(base)),
-                _ => expr_path(base),
-            },
-            ast::Expr::Path(path) => path
-                .segments
-                .len()
-                .checked_sub(2)
-                .map(|owner| path.segments[owner].text.clone()),
-            _ => None,
+        // A result of the format's own type: of `family` when it is known,
+        // else a written `Self`.
+        let in_format = match family {
+            Some(family) => self.free_fns.returns_owner(f, family),
+            None => self.free_fns.returns_self(f),
         };
-        let in_format = f.ret.as_ref().and_then(type_head_name).is_some_and(|head| {
-            head == "Self"
-                || family
-                    .as_deref()
-                    .is_some_and(|family| family.rsplit("::").next() == Some(head))
-        });
         let inspection = super::source_bindings::SourceCallInspection {
             parameters: params
                 .iter()
@@ -343,15 +336,18 @@ impl<'a> Lowering<'a> {
                         .map(|layout| (param.text.clone(), layout))
                 })
                 .collect(),
-            result: family.as_ref().filter(|_| in_format).and_then(|target| {
+            result: family.filter(|_| in_format).and_then(|family| {
                 Some(SourceLayout {
                     span: ast::expr_span(callee),
                     kind: LayoutKind::Packed {
                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
-                        family: target.clone(),
-                        signed: self.family_key_signed(target),
+                        family: self.free_fns.nominal_type_key(family)?,
+                        signed: super::source_processes::integer_word_signedness(
+                            family,
+                            &self.free_fns,
+                        ) == Some(true),
                         range: Some(LayoutRange { left, right }),
-                        element_enum: self.array_element_enum(target),
+                        element_enum: self.family_element_enum(family),
                     },
                 })
             }),
@@ -429,7 +425,8 @@ impl<'a> Lowering<'a> {
             return None;
         };
         let f = self.free_fns.get(callee)?;
-        self.inline_in_format(f, index, callee, args, env)
+        let family = self.free_fns.type_head_id(qualifier);
+        self.inline_in_format(f, family, index, callee, args, env)
     }
 
     /// A call qualified by an applied generic type (`Config<100>::f()`).
@@ -1483,6 +1480,7 @@ impl<'a> Lowering<'a> {
                 if let Some(value) = function.and_then(|function| {
                     self.inline_in_format(
                         function,
+                        None,
                         width,
                         callee,
                         std::slice::from_ref(operand),

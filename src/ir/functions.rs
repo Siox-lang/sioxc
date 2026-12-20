@@ -328,11 +328,10 @@ impl<'a> FunctionIndex<'a> {
     /// owner and the resolved trait, so two traits' `f` stay apart (#192).
     pub(crate) fn get_trait_associated(
         &self,
-        owner: &str,
+        owner: ImplOwner,
         trait_: DefId,
         name: &str,
     ) -> Option<&'a ast::FnDecl> {
-        let owner = self.type_key_owner(owner)?;
         let trait_ = self.resolved.canonical_lang_item(trait_);
         self.associated_member((Some(owner), Some(trait_)), name)
     }
@@ -528,17 +527,22 @@ impl<'a> FunctionIndex<'a> {
         owner: &str,
         input: Option<&str>,
     ) -> Option<&'a ast::FnDecl> {
-        self.select_binary_operator(symbol, owner, input)
+        self.select_binary_operator(symbol, self.type_key_owner(owner)?, input)
             .map(|selected| selected.function)
     }
 
+    /// [`Self::get_binary_operator`] for a resolved owner. Declared right
+    /// operands are still lowering keys; `Self` and an adopting literal read
+    /// as the owner's key.
     pub(crate) fn select_binary_operator(
         &self,
         symbol: &str,
-        owner: &str,
+        owner_id: ImplOwner,
         input: Option<&str>,
     ) -> Option<SelectedOperator<'a>> {
-        let candidates = self.operators.get(symbol, self.type_key_owner(owner)?)?;
+        let candidates = self.operators.get(symbol, owner_id)?;
+        let owner_key = self.owner_key(owner_id)?;
+        let owner = owner_key.as_str();
         // The impl's declared input, else its parameter's type; `Self` is
         // the owner. Borrowed where it can be: this runs per candidate.
         let matches = |function: &ast::FnDecl, declared: &Option<String>, wanted: &str| {
@@ -579,7 +583,7 @@ impl<'a> FunctionIndex<'a> {
                     }
                 }),
             // Kernel owners need a known right operand (#530).
-            None if candidates.len() == 1 && !matches!(owner, "integer" | "natural" | "real") => {
+            None if candidates.len() == 1 && !self.is_kernel_number(owner_id.0) => {
                 candidates.first()
             }
             None => None,
@@ -594,17 +598,18 @@ impl<'a> FunctionIndex<'a> {
     /// operator. Input/output trait parameters describe its contract but do
     /// not add a runtime argument.
     pub fn get_unary_operator(&self, symbol: &str, owner: &str) -> Option<&'a ast::FnDecl> {
-        self.select_unary_operator(symbol, owner)
+        self.select_unary_operator(symbol, self.type_key_owner(owner)?)
             .map(|selected| selected.function)
     }
 
+    /// [`Self::get_unary_operator`] for a resolved owner.
     pub(crate) fn select_unary_operator(
         &self,
         symbol: &str,
-        owner: &str,
+        owner: ImplOwner,
     ) -> Option<SelectedOperator<'a>> {
         self.operators
-            .get(symbol, self.type_key_owner(owner)?)?
+            .get(symbol, owner)?
             .iter()
             .find_map(|(function, _, implementation)| {
                 (function
@@ -694,9 +699,23 @@ impl<'a> FunctionIndex<'a> {
         let key = self.type_key_owner(owner);
         // A serialized trait-qualified call name (`Owner#Trait::f`).
         if let Some((owner, trait_)) = owner.split_once('#').filter(|_| key.is_none()) {
-            return self.get_trait_associated(owner, self.trait_key_id(trait_)?, name);
+            return self.get_trait_associated(
+                self.type_key_owner(owner)?,
+                self.trait_key_id(trait_)?,
+                name,
+            );
         }
         self.associated_of(key, name)
+    }
+
+    /// [`Self::get_associated`] for a resolved owner; `None` (an owner no
+    /// declaration names, such as a fixed array) has the blanket impls' only.
+    pub(crate) fn get_associated_of(
+        &self,
+        owner: Option<ImplOwner>,
+        name: &str,
+    ) -> Option<&'a ast::FnDecl> {
+        self.associated_of(owner, name)
     }
 
     /// The trait a [`Self::trait_key`] names.
@@ -756,23 +775,22 @@ impl<'a> FunctionIndex<'a> {
     /// under that name. Ordinary inherent methods retain their existing lookup.
     pub(crate) fn get_index_assignment(
         &self,
-        owner: &str,
+        owner: Option<ImplOwner>,
         input: Option<&str>,
         value: Option<&str>,
     ) -> Option<&'a ast::FnDecl> {
-        let Some(candidates) = self
-            .type_key_owner(owner)
-            .and_then(|key| self.operators.get("[]=", key))
-        else {
-            return self.get_associated(owner, "index_assign");
+        let Some(candidates) = owner.and_then(|owner| self.operators.get("[]=", owner)) else {
+            return self.associated_of(owner, "index_assign");
         };
         if let [(function, _, _)] = candidates.as_slice() {
             return Some(function);
         }
+        let owner_key = owner.and_then(|owner| self.owner_key(owner));
+        let owner = owner_key.as_deref();
         let matches = |wanted: Option<&str>, declared: Option<&str>| {
             wanted.is_none_or(|wanted| {
                 declared.is_some_and(|declared| {
-                    declared == wanted || (declared == "Self" && wanted == owner)
+                    declared == wanted || (declared == "Self" && Some(wanted) == owner)
                 })
             })
         };
@@ -856,6 +874,41 @@ impl<'a> FunctionIndex<'a> {
             return self.resolved.builtin(key);
         };
         owners.all(|other| other == owner).then_some(owner)
+    }
+
+    /// The owner a declaration's implementations are registered under: a
+    /// view's overloads share their group.
+    pub(crate) fn impl_owner_of(&self, id: DefId) -> ImplOwner {
+        (self.canonical_owner(id), None)
+    }
+
+    /// Whether `id` is one of the kernel number builtins.
+    fn is_kernel_number(&self, id: DefId) -> bool {
+        ["integer", "natural", "real"]
+            .iter()
+            .any(|name| self.resolved.builtin(name) == Some(id))
+    }
+
+    /// Whether `function` is declared to return `owner` itself: a written
+    /// `Self`, or a return type resolving to that declaration. A namesake
+    /// that merely shares its spelling (`a::Word` returned from an impl on
+    /// `b::Word`) is not the owner, and a renamed import of it is.
+    pub(crate) fn returns_owner(&self, function: &ast::FnDecl, owner: DefId) -> bool {
+        self.returns_self(function)
+            || function
+                .ret
+                .as_ref()
+                .is_some_and(|ret| self.type_head_id(ret) == Some(owner))
+    }
+
+    /// Whether `function`'s written return type is `Self`.
+    pub(crate) fn returns_self(&self, function: &ast::FnDecl) -> bool {
+        let mut head = function.ret.as_ref();
+        while let Some(ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. }) = head {
+            head = Some(base);
+        }
+        matches!(head, Some(ast::Type::Path(path))
+            if matches!(path.segments.as_slice(), [only] if only.text == "Self"))
     }
 
     /// Overloads of one view (`view Sink for A`, `view Sink for B`) share
