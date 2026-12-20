@@ -7,7 +7,7 @@ use crate::resolve::{compiler_trait_key, DefId, Resolved};
 use crate::syntax::ast;
 use crate::types::{conversion_heads::ConversionHead, Ty};
 
-use super::OperatorImpls;
+use super::{ImplOwner, OperatorImpls};
 
 /// One selected body can belong to several implementations through a default.
 #[derive(Clone, Copy)]
@@ -46,9 +46,8 @@ pub enum Intrinsic {
 ///
 /// Module-level and foreign functions use the resolver's stable declaration
 /// identity, so equal leaf names in different modules cannot overwrite one
-/// another. Static associated functions do not yet receive their own `DefId`;
-/// they remain in a deliberately separate `Type::name` registry whose owner
-/// is still the resolver-selected nominal type or entity identity.
+/// another. Static associated functions sit in a separate registry keyed by
+/// their resolved owner and member name.
 pub struct FunctionIndex<'a> {
     /// Resolution this index was built over, for definition lookup.
     resolved: &'a Resolved,
@@ -56,10 +55,9 @@ pub struct FunctionIndex<'a> {
     declarations: DeclarationIndex<'a>,
     /// The same computed phase facts owned by Typed/Hierarchy, never a second table.
     enum_values: Option<std::sync::Arc<crate::types::enum_values::EnumValues>>,
-    /// Static associated functions, keyed by `Type::name` because they do
-    /// not yet receive a `DefId` of their own.
-    /// Keyed owner first, then name, so a lookup borrows both.
-    associated: HashMap<String, HashMap<String, &'a ast::FnDecl>>,
+    /// Associated functions and methods by resolved owner, then member
+    /// name, so a lookup borrows both.
+    associated: HashMap<AssociatedOwner, HashMap<String, &'a ast::FnDecl>>,
     /// Concrete operator implementations, keyed by source symbol and resolved
     /// owner type. Each candidate retains the impl's declared input type for
     /// overload selection; the function body remains ordinary Siox source and
@@ -80,7 +78,17 @@ pub struct FunctionIndex<'a> {
     /// instance being lowered; every width environment reads them by
     /// identity, never by a declaration's name.
     pub(in crate::ir) constant_words: HashMap<ConstMember, i64>,
+    /// Nominal declarations sorted by name, built on first use: a lowering
+    /// type key finds its few same-named candidates without scanning every
+    /// definition per lookup.
+    nominal_by_name: std::sync::OnceLock<Vec<DefId>>,
 }
+
+/// The owner of associated functions: the implementing owner (`None` for a
+/// blanket `impl<T> Tr for T`) and, for the trait-qualified entry of a trait
+/// impl's member (`Tr::f(x)` on an owner implementing two traits' `f`), the
+/// trait.
+pub(crate) type AssociatedOwner = (Option<ImplOwner>, Option<DefId>);
 
 /// A resolved constant and a member projection inside it (`""` for the
 /// whole value, `.a`, `[3]`, `[0].a`).
@@ -99,6 +107,7 @@ impl<'a> FunctionIndex<'a> {
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
             constant_words: HashMap::new(),
+            nominal_by_name: std::sync::OnceLock::new(),
         }
     }
 
@@ -285,13 +294,12 @@ impl<'a> FunctionIndex<'a> {
         self.resolved
     }
 
-    /// Register a static associated function, replacing an inherited default.
-    pub fn insert_associated(&mut self, key: String, function: &'a ast::FnDecl) {
-        let (owner, name) = split_associated_key(&key);
+    /// Register an associated function, replacing an inherited default.
+    pub(crate) fn insert_associated(&mut self, owner: AssociatedOwner, function: &'a ast::FnDecl) {
         self.associated
-            .entry(owner.to_owned())
+            .entry(owner)
             .or_default()
-            .insert(name.to_owned(), function);
+            .insert(function.name.text.clone(), function);
     }
 
     pub(crate) fn impl_method(&self, id: DefId) -> Option<&'a ast::FnDecl> {
@@ -308,13 +316,34 @@ impl<'a> FunctionIndex<'a> {
     }
 
     /// Register an inherited static default unless the impl overrides it.
-    pub fn insert_associated_default(&mut self, key: String, function: &'a ast::FnDecl) {
-        let (owner, name) = split_associated_key(&key);
+    pub(crate) fn insert_associated_default(
+        &mut self,
+        owner: AssociatedOwner,
+        function: &'a ast::FnDecl,
+    ) {
         self.associated
-            .entry(owner.to_owned())
+            .entry(owner)
             .or_default()
-            .entry(name.to_owned())
+            .entry(function.name.text.clone())
             .or_insert(function);
+    }
+
+    /// The associated member `name` registered for exactly `owner`.
+    fn associated_member(&self, owner: AssociatedOwner, name: &str) -> Option<&'a ast::FnDecl> {
+        self.associated.get(&owner)?.get(name).copied()
+    }
+
+    /// A trait impl's member as `Tr::f(x)` selects it: by the receiver's
+    /// owner and the resolved trait, so two traits' `f` stay apart (#192).
+    pub(crate) fn get_trait_associated(
+        &self,
+        owner: &str,
+        trait_: DefId,
+        name: &str,
+    ) -> Option<&'a ast::FnDecl> {
+        let owner = self.type_key_owner(owner)?;
+        let trait_ = self.resolved.canonical_lang_item(trait_);
+        self.associated_member((Some(owner), Some(trait_)), name)
     }
 
     /// Register the executable body of one operator impl: a named trait's
@@ -391,7 +420,7 @@ impl<'a> FunctionIndex<'a> {
             }
             return;
         }
-        let Some(owner) = self.type_head_key(&implementation.target) else {
+        let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
         // `Not<Out>` and `Neg<Out>` have no `Rhs`. A right operand that is
@@ -418,7 +447,7 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if function.name.text == method {
-                self.operators.entry(&symbol, owner.clone()).push((
+                self.operators.entry(&symbol, owner).push((
                     function,
                     input.clone(),
                     implementation,
@@ -432,7 +461,7 @@ impl<'a> FunctionIndex<'a> {
     /// as operators do. Trait defaults the impl omits are added by
     /// [`Self::insert_comparison_default`].
     fn insert_comparison_impl(&mut self, implementation: &'a ast::ImplDecl) {
-        let Some(owner) = self.type_head_key(&implementation.target) else {
+        let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
         let input = self.comparison_input(implementation);
@@ -441,11 +470,9 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if let Some(symbol) = comparison_symbol(&function.name.text) {
-                self.operators.entry(symbol, owner.clone()).push((
-                    function,
-                    input.clone(),
-                    implementation,
-                ));
+                self.operators
+                    .entry(symbol, owner)
+                    .push((function, input.clone(), implementation));
             }
         }
     }
@@ -463,7 +490,7 @@ impl<'a> FunctionIndex<'a> {
         let overridden = implementation.items.iter().any(
             |item| matches!(item, ast::ImplItem::Fn(own) if own.name.text == function.name.text),
         );
-        let Some(owner) = self.type_head_key(&implementation.target) else {
+        let Some(owner) = self.impl_owner(&implementation.target) else {
             return;
         };
         if !overridden {
@@ -520,7 +547,7 @@ impl<'a> FunctionIndex<'a> {
         owner: &str,
         input: Option<&str>,
     ) -> Option<SelectedOperator<'a>> {
-        let candidates = self.operators.get(symbol, owner)?;
+        let candidates = self.operators.get(symbol, self.type_key_owner(owner)?)?;
         // The impl's declared input, else its parameter's type; `Self` is
         // the owner. Borrowed where it can be: this runs per candidate.
         let matches = |function: &ast::FnDecl, declared: &Option<String>, wanted: &str| {
@@ -586,7 +613,7 @@ impl<'a> FunctionIndex<'a> {
         owner: &str,
     ) -> Option<SelectedOperator<'a>> {
         self.operators
-            .get(symbol, owner)?
+            .get(symbol, self.type_key_owner(owner)?)?
             .iter()
             .find_map(|(function, _, implementation)| {
                 (function
@@ -673,57 +700,65 @@ impl<'a> FunctionIndex<'a> {
     /// receiver/owner type. This is used by Process lowering for ordinary
     /// method syntax, whose callee is a field expression rather than a path.
     pub fn get_associated(&self, owner: &str, name: &str) -> Option<&'a ast::FnDecl> {
-        if let Some(function) = self.associated.get(owner).and_then(|f| f.get(name)) {
+        let key = self.type_key_owner(owner);
+        // A serialized trait-qualified call name (`Owner#Trait::f`).
+        if let Some((owner, trait_)) = owner.split_once('#').filter(|_| key.is_none()) {
+            return self.get_trait_associated(owner, self.trait_key_id(trait_)?, name);
+        }
+        self.associated_of(key, name)
+    }
+
+    /// The trait a [`Self::trait_key`] names.
+    fn trait_key_id(&self, key: &str) -> Option<DefId> {
+        (0..self.resolved.defs().len())
+            .filter_map(|index| Some(DefId(u32::try_from(index).ok()?)))
+            .find(|id| self.trait_key(*id).as_deref() == Some(key))
+    }
+
+    /// [`Self::get_associated`] for a resolved owner (`None`: one the
+    /// lowering key named no declaration for, which only a blanket serves).
+    fn associated_of(&self, key: Option<ImplOwner>, name: &str) -> Option<&'a ast::FnDecl> {
+        let member = |owner: Option<ImplOwner>| self.associated_member((owner, None), name);
+        if let Some(function) = key.and_then(|key| member(Some(key))) {
             return Some(function);
         }
-        if let Some((view, backing)) = owner.split_once('@').filter(|_| !owner.contains('#')) {
+        if let Some((view, Some(backing))) = key {
             // The applied view is already selected. Try its bare impl, then
             // its own backing struct; never scan a different view's methods.
-            return [view, backing, "*"]
+            return [Some((view, None)), Some((backing, None)), None]
                 .into_iter()
-                .find_map(|owner| self.associated.get(owner)?.get(name).copied());
+                .find_map(member);
         }
         // A runtime `Char` store is a `String` or a `Vec<Char>`, one type once
         // checked: a method `String` does not declare is `Vec`'s (`pop`,
         // `last`, #773).
-        let lang = |item: &str| {
-            self.resolved
-                .lang(item)
-                .and_then(|id| self.nominal_type_key(id))
-        };
-        if lang("String").as_deref() == Some(owner) {
-            if let Some(function) = lang("vec")
-                .and_then(|vec| self.associated.get(&vec))
-                .and_then(|functions| functions.get(name))
-            {
+        let lang = |item: &str| self.resolved.lang(item).map(|id| (id, None));
+        if key.is_some() && key == lang("String") {
+            if let Some(function) = lang("vec").and_then(|vec| member(Some(vec))) {
                 return Some(function);
             }
         }
         // A testbench local through a view (`let bus: Stream StreamSource`)
         // names its view or its struct, while the view's methods are
-        // indexed under `StreamSource@Stream` (#565). The checker allows the
-        // call only through a view, so the one view declaring it is meant.
-        let leaf = owner.rsplit("::").next().unwrap_or(owner);
-        let mut views = self
-            .associated
-            .iter()
-            .filter(|(key, _)| {
-                key.split_once('@')
-                    .is_some_and(|(view, target)| view == leaf || target == leaf)
-            })
-            .filter_map(|(_, functions)| functions.get(name));
-        let function = views.next();
-        if let Some(function) = function {
-            if views.next().is_none() {
-                return Some(*function);
+        // indexed under the applied `StreamSource@Stream` (#565). The checker
+        // allows the call only through a view, so the one view declaring it
+        // is meant.
+        if let Some((head, None)) = key {
+            let mut views = self
+                .associated
+                .iter()
+                .filter(|((owner, trait_), _)| {
+                    trait_.is_none()
+                        && matches!(owner, Some((view, Some(backing)))
+                            if *view == head || *backing == head)
+                })
+                .filter_map(|(_, functions)| functions.get(name));
+            if let Some(function) = views.next() {
+                return views.next().is_none().then_some(*function);
             }
-            return None;
         }
         // A blanket impl's method (`impl<T> ToString for T`): every type's.
-        self.associated
-            .get("*")
-            .and_then(|functions| functions.get(name))
-            .copied()
+        member(None)
     }
 
     /// Index assignment selects its index/value contract, not the last method stored
@@ -734,7 +769,10 @@ impl<'a> FunctionIndex<'a> {
         input: Option<&str>,
         value: Option<&str>,
     ) -> Option<&'a ast::FnDecl> {
-        let Some(candidates) = self.operators.get("[]=", owner) else {
+        let Some(candidates) = self
+            .type_key_owner(owner)
+            .and_then(|key| self.operators.get("[]=", key))
+        else {
             return self.get_associated(owner, "index_assign");
         };
         if let [(function, _, _)] = candidates.as_slice() {
@@ -787,6 +825,126 @@ impl<'a> FunctionIndex<'a> {
         }
     }
 
+    /// The declaration a lowering type key names: the inverse of
+    /// [`Self::type_id_key`], also accepting the qualified spelling. Lowering
+    /// still carries value types as keys; implementation tables index the
+    /// identity this returns, so namesakes never share a table entry.
+    pub(crate) fn type_key_id(&self, key: &str) -> Option<DefId> {
+        use crate::resolve::DefKind;
+        let leaf = key.rsplit("::").next()?;
+        let name = |id: &DefId| self.resolved.def(*id).map_or("", |d| d.name.as_str());
+        let sorted = self.nominal_by_name.get_or_init(|| {
+            let mut ids = (0..self.resolved.defs().len())
+                .filter_map(|index| Some(DefId(u32::try_from(index).ok()?)))
+                .filter(|id| {
+                    matches!(
+                        self.resolved.kind_of(*id),
+                        Some(
+                            DefKind::Struct
+                                | DefKind::Enum
+                                | DefKind::View
+                                | DefKind::Entity
+                                | DefKind::TypeAlias
+                        )
+                    )
+                })
+                .collect::<Vec<_>>();
+            ids.sort_by(|a, b| name(a).cmp(name(b)));
+            ids
+        });
+        let start = sorted.partition_point(|id| name(id) < leaf);
+        let mut owners = sorted[start..]
+            .iter()
+            .take_while(|id| name(id) == leaf)
+            .filter(|&&id| {
+                self.nominal_type_key(id).as_deref() == Some(key)
+                    || self.resolved.qualified_name_str(id) == Some(key)
+            })
+            .map(|&id| self.canonical_owner(id));
+        let Some(owner) = owners.next() else {
+            return self.resolved.builtin(key);
+        };
+        owners.all(|other| other == owner).then_some(owner)
+    }
+
+    /// Overloads of one view (`view Sink for A`, `view Sink for B`) share
+    /// a name and a group; as an owner they are the group.
+    fn canonical_owner(&self, id: DefId) -> DefId {
+        self.resolved.view_group(id).unwrap_or(id)
+    }
+
+    /// The lowering type key of a declaration; a kernel builtin is its name.
+    pub(crate) fn type_id_key(&self, id: DefId) -> Option<String> {
+        match self.resolved.kind_of(id)? {
+            crate::resolve::DefKind::Builtin => Some(self.resolved.def(id)?.name.clone()),
+            _ => self.nominal_type_key(id),
+        }
+    }
+
+    /// The owner a lowering type key names; an applied view key
+    /// (`Sink@Stream`) names the view and its backing declaration.
+    pub(crate) fn type_key_owner(&self, key: &str) -> Option<ImplOwner> {
+        match key.split_once('@') {
+            Some((view, backing)) => {
+                Some((self.type_key_id(view)?, Some(self.type_key_id(backing)?)))
+            }
+            None => Some((self.type_key_id(key)?, None)),
+        }
+    }
+
+    /// The lowering type key of an owner, for consumers still keyed by name.
+    pub(crate) fn owner_key(&self, (head, backing): ImplOwner) -> Option<String> {
+        let head = self.type_id_key(head)?;
+        match backing {
+            Some(backing) => Some(format!("{head}@{}", self.type_id_key(backing)?)),
+            None => Some(head),
+        }
+    }
+
+    /// The resolved owner an implementation target selects, read from the
+    /// target's own resolution (the identity [`Self::type_head_key`] spells).
+    /// An unresolved head or a generic parameter selects no owner.
+    pub(crate) fn impl_owner(&self, ty: &ast::Type) -> Option<ImplOwner> {
+        match ty {
+            ast::Type::Path(path) => Some((self.type_path_id(path)?, None)),
+            ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
+                self.impl_owner(base)
+            }
+            ast::Type::View { view, target, .. } => {
+                let view = self.resolved.resolved(view.span)?;
+                (self.resolved.kind_of(view) == Some(crate::resolve::DefKind::View))
+                    .then_some(())?;
+                Some((self.canonical_owner(view), Some(self.impl_owner(target)?.0)))
+            }
+            ast::Type::Tuple { elems, .. } => Some((
+                self.type_key_id(&crate::types::tuple_struct_name(elems.len()))?,
+                None,
+            )),
+        }
+    }
+
+    /// The declaration a type path names, as [`Self::type_path_key`] selects it.
+    fn type_path_id(&self, path: &ast::Path) -> Option<DefId> {
+        use crate::resolve::DefKind;
+        let id = self
+            .resolved
+            .resolved(path.span)
+            .or_else(|| self.resolved.declared(path.span))?;
+        let id = if self.resolved.kind_of(id) == Some(DefKind::Local) {
+            self.declarations.nominal_owner(id)?
+        } else {
+            id
+        };
+        match self.resolved.kind_of(id)? {
+            DefKind::Enum | DefKind::Struct | DefKind::Builtin => Some(id),
+            DefKind::View => Some(self.canonical_owner(id)),
+            _ => self
+                .resolved
+                .entity_id(id)
+                .or_else(|| (self.resolved.kind_of(id) == Some(DefKind::TypeAlias)).then_some(id)),
+        }
+    }
+
     /// Canonicalize a checked nominal name through the same collision policy
     /// used when implementation declarations enter this index. Checked array
     /// families may retain their fully qualified identity
@@ -827,9 +985,9 @@ impl<'a> FunctionIndex<'a> {
                     }
                 }
             }
-            if let Some(key) = self.associated_path_key(path) {
-                let (owner, name) = split_associated_key(&key);
-                return self.associated.get(owner)?.get(name).copied();
+            if let Some(owner) = self.associated_path_owner(path) {
+                let name = &path.segments.last()?.text;
+                return self.associated_member((Some((owner, None)), None), name);
             }
         }
         None
@@ -1034,10 +1192,18 @@ impl<'a> FunctionIndex<'a> {
     /// select the same implementation without conflating another module's
     /// `Pair`.
     pub(crate) fn associated_path_key(&self, path: &ast::Path) -> Option<String> {
+        let owner = self.type_id_key(self.associated_path_owner(path)?)?;
+        Some(format!("{owner}::{}", path.segments.last()?.text))
+    }
+
+    /// The resolved owner `Type::function` calls into: the path's own owner
+    /// when it declares the member, else the owner a generic or alias
+    /// qualifier selects.
+    fn associated_path_owner(&self, path: &ast::Path) -> Option<DefId> {
         let function = path.segments.last()?;
         let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
         let id = self.resolved.resolved(owner.span)?;
-        let nominal_key = |id| {
+        let nominal = |id| {
             matches!(
                 self.resolved.kind_of(id),
                 Some(
@@ -1047,13 +1213,14 @@ impl<'a> FunctionIndex<'a> {
                         | crate::resolve::DefKind::TypeAlias
                 )
             )
-            .then(|| self.nominal_type_key(id))
-            .flatten()
+            .then_some(id)
         };
-        let owner = nominal_key(id)
-            .filter(|owner| self.get_associated(owner, &function.text).is_some())
-            .or_else(|| nominal_key(self.declarations.associated_owner(path)?))?;
-        Some(format!("{owner}::{}", function.text))
+        nominal(id)
+            .filter(|owner| {
+                self.associated_of(Some((*owner, None)), &function.text)
+                    .is_some()
+            })
+            .or_else(|| nominal(self.declarations.associated_owner(path)?))
     }
 
     /// Enum identity and variant leaf selected by a variant expression path.
@@ -1247,10 +1414,6 @@ fn comparison_symbol(method: &str) -> Option<&'static str> {
 }
 
 /// `"owner::name"` split at its last `::`; an owner path keeps its own.
-fn split_associated_key(key: &str) -> (&str, &str) {
-    key.rsplit_once("::").unwrap_or(("", key))
-}
-
 /// Whether `path` names one of `implementation`'s own type parameters
 /// (`T` of `impl<T> Add<T, Box<T>> for Box<T>`): an operator input keyed
 /// as `*`, matched after the exact ones, in both lowering paths (#608).

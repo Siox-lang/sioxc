@@ -9,7 +9,7 @@ impl<'a> Lowering<'a> {
     /// keyed `*`) after every exact one (#608). The one rule six copies
     /// spelled out.
     pub(super) fn conversion_impl(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
-        let candidates = self.op_impls.get("From", target)?;
+        let candidates = self.operator_impls("From", target)?;
         let declared = |function: &ast::FnDecl, argument: &Option<String>| {
             argument.clone().or_else(|| {
                 let ty = function
@@ -142,7 +142,7 @@ impl<'a> Lowering<'a> {
             .free_fns
             .struct_path_key(path)
             .or_else(|| expr_path(base))?;
-        self.op_impls.get("From", &target)?;
+        self.operator_impls("From", &target)?;
         // The operand's own family first (`sfixed<16, 8>` resizing): the
         // checker records this conversion form's argument as a kernel integer.
         let source = match self.anonymous_array_key(arg).or_else(|| {
@@ -542,7 +542,7 @@ impl<'a> Lowering<'a> {
         let src = src.map(str::to_string);
         // No explicit `impl From<src> for target`: try a derivation-total
         // conversion (spec: T(x) is auto for total derivations).
-        let Some(fns) = self.op_impls.get("From", target) else {
+        let Some(fns) = self.operator_impls("From", target) else {
             return self.derived_conversion(target, src.as_deref(), arg, env);
         };
         let chosen = match &src {
@@ -1043,6 +1043,17 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The implementations of operator or hook `name` for the owner a
+    /// lowering type key names, selected by that owner's identity.
+    pub(super) fn operator_impls(
+        &self,
+        name: &str,
+        owner: &str,
+    ) -> Option<&super::super::OperatorCandidates<'a>> {
+        self.op_impls
+            .get(name, self.free_fns.type_key_owner(owner)?)
+    }
+
     /// Find a method `name` on type `ty`: an inherent-impl method
     /// (`impl T { fn name(self, ..) }`) or a trait-impl method
     /// (`impl Tr for T { fn name(self, ..) }`, held in `op_impls` keyed by
@@ -1053,7 +1064,8 @@ impl<'a> Lowering<'a> {
         name: &str,
         input: Option<&str>,
     ) -> Option<&'a ast::FnDecl> {
-        if let Some(impls) = self.inherent_impls.get(ty) {
+        let owner = self.free_fns.type_key_owner(ty)?;
+        if let Some(impls) = self.inherent_impls.get(&owner) {
             for im in impls {
                 for it in &im.items {
                     if let ast::ImplItem::Fn(f) = it {
@@ -1074,7 +1086,7 @@ impl<'a> Lowering<'a> {
         if let Some(f) = self
             .op_impls
             .iter()
-            .filter(|(_, owner, _)| *owner == ty)
+            .filter(|(_, candidate, _)| *candidate == owner)
             .flat_map(|(_, _, fns)| fns.iter())
             .find(|(f, rhs, _)| {
                 // An integer literal argument adopts the owner type, as an
@@ -1096,7 +1108,7 @@ impl<'a> Lowering<'a> {
         // implements. The impl's own methods are found above, so an override
         // always wins; this only supplies what the impl omitted.
         self.implemented_traits
-            .get(ty)?
+            .get(&owner)?
             .iter()
             .filter_map(|tr| self.free_fns.declarations().trait_decl(*tr))
             .flat_map(|t| t.items.iter())
@@ -1192,12 +1204,13 @@ impl<'a> Lowering<'a> {
         env: &HashMap<String, Val>,
         result: Option<SourceLayout>,
     ) -> Option<Val> {
+        let owner = self.free_fns.type_key_owner(ty);
         let ty = ty.to_string();
         f.body.as_ref()?;
         let is_op_method = self
             .op_impls
             .iter()
-            .filter(|(_, owner, _)| *owner == ty)
+            .filter(|(_, candidate, _)| Some(*candidate) == owner)
             .flat_map(|(_, _, fns)| fns.iter())
             .any(|(op_fn, _, _)| std::ptr::eq(*op_fn, f));
         let instance = self.hardware_impl_instance(f, base, args);

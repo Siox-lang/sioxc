@@ -145,7 +145,7 @@ impl<'a> Lowering<'a> {
             }
             let signal = &self.out.signals[target as usize];
             let ty = self.sig_type.get(&target).cloned().unwrap_or_default();
-            let resolved = self.op_impls.contains("Resolve", &ty)
+            let resolved = self.operator_impls("Resolve", &ty).is_some()
                 || self.out.array_element_enums.contains_key(&target);
             let mut diagnostic = crate::diag::Diagnostic::error(format!(
                 "`{}` is written by {count} processes, and at least one writes it clocked",
@@ -176,8 +176,7 @@ impl<'a> Lowering<'a> {
             .array_element_enums
             .get(&signal)
             .filter(|element| {
-                self.op_impls
-                    .get("Resolve", element)
+                self.operator_impls("Resolve", element)
                     .is_some_and(|functions| {
                         functions.iter().any(|(_, _, implementation)| {
                             self.free_fns
@@ -192,7 +191,7 @@ impl<'a> Lowering<'a> {
     /// its own or its elements'.
     pub(super) fn resolves(&self, signal: u32) -> bool {
         let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
-        self.op_impls.contains("Resolve", &ty) || self.element_resolve(signal).is_some()
+        self.operator_impls("Resolve", &ty).is_some() || self.element_resolve(signal).is_some()
     }
 
     pub(super) fn resolve_driver_contexts(&mut self) {
@@ -553,7 +552,7 @@ impl<'a> Lowering<'a> {
         span: crate::diag::Span,
         layout: Option<&SourceLayout>,
     ) -> Option<Expr> {
-        let fns = self.op_impls.get("Resolve", ty)?;
+        let fns = self.operator_impls("Resolve", ty)?;
         let (f, _, _) = fns.first()?;
         f.body.as_ref()?;
         let mut env: HashMap<String, Val> = HashMap::new();

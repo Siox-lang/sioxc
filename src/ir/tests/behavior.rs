@@ -59,11 +59,10 @@ fn associated_self_calls_keep_their_lexical_owner_not_the_result_type() {
     for item in &module.items {
         functions.insert_declaration(item);
         if let ast::Item::Impl(implementation) = item {
-            let owner = functions.type_head_key(&implementation.target).unwrap();
+            let owner = functions.impl_owner(&implementation.target).unwrap();
             for item in &implementation.items {
                 if let ast::ImplItem::Fn(function) = item {
-                    functions
-                        .insert_associated(format!("{owner}::{}", function.name.text), function);
+                    functions.insert_associated((Some(owner), None), function);
                 }
             }
         }
@@ -119,13 +118,11 @@ fn unresolved_generic_self_does_not_select_a_same_spelled_concrete_owner() {
         for item in &module.items {
             functions.insert_declaration(item);
             if let ast::Item::Impl(implementation) = item {
-                let owner = functions.type_head_key(&implementation.target).unwrap();
+                // A blanket `impl<T> Make for T` owns no declaration.
+                let owner = functions.impl_owner(&implementation.target);
                 for item in &implementation.items {
                     if let ast::ImplItem::Fn(function) = item {
-                        functions.insert_associated(
-                            format!("{owner}::{}", function.name.text),
-                            function,
-                        );
+                        functions.insert_associated((owner, None), function);
                         if !implementation.params.params.is_empty()
                             && function.name.text == "forwarded"
                         {

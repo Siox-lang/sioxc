@@ -330,14 +330,15 @@ struct Lowering<'a> {
     /// Entity identity to its impl bodies, for recursive hierarchy
     /// lowering.
     impls: HashMap<DefId, Vec<&'a ast::ImplDecl>>,
-    /// Inherent implementations keyed by their complete nominal type. Unlike
+    /// Inherent implementations keyed by their resolved owner. Unlike
     /// `impls`, which groups entity bodies by declaration id for recursive
-    /// hierarchy lowering, this must distinguish applied views that share a
-    /// view declaration leaf but have different backing structs.
-    inherent_impls: HashMap<String, Vec<&'a ast::ImplDecl>>,
-    /// Selected type head -> resolved traits; source defaults are borrowed
-    /// from the shared declaration index, never recovered by trait spelling.
-    implemented_traits: HashMap<String, Vec<DefId>>,
+    /// hierarchy lowering, this distinguishes applied views of one view
+    /// declaration over different backing structs.
+    inherent_impls: HashMap<super::ImplOwner, Vec<&'a ast::ImplDecl>>,
+    /// Resolved implementing owner -> resolved traits; source defaults are
+    /// borrowed from the shared declaration index, never recovered by
+    /// trait spelling.
+    implemented_traits: HashMap<super::ImplOwner, Vec<DefId>>,
     /// Entity name -> its instance's concrete parameter values.
     entity_params: HashMap<DefId, HashMap<String, i64>>,
     /// Explicit constant `Default` impls, keyed by their source owner. The

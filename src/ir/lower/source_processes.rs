@@ -220,19 +220,20 @@ fn process_functions<'a>(
         functions.insert_operator_impl(implementation);
         functions.insert_conversion_impl(implementation);
         let owner = if implementation.is_blanket() {
-            Some("*".to_string())
+            None
         } else {
-            functions.type_head_key(&implementation.target)
+            let Some(owner) = functions.impl_owner(&implementation.target) else {
+                continue;
+            };
+            Some(owner)
         };
-        let Some(owner) = owner else {
-            continue;
-        };
-        // A trait's methods also under `Owner#Trait`: two traits' `ping`
-        // share one `Owner::ping` key, and `A::ping(f)` called `B`'s (#192).
-        let trait_key = implementation
+        // A trait's methods also under the trait: two traits' `ping` share
+        // one owner, and `A::ping(f)` called `B`'s (#192).
+        let trait_ = implementation
             .trait_
             .as_ref()
-            .and_then(|path| functions.trait_path_key(path));
+            .and_then(|path| resolved.resolved(path.span))
+            .map(|id| resolved.canonical_lang_item(id));
         for item in &implementation.items {
             if let ast::ImplItem::Fn(function) = item {
                 if implementation.has_specialized_receiver()
@@ -240,12 +241,9 @@ fn process_functions<'a>(
                 {
                     continue;
                 }
-                functions.insert_associated(format!("{owner}::{}", function.name.text), function);
-                if let Some(trait_key) = &trait_key {
-                    functions.insert_associated(
-                        format!("{owner}#{trait_key}::{}", function.name.text),
-                        function,
-                    );
+                functions.insert_associated((owner, None), function);
+                if trait_.is_some() {
+                    functions.insert_associated((owner, trait_), function);
                 }
             }
         }
@@ -258,7 +256,7 @@ fn process_functions<'a>(
             _ => None,
         })
         .filter_map(|implementation| {
-            let owner = functions.type_head_key(&implementation.target)?;
+            let owner = functions.impl_owner(&implementation.target)?;
             let trait_id = resolved.resolved(implementation.trait_.as_ref()?.span)?;
             let declaration = functions.declarations().trait_decl(trait_id)?;
             if matches!(resolved.lang_of(trait_id), Some("eq" | "ord")) {
@@ -273,11 +271,11 @@ fn process_functions<'a>(
                 .items
                 .iter()
                 .filter(|function| function.body.is_some())
-                .map(move |function| (owner.clone(), function))
+                .map(move |function| (owner, function))
         })
         .collect::<Vec<_>>();
     for (owner, function) in inherited {
-        functions.insert_associated_default(format!("{owner}::{}", function.name.text), function);
+        functions.insert_associated_default((Some(owner), None), function);
     }
     functions
 }
@@ -4050,11 +4048,9 @@ fn ufcs_method(
     let ty = process_value_type(value, context)?;
     let ty_key = process_type_key(&ty, context)?;
     let by_name = context.functions.get_associated(&ty_key, &method.text)?;
-    let qualified = context.functions.trait_key(trait_).and_then(|key| {
-        context
-            .functions
-            .get_associated(&format!("{ty_key}#{key}"), &method.text)
-    });
+    let qualified = context
+        .functions
+        .get_trait_associated(&ty_key, trait_, &method.text);
     if qualified.is_some_and(|qualified| !std::ptr::eq(qualified, by_name)) {
         return None;
     }
@@ -12668,12 +12664,7 @@ fn inline_process_call(
             let qualified = context
                 .resolved
                 .resolved(path.segments[path.segments.len() - 2].span)
-                .and_then(|id| context.functions.trait_key(id))
-                .and_then(|key| {
-                    context
-                        .functions
-                        .get_associated(&format!("{owner}#{key}"), method)
-                });
+                .and_then(|id| context.functions.get_trait_associated(&owner, id, method));
             (
                 qualified.or_else(|| context.functions.get_associated(&owner, method))?,
                 Some(receiver),

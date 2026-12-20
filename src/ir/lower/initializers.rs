@@ -1027,6 +1027,10 @@ impl<'a> Lowering<'a> {
             if tr != "Default" {
                 continue;
             }
+            let Some(ty) = self.free_fns.owner_key(ty) else {
+                continue;
+            };
+            let ty = ty.as_str();
             for (f, _, implementation) in fns {
                 if f.name.text != "default" {
                     continue;

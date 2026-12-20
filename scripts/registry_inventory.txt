@@ -11,15 +11,12 @@ src/ir/design.rs:Design.source_layouts | output | recursive storage metadata add
 src/ir/design.rs:Design.testbench_nets | output | emitted testbench signal paths mapped to allocated SignalIds
 src/ir/design.rs:LogicEncoding.binary_ops | symbol | operator symbols select elaborated discriminant tables
 src/ir/design.rs:LogicEncoding.unary_ops | symbol | operator symbols select elaborated discriminant tables
-src/ir/functions.rs:FunctionIndex.associated | migration | associated method contracts need owner DefId plus member identity
 src/ir/functions.rs:FunctionIndex.blanket_array_operators | symbol | array operator symbols retain arity and resolved element trait requirements
 src/ir/lower.rs:Lowering.array_families | migration | nominal family classification must retain source owner identities
 src/ir/lower.rs:Lowering.block_scopes | state | lexical hardware function locals within selected source call frames
 src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and child names already allocated by elaboration
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
-src/ir/lower.rs:Lowering.implemented_traits | migration | trait IDs are resolved but applied receiver keys still need canonical identities
-src/ir/lower.rs:Lowering.inherent_impls | migration | borrowed implementation contracts still indexed by named owners
 src/ir/lower.rs:Lowering.instance_array_facts | state | concrete elaborated instance paths and their allocated array storage facts
 src/ir/lower.rs:Lowering.instance_arrays | state | flattened runtime instance-array paths in the current hierarchy
 src/ir/lower.rs:Lowering.local_array | state | current instance's flattened array value paths and concrete indices
@@ -43,7 +40,7 @@ src/ir/lower/source_processes.rs:LoweringContext.parameters | state | selected i
 src/ir/lower/source_processes.rs:LoweringContext.shared_functions | state | generated-function memo by concrete call signature, not declaration search
 src/ir/lower/source_processes.rs:LoweringContext.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
 src/ir/lower_helpers/builders.rs:WordConstants.env | state | bound scalar/attribute values in an explicit evaluation environment
-src/ir/mod.rs:OperatorImpls.0 | migration | operator symbol is legitimate but its implementing-type subtable needs DefIds
+src/ir/mod.rs:OperatorImpls.0 | symbol | operator symbols and hook trait names select a table; implementing owners are resolved identities
 src/types/helpers.rs:PortDirs.consts | state | lexical constant names for assignment-direction checks
 src/types/helpers.rs:PortDirs.illegal | state | concrete current-entity input value paths for write diagnostics
 src/types/helpers.rs:PortDirs.loop_vars | state | local loop bindings for current-scope direction analysis

@@ -284,7 +284,8 @@ impl<'a> Lowering<'a> {
                 let input = args
                     .first()
                     .and_then(|argument| self.operand_type_name(argument));
-                if method == "index_assign" && self.op_impls.contains("IndexAssign", &family) {
+                if method == "index_assign" && self.operator_impls("IndexAssign", &family).is_some()
+                {
                     let value = args
                         .get(1)
                         .and_then(|argument| self.operand_type_name(argument));
