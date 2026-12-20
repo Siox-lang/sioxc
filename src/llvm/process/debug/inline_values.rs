@@ -420,6 +420,7 @@ pub(super) fn aggregate_returns(
                 name: "<partial return>".into(),
                 view: None,
                 owner: None,
+                overlay: false,
                 fields: retained_fields,
             };
         }
@@ -3218,6 +3219,7 @@ mod demand_tests {
                 name: "Triple".into(),
                 view: None,
                 owner: None,
+                overlay: false,
                 fields: ["left", "unused", "right"]
                     .into_iter()
                     .map(|name| siox::ir::LayoutField {

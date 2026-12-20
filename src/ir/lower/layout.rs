@@ -283,6 +283,7 @@ impl<'a> Lowering<'a> {
                             layout: self.source_layout_at(ty, env, expanding),
                         })
                         .collect(),
+                    overlay: false,
                 },
             };
         }
@@ -339,8 +340,9 @@ impl<'a> Lowering<'a> {
                         layout: self.source_layout_at(&ty, env, expanding),
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>();
             expanding.remove(&recursion_key);
+            let overlay = self.free_fns.is_sum_overlay(&fields);
             return SourceLayout {
                 span,
                 kind: LayoutKind::Struct {
@@ -348,6 +350,7 @@ impl<'a> Lowering<'a> {
                     view,
                     owner: self.free_fns.impl_owner(&ty),
                     fields,
+                    overlay,
                 },
             };
         }

@@ -2,13 +2,6 @@
 
 use super::SignalId;
 
-/// The std type a bare, otherwise-untyped logic literal defaults to. Its
-/// variants (`'0','1','Z','X','U','W','L','H','-'`) and their positions come
-/// from `std/logic.siox` — the compiler names the type but holds no value
-/// table of its own. A typed context (an enum signal/local or a comparison
-/// counterpart) overrides this via `enum_variants`.
-pub const DEFAULT_LOGIC_TYPE: &str = "ULogic";
-
 /// Stable index into [`super::Design::lookup_tables`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LookupTableId(pub usize);

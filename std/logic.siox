@@ -115,6 +115,9 @@ pub enum ULogic {
     'H' = 7,
     '-' = 8
 }
+// The type a bare logic literal (`'Z'`, `"01XZ"`) takes where no typed
+// context gives it one: its variants and encoding are the literal's values.
+attr lang for ULogic = "default_logic";
 
 // `Bit` is a subset of `ULogic`'s value domain, so widening is total — but the
 // two are now unrelated nominal types, so the conversion is written out and

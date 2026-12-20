@@ -752,6 +752,7 @@ impl Lowering<'_> {
                         })
                     })
                     .collect::<Option<Vec<_>>>()?,
+                overlay: false,
             },
         })
     }

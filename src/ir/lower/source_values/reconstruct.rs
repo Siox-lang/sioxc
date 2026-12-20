@@ -615,7 +615,8 @@ mod tests {
             lowering
                 .out
                 .logic_encodings
-                .insert(DEFAULT_LOGIC_TYPE.into(), encoding.clone());
+                .insert("ULogic".into(), encoding.clone());
+            lowering.default_logic_key = Some("ULogic".into());
             let mut temps = MetaTemps::inline_only();
             let expression = match operation {
                 None => lowering.lower_meta_ir(

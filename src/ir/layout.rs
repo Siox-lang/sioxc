@@ -164,6 +164,9 @@ pub enum LayoutKind {
         owner: Option<(crate::resolve::DefId, Option<crate::resolve::DefId>)>,
         /// The fields, in declaration order.
         fields: Vec<LayoutField>,
+        /// A payload enum (`syntax::sum`): its first field is the generated
+        /// tag (`EnumDecl::sum_tag`), and the variants overlay one region.
+        overlay: bool,
     },
     /// A best-effort placeholder for an unresolved/parametric source type.
     /// Keeping it in the tree is more useful to diagnostics and tools than
@@ -221,17 +224,7 @@ impl SourceLayout {
     /// read, so the variants share one region after the tag, as wide as the
     /// widest (owner, 2026-12-02).
     pub fn is_overlay(&self) -> bool {
-        let LayoutKind::Struct { fields, .. } = &self.kind else {
-            return false;
-        };
-        fields.first().is_some_and(|tag| {
-            tag.name == "tag"
-                && matches!(
-                    &tag.layout.kind,
-                    LayoutKind::Scalar { domain: ScalarDomain::Enum(name), .. }
-                        if name.ends_with("__Tag")
-                )
-        })
+        matches!(self.kind, LayoutKind::Struct { overlay: true, .. })
     }
 
     /// Packed width accepted by canonical Process IR values.

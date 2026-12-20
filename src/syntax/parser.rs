@@ -1641,6 +1641,7 @@ impl<'a> Parser<'a> {
                 repr: Some(base),
                 variants: Vec::new(),
                 span: self.cover_span(start, self.prev_span()),
+                sum_tag: false,
             };
         } else {
             self.deprecated_colon_base("enum", &name.text)
@@ -1710,6 +1711,7 @@ impl<'a> Parser<'a> {
             repr,
             variants,
             span: self.cover_span(start, self.prev_span()),
+            sum_tag: false,
         }
     }
 

@@ -157,6 +157,23 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
 }
 
 /// Lower `src` with the minimal library types the tests need.
+/// Resolve a [`CLK_PRELUDE`] fixture: its `ULogic` is the default logic
+/// type, the role std binds with `attr lang` (reserved to `core`/`std`).
+fn resolve_fixture(
+    modules: &mut [crate::syntax::ast::Module],
+    sink: &mut DiagnosticSink,
+) -> crate::resolve::Resolved {
+    let mut resolved = crate::resolve::resolve(modules, sink);
+    let ulogic = resolved
+        .defs()
+        .iter()
+        .position(|d| d.name == "ULogic" && d.kind == crate::resolve::DefKind::Enum);
+    if let Some(index) = ulogic {
+        resolved.bind_lang("default_logic", crate::resolve::DefId(index as u32));
+    }
+    resolved
+}
+
 fn lower_src(src: &str) -> Design {
     // unsigned/signed are library types (attribute-marked vectors), not seeded.
     let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
@@ -170,7 +187,7 @@ fn lower_src(src: &str) -> Design {
         &mut sink,
     );
     let modules = &mut [module, core];
-    let resolved = crate::resolve::resolve(modules, &mut sink);
+    let resolved = resolve_fixture(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
     let mut design = lower(modules, &resolved, &hier, &mut sink);
@@ -221,7 +238,7 @@ fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
         &mut sink,
     );
     let modules = &mut [module, core];
-    let resolved = crate::resolve::resolve(modules, &mut sink);
+    let resolved = resolve_fixture(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
     let _ = lower(modules, &resolved, &hier, &mut sink);

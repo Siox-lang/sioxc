@@ -351,6 +351,9 @@ struct Lowering<'a> {
     /// Fast source classification. The encoding tables themselves are stored
     /// only once, in the exported design.
     encoded_enum_owners: std::collections::HashSet<DefId>,
+    /// The exported encoding key of the `default_logic` lang item, the type
+    /// an untyped logic literal takes.
+    default_logic_key: Option<String>,
     /// (trait name, target type) -> the impl's fns with the impl's declared
     /// rhs type (the `integer` in `impl Add<integer> for T`; `None` reads as
     /// `Self`). Overloads select by that rhs, or the fn's rhs parameter type.

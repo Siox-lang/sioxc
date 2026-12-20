@@ -245,6 +245,15 @@ impl<'a> FunctionIndex<'a> {
         &self.declarations
     }
 
+    /// Whether struct `fields` lay out a payload enum: the first is the tag
+    /// `syntax::sum` generated (`EnumDecl::sum_tag`), known by declaration.
+    pub(crate) fn is_sum_overlay(&self, fields: &[crate::ir::LayoutField]) -> bool {
+        fields.first().is_some_and(|tag| {
+            matches!(tag.layout.kind, crate::ir::LayoutKind::Scalar { owner: Some(owner), .. }
+                if self.declarations.enumeration(owner).is_some_and(|tag| tag.sum_tag))
+        })
+    }
+
     pub(crate) fn set_enum_values(
         &mut self,
         values: std::sync::Arc<crate::types::enum_values::EnumValues>,
@@ -1225,7 +1234,9 @@ impl<'a> FunctionIndex<'a> {
         self.layout_nominal_key(id)
     }
 
-    /// Legacy IR key entry points resolve once; semantic queries retain the owner.
+    /// Invert an output key, for tests that name enums by key. Lowering
+    /// selects by declaration and never spells a type back.
+    #[cfg(test)]
     pub(crate) fn enum_key_id(&self, key: &str) -> Option<DefId> {
         let leaf = key.rsplit("::").next()?;
         let mut owners = self

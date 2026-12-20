@@ -975,7 +975,7 @@ impl<'a> Lowering<'a> {
             ast::Expr::CharLit { ch, .. } if is_char => Some(*ch as u32 as u64),
             ast::Expr::CharLit { ch, .. } => target
                 .and_then(|en| self.char_disc_of(*ch, (en, None)))
-                .or_else(|| self.char_disc(*ch, DEFAULT_LOGIC_TYPE)),
+                .or_else(|| self.default_logic_disc(*ch)),
             // --- enum variants: a name resolved to its discriminant ---
             // Includes `Bool`'s `true`/`false` (desugared to `Bool::true` etc.).
             ast::Expr::Path(p) if p.segments.len() >= 2 => self.enum_variant_path(p),

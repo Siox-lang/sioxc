@@ -411,6 +411,14 @@ impl Resolved {
         self.lang.get(role).copied()
     }
 
+    /// Bind a lang role in a unit-test fixture that declares its library
+    /// types in a user module, where `attr lang` is reserved.
+    #[cfg(test)]
+    pub(crate) fn bind_lang(&mut self, role: &str, id: DefId) {
+        self.lang.insert(role.to_string(), id);
+        self.lang_of.insert(id, role.to_string());
+    }
+
     /// The compiler role `id` plays, if it is a lang item.
     pub fn lang_of(&self, id: DefId) -> Option<&str> {
         self.lang_of.get(&id).map(String::as_str)
