@@ -206,19 +206,24 @@ pub(super) fn collect_wave_scopes(
 /// map either enum discriminants to names or Logic discriminants to one VCD
 /// character. A field other than `u32::MAX` is the lowest bit of the element
 /// of a signal an entry stands for, and the entry's width is the element's.
-/// Companion and temporary metavalue planes are deliberately not visible as
+/// Companion and temporary metavalue planes, and what a procedural process
+/// contributes to a resolved signal, are deliberately not visible as
 /// independent waveform signals.
 pub(super) fn emit_wave_metadata<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
 ) {
-    let hidden = design
-        .meta_of
-        .values()
-        .chain(design.metavalue_temps.iter())
-        .copied()
-        .collect::<std::collections::HashSet<_>>();
+    let hidden =
+        design
+            .meta_of
+            .values()
+            .chain(design.metavalue_temps.iter())
+            .chain((design.procedural_items.iter()).flat_map(|item| {
+                (item.contributions.iter()).map(|(_, contribution)| &contribution.0)
+            }))
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
     // The leaves of arrays of vectors or structs, by the item each is.
     let mut composite = HashMap::new();
     let visible = design

@@ -101,6 +101,18 @@ struct Cli {
     /// side of its `extern "C"` declarations (repeatable).
     #[arg(long, value_name = "FILE")]
     link: Vec<PathBuf>,
+    /// An unstable option, not yet the default (repeatable):
+    /// `hardware-processes` simulates hardware as procedural processes.
+    #[arg(short = 'Z', value_enum, value_name = "OPTION")]
+    unstable: Vec<UnstableOption>,
+}
+
+/// Options that are not yet the default, as rustc's `-Z`.
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum UnstableOption {
+    /// Simulate every process and concurrent statement as a procedural
+    /// process (docs/proposals/one-pipeline.md, step 2).
+    HardwareProcesses,
 }
 
 fn module_source(value: &str) -> Result<ModuleSource, String> {
@@ -329,6 +341,7 @@ pub fn run() -> ExitCode {
     }
     let mut request = CompileRequest::new(SourceInput::path(file), emit.clone())
         .with_debug(cli.debug)
+        .with_hardware_processes(cli.unstable.contains(&UnstableOption::HardwareProcesses))
         .with_lint_levels(lints)
         .with_link(cli.link)
         .with_module_sources(modules)

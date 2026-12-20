@@ -775,6 +775,7 @@ pub(super) fn assignment_metadata<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
+    owner: Option<ProcessId>,
     root: StaticPlaceRoot,
     target: ProcessValueId,
     assigned: ProcessValueId,
@@ -782,9 +783,62 @@ pub(super) fn assignment_metadata<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<Option<IntValue<'ctx>>> {
-    if matches!(root, StaticPlaceRoot::Signal(_)) {
-        return Some(None);
+    // A signal keeps codes only in a companion: without one, it has none.
+    // Hardware lowered to drivers writes its companions with drivers of
+    // their own; a procedural process writes them beside its values. Codes
+    // that cannot be worked out leave the companion as it is.
+    if let StaticPlaceRoot::Signal(signal) = root {
+        let procedural = owner
+            .and_then(|owner| design.process_ir.processes.get(owner.0 as usize))
+            .is_some_and(|process| matches!(process.region, siox::ir::ProcessRegion::Procedural));
+        if !procedural || !design.meta_of.contains_key(&signal.0) {
+            return Some(None);
+        }
+        return Some(
+            place_metadata(
+                context,
+                module,
+                builder,
+                design,
+                root,
+                target,
+                assigned,
+                width,
+                index_sites,
+                cache,
+            )
+            .flatten(),
+        );
     }
+    place_metadata(
+        context,
+        module,
+        builder,
+        design,
+        root,
+        target,
+        assigned,
+        width,
+        index_sites,
+        cache,
+    )
+}
+
+/// The codes a write of `assigned` to `target` stores beside its value, as
+/// [`assignment_metadata`] gives them.
+#[allow(clippy::too_many_arguments)]
+fn place_metadata<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    root: StaticPlaceRoot,
+    target: ProcessValueId,
+    assigned: ProcessValueId,
+    width: u32,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<Option<IntValue<'ctx>>> {
     let Some(root_layout) = place_root_layout(design, root) else {
         return Some(None);
     };

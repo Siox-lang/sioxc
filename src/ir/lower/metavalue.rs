@@ -475,20 +475,7 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             binding.direction,
                             LayoutDirection::In | LayoutDirection::InOut
-                        ) && self
-                            .out
-                            .array_element_enums
-                            .get(&binding.signal.0)
-                            .is_some_and(|element| {
-                                self.logic_encodings
-                                    .get(element)
-                                    // Any value the value bit alone does
-                                    // not hold: a metavalue, or a plain
-                                    // enum's third variant (#561).
-                                    .is_some_and(|encoding| {
-                                        encoding.value_bits.len() > encoding.binary.len()
-                                    })
-                            })
+                        ) && self.carries_metavalues(binding.signal)
                         {
                             inputs.insert(binding.signal.0);
                         }
@@ -506,6 +493,28 @@ impl<'a> Lowering<'a> {
         for input in inputs {
             self.driven_companion(SignalId(input));
         }
+        // A signal a procedural process writes holds what the process
+        // computes, metavalues included, as a test input holds its stimulus.
+        let mut written: Vec<u32> = self.procedural_driven.iter().copied().collect();
+        written.sort_unstable();
+        for signal in written {
+            if self.carries_metavalues(SignalId(signal)) {
+                self.driven_companion(SignalId(signal));
+            }
+            if self.composite_holds_codes(SignalId(signal)) {
+                self.composite_inputs.insert(signal);
+            }
+        }
+    }
+
+    /// Whether a packed signal's elements take a value its value bit alone
+    /// does not hold: a metavalue, or a plain enum's third variant (#561).
+    fn carries_metavalues(&self, signal: SignalId) -> bool {
+        self.out
+            .array_element_enums
+            .get(&signal.0)
+            .and_then(|element| self.logic_encodings.get(element))
+            .is_some_and(|encoding| encoding.value_bits.len() > encoding.binary.len())
     }
 
     /// The codes of `width` elements a driver expression produces, or `None` if

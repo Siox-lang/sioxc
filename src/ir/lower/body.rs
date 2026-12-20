@@ -152,7 +152,9 @@ impl<'a> Lowering<'a> {
         // port aliases each flattened leaf (`s.valid`, `s.data`).
         for (name, &net) in aliases {
             if self.locals.contains_key(name) {
-                self.locals.insert(name.clone(), net);
+                if let Some(own) = self.locals.insert(name.clone(), net) {
+                    (self.port_aliases.entry(path.to_string()).or_default()).push((own, net));
+                }
             }
         }
         // The port map. A scalar port is one entry (`s`); a struct/array port
@@ -1094,22 +1096,52 @@ impl<'a> Lowering<'a> {
                 }
                 // A loop that does not unroll has no driver graph: the item
                 // is simulated as a procedural process instead (no RTL form).
-                if let Some(bound) = self.procedural_loop.take() {
-                    let written: Vec<u32> =
-                        self.hardware.drivers[drivers..]
-                            .iter()
-                            .map(|driver| driver.target.0)
-                            .chain(self.hardware.event_blocks[event_blocks..].iter().flat_map(
-                                |block| block.updates.iter().map(|update| update.target.0),
-                            ))
-                            .chain(match item {
-                                ast::ImplItem::Process(process) => {
-                                    self.block_covered_targets(&process.body)
-                                }
-                                _ => Default::default(),
-                            })
-                            .collect();
-                    self.procedural_driven.extend(written);
+                // With hardware simulated as processes, every item is.
+                let bound = self.procedural_loop.take();
+                let procedural = bound.is_some()
+                    || (self.hardware_processes
+                        && match item {
+                            ast::ImplItem::Process(_) => true,
+                            // A generate that builds instances is structure:
+                            // elaboration unrolls it, and its wiring stays.
+                            ast::ImplItem::Stmt(statement) => {
+                                let mut built = Vec::new();
+                                gather_generate(
+                                    statement,
+                                    env,
+                                    &crate::elab::GenPath::default(),
+                                    &self.entities,
+                                    self.resolved,
+                                    &self.free_fns,
+                                    &mut built,
+                                );
+                                built.is_empty()
+                            }
+                            _ => false,
+                        });
+                if procedural {
+                    let mut registers: Vec<SignalId> = (self.hardware.event_blocks[event_blocks..])
+                        .iter()
+                        .flat_map(|block| block.updates.iter().map(|update| update.target))
+                        .collect();
+                    registers.sort_by_key(|signal| signal.0);
+                    registers.dedup();
+                    let mut writes: Vec<SignalId> = (self.hardware.drivers[drivers..].iter())
+                        .map(|driver| driver.target)
+                        .chain(match item {
+                            ast::ImplItem::Process(process) => {
+                                (self.block_covered_targets(&process.body).into_iter())
+                                    .map(SignalId)
+                                    .collect()
+                            }
+                            _ => Vec::new(),
+                        })
+                        .filter(|signal| !registers.contains(signal))
+                        .collect();
+                    writes.sort_by_key(|signal| signal.0);
+                    writes.dedup();
+                    self.procedural_driven
+                        .extend(writes.iter().chain(&registers).map(|signal| signal.0));
                     self.hardware.drivers.truncate(drivers);
                     self.hardware.event_blocks.truncate(event_blocks);
                     // What failed to lower as a driver graph is the CFG's to
@@ -1119,7 +1151,7 @@ impl<'a> Lowering<'a> {
                     // A bound on an unbound generic parameter is constant
                     // once instantiated: nothing to simulate or warn about.
                     if !self.has_unbound_parameters() {
-                        self.defer_procedural_item(item, bound);
+                        self.defer_procedural_item(item, bound, (writes, registers));
                     }
                 }
             }

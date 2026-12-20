@@ -701,6 +701,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 .values()
                 .any(|companion| *companion == id as u32)
                 || design.metavalue_temps.contains(&(id as u32))
+                || design.is_contribution(id as u32)
             {
                 continue;
             }

@@ -475,6 +475,102 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Give each procedural item that writes a resolved signal beside other
+    /// drivers a signal of its own to write, its contribution, and drive the
+    /// signal from that as a concurrent assignment would: the contexts then
+    /// fold through `Resolve` as any do. Every activation of an item that
+    /// writes one continuously starts from the neutral value, which is what
+    /// a driver leaves on the elements it does not write.
+    pub(super) fn split_procedural_contributions(&mut self) {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut contexts: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for driver in &self.hardware.drivers {
+            (contexts.entry(driver.target.0).or_default()).insert(driver.ctx);
+        }
+        let mut writers: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (index, item) in self.out.procedural_items.iter().enumerate() {
+            for signal in item.writes.iter().chain(&item.registers) {
+                writers.entry(signal.0).or_default().push(index);
+            }
+        }
+        for (signal, items) in writers {
+            if !self.resolves(signal) || self.composite_elements.contains_key(&signal) {
+                continue;
+            }
+            let shared = items.len() + contexts.get(&signal).map_or(0, BTreeSet::len) > 1;
+            // Alone, a driver leaves a vector's resolved elements neutral and
+            // holds anything else; beside others, it contributes nothing
+            // where it does not write.
+            let neutral = match self.element_resolve(signal) {
+                Some(element) => (self.logic_encoding(&element))
+                    .filter(|encoding| encoding.binary_ops.contains_key("resolve"))
+                    .and_then(LogicEncoding::high_impedance_value),
+                None if shared => {
+                    let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
+                    Some(self.neutral_code(&ty))
+                }
+                None => None,
+            };
+            for (n, index) in items.into_iter().enumerate() {
+                let written = SignalId(signal);
+                let target = match shared {
+                    true => self.contribution_signal(written, index, n),
+                    false => written,
+                };
+                let item = &mut self.out.procedural_items[index];
+                if let Some(code) = neutral.filter(|_| item.writes.contains(&written)) {
+                    item.neutral.push((target, code));
+                }
+            }
+        }
+    }
+
+    /// A signal like `signal` for the procedural item `index` to write
+    /// instead, and a driver of `signal` reading it in a context of its own.
+    fn contribution_signal(&mut self, signal: SignalId, index: usize, n: usize) -> SignalId {
+        let id = SignalId(self.out.signals.len() as u32);
+        let mut contribution = self.out.signals[signal.0 as usize].clone();
+        let path = std::mem::take(&mut contribution.path);
+        contribution.path = format!("{path}$driver{n}");
+        if let Some(layout) = self.out.source_layouts.get(&path).cloned() {
+            (self.out.source_layouts).insert(contribution.path.clone(), layout);
+        }
+        self.out.signals.push(contribution);
+        if let Some(ty) = self.sig_type.get(&signal.0).cloned() {
+            self.sig_type.insert(id.0, ty);
+        }
+        if let Some(element) = self.out.array_element_enums.get(&signal.0).cloned() {
+            self.out.array_element_enums.insert(id.0, element);
+        }
+        if let Some(&companion) = self.out.meta_of.get(&signal.0) {
+            let init = self.out.signals[companion as usize].init.clone();
+            self.ensure_meta_companion(id, init);
+        }
+        self.procedural_driven.insert(id.0);
+        let item = &self.out.procedural_items[index];
+        let (span, owner, label) = (item.span, item.path.clone(), item.label.clone());
+        self.cur_ctx += 1;
+        let ctx = self.cur_ctx;
+        self.hardware.context_paths.insert(ctx, owner);
+        self.ctx_span.insert(ctx, span);
+        if let Some(label) = label {
+            self.out.process_labels.insert(ctx, label);
+        }
+        let expr = (self.source_values.borrow_mut()).signal(id, ProcessSignalState::Current, span);
+        self.hardware.drivers.push(Driver {
+            span: Some(span),
+            target: signal,
+            cond: None,
+            expr,
+            ctx,
+            part: Vec::new(),
+        });
+        self.out.procedural_items[index]
+            .contributions
+            .push((signal, id));
+        id
+    }
+
     fn report_no_resolve(&mut self, ty: &str, path: &str, span: crate::diag::Span) {
         self.sink.emit(
             crate::diag::Diagnostic::error(format!(

@@ -1,0 +1,284 @@
+//! `-Z hardware-processes` simulates every process and concurrent statement of
+//! the hardware as a procedural process, as a testbench's are, rather than as
+//! drivers and event blocks (docs/proposals/one-pipeline.md, step 2). Each
+//! design here gives the same results both ways, at the forms the switch had
+//! to learn: several processes driving one resolved signal, the elements a
+//! process leaves unwritten, an `inout` port sharing its parent's net, an
+//! element's `::event` and `::old`, a function parameter named as a signal of
+//! the instance, and an integer promoted to `real`.
+#![cfg(feature = "llvm")]
+
+use std::process::Command;
+
+/// Build `source`'s tests, with hardware as processes when `processes`, run
+/// them and give what they printed. `wave` also records a waveform there.
+fn run(name: &str, source: &str, processes: bool, wave: Option<&std::path::Path>) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_hw_processes_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.siox"));
+    std::fs::write(&file, source).unwrap();
+    let binary = dir.join(format!("{name}_{processes}"));
+    let mut build = Command::new(env!("CARGO_BIN_EXE_sioxc"));
+    if processes {
+        build.args(["-Z", "hardware-processes"]);
+    }
+    let built = build
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "-o"])
+        .arg(&binary)
+        .arg(&file)
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8_lossy(&built.stdout).to_string()
+        + &String::from_utf8_lossy(&built.stderr);
+    if built.status.success() {
+        let mut test = Command::new(&binary);
+        if let Some(wave) = wave {
+            test.arg("-o").arg(wave);
+        }
+        let ran = test.output().unwrap();
+        text += &String::from_utf8_lossy(&ran.stdout);
+        text += &String::from_utf8_lossy(&ran.stderr);
+    }
+    text
+}
+
+fn have_clang() -> bool {
+    let found = Command::new("clang").arg("--version").output().is_ok();
+    if !found {
+        eprintln!("skipping: clang not found");
+    }
+    found
+}
+
+/// Run `source` both ways: each prints `expected` and passes.
+fn both(name: &str, source: &str, expected: &[&str]) {
+    if !have_clang() {
+        return;
+    }
+    for processes in [false, true] {
+        let out = run(name, source, processes, None);
+        for line in expected {
+            assert!(
+                out.contains(line),
+                "{name} (processes: {processes}) did not print `{line}`:\n{out}"
+            );
+        }
+        assert!(
+            out.contains("test result: ok"),
+            "{name} (processes: {processes}) failed:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn processes_driving_a_resolved_signal_resolve() {
+    both(
+        "bus",
+        "module bus;
+use std::logic::Logic;
+entity Bus { en_a: Bit in, a: Logic in, en_b: Bit in, b: Logic in, bus: Logic out }
+impl Bus {
+    if en_a { bus = a; }
+}
+impl Bus {
+    if en_b { bus = b; }
+}
+#[test]
+entity T {}
+impl T {
+    let en_a: Bit = '0'; let a: Logic = '1';
+    let en_b: Bit = '0'; let b: Logic = '0';
+    let bus: Logic;
+    let d: Bus = { .en_a = en_a, .a = a, .en_b = en_b, .b = b, .bus = bus };
+    await 1ns;
+    print!(\"idle {}\", bus);
+    en_a = '1';
+    await 1ns;
+    print!(\"a {}\", bus);
+    en_a = '0'; en_b = '1';
+    await 1ns;
+    print!(\"b {}\", bus);
+    en_a = '1';
+    await 1ns;
+    print!(\"both {}\", bus);
+}
+",
+        &["idle 'Z'", "a '1'", "b '0'", "both 'X'"],
+    );
+}
+
+#[test]
+fn a_process_leaves_its_unwritten_resolved_elements_neutral() {
+    both(
+        "lanes",
+        "module lanes;
+use std::bits::unsigned;
+entity Comb { lanes: unsigned<4> out }
+impl Comb {
+    lanes_writes: process {
+        lanes[1] = '1';
+        lanes[3] = '0';
+    }
+}
+#[test]
+entity T {}
+impl T {
+    let comb: Comb = {};
+    await 1ns;
+    print!(\"lanes {} {} {} {}\", comb.lanes[3], comb.lanes[2], comb.lanes[1], comb.lanes[0]);
+}
+",
+        &["lanes '0' 'Z' '1' 'Z'"],
+    );
+}
+
+#[test]
+fn an_inout_port_drives_and_reads_the_shared_net() {
+    both(
+        "pads",
+        "module pads;
+use std::logic::Logic;
+entity Pad { drive: Logic in, en: Logic in, pin: Logic inout, sensed: Logic out }
+impl Pad {
+    pin = if en == '1' { drive } else { 'Z' };
+    sensed = pin;
+}
+entity Pair { da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, sa: Logic out, sb: Logic out }
+impl Pair {
+    let wire: Logic;
+    let a: Pad = { .drive = da, .en = ea, .pin = wire, .sensed = sa };
+    let b: Pad = { .drive = db, .en = eb, .pin = wire, .sensed = sb };
+}
+#[test]
+entity T {}
+impl T {
+    let da: Logic = '1'; let ea: Logic = '1';
+    let db: Logic = '0'; let eb: Logic = '0';
+    let sa: Logic; let sb: Logic;
+    let p: Pair = { .da = da, .ea = ea, .db = db, .eb = eb, .sa = sa, .sb = sb };
+    await 1ns;
+    print!(\"a drives {} {}\", sa, sb);
+    eb = '1';
+    await 1ns;
+    print!(\"both drive {} {}\", sa, sb);
+}
+",
+        &["a drives '1' '1'", "both drive 'X' 'X'"],
+    );
+}
+
+#[test]
+fn an_elements_event_and_old_are_its_own() {
+    both(
+        "history",
+        "module history;
+use std::bits::unsigned;
+entity Watch { xs: [unsigned<8>; 2] in, changed: unsigned<8> out, before: unsigned<8> out }
+impl Watch {
+    watch: process {
+        if xs[1]::event { changed = changed + 1; before = xs[1]::old; }
+    }
+}
+#[test]
+entity T {}
+impl T {
+    let xs: [unsigned<8>; 2] = [1, 2];
+    let w: Watch = { .xs = xs };
+    await 1ns;
+    xs[0] = 5;
+    await 1ns;
+    print!(\"after the other {}\", w.changed);
+    xs[1] = 7;
+    await 1ns;
+    print!(\"after its own {} was {}\", w.changed, w.before);
+}
+",
+        // The ports' first values, at time zero, are a change too.
+        &["after the other 1", "after its own 2 was 2"],
+    );
+}
+
+#[test]
+fn a_parameter_is_not_the_instances_signal_of_its_name() {
+    both(
+        "shadow",
+        "module shadow;
+use std::bits::unsigned;
+struct Pair { pub a: unsigned<8>, pub b: unsigned<8> }
+fn makePair(k: unsigned<8>) -> Pair { return Pair { .a = k, .b = k + 1 }; }
+fn takesPair(p: Pair) -> unsigned<8> { return p.a * 10 + p.b; }
+entity Hw { own: unsigned<8> out, given: unsigned<8> out }
+impl Hw {
+    let p: Pair = makePair(1);
+    own = p.a * 10 + p.b;
+    given = takesPair({ 5, 6 });
+}
+#[test]
+entity T {}
+impl T {
+    let own: unsigned<8>; let given: unsigned<8>;
+    let h: Hw = { .own = own, .given = given };
+    await 1ns;
+    print!(\"own {} given {}\", own, given);
+}
+",
+        &["own 12 given 56"],
+    );
+}
+
+#[test]
+fn an_integer_is_promoted_to_real_by_value() {
+    both(
+        "promoted",
+        "module promoted;
+extern \"C\" { pub fn labs(value: integer) -> integer; }
+entity Mixed { value: integer in, called: real out, shifted: real out }
+impl Mixed {
+    called = labs(value) + 0.5;
+    shifted = (value >> 1) + 0.5;
+}
+#[test]
+entity T {}
+impl T {
+    let value: integer = -7;
+    let m: Mixed = { .value = value };
+    await 1ns;
+    print!(\"called {} shifted {}\", m.called, m.shifted);
+}
+",
+        &["called 7.5 shifted -3.5"],
+    );
+}
+
+#[test]
+fn a_processes_contribution_is_no_waveform_signal() {
+    if !have_clang() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("siox_hw_processes_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wave = dir.join("contribution.vcd");
+    let source = "module contribution;
+use std::logic::Logic;
+entity Bus { a: Logic in, b: Logic in, bus: Logic out }
+impl Bus {
+    bus = a;
+    bus = b;
+}
+#[test]
+entity T {}
+impl T {
+    let a: Logic = '1'; let b: Logic = 'Z';
+    let bus: Logic;
+    let d: Bus = { .a = a, .b = b, .bus = bus };
+    await 1ns;
+    print!(\"bus {}\", bus);
+}
+";
+    let out = run("contribution", source, true, Some(&wave));
+    assert!(out.contains("bus '1'"), "{out}");
+    let vcd = std::fs::read_to_string(&wave).unwrap();
+    assert!(vcd.contains("bus"), "{vcd}");
+    assert!(!vcd.contains("$driver"), "{vcd}");
+}

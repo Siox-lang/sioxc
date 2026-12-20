@@ -194,9 +194,120 @@ pub(super) fn write_static_place<'ctx>(
             if whole {
                 stage_signal_value(module, builder, signal, value)?;
             }
+            // Its companion takes the codes of what is written, where they
+            // are known: a clean write's are zero.
+            if let (Some(&companion), Some(metadata)) = (design.meta_of.get(&signal.0), metadata) {
+                let region = place_companion(context, builder, Some(metadata), place.width)?;
+                let region = match place.reverse {
+                    Some(field) => reverse_companion(builder, region, field)?,
+                    None => region,
+                };
+                let root = companion_type(context, place.root_width)?.const_zero();
+                let companion = SignalId(companion);
+                if whole {
+                    stage_signal_value(module, builder, companion, region)?;
+                } else {
+                    let ones = companion_type(context, place.width)?.const_all_ones();
+                    let value = insert_companion(builder, root, region, place.offset)?;
+                    let mask = insert_companion(builder, root, ones, place.offset)?;
+                    stage_signal_masked(module, builder, companion, value, mask)?;
+                }
+            }
             Some(())
         }
     }
+}
+
+/// Stage the codes of `assigned`, written whole to `signal` with `target`,
+/// into its companion, where it has one and they can be worked out.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_signal_codes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    owner: ProcessId,
+    signal: SignalId,
+    target: ProcessValueId,
+    assigned: ProcessValueId,
+    width: u32,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let Some(&companion) = design.meta_of.get(&signal.0) else {
+        return Some(());
+    };
+    let Some(Some(metadata)) = assignment_metadata(
+        context,
+        module,
+        builder,
+        design,
+        Some(owner),
+        StaticPlaceRoot::Signal(signal),
+        target,
+        assigned,
+        width,
+        index_sites,
+        cache,
+    ) else {
+        return Some(());
+    };
+    let codes = resize_companion(builder, metadata, width)?;
+    stage_signal_value(module, builder, SignalId(companion), codes)
+}
+
+/// Stage the codes of `assigned`, written whole to the aggregate `signals`
+/// with `target` by the procedural process `owner`, into each leaf's
+/// companion: the leaf's elements of the codes of the whole, which are where
+/// its bits are in the value.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_group_codes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    owner: ProcessId,
+    signals: &[SignalId],
+    target: ProcessValueId,
+    assigned: ProcessValueId,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let procedural = (design.process_ir.processes.get(owner.0 as usize))
+        .is_some_and(|process| matches!(process.region, siox::ir::ProcessRegion::Procedural));
+    if !procedural
+        || !signals
+            .iter()
+            .any(|signal| design.meta_of.contains_key(&signal.0))
+    {
+        return Some(());
+    }
+    let Some(layout) = process_value_layout(design, target) else {
+        return Some(());
+    };
+    let Some(codes) = process_value_meta_in_layout(
+        context,
+        module,
+        builder,
+        design,
+        assigned,
+        layout,
+        None,
+        index_sites,
+        cache,
+    ) else {
+        return Some(());
+    };
+    let mut offset = 0u32;
+    for signal in signals {
+        let width = design.signal_width(*signal)?;
+        if let Some(&companion) = design.meta_of.get(&signal.0) {
+            let part = extract_companion(builder, codes, offset, width)?;
+            stage_signal_value(module, builder, SignalId(companion), part)?;
+        }
+        offset = offset.checked_add(width)?;
+    }
+    Some(())
 }
 
 /// The companion that a write of `width` elements stores: without one they are
@@ -666,6 +777,7 @@ pub(super) fn emit_place_assignment<'ctx>(
             module,
             builder,
             design,
+            Some(owner),
             place.root,
             target,
             assigned,
@@ -731,6 +843,7 @@ pub(super) fn emit_place_assignment<'ctx>(
         module,
         builder,
         design,
+        Some(owner),
         place.root,
         target,
         assigned,
@@ -814,6 +927,7 @@ pub(super) fn emit_schedule_call<'ctx>(
                 module,
                 builder,
                 design,
+                None,
                 place.root,
                 target,
                 value,

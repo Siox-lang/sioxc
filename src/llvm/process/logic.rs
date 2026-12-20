@@ -497,6 +497,18 @@ fn process_packed_meta_uncached<'ctx>(
                 index_sites,
                 cache,
             )?;
+            // An arm's checks count where it is chosen, as its value's do.
+            let checked_arms =
+                cache.requires_activity(*then_value) || cache.requires_activity(*else_value);
+            let (then_active, else_active) = if checked_arms {
+                let not_selected = builder.build_not(condition, "pv.meta.select.not").ok()?;
+                (
+                    Some(cache.narrow(builder, active, condition, "pv.meta.then.active")?),
+                    Some(cache.narrow(builder, active, not_selected, "pv.meta.else.active")?),
+                )
+            } else {
+                (active, active)
+            };
             let then_value = process_packed_meta_in_layout(
                 context,
                 module,
@@ -504,7 +516,7 @@ fn process_packed_meta_uncached<'ctx>(
                 design,
                 *then_value,
                 layout,
-                active,
+                then_active,
                 index_sites,
                 cache,
             )?;
@@ -515,7 +527,7 @@ fn process_packed_meta_uncached<'ctx>(
                 design,
                 *else_value,
                 layout,
-                active,
+                else_active,
                 index_sites,
                 cache,
             )?;

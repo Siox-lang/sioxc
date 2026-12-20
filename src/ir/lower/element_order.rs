@@ -162,7 +162,8 @@ impl<'a> Lowering<'a> {
     }
 
     /// Where every path writes an element, or nothing ever does, a write of
-    /// other elements need not read what its signal holds.
+    /// other elements need not read what its signal holds. An element a
+    /// clock or a procedural process writes changes all the same.
     fn drop_unused_holds(&mut self) {
         if self.source_values.borrow().holds.is_empty() {
             return;
@@ -186,7 +187,7 @@ impl<'a> Lowering<'a> {
         }
         let mut constants = Vec::new();
         for (signal, holds) in used {
-            if clocked.contains(&signal) {
+            if clocked.contains(&signal) || self.procedural_driven.contains(&signal) {
                 continue;
             }
             let bits = &written[&signal];

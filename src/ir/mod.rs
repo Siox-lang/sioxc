@@ -55,7 +55,7 @@ pub use functions::{FunctionIndex, Intrinsic};
 pub use layout::*;
 pub(crate) use lower::lower_processes;
 use lower::AccessStep;
-pub use lower::{lower, lower_in};
+pub use lower::{lower, lower_in, lower_with, LowerOptions};
 use lower_helpers::*;
 pub use lower_helpers::{
     array_families, derived_widths, enum_discriminants, enum_first_discriminants, eval_const_exact,

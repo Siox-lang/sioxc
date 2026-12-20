@@ -51,6 +51,9 @@ struct LoweringContext<'a> {
     design: &'a Design,
     hierarchy: &'a Hierarchy,
     root_path: &'a str,
+    /// The instance's `inout` ports that share a parent net, `(port, net)`:
+    /// a name of the port is the net's.
+    aliases: &'a [(SignalId, SignalId)],
     process_ir: &'a mut ProcessIr,
     suffixes: &'a std::collections::HashMap<String, Vec<ConstantSuffix>>,
     constants: &'a std::collections::HashMap<crate::resolve::DefId, &'a ast::Expr>,
@@ -1286,6 +1289,22 @@ fn bound_generic_value(path: &ast::Path, context: &LoweringContext<'_>) -> Optio
     }
 }
 
+/// The value of the instance's generic parameter `path` names, in a hardware
+/// item lowered as a process: `K` of `impl<K: integer> Adder<K>`.
+fn instance_parameter(path: &ast::Path, context: &LoweringContext<'_>) -> Option<i128> {
+    let [name] = path.segments.as_slice() else {
+        return None;
+    };
+    let definition = context.resolved.resolved(path.span)?;
+    if context.resolved.kind_of(definition) != Some(crate::resolve::DefKind::Param) {
+        return None;
+    }
+    context
+        .constant_integers
+        .get(&name.text)
+        .map(|&value| i128::from(value))
+}
+
 /// A declared type naming generics the active inline binds, with them put in:
 /// `Vector<T, N>` as `Vector<integer, 3>`, `T` as `integer`. `None` when it
 /// names none of them.
@@ -2197,6 +2216,7 @@ pub fn lower(
                 design,
                 hierarchy,
                 root_path: &root_path,
+                aliases: &[],
                 process_ir: &mut process_ir,
                 suffixes: &suffixes,
                 constants: &constants,
@@ -2274,6 +2294,7 @@ pub fn lower(
                             design,
                             hierarchy,
                             root_path: &root_path,
+                            aliases: &[],
                             process_ir: &mut process_ir,
                             suffixes: &suffixes,
                             constants: &constants,
@@ -2344,6 +2365,7 @@ pub fn lower(
                             design,
                             hierarchy,
                             root_path: &root_path,
+                            aliases: &[],
                             process_ir: &mut process_ir,
                             suffixes: &suffixes,
                             constants: &constants,
@@ -2433,6 +2455,7 @@ pub fn lower(
                     design,
                     hierarchy,
                     root_path: &root_path,
+                    aliases: &[],
                     process_ir: &mut process_ir,
                     suffixes: &suffixes,
                     constants: &constants,
@@ -2530,6 +2553,54 @@ pub fn lower(
                 instance_integers.insert(name.clone(), *value as i64);
             }
         }
+        // An impl may name them its own way (`impl<M: integer> Reg<M>` of
+        // `entity Reg<W>`): its names take them by position.
+        let declared = modules
+            .iter()
+            .flat_map(|module| &module.items)
+            .find_map(|candidate| match candidate {
+                ast::Item::Entity(declaration)
+                    if resolved.declared(declaration.name.span) == Some(entity) =>
+                {
+                    Some(declaration)
+                }
+                _ => None,
+            });
+        let implementation =
+            modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .find_map(|candidate| match candidate {
+                    ast::Item::Impl(implementation)
+                        if implementation
+                            .items
+                            .iter()
+                            .any(|candidate| match candidate {
+                                ImplItem::Process(process) => process.span == item.span,
+                                ImplItem::Stmt(statement) => ast::stmt_span(statement) == item.span,
+                                _ => false,
+                            }) =>
+                    {
+                        Some(implementation)
+                    }
+                    _ => None,
+                });
+        if let (Some(declared), Some(ast::Type::Generic { args, .. })) = (
+            declared,
+            implementation.map(|implementation| &implementation.target),
+        ) {
+            for (parameter, argument) in declared.params.params.iter().zip(args) {
+                let ast::GenericArg::Positional(ast::Expr::Path(path)) = argument else {
+                    continue;
+                };
+                let [binder] = path.segments.as_slice() else {
+                    continue;
+                };
+                if let Some(&value) = instance_integers.get(&parameter.name.text) {
+                    instance_integers.insert(binder.text.clone(), value);
+                }
+            }
+        }
         let mut process = {
             let mut context = LoweringContext {
                 keep_calls,
@@ -2539,6 +2610,7 @@ pub fn lower(
                 design,
                 hierarchy,
                 root_path: &item.path,
+                aliases: &item.aliases,
                 process_ir: &mut process_ir,
                 suffixes: &suffixes,
                 constants: &constants,
@@ -2590,8 +2662,10 @@ pub fn lower(
             )
         };
         process.root = root;
+        redirect_contributions(&mut process, &item.contributions, &mut process_ir);
+        start_neutral(&mut process, &item.neutral, design, &mut process_ir);
         process.activation = ProcessActivation::Reactive {
-            sensitivity: procedural_sensitivity(&process, &process_ir),
+            sensitivity: procedural_sensitivity(&process, &process_ir, design),
         };
         if let Some(test) = process_ir.tests.iter_mut().find(|test| test.root == root) {
             test.processes.push(id);
@@ -2959,6 +3033,272 @@ fn lower_direction(direction: ast::Direction) -> LayoutDirection {
 fn is_representation_signal(design: &Design, id: u32) -> bool {
     design.meta_of.values().any(|companion| *companion == id)
         || design.metavalue_temps.contains(&id)
+        || design.is_contribution(id)
+}
+
+/// Point `process`'s writes of a resolved signal at its contribution to it:
+/// `(signal, contribution)` in `contributions`. Its reads still see the
+/// resolved signal.
+fn redirect_contributions(
+    process: &mut ProcessCfg,
+    contributions: &[(SignalId, SignalId)],
+    ir: &mut ProcessIr,
+) {
+    if contributions.is_empty() {
+        return;
+    }
+    /// The place `place` with its signals redirected, if any is.
+    fn redirected(
+        place: ProcessValueId,
+        contributions: &[(SignalId, SignalId)],
+        ir: &mut ProcessIr,
+    ) -> Option<ProcessValueId> {
+        let value = ir.values.get(place.0 as usize)?.clone();
+        let kind = match value.kind {
+            ProcessValueKind::Signal { signals, state } => {
+                let to = |signal: &SignalId| {
+                    (contributions.iter()).find_map(|(from, to)| (from == signal).then_some(*to))
+                };
+                if !signals.iter().any(|signal| to(signal).is_some()) {
+                    return None;
+                }
+                let signals = (signals.iter())
+                    .map(|signal| to(signal).unwrap_or(*signal))
+                    .collect();
+                ProcessValueKind::Signal { signals, state }
+            }
+            ProcessValueKind::Index { base, index } => ProcessValueKind::Index {
+                base: redirected(base, contributions, ir)?,
+                index,
+            },
+            ProcessValueKind::Field { base, field } => ProcessValueKind::Field {
+                base: redirected(base, contributions, ir)?,
+                field,
+            },
+            ProcessValueKind::PackedSlice { base, left, right } => ProcessValueKind::PackedSlice {
+                base: redirected(base, contributions, ir)?,
+                left,
+                right,
+            },
+            ProcessValueKind::Concat(parts) => {
+                let moved = (parts.iter())
+                    .map(|part| redirected(*part, contributions, ir))
+                    .collect::<Vec<_>>();
+                if moved.iter().all(Option::is_none) {
+                    return None;
+                }
+                ProcessValueKind::Concat(
+                    (parts.iter().zip(moved))
+                        .map(|(part, moved)| moved.unwrap_or(*part))
+                        .collect(),
+                )
+            }
+            _ => return None,
+        };
+        let layout = ir.value_layouts.get(place.0 as usize).cloned().flatten();
+        let id = ProcessValueId(ir.values.len() as u32);
+        ir.value_layouts.resize(id.0 as usize, None);
+        ir.value_layouts.push(layout);
+        ir.values.push(ProcessValue { kind, ..value });
+        Some(id)
+    }
+    for block in &mut process.blocks {
+        for instruction in &mut block.instructions {
+            let (ProcessInstruction::Assign { target, .. }
+            | ProcessInstruction::Schedule { target, .. }) = instruction
+            else {
+                continue;
+            };
+            if let Some(place) = redirected(*target, contributions, ir) {
+                *target = place;
+            }
+        }
+    }
+}
+
+/// Start every activation of `process` by writing its neutral code to each
+/// element of the signals in `neutral`: what it does not write then
+/// contributes nothing, as a driver's elements do. The neutral value is a
+/// literal of the signal's own type, an element's character for a vector.
+fn start_neutral(
+    process: &mut ProcessCfg,
+    neutral: &[(SignalId, u64)],
+    design: &Design,
+    ir: &mut ProcessIr,
+) {
+    let mut writes = Vec::new();
+    // What every activation writes whole before it can branch has nothing
+    // left unwritten.
+    let whole = |signal: SignalId, ir: &ProcessIr| {
+        (process.blocks.get(process.entry.0 as usize))
+            .into_iter()
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| match instruction {
+                ProcessInstruction::Assign { target, .. } => matches!(
+                    ir.values.get(target.0 as usize).map(|value| &value.kind),
+                    Some(ProcessValueKind::Signal { signals, .. }) if signals.as_slice() == [signal]
+                ),
+                _ => false,
+            })
+    };
+    for &(signal, code) in neutral {
+        if whole(signal, ir) {
+            continue;
+        }
+        // The place the process writes the whole signal as, typed.
+        let Some(place) = (process.blocks.iter())
+            .flat_map(|block| &block.instructions)
+            .filter_map(|instruction| match instruction {
+                ProcessInstruction::Assign { target, .. }
+                | ProcessInstruction::Schedule { target, .. } => Some(*target),
+                _ => None,
+            })
+            .find_map(|target| whole_signal_place(target, signal, ir))
+        else {
+            continue;
+        };
+        let layout = ir.value_layouts.get(place.0 as usize).cloned().flatten();
+        let width = design.signal_width(signal);
+        let kind = match layout.as_ref().map(|layout| &layout.kind) {
+            Some(LayoutKind::Packed {
+                element_enum: Some(element),
+                ..
+            }) => {
+                let Some(symbol) = design
+                    .enum_syms
+                    .get(element)
+                    .and_then(|symbols| symbols.get(&code))
+                else {
+                    continue;
+                };
+                let symbol = symbol.trim_matches('\'');
+                let mut characters = symbol.chars();
+                let (Some(character), None) = (characters.next(), characters.next()) else {
+                    continue;
+                };
+                let Some(width) = width else {
+                    continue;
+                };
+                ProcessValueKind::String(std::iter::repeat_n(character, width as usize).collect())
+            }
+            _ => ProcessValueKind::Number(ProcessNumber::Integer(vec![code])),
+        };
+        let value = ir.values[place.0 as usize].clone();
+        let id = ProcessValueId(ir.values.len() as u32);
+        ir.value_layouts.resize(id.0 as usize, None);
+        ir.value_layouts.push(layout);
+        ir.values.push(ProcessValue { kind, ..value });
+        writes.push(ProcessInstruction::Assign {
+            semantics: ProcessAssignment::StagedSignal,
+            driver_context: None,
+            target: place,
+            value: id,
+            span: value.span,
+        });
+    }
+    if writes.is_empty() {
+        return;
+    }
+    let Some(entry) = process.blocks.get_mut(process.entry.0 as usize) else {
+        return;
+    };
+    writes.append(&mut entry.instructions);
+    entry.instructions = writes;
+}
+
+/// The layout declared for the signals `value` reads together, an array of
+/// rows or a struct: at the longest path every leaf's starts with, where it
+/// is as wide as they are.
+fn signal_group_layout(
+    value: ProcessValueId,
+    context: &LoweringContext<'_>,
+) -> Option<SourceLayout> {
+    let value = context.process_ir.values.get(value.0 as usize)?;
+    let ProcessValueKind::Signal { signals, .. } = &value.kind else {
+        return None;
+    };
+    let leaves = (signals.iter())
+        .map(|signal| context.design.signals.get(signal.0 as usize))
+        .collect::<Option<Vec<_>>>()?;
+    let width = leaves.iter().map(|leaf| leaf.width).sum::<u32>();
+    let first = leaves.first()?.path.as_str();
+    let declared = (first
+        .match_indices(['.', '['])
+        .map(|(at, _)| &first[..at])
+        .rev())
+    .find(|prefix| {
+        leaves.iter().all(|leaf| {
+            leaf.path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with(['.', '[']))
+        })
+    })?;
+    let layout = context.design.source_layouts.get(declared)?;
+    (layout.packed_width() == Some(width)).then(|| layout.clone())
+}
+
+/// `value`, an element or field of a signal's current value, as it was in
+/// the signal's old value: the same projection of it.
+fn projected_old(
+    value: ProcessValueId,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    fn old(value: ProcessValueId, ir: &mut ProcessIr) -> Option<ProcessValueId> {
+        let entry = ir.values.get(value.0 as usize)?.clone();
+        let kind = match entry.kind {
+            ProcessValueKind::Signal {
+                signals,
+                state: ProcessSignalState::Current,
+            } => ProcessValueKind::Signal {
+                signals,
+                state: ProcessSignalState::Old,
+            },
+            ProcessValueKind::Index { base, index } => ProcessValueKind::Index {
+                base: old(base, ir)?,
+                index,
+            },
+            ProcessValueKind::Field { base, field } => ProcessValueKind::Field {
+                base: old(base, ir)?,
+                field,
+            },
+            ProcessValueKind::PackedSlice { base, left, right } => ProcessValueKind::PackedSlice {
+                base: old(base, ir)?,
+                left,
+                right,
+            },
+            _ => return None,
+        };
+        let layout = ir.value_layouts.get(value.0 as usize).cloned().flatten();
+        let id = ProcessValueId(ir.values.len() as u32);
+        ir.value_layouts.resize(id.0 as usize, None);
+        ir.value_layouts.push(layout);
+        ir.values.push(ProcessValue { kind, ..entry });
+        Some(id)
+    }
+    let projected = matches!(
+        context.process_ir.values.get(value.0 as usize)?.kind,
+        ProcessValueKind::Index { .. }
+            | ProcessValueKind::Field { .. }
+            | ProcessValueKind::PackedSlice { .. }
+    );
+    projected.then(|| old(value, context.process_ir)).flatten()
+}
+
+/// The root of the place `place` where it is the whole of `signal`.
+fn whole_signal_place(
+    place: ProcessValueId,
+    signal: SignalId,
+    ir: &ProcessIr,
+) -> Option<ProcessValueId> {
+    match &ir.values.get(place.0 as usize)?.kind {
+        ProcessValueKind::Signal { signals, .. } => {
+            (signals.as_slice() == [signal]).then_some(place)
+        }
+        ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => whole_signal_place(*base, signal, ir),
+        _ => None,
+    }
 }
 
 /// How a test process is activated: a canonical clock process becomes
@@ -7420,6 +7760,129 @@ fn widen_operand(
 
 /// Whether a checked type says something: not an error, and not a generic
 /// body's abstract type parameter.
+/// The signals of `field` among the leaves of the struct signal `base`:
+/// `b.tag`'s, for `self.tag` in a method called on `b`. A leaf's path is the
+/// struct's, then the field's name. The struct's own path is the longest
+/// prefix of every leaf's after which each goes on with one of its fields;
+/// its fields are as it was declared there (a port seen through a view), or
+/// as its type gives them.
+fn field_signals(
+    base: ProcessValueId,
+    field: &str,
+    span: crate::diag::Span,
+    context: &LoweringContext<'_>,
+) -> Option<(Vec<SignalId>, ProcessSignalState)> {
+    let value = context.process_ir.values.get(base.0 as usize)?;
+    let ProcessValueKind::Signal { signals, state } = &value.kind else {
+        return None;
+    };
+    let paths = signals
+        .iter()
+        .map(|id| Some(context.design.signals.get(id.0 as usize)?.path.as_str()))
+        .collect::<Option<Vec<_>>>()?;
+    let first = *paths.first()?;
+    // A struct of one field is read as that field's one signal, whose own
+    // layout is the field's: the type's layout is the struct's.
+    let typed = value
+        .ty
+        .as_ref()
+        .and_then(|ty| process_layout_for_type(ty, span, context))
+        .filter(|layout| matches!(layout.kind, LayoutKind::Struct { .. }));
+    let component = |rest: &str| rest[..rest.find(['.', '[']).unwrap_or(rest.len())].to_string();
+    let fields_of = |layout: &crate::ir::SourceLayout| match &layout.kind {
+        LayoutKind::Struct { fields, .. } => Some(
+            fields
+                .iter()
+                .map(|member| member.name.clone())
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    };
+    let (struct_path, _) = first
+        .match_indices('.')
+        .map(|(at, _)| at)
+        .rev()
+        .find_map(|at| {
+            let prefix = &first[..at];
+            let fields = context
+                .design
+                .source_layouts
+                .get(prefix)
+                .and_then(fields_of)
+                .or_else(|| typed.as_ref().and_then(fields_of))?;
+            paths
+                .iter()
+                .all(|path| {
+                    path.strip_prefix(prefix)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .is_some_and(|rest| fields.contains(&component(rest)))
+                })
+                .then_some((at, fields))
+        })
+        .filter(|(_, fields)| fields.iter().any(|name| name == field))?;
+    let leaves: Vec<SignalId> = signals
+        .iter()
+        .zip(&paths)
+        .filter(|(_, path)| component(&path[struct_path + 1..]) == field)
+        .map(|(id, _)| *id)
+        .collect();
+    (!leaves.is_empty()).then_some((leaves, *state))
+}
+
+/// `ty` with the type parameters the active inline binds put in: `self.v`
+/// of a `Box<T>` method, checked as `T`, is an `unsigned<8>` on a
+/// `Box<unsigned<8>>`.
+fn bind_type_parameters(ty: crate::types::Ty, context: &LoweringContext<'_>) -> crate::types::Ty {
+    use crate::types::Ty;
+    let Some(bindings) = context
+        .type_bindings
+        .last()
+        .filter(|bindings| !bindings.is_empty())
+    else {
+        return ty;
+    };
+    fn bind(ty: Ty, bindings: &std::collections::HashMap<String, Ty>, resolved: &Resolved) -> Ty {
+        match ty {
+            Ty::Named(id, args) => {
+                if args.is_empty() {
+                    if let Some(bound) = resolved
+                        .def(id)
+                        .filter(|info| info.kind == crate::resolve::DefKind::Param)
+                        .and_then(|info| bindings.get(&info.name))
+                    {
+                        return bound.clone();
+                    }
+                }
+                Ty::Named(
+                    id,
+                    args.into_iter()
+                        .map(|arg| bind(arg, bindings, resolved))
+                        .collect(),
+                )
+            }
+            Ty::Array {
+                elem,
+                len,
+                family,
+                low,
+            } => Ty::Array {
+                elem: Box::new(bind(*elem, bindings, resolved)),
+                len,
+                family,
+                low,
+            },
+            Ty::Tuple(items) => Ty::Tuple(
+                items
+                    .into_iter()
+                    .map(|item| bind(item, bindings, resolved))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+    bind(ty, bindings, context.resolved)
+}
+
 fn is_concrete_type(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
     match ty {
         crate::types::Ty::Error => false,
@@ -12243,6 +12706,14 @@ fn lower_process_foreign_call(
         integer_arguments.push(integer);
     }
     let declared_return = function.ret.as_ref();
+    // The C function returns what it declares: an `integer` where a real is
+    // wanted (`labs(v) + 0.5`) is promoted by value after the call.
+    let promoted = matches!(return_type, Some(crate::types::Ty::Real))
+        && declared_return.and_then(alias_leaf).as_deref() == Some("integer");
+    let return_type = match promoted {
+        true => Some(&crate::types::Ty::Integer),
+        false => return_type,
+    };
     let (float_result, integer_result) = abi_kind(declared_return, return_type);
     // A C function with no result is called for its effect and reads as a
     // 0 word, which the statement that called it drops.
@@ -12282,7 +12753,10 @@ fn lower_process_foreign_call(
     if layout.is_some() {
         context.process_ir.value_layouts[call.0 as usize] = layout;
     }
-    Some(call)
+    Some(match promoted {
+        true => promote_to_real(call, *span, context),
+        false => call,
+    })
 }
 
 /// Whether `ty` is `std::ffi::Handle`: an opaque C pointer, which crosses
@@ -16949,14 +17423,20 @@ fn value_ref_with_type_shared(
     if let Some(value) = process_promoted_operand(expression, process, context) {
         return value;
     }
-    let value = value_ref_with_type_inner(expression, process, context, contextual_type);
     // A kernel integer widens into `real` by value (language §3.17's one
-    // implicit promotion): convert it, rather than reading its bits as f64.
+    // implicit promotion): it is worked out as the integer it is (`v >> 1`
+    // shifts the integer), then converted, rather than its bits read as f64.
     let integer = context
         .typed
         .expr_type(ast::expr_span(expression))
         .is_some_and(|ty| matches!(ty, crate::types::Ty::Integer));
-    if integer && matches!(contextual_type, Some(crate::types::Ty::Real)) {
+    let promoted = integer && matches!(contextual_type, Some(crate::types::Ty::Real));
+    let own_type = match promoted {
+        true => Some(&crate::types::Ty::Integer),
+        false => contextual_type,
+    };
+    let value = value_ref_with_type_inner(expression, process, context, own_type);
+    if promoted {
         return promote_to_real(value, ast::expr_span(expression), context);
     }
     value
@@ -17364,15 +17844,18 @@ fn value_ref_with_type_inner(
         };
         let definition = context.resolved.resolved(path.span)?;
         enum_variant_type(definition, context.resolved)
-    });
+    })
+    .map(|ty| bind_type_parameters(ty, context));
 
     if let ast::Expr::Path(path) = expression {
         if let Some(value) = inline_bound_value(path, context) {
             return value;
         }
-        // A generic value parameter the active inline binds (`N`).
-        if let Some(bound) =
-            bound_generic_value(path, context).and_then(|bound| u64::try_from(bound).ok())
+        // A generic value parameter the active inline binds (`N`), or the
+        // instance's own (`K` of `entity Adder<K>`), in a hardware item.
+        if let Some(bound) = bound_generic_value(path, context)
+            .or_else(|| instance_parameter(path, context))
+            .and_then(|bound| u64::try_from(bound).ok())
         {
             return push_value(
                 ast::expr_span(expression),
@@ -17566,9 +18049,37 @@ fn value_ref_with_type_inner(
                 }
             } else {
                 let base = value_ref(base, process, context);
-                ProcessValueKind::Field {
-                    base,
-                    field: field.text.clone(),
+                // A field the checker left open (`self.v` of a `Box<T>`
+                // method) has the type its base's layout gives it.
+                if ty.is_none() {
+                    let layout = context
+                        .process_ir
+                        .value_layouts
+                        .get(base.0 as usize)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| {
+                            let base_type = process_value_type(base, context)?;
+                            process_layout_for_type(&base_type, span, context)
+                        });
+                    ty = match layout.as_ref().map(|layout| &layout.kind) {
+                        Some(LayoutKind::Struct { fields, .. }) => fields
+                            .iter()
+                            .find(|member| member.name == field.text)
+                            .and_then(|member| {
+                                process_type_from_layout(&member.layout, context.resolved)
+                            }),
+                        _ => None,
+                    };
+                }
+                // `self.tag` of a method called on the signal `b` is
+                // `b.tag`'s own signal, as `b.tag` written out is.
+                match field_signals(base, &field.text, span, context) {
+                    Some((signals, state)) => ProcessValueKind::Signal { signals, state },
+                    None => ProcessValueKind::Field {
+                        base,
+                        field: field.text.clone(),
+                    },
                 }
             }
         }
@@ -17663,6 +18174,19 @@ fn value_ref_with_type_inner(
                         ProcessValueKind::Number(ProcessNumber::Integer(vec![number as u64])),
                         context,
                     );
+                } else if let Some(old) = state.and_then(|_| projected_old(base, context)) {
+                    // An element or field of a signal (`xs[0]::event`, which
+                    // has no signal of its own): `::old` is that of the
+                    // signal's old value, and `::event` whether it differs
+                    // from it, as the signal's own does.
+                    match state {
+                        Some(ProcessSignalState::Event) => ProcessValueKind::Binary {
+                            operation: ProcessBinaryOp::Ne,
+                            left: base,
+                            right: old,
+                        },
+                        _ => return old,
+                    }
                 } else {
                     ProcessValueKind::Attribute {
                         base,
@@ -17926,6 +18450,14 @@ fn value_ref_with_type_inner(
                         let layout = instance_array_layout(&path, layout, context.design);
                         context.process_ir.value_layouts[base.0 as usize] = Some(layout.clone());
                         Some(layout)
+                    })
+                    // A group of signals bound to a name of another (a
+                    // function's parameter): the layout declared where its
+                    // leaves are.
+                    .or_else(|| {
+                        let layout = signal_group_layout(base, context)?;
+                        context.process_ir.value_layouts[base.0 as usize] = Some(layout.clone());
+                        Some(layout)
                     });
                 let bounds = base_layout
                     .as_ref()
@@ -18010,7 +18542,14 @@ fn value_ref_with_type_inner(
                 let scalar = (element.as_ref())
                     .filter(|element| in_frame(element))
                     .and_then(SourceLayout::packed_width);
+                // An element of an array of vectors in one signal is as wide
+                // as its fields there, whatever its type says: a parameter
+                // bound to the signal is that signal.
+                let composite = (element.as_ref())
+                    .filter(|element| element.holds_composite())
+                    .and_then(SourceLayout::packed_width);
                 let width = scalar
+                    .or(composite)
                     .or_else(|| source_value_width(&kind, ty.as_ref(), process, context))
                     .or_else(|| base_layout.as_ref().filter(|_| packed).map(SourceLayout::field))
                     .or_else(|| {
@@ -18020,7 +18559,8 @@ fn value_ref_with_type_inner(
                             .and_then(|width| u32::try_from(width).ok())
                     });
                 let id = push_value(span, ty, width, kind, context);
-                if context.process_ir.value_layouts[id.0 as usize].is_none() {
+                if composite.is_some() || context.process_ir.value_layouts[id.0 as usize].is_none()
+                {
                     context.process_ir.value_layouts[id.0 as usize] = element;
                 }
                 return id;
@@ -19840,6 +20380,16 @@ fn signal_reference(
     {
         return None;
     }
+    // A name an inlined function binds (its parameter `p`) is that value,
+    // not a signal of the instance that has the same name.
+    let bound = assignment_base(expression)
+        .and_then(|path| context.resolved.resolved(path.span))
+        .is_some_and(|definition| {
+            (context.value_bindings.iter()).any(|bindings| bindings.contains_key(&definition))
+        });
+    if bound {
+        return None;
+    }
     if !matches!(
         expression,
         ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. }
@@ -19849,6 +20399,11 @@ fn signal_reference(
 
     let source_path = crate::syntax::pretty::expr_string(expression);
     let qualified = format!("{}.{}", context.root_path, source_path);
+    let net = |signal: SignalId| {
+        (context.aliases.iter())
+            .find_map(|(port, net)| (*port == signal).then_some(*net))
+            .unwrap_or(signal)
+    };
     let exact = context
         .design
         .signals
@@ -19858,7 +20413,7 @@ fn signal_reference(
         .and_then(|(index, _)| u32::try_from(index).ok())
         .filter(|id| !is_representation_signal(context.design, *id));
     if let Some(id) = exact {
-        return Some(vec![SignalId(id)]);
+        return Some(vec![net(SignalId(id))]);
     }
 
     let field_prefix = format!("{qualified}.");
@@ -19873,7 +20428,7 @@ fn signal_reference(
         })
         .filter_map(|(index, _)| u32::try_from(index).ok())
         .filter(|id| !is_representation_signal(context.design, *id))
-        .map(SignalId)
+        .map(|id| net(SignalId(id)))
         .collect::<Vec<_>>();
     (!signals.is_empty()).then_some(signals)
 }
@@ -20205,7 +20760,28 @@ fn instance_at(
 
 /// Every signal a procedural CFG reads, as a hardware process is sensitive
 /// to: the values its instructions and branches use, written places aside.
-fn procedural_sensitivity(process: &ProcessCfg, ir: &ProcessIr) -> Vec<ProcessSensitivity> {
+fn procedural_sensitivity(
+    process: &ProcessCfg,
+    ir: &ProcessIr,
+    design: &Design,
+) -> Vec<ProcessSensitivity> {
+    // What selects the place a write goes to is read: `addr` of `mem[addr]`.
+    fn place_reads(place: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<ProcessValueId>) {
+        match ir.values.get(place.0 as usize).map(|value| &value.kind) {
+            Some(ProcessValueKind::Index { base, index }) => {
+                roots.push(*index);
+                place_reads(*base, ir, roots);
+            }
+            Some(ProcessValueKind::Field { base, .. }) => place_reads(*base, ir, roots),
+            Some(ProcessValueKind::PackedSlice { base, .. }) => place_reads(*base, ir, roots),
+            Some(ProcessValueKind::Concat(parts)) => {
+                for part in parts {
+                    place_reads(*part, ir, roots);
+                }
+            }
+            _ => {}
+        }
+    }
     let mut roots = Vec::new();
     for block in &process.blocks {
         for instruction in &block.instructions {
@@ -20213,9 +20789,20 @@ fn procedural_sensitivity(process: &ProcessCfg, ir: &ProcessIr) -> Vec<ProcessSe
                 ProcessInstruction::Declare {
                     initializer: Some(value),
                     ..
+                } => roots.push(*value),
+                ProcessInstruction::Assign { target, value, .. } => {
+                    roots.push(*value);
+                    place_reads(*target, ir, &mut roots);
                 }
-                | ProcessInstruction::Assign { value, .. } => roots.push(*value),
-                ProcessInstruction::Schedule { value, delay, .. } => roots.extend([*value, *delay]),
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => {
+                    roots.extend([*value, *delay]);
+                    place_reads(*target, ir, &mut roots);
+                }
                 ProcessInstruction::Runtime { arguments, .. } => roots.extend(arguments),
                 ProcessInstruction::Declare { .. } => {}
             }
@@ -20234,9 +20821,13 @@ fn procedural_sensitivity(process: &ProcessCfg, ir: &ProcessIr) -> Vec<ProcessSe
     let mut sensitivity = Vec::new();
     for root in roots {
         for signal in ir.signal_reads(root).unwrap_or_default() {
-            let signal = ProcessSensitivity::Signal(signal);
-            if !sensitivity.contains(&signal) {
-                sensitivity.push(signal);
+            // An `X` that takes a `0`'s place changes the companion alone.
+            let companion = design.meta_of.get(&signal.0).map(|&id| SignalId(id));
+            for signal in std::iter::once(signal).chain(companion) {
+                let signal = ProcessSensitivity::Signal(signal);
+                if !sensitivity.contains(&signal) {
+                    sensitivity.push(signal);
+                }
             }
         }
     }
@@ -20363,6 +20954,7 @@ mod tests {
             design: &Design::default(),
             hierarchy: &Hierarchy::default(),
             root_path: "",
+            aliases: &[],
             process_ir: &mut ir,
             suffixes: &Default::default(),
             constants: &Default::default(),

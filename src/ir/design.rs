@@ -14,6 +14,32 @@ pub struct ProceduralItem {
     pub span: crate::diag::Span,
     /// Its qualified label, if it has one.
     pub label: Option<String>,
+    /// The signals it writes continuously, as a driver does.
+    pub writes: Vec<SignalId>,
+    /// The signals its clocked part updates, which hold between updates.
+    pub registers: Vec<SignalId>,
+    /// Resolved signals it writes beside other drivers, each through a
+    /// signal of its own that the lowering resolves with them, as it does
+    /// a concurrent assignment's value: `(signal, contribution)`.
+    pub contributions: Vec<(SignalId, SignalId)>,
+    /// Its instance's `inout` ports that share a parent net: `(port, net)`,
+    /// the port's own signal, which nothing uses, and the net's. The item
+    /// writes and reads the net.
+    pub aliases: Vec<(SignalId, SignalId)>,
+    /// What every activation starts by writing `code` to each element of: a
+    /// resolved signal it writes continuously, or its contribution to one.
+    /// An element it does not write contributes nothing, as a driver's does.
+    pub neutral: Vec<(SignalId, u64)>,
+}
+
+impl Design {
+    /// Whether `signal` is a procedural item's contribution to a resolved
+    /// signal: an implementation plane, as a companion is.
+    pub fn is_contribution(&self, signal: u32) -> bool {
+        (self.procedural_items.iter())
+            .flat_map(|item| &item.contributions)
+            .any(|(_, contribution)| contribution.0 == signal)
+    }
 }
 
 /// A lowered design, ready to simulate.

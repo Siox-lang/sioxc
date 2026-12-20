@@ -38,6 +38,16 @@ pub(crate) use source_processes::lower as lower_processes;
 /// `(operator, left type, right type, span)` for an unmatched operator.
 type BadOperator = (String, String, Option<String>, crate::diag::Span);
 
+/// How the design is lowered: options that are not yet the default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LowerOptions {
+    /// Simulate every process and concurrent statement as a procedural
+    /// process, as a testbench's are, rather than as drivers and event
+    /// blocks (`-Z hardware-processes`; docs/proposals/one-pipeline.md,
+    /// step 2). A generate that builds instances stays structure.
+    pub hardware_processes: bool,
+}
+
 /// Lower the elaborated design into simulation IR. Relative file-read paths
 /// resolve against the current working directory (see [`lower_in`] to set a
 /// source-relative base directory).
@@ -60,7 +70,27 @@ pub fn lower_in(
     sink: &mut DiagnosticSink,
     base_dir: &std::path::Path,
 ) -> Design {
+    lower_with(
+        modules,
+        resolved,
+        hier,
+        sink,
+        base_dir,
+        LowerOptions::default(),
+    )
+}
+
+/// [`lower_in`], with `options`.
+pub fn lower_with(
+    modules: &[Module],
+    resolved: &Resolved,
+    hier: &Hierarchy,
+    sink: &mut DiagnosticSink,
+    base_dir: &std::path::Path,
+    options: LowerOptions,
+) -> Design {
     let mut l = Lowering::new(sink, resolved);
+    l.hardware_processes = options.hardware_processes;
     l.expr_types = hier.expr_types.clone();
     l.literal_elements = hier.literal_elements.clone();
     l.promotions = hier.promotions.clone();
@@ -195,6 +225,7 @@ pub fn lower_in(
     l.report_unelaborated_instance_uses();
     l.report_unsupported_exprs();
     l.lint_possible_latches();
+    l.split_procedural_contributions();
     l.prepare_test_input_metavalues(modules, hier);
     l.combine_element_writers();
     l.report_clocked_conflicts();
@@ -364,8 +395,14 @@ struct Lowering<'a> {
     parametric_unknown: std::cell::Cell<bool>,
     /// Signals a procedural item writes, for the undriven-output lint.
     procedural_driven: HashSet<u32>,
+    /// Each instance's `inout` ports that share a parent net, as the port's
+    /// own signal and that net's: its procedural items write and read the
+    /// net, as its drivers do.
+    port_aliases: HashMap<String, Vec<(SignalId, SignalId)>>,
     /// Loop bounds already warned about (one W-P019 per bound).
     procedural_bounds: HashSet<crate::diag::Span>,
+    /// [`LowerOptions::hardware_processes`].
+    hardware_processes: bool,
     /// Arena-owned values bound by source functions and lexical locals.
     source_values: std::cell::RefCell<source_values::SourceValues>,
     /// Operands hoisted out of a per-element metavalue unroll by a helper that

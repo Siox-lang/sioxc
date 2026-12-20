@@ -554,6 +554,7 @@ pub(super) fn process_entry<'ctx>(
                     ..
                 } => (|| {
                     if let Some(signal) = staged_signal_target(design, *target) {
+                        let assigned = *value;
                         let width = design.signal_width(signal)?;
                         let source_width =
                             design.process_ir.values.get(value.0 as usize)?.bit_width?;
@@ -563,18 +564,37 @@ pub(super) fn process_entry<'ctx>(
                         } else {
                             width
                         };
-                        let value = process_value_at(
-                            context,
-                            module,
-                            &builder,
-                            design,
-                            *value,
-                            checked_width,
-                            ranged,
-                            None,
-                            index_sites,
-                            &mut cache,
-                        )?;
+                        // A procedural write of a signal with a companion
+                        // keeps the lowest bit of each code in the value, as
+                        // a place's write does: an `X` there is not a `1`.
+                        let coded = design.meta_of.contains_key(&signal.0)
+                            && matches!(process.region, siox::ir::ProcessRegion::Procedural);
+                        let value = if coded && !ranged {
+                            assignment_value(
+                                context,
+                                module,
+                                &builder,
+                                design,
+                                *target,
+                                *value,
+                                width,
+                                index_sites,
+                                &mut cache,
+                            )?
+                        } else {
+                            process_value_at(
+                                context,
+                                module,
+                                &builder,
+                                design,
+                                *value,
+                                checked_width,
+                                ranged,
+                                None,
+                                index_sites,
+                                &mut cache,
+                            )?
+                        };
                         if ranged {
                             latch_range_failure(
                                 context,
@@ -587,8 +607,22 @@ pub(super) fn process_entry<'ctx>(
                                 range_sites,
                             )?;
                         }
-                        stage_signal_value(module, &builder, signal, fit(&builder, value, width)?)
+                        stage_signal_value(module, &builder, signal, fit(&builder, value, width)?)?;
+                        stage_signal_codes(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            process.id,
+                            signal,
+                            *target,
+                            assigned,
+                            width,
+                            index_sites,
+                            &mut cache,
+                        )
                     } else if let Some(signals) = staged_signal_group(design, *target) {
+                        let assigned = *value;
                         let width = signals.iter().try_fold(0u32, |width, signal| {
                             width.checked_add(design.signal_width(*signal)?)
                         })?;
@@ -612,7 +646,34 @@ pub(super) fn process_entry<'ctx>(
                             value,
                             *span,
                             range_sites,
-                        )
+                        )?;
+                        match signals {
+                            [signal] => stage_signal_codes(
+                                context,
+                                module,
+                                &builder,
+                                design,
+                                process.id,
+                                *signal,
+                                *target,
+                                assigned,
+                                width,
+                                index_sites,
+                                &mut cache,
+                            ),
+                            _ => stage_group_codes(
+                                context,
+                                module,
+                                &builder,
+                                design,
+                                process.id,
+                                signals,
+                                *target,
+                                assigned,
+                                index_sites,
+                                &mut cache,
+                            ),
+                        }
                     } else {
                         emit_place_assignment(
                             context,

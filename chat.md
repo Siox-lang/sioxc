@@ -993,3 +993,36 @@ ranged local's declared range at a read. Touches `llvm/process/writes.rs`
 writes are blamable sites; storage keeps site 0). Signals are unchanged.
 siox-paper's language.md 3.26 says the same, on its branch
 `docs/ranged-local-write-stops`. Tests: `tests/ranged_local_write.rs`.
+
+### 2026-12-20 — Claude — one pipeline, proposal step 2: hardware as processes (feat/hw-processes)
+
+Proposal step 2 (docs/proposals/one-pipeline.md), behind the unstable switch
+`-Z hardware-processes` (`CompileRequest::with_hardware_processes`,
+`ir::LowerOptions`). With it, every process and concurrent statement is
+deferred as a procedural item and lowered by the testbench (CFG) lowering,
+as an item with a non-unrollable loop already was. A generate that builds
+instances stays structure. Off, nothing changes. Touches the lowering
+(`lower/body.rs`, `resolution.rs`, `metavalue.rs`, `element_order.rs`,
+`diagnostics.rs`, `source_processes.rs`) and process codegen
+(`llvm/process/entry.rs`, `writes.rs`, `places.rs`, `logic.rs`,
+`metadata.rs`, `debug.rs`).
+
+What the CFG lowering learned: several processes driving one resolved signal
+each write a hidden contribution signal (`path$driverN`, in
+`ProceduralItem::contributions`), which an evaluator driver folds through
+`Resolve` as it folds concurrent assignments; what a process leaves
+unwritten of a resolved vector is the neutral value, written at the start of
+each activation unless its first block writes the whole signal; an `inout`
+port's name is the parent net it shares (`ProceduralItem::aliases`); a
+procedural write of a signal with a companion stages its codes, an
+aggregate's leaf by leaf; an element's `::event` and `::old` come from the
+signal's old value; a function parameter is never an instance signal of the
+same name; an integer foreign result or integer expression promoted to real
+is worked out as the integer and then converted.
+
+Corpus with the switch, against without, same build: 241 of 244 testbenches
+give the same output and waveform; build time +4.7%, run time equal. Left:
+a dynamic-index write into a row of a 2-D array signal
+(`hardware_procedure_places_test`), a trait method on a view port
+(`protocol_view_traits_test`), and `aggregate_operator_values_test`, which
+does not build. Tests: `tests/hardware_processes.rs`.

@@ -910,7 +910,12 @@ impl<'a> Lowering<'a> {
 
     /// Hand an item with a loop that does not unroll to Process lowering,
     /// which simulates it as a CFG, and warn that it has no RTL form (W-P019).
-    pub(super) fn defer_procedural_item(&mut self, item: &ast::ImplItem, bound: crate::diag::Span) {
+    pub(super) fn defer_procedural_item(
+        &mut self,
+        item: &ast::ImplItem,
+        bound: Option<crate::diag::Span>,
+        (writes, registers): (Vec<SignalId>, Vec<SignalId>),
+    ) {
         let (span, label) = match item {
             ast::ImplItem::Process(process) => (process.span, process.label.as_ref()),
             ast::ImplItem::Stmt(statement) => (
@@ -932,9 +937,20 @@ impl<'a> Lowering<'a> {
         {
             return;
         }
-        self.out
-            .procedural_items
-            .push(crate::ir::ProceduralItem { path, span, label });
+        let aliases = self.port_aliases.get(&path).cloned().unwrap_or_default();
+        self.out.procedural_items.push(crate::ir::ProceduralItem {
+            path,
+            span,
+            label,
+            writes,
+            registers,
+            contributions: Vec::new(),
+            aliases,
+            neutral: Vec::new(),
+        });
+        let Some(bound) = bound else {
+            return;
+        };
         if !self.procedural_bounds.insert(bound) {
             return;
         }
