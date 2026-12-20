@@ -78,6 +78,10 @@ pub struct FunctionIndex<'a> {
     /// instance being lowered; every width environment reads them by
     /// identity, never by a declaration's name.
     pub(in crate::ir) constant_words: HashMap<ConstMember, i64>,
+    /// Nominal declarations sorted by name, built on first use: a lowering
+    /// type key finds its few same-named candidates without scanning every
+    /// definition per lookup.
+    nominal_by_name: std::sync::OnceLock<Vec<DefId>>,
 }
 
 /// The owner of associated functions: the implementing owner (`None` for a
@@ -103,6 +107,7 @@ impl<'a> FunctionIndex<'a> {
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
             constant_words: HashMap::new(),
+            nominal_by_name: std::sync::OnceLock::new(),
         }
     }
 
@@ -827,28 +832,35 @@ impl<'a> FunctionIndex<'a> {
     pub(crate) fn type_key_id(&self, key: &str) -> Option<DefId> {
         use crate::resolve::DefKind;
         let leaf = key.rsplit("::").next()?;
-        let mut owners = self
-            .resolved
-            .defs()
-            .iter()
-            .enumerate()
-            .filter(|(_, definition)| {
-                definition.name == leaf
-                    && matches!(
-                        definition.kind,
-                        DefKind::Struct
-                            | DefKind::Enum
-                            | DefKind::View
-                            | DefKind::Entity
-                            | DefKind::TypeAlias
+        let name = |id: &DefId| self.resolved.def(*id).map_or("", |d| d.name.as_str());
+        let sorted = self.nominal_by_name.get_or_init(|| {
+            let mut ids = (0..self.resolved.defs().len())
+                .filter_map(|index| Some(DefId(u32::try_from(index).ok()?)))
+                .filter(|id| {
+                    matches!(
+                        self.resolved.kind_of(*id),
+                        Some(
+                            DefKind::Struct
+                                | DefKind::Enum
+                                | DefKind::View
+                                | DefKind::Entity
+                                | DefKind::TypeAlias
+                        )
                     )
+                })
+                .collect::<Vec<_>>();
+            ids.sort_by(|a, b| name(a).cmp(name(b)));
+            ids
+        });
+        let start = sorted.partition_point(|id| name(id) < leaf);
+        let mut owners = sorted[start..]
+            .iter()
+            .take_while(|id| name(id) == leaf)
+            .filter(|&&id| {
+                self.nominal_type_key(id).as_deref() == Some(key)
+                    || self.resolved.qualified_name_str(id) == Some(key)
             })
-            .filter_map(|(index, _)| {
-                let id = DefId(u32::try_from(index).ok()?);
-                (self.nominal_type_key(id).as_deref() == Some(key)
-                    || self.resolved.qualified_name_str(id) == Some(key))
-                .then(|| self.canonical_owner(id))
-            });
+            .map(|&id| self.canonical_owner(id));
         let Some(owner) = owners.next() else {
             return self.resolved.builtin(key);
         };
