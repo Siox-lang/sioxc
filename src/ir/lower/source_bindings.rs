@@ -496,23 +496,22 @@ impl Lowering<'_> {
                 if let ast::Expr::Path(path) = callee.as_ref() {
                     if let ([argument], Some(family)) = (
                         args.as_slice(),
-                        self.free_fns.struct_path_key(path).or_else(|| {
-                            (path.segments.len() == 1).then(|| path.segments[0].text.clone())
-                        }),
+                        self.type_path_owner(path)
+                            .and_then(|family| self.family_of(family)),
                     ) {
-                        if self.is_family_key(&family) {
-                            let mut layout = self.source_operand_layout(argument, env)?;
-                            if let LayoutKind::Packed {
-                                family: target,
-                                signed,
-                                ..
-                            } = &mut layout.kind
-                            {
-                                *signed = self.family_key_signed(&family);
-                                *target = family;
-                            }
-                            return Some(layout);
+                        let mut layout = self.source_operand_layout(argument, env)?;
+                        if let LayoutKind::Packed {
+                            family: target,
+                            owner,
+                            signed,
+                            ..
+                        } = &mut layout.kind
+                        {
+                            *signed = self.family_signed(family);
+                            *target = self.type_key((family, None));
+                            *owner = Some(family);
                         }
+                        return Some(layout);
                     }
                 }
                 // `unsigned<8>(x)`: that family at that width. Without it a
@@ -520,10 +519,8 @@ impl Lowering<'_> {
                 // had no shape for `self[i]`.
                 if let ast::Expr::Index { base, index, .. } = callee.as_ref() {
                     if let ast::Expr::Path(path) = base.as_ref() {
-                        if let Some(family) = self.free_fns.struct_path_key(path).or_else(|| {
-                            (path.segments.len() == 1).then(|| path.segments[0].text.clone())
-                        }) {
-                            if self.is_family_key(&family) {
+                        if let Some(family) = self.type_path_owner(path) {
+                            if let Some(family) = self.family_of(family) {
                                 let (left, right) = match index.as_ref() {
                                     ast::Expr::Range { lo, hi, .. } => (
                                         self.eval_const(lo, &self.cur_env)?,
@@ -536,10 +533,10 @@ impl Lowering<'_> {
                                     kind: LayoutKind::Packed {
                                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
                                         range: Some(crate::ir::LayoutRange { left, right }),
-                                        element_enum: self.array_element_enum(&family),
-                                        signed: self.family_key_signed(&family),
-                                        owner: self.family_of_key(&family),
-                                        family,
+                                        element_enum: self.family_element_enum(family),
+                                        signed: self.family_signed(family),
+                                        owner: Some(family),
+                                        family: self.type_key((family, None)),
                                     },
                                 });
                             }
@@ -547,9 +544,9 @@ impl Lowering<'_> {
                     }
                 }
                 if let ast::Expr::Field { base, field, .. } = callee.as_ref() {
-                    let family = self.operand_type_name(base)?;
-                    let function = self.find_method(&family, &field.text, None)?;
-                    if function.ret.as_ref().and_then(type_head_name) == Some("Self") {
+                    let family = self.operand_type(base)?;
+                    let function = self.find_method(family, &field.text, None)?;
+                    if self.free_fns.returns_self(function) {
                         return self.source_operand_layout(base, env);
                     }
                     // The result as written for this receiver: a generic
@@ -610,7 +607,7 @@ impl Lowering<'_> {
                 let function = self.free_fns.get(callee)?;
                 // `Point::create(x) -> Self` is a `Point`: `Self` is the
                 // qualifying type, and laid out bare it was opaque (#266).
-                if function.ret.as_ref().and_then(type_head_name) == Some("Self") {
+                if self.free_fns.returns_self(function) {
                     if let ast::Expr::Path(path) = callee.as_ref() {
                         if path.segments.len() >= 2 {
                             let owner = ast::Type::Path(ast::Path {
@@ -689,11 +686,11 @@ impl Lowering<'_> {
                 } else {
                     lhs.as_ref()
                 };
-                let family = self.operand_type_name(receiver)?;
+                let family = self.operand_type(receiver)?;
                 let function = self.source_binary_operator(
                     symbol,
-                    &family,
-                    self.operand_type_name(rhs).as_deref(),
+                    family,
+                    self.operand_type(rhs),
                     ast::expr_span(expression),
                 )?;
                 let declared = self.source_layout(function.ret.as_ref()?, &self.cur_env);

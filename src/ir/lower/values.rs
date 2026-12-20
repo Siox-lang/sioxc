@@ -22,8 +22,8 @@ impl<'a> Lowering<'a> {
             }
             ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. } => {
                 self.block_local_type(rhs)
-                    .and_then(|ty| self.free_fns.type_head_key(&ty))
-                    .is_some_and(|family| self.is_family_key(&family))
+                    .and_then(|ty| self.free_fns.impl_owner(&ty))
+                    .is_some_and(|family| self.is_family(family))
                     || expr_path(rhs)
                         .and_then(|p| self.locals.get(&p))
                         .map(|&id| self.out.signals[id.0 as usize].enum_type.is_none())
@@ -74,10 +74,14 @@ impl<'a> Lowering<'a> {
             .and_then(|function| {
                 // A plain array target (`[Logic; 8]`) is sized by the site,
                 // the `into` that builds it by its receiver.
-                let result = match (&conversion.target, conversion.target_key.strip_suffix("[]")) {
-                    (crate::types::Ty::Array { len, .. }, Some(element)) if *len > 0 => {
-                        let element = self.free_fns.canonical_type_key(element);
-                        let element = self.named_source_layout(&element, span)?;
+                let result = match &conversion.target {
+                    crate::types::Ty::Array {
+                        len,
+                        family: None,
+                        elem,
+                        ..
+                    } if *len > 0 => {
+                        let element = self.named_source_layout(self.checked_type(elem)?, span)?;
                         Some(SourceLayout {
                             span,
                             kind: LayoutKind::Array {
@@ -91,26 +95,20 @@ impl<'a> Lowering<'a> {
                     }
                     // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
-                    (
-                        crate::types::Ty::Array {
-                            len,
-                            family: Some(family),
-                            low,
-                            ..
-                        },
-                        None,
-                    ) if *len > 0 => Some(SourceLayout {
+                    crate::types::Ty::Array {
+                        len,
+                        family: Some(family),
+                        low,
+                        ..
+                    } if *len > 0 => Some(SourceLayout {
                         span,
                         kind: self.family_packed_kind(*family, *len, *low)?,
                     }),
                     _ => None,
                 };
-                let source = if let Some(element) = conversion.source_key.strip_suffix("[]") {
-                    format!("{}[]", self.free_fns.canonical_type_key(element))
-                } else {
-                    self.free_fns.canonical_type_key(&conversion.source_key)
-                };
-                self.inline_method(function, &source, "into", e, e, &[], env, result)
+                // An anonymous array source has no owner of its own.
+                let source = self.checked_type(&conversion.source);
+                self.inline_method(function, source, "into", e, e, &[], env, result)
             });
         self.widening.borrow_mut().remove(&span);
         value

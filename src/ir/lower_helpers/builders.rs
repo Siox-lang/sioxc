@@ -256,14 +256,17 @@ fn bind_generic_values(
 /// Representation follows the declared base chain; names such as `time` and
 /// `frequency` are not special to the compiler.
 pub(in crate::ir) fn struct_derives_kernel(
-    name: &str,
+    owner: DefId,
     kernel: &str,
     fns: &FunctionIndex<'_>,
 ) -> bool {
-    if name == kernel {
+    let Some(kernel) = fns.resolved().builtin(kernel) else {
+        return false;
+    };
+    if owner == kernel {
         return true;
     }
-    let Some(mut current) = fns.structure_by_key(name) else {
+    let Some(mut current) = fns.declarations().structure(owner) else {
         return false;
     };
     let declarations = fns.declarations();
@@ -287,10 +290,7 @@ pub(in crate::ir) fn struct_derives_kernel(
             ast::Type::Generic { base, .. } => base,
             _ => return false,
         };
-        if declarations.scalar_type_id(head).is_some_and(|owner| {
-            fns.resolved().kind_of(owner) == Some(crate::resolve::DefKind::Builtin)
-                && fns.type_head_key(head).as_deref() == Some(kernel)
-        }) {
+        if declarations.scalar_type_id(head) == Some(kernel) {
             return true;
         }
         let Some((_, declaration)) = declarations.structure_for_type(&base) else {

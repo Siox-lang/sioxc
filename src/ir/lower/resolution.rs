@@ -144,8 +144,10 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let signal = &self.out.signals[target as usize];
-            let ty = self.sig_type.get(&target).cloned().unwrap_or_default();
-            let resolved = self.operator_impls("Resolve", &ty).is_some()
+            let resolved = self
+                .sig_type
+                .get(&target)
+                .is_some_and(|ty| self.operator_impls("Resolve", *ty).is_some())
                 || self.out.array_element_enums.contains_key(&target);
             let mut diagnostic = crate::diag::Diagnostic::error(format!(
                 "`{}` is written by {count} processes, and at least one writes it clocked",
@@ -171,12 +173,12 @@ impl<'a> Lowering<'a> {
     }
 
     /// The element type whose `Resolve` folds a packed vector element-wise.
-    fn element_resolve(&self, signal: u32) -> Option<String> {
-        self.out
-            .array_element_enums
+    fn element_resolve(&self, signal: u32) -> Option<ImplOwner> {
+        self.sig_type
             .get(&signal)
+            .and_then(|family| self.family_element(*family))
             .filter(|element| {
-                self.operator_impls("Resolve", element)
+                self.operator_impls("Resolve", *element)
                     .is_some_and(|functions| {
                         functions.iter().any(|(_, _, implementation)| {
                             self.free_fns
@@ -184,14 +186,15 @@ impl<'a> Lowering<'a> {
                         })
                     })
             })
-            .cloned()
     }
 
     /// Whether several drivers of a signal fold through a `Resolve` impl,
     /// its own or its elements'.
     pub(super) fn resolves(&self, signal: u32) -> bool {
-        let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
-        self.operator_impls("Resolve", &ty).is_some() || self.element_resolve(signal).is_some()
+        self.sig_type
+            .get(&signal)
+            .is_some_and(|ty| self.operator_impls("Resolve", *ty).is_some())
+            || self.element_resolve(signal).is_some()
     }
 
     pub(super) fn resolve_driver_contexts(&mut self) {
@@ -218,7 +221,9 @@ impl<'a> Lowering<'a> {
             if ctxs.len() < 2 {
                 continue;
             }
-            let ty = self.sig_type.get(t).cloned().unwrap_or_default();
+            let owner = self.sig_type.get(t).copied();
+            // The type's name, for output tables and messages only.
+            let ty = owner.map(|owner| self.type_key(owner)).unwrap_or_default();
             let element_resolve = self.element_resolve(*t);
             let has_resolve = self.resolves(*t);
             let path = self.out.signals[*t as usize].path.clone();
@@ -326,7 +331,8 @@ impl<'a> Lowering<'a> {
                 // hoisted rather than deep-copied `width` times. Nothing
                 // between the arm and the flush creates a signal.
                 self.arm_meta_temps(resolved_ctx, declaration_span, None);
-                let folded = self.resolve_vector_contexts(ctxs, width, &element);
+                let folded = self.resolve_vector_contexts(ctxs, width, element);
+                let element = self.type_key(element);
                 self.flush_meta_temps();
                 if let Some((value, meta)) = folded {
                     replaced.push((*t, value, Some(meta), labels, resolved_ctx));
@@ -384,7 +390,7 @@ impl<'a> Lowering<'a> {
                     })
                     .or_else(|| {
                         self.inline_resolve(
-                            &ty,
+                            owner?,
                             folded.clone(),
                             c,
                             declaration_span,
@@ -430,9 +436,9 @@ impl<'a> Lowering<'a> {
         &self,
         contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
         width: u32,
-        element: &str,
+        element: ImplOwner,
     ) -> Option<(Expr, Expr)> {
-        let encoding = self.logic_encoding(element)?;
+        let encoding = self.logic_encoding(&self.type_key(element))?;
         let z = encoding.high_impedance_value()?;
         let span = self.meta_temps.borrow().anchor;
         let mut contributions = Vec::new();
@@ -546,7 +552,7 @@ impl<'a> Lowering<'a> {
     /// Inline `impl Resolve for <ty>` over two already-lowered expressions.
     pub(super) fn inline_resolve(
         &self,
-        ty: &str,
+        ty: ImplOwner,
         a: Expr,
         b: Expr,
         span: crate::diag::Span,
@@ -575,9 +581,7 @@ impl<'a> Lowering<'a> {
         for name in env.keys() {
             saved_types.push((
                 name.clone(),
-                self.param_types
-                    .borrow_mut()
-                    .insert(name.clone(), ty.to_string()),
+                self.param_types.borrow_mut().insert(name.clone(), ty),
             ));
             if let Some(w) = width.filter(|&w| w > 0) {
                 saved_widths.push((

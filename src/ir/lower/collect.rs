@@ -1215,8 +1215,8 @@ impl<'a> Lowering<'a> {
             }
         } else if let Some(args) = self
             .free_fns
-            .type_head_key(&constant.ty)
-            .and_then(|head| self.positional_struct_args(&head, &constant.value))
+            .impl_owner(&constant.ty)
+            .and_then(|head| self.positional_struct_args(head, &constant.value))
         {
             // `const P: Pair = { 6, 7 };` — the same constant written without
             // field names. The declared type says these braces are a struct
@@ -1923,14 +1923,14 @@ mod tests {
                     }
                 };
                 assert!(std::ptr::eq(
-                    lowering.find_method(&key, "measure", None).unwrap(),
+                    lowering.find_method(owner, "measure", None).unwrap(),
                     function("measure")
                 ));
                 assert!(std::ptr::eq(
                     lowering.free_fns.get_associated(&key, "tag").unwrap(),
                     function("tag")
                 ));
-                assert!(lowering.find_method(&key, "absent", None).is_none());
+                assert!(lowering.find_method(owner, "absent", None).is_none());
             }
             assert_eq!(trait_owners.into_iter().collect::<HashSet<_>>().len(), 2);
             drop(lowering);

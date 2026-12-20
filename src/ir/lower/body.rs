@@ -389,10 +389,10 @@ impl<'a> Lowering<'a> {
                     // always honoured this; hardware lowering did not, so an
                     // entity-level struct local silently powered on at 0.
                     if let Some(ast::Expr::Construct { args, spread, .. }) = &l.value {
-                        let head = l.ty.as_ref().and_then(|ty| self.written_type_key(ty, None));
+                        let head = l.ty.as_ref().and_then(|ty| self.written_type(ty, None));
                         self.seed_struct_literal(
                             &l.name.text,
-                            head.as_deref(),
+                            head,
                             args,
                             spread.as_deref(),
                             l.span,
@@ -404,20 +404,18 @@ impl<'a> Lowering<'a> {
                         // under `name.field`. So `let p: Pair = make(6)` seeded
                         // nothing and every field powered on at zero, silently.
                         if let Some(value) = &l.value {
-                            let head = l.ty.as_ref().and_then(|ty| self.written_type_key(ty, None));
+                            let head = l.ty.as_ref().and_then(|ty| self.written_type(ty, None));
                             // A newtype over an array (`Matrix<T, R, C>([[T; C]; R])`)
                             // of an array literal, written as one or by its
                             // conversion: its position `.0` is that literal.
-                            let newtype = head
-                                .as_deref()
-                                .and_then(|h| self.newtype_array_args(h, value));
+                            let newtype = head.and_then(|h| self.newtype_array_args(h, value));
                             match newtype
                                 .map(|args| (args, None))
                                 .or_else(|| self.struct_literal_from_call(value))
                             {
                                 Some((fields, spread)) => self.seed_struct_literal(
                                     &l.name.text,
-                                    head.as_deref(),
+                                    head,
                                     &fields,
                                     spread.as_ref(),
                                     l.span,
@@ -445,17 +443,15 @@ impl<'a> Lowering<'a> {
                                 // A positional literal (`let p: Pair = { 6, 7 }`)
                                 // is the named form without the field names.
                                 None if head
-                                    .as_deref()
                                     .and_then(|h| self.positional_struct_args(h, value))
                                     .is_some() =>
                                 {
                                     let args = head
-                                        .as_deref()
                                         .and_then(|h| self.positional_struct_args(h, value))
                                         .unwrap_or_default();
                                     self.seed_struct_literal(
                                         &l.name.text,
-                                        head.as_deref(),
+                                        head,
                                         &args,
                                         None,
                                         l.span,
