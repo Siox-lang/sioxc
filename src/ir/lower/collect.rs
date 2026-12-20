@@ -272,11 +272,10 @@ impl<'a> Lowering<'a> {
         // implementing type inherits, callable as `Thing::tag()`. Registering
         // them needs every trait declaration, so it waits until collection is
         // done — a trait may be written after the impl that implements it.
-        let inherited: Vec<(String, &'a ast::FnDecl)> = self
+        let inherited: Vec<(super::super::ImplOwner, &'a ast::FnDecl)> = self
             .implemented_traits
             .iter()
-            .filter_map(|(owner, traits)| Some((self.free_fns.owner_key(*owner)?, traits)))
-            .flat_map(|(ty, traits)| traits.iter().map(move |tr| (ty.clone(), tr)))
+            .flat_map(|(ty, traits)| traits.iter().map(move |tr| (*ty, tr)))
             .filter_map(|(ty, tr)| {
                 self.free_fns
                     .declarations()
@@ -287,14 +286,13 @@ impl<'a> Lowering<'a> {
                 t.items
                     .iter()
                     .filter(|f| f.body.is_some() && !f.params.iter().any(|p| p.is_self))
-                    .map(move |f| (ty.clone(), f))
+                    .map(move |f| (ty, f))
             })
             .collect();
         for (ty, f) in inherited {
             // The impl's own statics went in during collection, so this only
             // supplies what it omitted.
-            self.free_fns
-                .insert_associated_default(format!("{ty}::{}", f.name.text), f);
+            self.free_fns.insert_associated_default((Some(ty), None), f);
         }
         constant_decls
     }
@@ -385,14 +383,13 @@ impl<'a> Lowering<'a> {
     /// in expressions through the same const-folding/inlining path as a
     /// module-level `fn`. Methods take `self` and dispatch via the receiver.
     pub(super) fn register_static_fns(&mut self, im: &'a ast::ImplDecl) {
-        let Some(ty) = self.free_fns.type_head_key(&im.target) else {
+        let Some(owner) = self.free_fns.impl_owner(&im.target) else {
             return;
         };
         for it in &im.items {
             if let ast::ImplItem::Fn(f) = it {
                 if !f.params.iter().any(|p| p.is_self) {
-                    self.free_fns
-                        .insert_associated(format!("{ty}::{}", f.name.text), f);
+                    self.free_fns.insert_associated((Some(owner), None), f);
                 }
             }
         }

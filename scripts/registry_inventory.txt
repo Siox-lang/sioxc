@@ -11,7 +11,6 @@ src/ir/design.rs:Design.source_layouts | output | recursive storage metadata add
 src/ir/design.rs:Design.testbench_nets | output | emitted testbench signal paths mapped to allocated SignalIds
 src/ir/design.rs:LogicEncoding.binary_ops | symbol | operator symbols select elaborated discriminant tables
 src/ir/design.rs:LogicEncoding.unary_ops | symbol | operator symbols select elaborated discriminant tables
-src/ir/functions.rs:FunctionIndex.associated | migration | associated method contracts need owner DefId plus member identity
 src/ir/functions.rs:FunctionIndex.blanket_array_operators | symbol | array operator symbols retain arity and resolved element trait requirements
 src/ir/lower.rs:Lowering.array_families | migration | nominal family classification must retain source owner identities
 src/ir/lower.rs:Lowering.block_scopes | state | lexical hardware function locals within selected source call frames
