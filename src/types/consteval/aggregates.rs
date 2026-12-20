@@ -189,6 +189,14 @@ impl<'a> Interpreter<'a> {
         };
         let ty = self.instantiated_type(ty).ok_or_else(fail)?;
         let ty = ty.as_ref();
+        // An unsized word (`rhs: unsigned`) keeps the general path.
+        if let Some(Some(index)) = self
+            .environment
+            .source()
+            .and_then(|source| source.packed_word_index(ty))
+        {
+            return self.packed_word(expression, &index, ty, depth);
+        }
         let expected = self.environment.source().and_then(|source| {
             let id = source.type_id(ty, receiver)?;
             if Some(id) == source.primitive_id("natural") {
@@ -249,6 +257,124 @@ impl<'a> Interpreter<'a> {
             };
         let value = self.bind_concrete(ty, value, receiver, depth, expr_span(expression))?;
         self.checked_value(value, expr_span(expression))
+    }
+
+    /// A packed word stores the low bits of an unsigned number. An operator
+    /// keeps its receiver's format (language.md 3.25): each result wraps at
+    /// its receiver's width, and a literal takes its peer's. Arithmetic on
+    /// literals alone is exact, whatever the stage's native word.
+    fn packed_word(
+        &mut self,
+        expression: &Expr,
+        index: &Expr,
+        ty: &Type,
+        depth: u32,
+    ) -> Result<Value, NotConstant> {
+        let (width, _, _) = self.array_bounds(Some(index), None, true, depth + 1, type_span(ty))?;
+        let (value, _) = self.packed_operand(expression, depth + 1)?;
+        wrap_word(value, width)
+            .map(Value::Integer)
+            .ok_or(NotConstant {
+                span: expr_span(expression),
+                reason: Reason::Overflow,
+            })
+    }
+
+    /// One operand of a packed-word expression and its width, `None` for an
+    /// integer or a literal. Calls and locals are not evaluated at a width.
+    fn packed_operand(
+        &mut self,
+        expression: &Expr,
+        depth: u32,
+    ) -> Result<(i128, Option<u32>), NotConstant> {
+        let fail = |reason| NotConstant {
+            span: expr_span(expression),
+            reason,
+        };
+        if depth > 64 {
+            return Err(fail(Reason::RecursionLimit));
+        }
+        match expression {
+            Expr::Int { text, .. } if !text.contains('.') => {
+                let value = unsigned_lit_magnitude(text)
+                    .and_then(|value| i128::try_from(value).ok())
+                    .ok_or_else(|| fail(Reason::Overflow))?;
+                return Ok((value, None));
+            }
+            Expr::Path(path) => {
+                let local = self.environment.local_key(path).is_some_and(|key| {
+                    self.locals
+                        .last()
+                        .is_some_and(|frame| frame.bindings.iter().any(|b| b.key == key))
+                });
+                if local {
+                    return Err(fail(Reason::Unsupported));
+                }
+                if let Some(Binding::TypedExpression { value, ty }) = self.environment.binding(path)
+                {
+                    let source = self
+                        .environment
+                        .source()
+                        .ok_or_else(|| fail(Reason::Unsupported))?;
+                    if let Some(index) = source.packed_word_index(ty) {
+                        let index = index.ok_or_else(|| fail(Reason::Unsupported))?;
+                        let (width, _, _) =
+                            self.array_bounds(Some(&index), None, true, depth + 1, path.span)?;
+                        let value = self.packed_word(value, &index, ty, depth + 1)?;
+                        let value = value.integer().ok_or_else(|| fail(Reason::Unsupported))?;
+                        return Ok((value, Some(width)));
+                    }
+                }
+            }
+            Expr::Unary {
+                op: op @ (UnOp::Neg | UnOp::Not),
+                rhs,
+                ..
+            } => {
+                let (value, width) = self.packed_operand(rhs, depth + 1)?;
+                if let Some(width) = width {
+                    let value = match op {
+                        UnOp::Neg => value.wrapping_neg(),
+                        _ => !value,
+                    };
+                    let value = wrap_word(value, width).ok_or_else(|| fail(Reason::Overflow))?;
+                    return Ok((value, Some(width)));
+                }
+            }
+            Expr::Binary { op, lhs, rhs, .. }
+                if !matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) =>
+            {
+                let (left, left_width) = self.packed_operand(lhs, depth + 1)?;
+                let (right, right_width) = self.packed_operand(rhs, depth + 1)?;
+                let width = match (left_width, right_width) {
+                    (Some(width), _) => Some(width),
+                    (None, Some(width)) if Self::numeric_literal_parts(lhs).is_some() => {
+                        Some(width)
+                    }
+                    // An integer receiver's result type is not a packed word.
+                    (None, Some(_)) => return Err(fail(Reason::Unsupported)),
+                    (None, None) => None,
+                };
+                let value = word_operation(op, left, right, width).map_err(fail)?;
+                return Ok((value, width));
+            }
+            Expr::IfExpr {
+                cond, then, els, ..
+            } => {
+                let value = self.expression(cond, None, depth + 1)?;
+                let selected = self.condition(value, depth + 1, expr_span(cond))?;
+                return self.packed_operand(if selected { then } else { els }, depth + 1);
+            }
+            Expr::Call { .. } => return Err(fail(Reason::Unsupported)),
+            _ => {}
+        }
+        match self.expression(expression, None, depth + 1)? {
+            Value::Integer(value) => Ok((value, None)),
+            _ => Err(fail(Reason::Unsupported)),
+        }
     }
 
     pub(super) fn contract(
@@ -839,5 +965,56 @@ impl<'a> Interpreter<'a> {
                 _ => return None,
             }
         }
+    }
+}
+
+/// The low `width` bits of an unsigned number. Past 126 bits the value must
+/// already be a non-negative number, since it is not wrapped.
+fn wrap_word(value: i128, width: u32) -> Option<i128> {
+    if width < 127 {
+        Some(value.rem_euclid(1 << width))
+    } else {
+        (value >= 0).then_some(value)
+    }
+}
+
+/// One operation at a packed width (wrapping, logical shifts that run out
+/// at the width) or, with no width, on exact integers.
+fn word_operation(op: &BinOp, left: i128, right: i128, width: Option<u32>) -> Result<i128, Reason> {
+    let modular = width.is_some_and(|width| width < 127);
+    let value = match op {
+        BinOp::Add if modular => left.wrapping_add(right),
+        BinOp::Sub if modular => left.wrapping_sub(right),
+        BinOp::Mul if modular => left.wrapping_mul(right),
+        BinOp::Add => left.checked_add(right).ok_or(Reason::Overflow)?,
+        BinOp::Sub => left.checked_sub(right).ok_or(Reason::Overflow)?,
+        BinOp::Mul => left.checked_mul(right).ok_or(Reason::Overflow)?,
+        BinOp::Div | BinOp::Rem if right == 0 => return Err(Reason::DivisionByZero),
+        BinOp::Div => left.checked_div(right).ok_or(Reason::Overflow)?,
+        BinOp::Rem => left.checked_rem(right).ok_or(Reason::Overflow)?,
+        BinOp::Shl | BinOp::Shr => {
+            let shift = u32::try_from(right).map_err(|_| Reason::InvalidShift)?;
+            match (op, width) {
+                // A logical shift by the width or more produces zero.
+                (_, Some(width)) if shift >= width => 0,
+                (BinOp::Shl, Some(width)) if width < 127 => {
+                    left.rem_euclid(1 << (width - shift)) << shift
+                }
+                (BinOp::Shr, Some(_)) => left >> shift,
+                _ if shift >= i128::BITS => return Err(Reason::InvalidShift),
+                (BinOp::Shl, _) => left
+                    .checked_mul(1 << shift)
+                    .filter(|_| shift < i128::BITS - 1)
+                    .ok_or(Reason::Overflow)?,
+                _ => left >> shift,
+            }
+        }
+        BinOp::And => left & right,
+        BinOp::Or => left | right,
+        _ => return Err(Reason::Unsupported),
+    };
+    match width {
+        Some(width) => wrap_word(value, width).ok_or(Reason::Overflow),
+        None => Ok(value),
     }
 }

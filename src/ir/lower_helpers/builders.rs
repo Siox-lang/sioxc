@@ -503,10 +503,15 @@ impl Environment for WordConstants<'_, '_> {
 
     fn binding(&self, path: &ast::Path) -> Option<Binding<'_>> {
         self.fns.constant_source().binding(path).or_else(|| {
-            self.fns
-                .constant_path_key(path)
-                .and_then(|key| self.env.get(&key))
-                .map(|value| Binding::Value(consteval::Value::Integer(i128::from(*value))))
+            let value = match self.fns.constant_owner(path) {
+                // A constant the interpreter cannot type, by its identity.
+                Some(owner) => self.fns.constant_word(owner, "")?,
+                None => match path.segments.as_slice() {
+                    [name] => *self.env.get(&name.text)?,
+                    _ => return None,
+                },
+            };
+            Some(Binding::Value(consteval::Value::Integer(i128::from(value))))
         })
     }
 

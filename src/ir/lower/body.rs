@@ -6,7 +6,7 @@ impl<'a> Lowering<'a> {
     /// Fold constants owned by one entity implementation into the active
     /// instance environment. Callers snapshot the constant tables around this
     /// operation because equal leaf names in different impls are independent.
-    pub(super) fn fold_impl_constants(&mut self, entity_id: DefId, env: &mut HashMap<String, i64>) {
+    pub(super) fn fold_impl_constants(&mut self, entity_id: DefId, env: &HashMap<String, i64>) {
         let body_consts: Vec<&ast::ConstDecl> = self
             .impls
             .get(&entity_id)
@@ -21,43 +21,26 @@ impl<'a> Lowering<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        for constant in &body_consts {
-            let name = &self.free_fns.constant_decl_key(constant);
-            self.consts.remove(name);
-            self.const_values.remove(name);
-            if let Some(owner) = self.resolved.declared(constant.name.span) {
-                self.const_arrays.remove(&owner);
-            }
-            let member = |key: &String| {
-                key.strip_prefix(name.as_str())
-                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
-            };
-            self.const_values.retain(|key, _| !member(key));
-            self.consts.retain(|key, _| !member(key));
+        let body_consts: Vec<(DefId, &ast::ConstDecl)> = body_consts
+            .into_iter()
+            .filter_map(|constant| Some((self.free_fns.constant_decl_owner(constant)?, constant)))
+            .collect();
+        for (owner, _) in &body_consts {
+            self.forget_constant(*owner);
         }
+        // Instance parameters are bound by name; the constants themselves are
+        // read by identity from the folded tables.
         for _ in 0..=body_consts.len() {
             let mut progressed = false;
-            for constant in &body_consts {
-                let mut scope = self.consts.clone();
-                scope.extend(env.iter().map(|(name, value)| (name.clone(), *value)));
-                let key = self.free_fns.constant_decl_key(constant);
-                if self.fold_const(&key, constant, &scope) {
-                    progressed = true;
-                    if let Some(&value) = self.consts.get(&key) {
-                        env.insert(key, value);
-                    }
-                }
+            for (owner, constant) in &body_consts {
+                progressed |= self.fold_const(*owner, constant, env);
             }
             if !progressed {
                 break;
             }
         }
-        for constant in &body_consts {
-            self.report_unfolded_constant(
-                &self.free_fns.constant_decl_key(constant),
-                constant,
-                env,
-            );
+        for (owner, constant) in &body_consts {
+            self.report_unfolded_constant(*owner, constant, env);
         }
     }
 
@@ -170,10 +153,10 @@ impl<'a> Lowering<'a> {
         // constant tables: array sizes and slice bounds resolve through the
         // env, so a constant missing from it left `let regs: [unsigned<8>; K]`
         // with no elements at all.
-        let saved_consts = self.consts.clone();
+        let saved_consts = self.free_fns.constant_words.clone();
         let saved_const_values = self.const_values.clone();
         let saved_const_arrays = self.const_arrays.clone();
-        self.fold_impl_constants(entity_id, &mut renamed);
+        self.fold_impl_constants(entity_id, &renamed);
         let env = &renamed;
         let type_env = &renamed_types;
         let saved_env = std::mem::replace(&mut self.cur_env, env.clone());
@@ -691,8 +674,7 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let sub_path = format!("{path}.{inst}");
-            let mut sub_env = self.consts.clone();
-            sub_env.extend(self.construct_params(cty, sub_id, env));
+            let sub_env = self.construct_params(cty, sub_id, env);
             let sub_type_env = self.construct_type_params(cty, sub_id);
 
             // Resolve `inout` connections to the parent net they share *before*
@@ -1141,7 +1123,7 @@ impl<'a> Lowering<'a> {
         self.instance_arrays = saved_instance_arrays;
         self.cur_env = saved_env;
         self.cur_type_env = saved_type_env;
-        self.consts = saved_consts;
+        self.free_fns.constant_words = saved_consts;
         self.const_values = saved_const_values;
         self.const_arrays = saved_const_arrays;
         self.cur_instance_path = saved_instance_path;

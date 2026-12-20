@@ -166,7 +166,7 @@ impl<'a> Lowering<'a> {
             }
             // A composite part of a constant read whole: a table's row
             // (`M[0]`) or struct element (`P[0]`), a struct field of a struct.
-            if let Some(key) = self.free_fns.constant_expr_key(e) {
+            if let Some(key) = self.free_fns.constant_member(e) {
                 if let Some(table) = self.const_array_for(e) {
                     return Val::Fields(
                         table
@@ -278,14 +278,14 @@ impl<'a> Lowering<'a> {
                 if p.segments.len() > 1
                     && self
                         .free_fns
-                        .constant_path_key(p)
-                        .and_then(|key| self.const_struct_value(&key))
+                        .constant_owner(p)
+                        .and_then(|owner| self.const_struct_value(&(owner, String::new())))
                         .is_some() =>
             {
                 Val::Fields(
                     self.free_fns
-                        .constant_path_key(p)
-                        .and_then(|key| self.const_struct_value(&key))
+                        .constant_owner(p)
+                        .and_then(|owner| self.const_struct_value(&(owner, String::new())))
                         .unwrap_or_default(),
                 )
             }
@@ -304,11 +304,10 @@ impl<'a> Lowering<'a> {
                 // the constant table under dotted paths, so it has no signal
                 // and no scalar form — as a value it is the fields themselves,
                 // which is what an assignment expands per leaf.
-                let key = self.free_fns.constant_path_key(p);
-                if let Some(fields) = key
-                    .as_deref()
-                    .and_then(|key| self.const_struct_value(key))
-                    .or_else(|| self.const_struct_value(name))
+                if let Some(fields) = self
+                    .free_fns
+                    .constant_owner(p)
+                    .and_then(|owner| self.const_struct_value(&(owner, String::new())))
                 {
                     return Val::Fields(fields);
                 }

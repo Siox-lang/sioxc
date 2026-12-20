@@ -462,11 +462,11 @@ struct Lowering<'a> {
     /// Statement-call arguments own values or captured writable locations,
     /// never caller ASTs. Pure call shape scopes isolate these bindings.
     source_calls: Vec<source_calls::SourceCallFrame>,
-    /// Module-level integer constants (`const N: integer = 4`).
-    consts: HashMap<String, i64>,
-    /// Exact scalar values for module constants, including reals and values
-    /// wider than the signed width/parameter evaluator can represent.
-    const_values: HashMap<String, Expr>,
+    /// Exact scalar values for constants and their members, by resolved
+    /// owner, including reals and values wider than the signed
+    /// width/parameter evaluator can represent. Their narrow integer words
+    /// are `FunctionIndex::constant_words`, which width environments read.
+    const_values: HashMap<ConstMember, Expr>,
     /// Constant lookup tables (`const TAB: [unsigned<8>; 4] = [..]`), whose
     /// elements are folded individually. `const_values` holds one scalar
     /// per name and has no room for a sequence, so an indexed read of a

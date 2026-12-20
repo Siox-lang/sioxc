@@ -517,6 +517,18 @@ impl<'a> Checker<'a> {
                 },
                 _,
             ) => {
+                // A packed value already has a width: `A + B` of two
+                // `unsigned<8>` wraps at 8 bits, it is no integer to fit.
+                let packed = matches!(
+                    self.expr_types.borrow().get(&expr_span(value)),
+                    Some(Ty::Array {
+                        family: Some(_),
+                        ..
+                    })
+                );
+                if packed && Self::fit_literal(value).is_none() {
+                    return;
+                }
                 if let Some(constant) = self
                     .constant_value(value)
                     .map(i128::from)

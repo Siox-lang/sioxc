@@ -608,23 +608,13 @@ impl<'i, 'a> Source<'i, 'a> {
             self.functions
                 .and_then(|functions| functions.constant_path(path))
         }) {
-            if !self.supported(&constant.ty, None) {
-                // A packed `unsigned` constant (`MASK: unsigned<64> =
-                // 0x8000_0000_0000_0000`) reads as its literal's value, as
-                // main's module constants did, so a generate `if MASK > 0`
-                // folds (#624). The checker already fit the literal to the
-                // width, and it is read here, not by the environment's literal
-                // adapter, which in a native word would wrap it negative.
-                // ponytail: literal initializers only; a computed one needs the
-                // width's wrap, so it stays unknown.
-                let Expr::Int { text, .. } = &constant.value else {
-                    return None;
-                };
-                if !self.is_packed_word(&constant.ty) {
-                    return None;
-                }
-                let value = crate::types::helpers::unsigned_lit_magnitude(text)?;
-                return Some(Binding::Value(Value::Integer(i128::try_from(value).ok()?)));
+            // A packed word (`MASK: unsigned<64> = 1 << 63`) is evaluated at
+            // its declared width by the interpreter, like any typed constant.
+            if !self.supported(&constant.ty, None)
+                && (self.packed_word_index(&constant.ty).is_none()
+                    || !self.closed_word(&constant.value, &mut HashSet::new()))
+            {
+                return None;
             }
             return Some(Binding::TypedExpression {
                 value: &constant.value,
@@ -635,18 +625,67 @@ impl<'i, 'a> Source<'i, 'a> {
         Some(Binding::Value(Value::Variant { owner, variant }))
     }
 
-    fn is_packed_word(&self, ty: &Type) -> bool {
-        let Some(normalized) = self.declarations.normalize_type(ty) else {
-            return false;
-        };
+    /// The width index of the registered packed word (`unsigned<8>`), whose
+    /// storage is the low bits of an unsigned number. `Some(None)` is unsized.
+    pub(super) fn packed_word_index(&self, ty: &Type) -> Option<Option<Expr>> {
+        let normalized = self.declarations.normalize_type(ty)?;
         let Type::Indexed {
-            base, vector: true, ..
+            base,
+            index,
+            vector: true,
+            ..
         } = normalized.as_ref()
         else {
-            return false;
+            return None;
         };
-        let word = self.resolved().lang("packed_word");
-        word.is_some() && self.declarations.scalar_type_id(base) == word
+        let word = self.resolved().lang("packed_word")?;
+        (self.declarations.scalar_type_id(base) == Some(word)).then(|| index.as_deref().cloned())
+    }
+
+    /// Whether a packed word's initializer folds at a width: literals,
+    /// operators, parameters and other such words. One built by a call or a
+    /// bit string keeps its stage's own fallback.
+    fn closed_word(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+        match expression {
+            Expr::Int { text, .. } => !text.contains('.'),
+            Expr::Path(path) => {
+                let Some(owner) = self.resolved().resolved(path.span) else {
+                    return true;
+                };
+                let Some(constant) = self
+                    .declarations
+                    .constant(owner)
+                    .or_else(|| self.functions?.constant(owner))
+                else {
+                    return true;
+                };
+                if self.packed_word_index(&constant.ty).is_none() {
+                    return true;
+                }
+                if !active.insert(owner) {
+                    return false;
+                }
+                let closed = self.closed_word(&constant.value, active);
+                active.remove(&owner);
+                closed
+            }
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::Not,
+                rhs,
+                ..
+            } => self.closed_word(rhs, active),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                !matches!(op, BinOp::Custom { .. })
+                    && self.closed_word(lhs, active)
+                    && self.closed_word(rhs, active)
+            }
+            Expr::IfExpr {
+                cond, then, els, ..
+            } => [cond, then, els]
+                .into_iter()
+                .all(|part| self.closed_word(part, active)),
+            _ => false,
+        }
     }
 
     pub(super) fn local_key<'p>(&self, path: &'p Path) -> Option<LocalKey<'p>> {
