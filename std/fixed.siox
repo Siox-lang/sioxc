@@ -23,6 +23,9 @@ use std::numeric::{Overflow, Rounding};
 // fraction width brings back to the format before it is stored.
 pub struct ufixed<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
 pub struct sfixed<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
+// The fixed-point rung of the numeric promotion ladder (spec 3.17).
+attr lang for ufixed = "unsigned_fixed";
+attr lang for sfixed = "signed_fixed";
 
 // --- ufixed ------------------------------------------------------------------
 

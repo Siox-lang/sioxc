@@ -8,15 +8,19 @@ use std::logic::Logic;
 // ieee.numeric_std, where they are likewise arrays of std_logic declared in
 // library code.
 //
-// The names are the only thing that says "signed": nothing in the compiler
-// tracks signedness. It is defined entirely by the operator impls below —
-// `signed`'s `Ord` is a signed compare, its `>>` an arithmetic shift, its `/`
-// a signed divide — and the compiler just dispatches to whichever impls a
-// type declares. A type named neither would behave the same as its impls say.
+// The names say nothing to the compiler: arithmetic signedness is defined
+// by the operator impls below — `signed`'s `Ord` is a signed compare, its
+// `>>` an arithmetic shift, its `/` a signed divide — and the compiler just
+// dispatches to whichever impls a type declares. Only the lang roles below
+// tell it how to resize, promote and export the words; a user type named
+// `signed` gets none of that.
 pub struct unsigned([Logic]);
 pub struct signed([Logic]);
 // Select the default packed storage; the operator implementations still define its behavior.
+// The two roles also place the words on the numeric promotion ladder, and
+// mark `signed`'s top bit as a sign where a value is resized or crosses to C.
 attr lang for unsigned = "packed_word";
+attr lang for signed = "signed_word";
 
 //   unsigned<N>  N bits, wrapping on overflow           (VHDL `unsigned`)
 //   signed<N>    N bits, two's complement               (VHDL `signed`)
