@@ -395,6 +395,9 @@ pub(super) fn normalized_value_width(
             total.checked_add(design.signal_width(*signal)?)
         })
     };
+    if let Some(width) = exact_literal_width(value.ty.as_ref(), &value.kind, &process_ir.values) {
+        return Some(width);
+    }
     let width = match &value.kind {
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => integer_words_width(words),
         ProcessValueKind::Number(ProcessNumber::Real(_))
@@ -545,6 +548,64 @@ pub(super) fn normalized_value_width(
         (_, width) => width,
     };
     width.filter(|width| *width != 0)
+}
+
+/// Arithmetic on integer literals is exact once a literal is past the 64-bit
+/// kernel word: such a literal is the non-negative number it spells, and
+/// `+ - *` keep every carry. The signed width that holds `kind` exactly when
+/// it is `+ - *` over literal trees with a wide literal; `None` otherwise, so
+/// kernel words (`0xFFFF_FFFF_FFFF_FFFF` is -1) and typed arithmetic keep
+/// their widths (a result typed by its context already has its type's
+/// width). `0x7FFF..F + 1` (127 bits) took its operand's width and lost the
+/// carry. A testbench value is typed by its context instead.
+fn exact_literal_width(
+    ty: Option<&crate::types::Ty>,
+    kind: &ProcessValueKind,
+    values: &[ProcessValue],
+) -> Option<u32> {
+    /// A literal tree's signed width, and whether it holds a wide literal.
+    fn literal(id: ProcessValueId, values: &[ProcessValue]) -> Option<(u32, bool)> {
+        let value = values.get(id.0 as usize)?;
+        match &value.kind {
+            // A typed constant's word wraps at its type; only an untyped
+            // literal (or the kernel `integer` it defaults to) is a number.
+            ProcessValueKind::Number(ProcessNumber::Integer(words))
+                if matches!(value.ty, None | Some(crate::types::Ty::Integer)) =>
+            {
+                let natural = integer_words_width(words)?;
+                Some(if natural > 64 {
+                    (natural.checked_add(1)?, true)
+                } else {
+                    ((natural + 1).min(64), false)
+                })
+            }
+            kind => tree(kind, values),
+        }
+    }
+    fn tree(kind: &ProcessValueKind, values: &[ProcessValue]) -> Option<(u32, bool)> {
+        let ProcessValueKind::Binary {
+            operation,
+            left,
+            right,
+        } = kind
+        else {
+            return None;
+        };
+        let (left, right) = (literal(*left, values)?, literal(*right, values)?);
+        let width = match operation {
+            ProcessBinaryOp::Add
+            | ProcessBinaryOp::Sub
+            | ProcessBinaryOp::SignedAdd
+            | ProcessBinaryOp::SignedSub => left.0.max(right.0).checked_add(1)?,
+            ProcessBinaryOp::Mul | ProcessBinaryOp::SignedMul => left.0.checked_add(right.0)?,
+            _ => return None,
+        };
+        Some((width, left.1 || right.1))
+    }
+    if !matches!(ty, None | Some(crate::types::Ty::Integer)) {
+        return None;
+    }
+    tree(kind, values).and_then(|(width, wide)| wide.then_some(width))
 }
 
 fn hierarchy_locations(hierarchy: &Hierarchy) -> Vec<InstanceLocation> {
