@@ -167,13 +167,17 @@ pub(in crate::ir) fn type_width_at(
         ast::Type::Tuple { elems, .. } => elems.iter().fold(0u32, |total, elem| {
             total.saturating_add(type_width_at(elem, env, fns, declarations, seen))
         }),
-        ast::Type::Path(_) => match fns.type_head_key(t).as_deref() {
+        // The kernel the head resolves to, never a type spelled like one.
+        ast::Type::Path(_) => match fns
+            .type_head_id(t)
+            .and_then(|head| fns.resolved().builtin_name(head))
+        {
             Some("integer") | Some("natural") | Some("real") => 64, // native kernel word / f64 bits
             Some("Char") => 32, // symbol storage (implementation detail)
             // A derived type inherits its base array's size/range: `struct Byte
             // : [Logic; 8]` is 8 bits, `struct Word : unsigned<16>` is 16 (spec:
             // nominal derivation reuses the base representation).
-            Some(_) => {
+            _ if fns.type_head_key(t).is_some() => {
                 let Some((owner, declaration)) = declarations.structure_for_type(t) else {
                     return 0;
                 };
@@ -188,7 +192,7 @@ pub(in crate::ir) fn type_width_at(
                 seen.remove(&owner);
                 width
             }
-            None => 0,
+            _ => 0,
         },
         // For `unsigned<8>` the index is the width; for `[Logic; 31..0]` it is the
         // span; unconstrained `[T]` stays width 0 ("set at use").

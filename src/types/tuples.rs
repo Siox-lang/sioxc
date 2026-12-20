@@ -61,6 +61,7 @@ pub fn lower_tuples(
             None,
         );
         owners.insert(arity, owner);
+        resolved.register_tuple_struct(arity, owner);
         let mut params = Vec::new();
         let mut fields = Vec::new();
         for index in 0..arity {

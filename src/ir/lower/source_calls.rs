@@ -289,9 +289,7 @@ impl<'a> Lowering<'a> {
                     .and_then(|argument| self.operand_type(argument));
                 if method == "index_assign" && self.operator_impls("IndexAssign", family).is_some()
                 {
-                    let value = args
-                        .get(1)
-                        .and_then(|argument| self.operand_type(argument));
+                    let value = args.get(1).and_then(|argument| self.operand_type(argument));
                     self.free_fns.get_index_assignment(
                         Some(family),
                         input.map(|input| self.operand_input(input)).as_ref(),

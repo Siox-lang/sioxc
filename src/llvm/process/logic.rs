@@ -148,6 +148,7 @@ pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             ProcessValueKind::String(_)
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
+            | ProcessValueKind::Associated { .. }
             | ProcessValueKind::Range { .. }
             | ProcessValueKind::Invalid => false,
             // A recursive call of a shared value function over binary

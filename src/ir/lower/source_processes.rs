@@ -903,7 +903,7 @@ fn process_layout_for_type_inner(
             low,
         } => {
             let key = context.functions.nominal_type_key(*family)?;
-            let element_enum = context.design.array_element_of_family.get(&key).cloned();
+            let element_enum = context.design.array_element_of_family.get(family).cloned();
             // A format's range is its type (`float<32, 23>` is `8..-23`):
             // a local of a type parameter bound to one is laid out from this
             // type alone, and read `self::low` as 0 (#887). It descends, as
@@ -5000,8 +5000,7 @@ fn packed_enum_elements<'d>(
         return None;
     }
     let definition = context.resolved.resolved(path.span)?;
-    let family = context.functions.nominal_type_key(definition)?;
-    let element = context.design.array_element_of_family.get(&family)?;
+    let element = context.design.array_element_of_family.get(&definition)?;
     context
         .design
         .logic_encodings
@@ -5533,10 +5532,13 @@ fn is_composite_layout(
         ),
         LayoutKind::Struct { .. } => true,
         LayoutKind::Packed {
-            family,
+            owner,
             element_enum,
             ..
-        } => element_enum.is_some() && integer_word_key_signedness(family, functions).is_none(),
+        } => {
+            element_enum.is_some()
+                && owner.is_none_or(|family| integer_word_signedness(family, functions).is_none())
+        }
         _ => false,
     }
 }
@@ -6580,13 +6582,12 @@ fn widen_operand(
         return None;
     };
     let source_type = operand_type(expression, process, context)?;
-    let source = process_type_key(&source_type, context)?;
-    let owner = context.functions.nominal_type_key(*family)?;
+    let source = process_type_identity(&source_type, context)?;
     let Some(function) = context.functions.get_conversion(target, &source_type) else {
         // Within one family with no `From` of its own (`unsigned`), widening
         // is the kernel's raw resize, as `unsigned<32>(x)` is: `total +
         // arr[0]` took the wider type with the element's layout (#407).
-        if owner != source {
+        if context.functions.impl_owner_of(*family).0 != source {
             return None;
         }
         let operand = value_ref_with_type(expression, process, context, Some(&source_type));
@@ -9364,14 +9365,18 @@ fn inline_bound_value(path: &ast::Path, context: &LoweringContext<'_>) -> Option
         .find_map(|bindings| bindings.get(&definition).copied())
 }
 
-/// A conversion's source key: a type's own, or `Logic[]` for an anonymous
-/// array of `Logic`, as `From<Logic[]>` registers it.
-fn conversion_source_key(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<String> {
+/// A conversion's source: a type's own declaration, or for an anonymous
+/// array (`Logic[]`, as `From<Logic[]>` registers it) its element's with
+/// the array depth.
+fn conversion_source(
+    ty: &crate::types::Ty,
+    context: &LoweringContext<'_>,
+) -> Option<(DefId, usize)> {
     match ty {
         crate::types::Ty::Array {
             family: None, elem, ..
-        } => Some(format!("{}[]", conversion_source_key(elem, context)?)),
-        other => process_type_key(other, context),
+        } => conversion_source(elem, context).map(|(owner, depth)| (owner, depth + 1)),
+        other => Some((process_type_identity(other, context)?, 0)),
     }
 }
 
@@ -9395,6 +9400,12 @@ fn process_operator_input(
 
 /// The declaration a checked value type's implementations belong to: a
 /// kernel number's builtin, a nominal type, or an array's family.
+/// The declaration two checked types are compared by: an applied view's
+/// overload group, a kernel builtin by its resolver id.
+fn process_type_identity(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<DefId> {
+    process_type_owner(ty, context).map(|owner| context.functions.impl_owner_of(owner).0)
+}
+
 fn process_type_owner(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<DefId> {
     match ty {
         crate::types::Ty::Integer => context.resolved.builtin("integer"),
@@ -9441,11 +9452,11 @@ fn process_impl_owner(
 
 /// Method dispatch retains the applied view while value lowering retains the
 /// backing struct's storage type. Borrow the layout rather than cloning it.
-fn process_view_method_owner<'a>(
+fn process_view_method_owner(
     receiver: ProcessValueId,
-    process: &'a ProcessCfg,
-    ir: &'a ProcessIr,
-) -> Option<&'a str> {
+    process: &ProcessCfg,
+    ir: &ProcessIr,
+) -> Option<crate::ir::ImplOwner> {
     let layout = process_value_source_layout(receiver, ir).or_else(|| {
         match &ir.values.get(receiver.0 as usize)?.kind {
             ProcessValueKind::Local {
@@ -9456,10 +9467,14 @@ fn process_view_method_owner<'a>(
             _ => None,
         }
     })?;
-    let LayoutKind::Struct { view, .. } = &layout.kind else {
-        return None;
-    };
-    view.as_deref()
+    match &layout.kind {
+        LayoutKind::Struct {
+            view: Some(_),
+            owner,
+            ..
+        } => *owner,
+        _ => None,
+    }
 }
 
 fn process_method_owner(
@@ -9467,9 +9482,9 @@ fn process_method_owner(
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
 ) -> Option<crate::ir::ImplOwner> {
-    // The applied view a layout records is its lowering key.
-    if let Some(view) = process_view_method_owner(receiver, process, context.process_ir) {
-        return context.functions.type_key_owner(view);
+    // The applied view a layout records, with its backing struct.
+    if let Some(owner) = process_view_method_owner(receiver, process, context.process_ir) {
+        return Some(owner);
     }
     let span = context.process_ir.values.get(receiver.0 as usize)?.span;
     if let Some(crate::types::Ty::Named(owner, _)) = context.typed.expr_type(span) {
@@ -9729,14 +9744,18 @@ fn lower_process_kernel_conversion(
 /// derivation must connect the two types, and every source symbol must exist
 /// in the target domain; an unrelated enum with the same width is never a
 /// conversion route.
-fn process_enum_conversion_is_total(design: &Design, target: &str, source: &str) -> bool {
-    let ancestor = |ancestor: &str, descendant: &str| {
-        let mut current = descendant;
+fn process_enum_conversion_is_total(
+    context: &LoweringContext<'_>,
+    target: DefId,
+    source: DefId,
+) -> bool {
+    let declarations = context.functions.declarations();
+    let ancestor = |ancestor: DefId, mut current: DefId| {
         let mut seen = std::collections::HashSet::new();
-        while let Some(base) = design.enum_bases.get(current) {
-            if !seen.insert(current.to_string()) {
+        while seen.insert(current) {
+            let Some(base) = declarations.enum_base(current) else {
                 return false;
-            }
+            };
             if base == ancestor {
                 return true;
             }
@@ -9744,17 +9763,23 @@ fn process_enum_conversion_is_total(design: &Design, target: &str, source: &str)
         }
         false
     };
+    // Each variant by its symbol, as the waveform names it.
+    let symbols = |owner: DefId| {
+        context.functions.enum_members(owner).map(|members| {
+            members
+                .iter()
+                .filter_map(|(variant, value)| {
+                    u64::try_from((*value)?).ok()?;
+                    Some(context.resolved.def(*variant)?.name.as_str())
+                })
+                .collect::<Vec<_>>()
+        })
+    };
     let connected = ancestor(target, source) || ancestor(source, target);
     connected
-        && design
-            .enum_syms
-            .get(source)
-            .zip(design.enum_syms.get(target))
-            .is_some_and(|(source, target)| {
-                source
-                    .values()
-                    .all(|symbol| target.values().any(|candidate| candidate == symbol))
-            })
+        && symbols(source)
+            .zip(symbols(target))
+            .is_some_and(|(source, target)| source.iter().all(|symbol| target.contains(symbol)))
 }
 
 /// Lower a user-type conversion through the exact source-owned `From` body or
@@ -9853,7 +9878,7 @@ fn lower_process_named_conversion(
     {
         return None;
     }
-    let target = process_type_key(&target_type, context)?;
+    let target = (process_type_identity(&target_type, context)?, 0);
     // Text into a packed family (`Byte("00000001")` of `struct
     // Byte([Bit; 8])`) is that family's value: its first character the
     // left label, the MSB (#853). Read as a plain array, it put the first
@@ -9948,10 +9973,10 @@ fn lower_process_named_conversion(
                     && matches!(&declaration.base, Some(ast::Type::Path(base))
                         if context.resolved.resolved(base.span) == Some(definition))
         )));
-    let source = conversion_source_key(&source_type, context)?;
+    let source = conversion_source(&source_type, context)?;
     if target == source
         || unwraps
-        || process_enum_conversion_is_total(context.design, &target, &source)
+        || (source.1 == 0 && process_enum_conversion_is_total(context, target.0, source.0))
     {
         // A width-generic target (`unsigned(v)` for a `v: signed`) keeps the
         // operand's width: only the family changes.
@@ -10261,11 +10286,10 @@ fn lower_process_raw_resize(
             // `unsigned(v)` on a `signed`: a packed family without a width
             // changes the family and keeps the operand's width.
             let family = definition;
-            let family_key = context.functions.nominal_type_key(definition)?;
             let packed = context
                 .design
                 .array_element_of_family
-                .contains_key(&family_key);
+                .contains_key(&definition);
             if packed {
                 // A string literal is the vector under the family: `B("0110")`
                 // for `struct B(Bit[4])` lowered "0110" as text.
@@ -10857,14 +10881,6 @@ pub(super) fn integer_word_signedness(
         (1, signed) => Some(signed),
         _ => None,
     }
-}
-
-/// [`integer_word_signedness`] of the family a lowering type key names.
-pub(super) fn integer_word_key_signedness(
-    family: &str,
-    functions: &crate::ir::FunctionIndex<'_>,
-) -> Option<bool> {
-    integer_word_signedness(functions.type_key_id(family)?, functions)
 }
 
 /// `signed<N>(x)` / `unsigned<N>(x)` for a packed `signed`/`unsigned` `x`
@@ -12963,13 +12979,13 @@ fn lower_call_arguments(
     for (argument, declared) in args.iter().zip(declared) {
         let ty = match declared {
             Some(family @ crate::types::Ty::Array { len: 0, .. }) => {
-                let key = process_type_key(family, context);
+                let owner = process_type_identity(family, context);
                 sized
                     .iter()
                     .find(|ty| {
                         matches!(ty, crate::types::Ty::Array { len, .. } if *len > 0)
-                            && key.is_some()
-                            && process_type_key(ty, context) == key
+                            && owner.is_some()
+                            && process_type_identity(ty, context) == owner
                     })
                     .cloned()
                     .or_else(|| declared.clone())
@@ -12993,13 +13009,13 @@ fn returns_receiver_type(
         .ret
         .as_ref()
         .and_then(|ty| declared_process_type(ty, context.resolved))
-        .and_then(|ty| process_type_key(&ty, context));
+        .and_then(|ty| process_type_identity(&ty, context));
     let receiver = context
         .process_ir
         .values
         .get(receiver.0 as usize)
         .and_then(|value| value.ty.as_ref())
-        .and_then(|ty| process_type_key(ty, context));
+        .and_then(|ty| process_type_identity(ty, context));
     declared.is_some() && declared == receiver
 }
 
@@ -13012,7 +13028,8 @@ fn same_type_argument(
     context: &LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
     let key = |ty: &ast::Type| {
-        declared_process_type(ty, context.resolved).and_then(|ty| process_type_key(&ty, context))
+        declared_process_type(ty, context.resolved)
+            .and_then(|ty| process_type_identity(&ty, context))
     };
     let declared = key(function.ret.as_ref()?)?;
     function
@@ -13802,7 +13819,7 @@ fn retype(
     if current.as_ref() == Some(ty) {
         return value;
     }
-    let key = |ty: &crate::types::Ty| process_type_key(ty, context);
+    let key = |ty: &crate::types::Ty| process_type_identity(ty, context);
     if current.as_ref().and_then(key).is_some() && current.as_ref().and_then(key) == key(ty) {
         return value;
     }
@@ -14410,8 +14427,11 @@ fn inline_process_binary_operator(
         .iter()
         .find(|parameter| !parameter.is_self)
         .and_then(|parameter| parameter.ty.as_ref())
-        .and_then(crate::ir::lower_helpers::type_head_name)
-        == Some("integer");
+        .and_then(|ty| context.functions.normalize_type(ty))
+        .is_some_and(|ty| {
+            context.functions.type_head_id(&ty).is_some()
+                && context.functions.type_head_id(&ty) == context.resolved.builtin("integer")
+        });
     let right_context = if matches!(right_type, Some(crate::types::Ty::Integer))
         && !matches!(left_type, crate::types::Ty::Integer)
         && !declared_integer
@@ -14967,9 +14987,7 @@ fn inline_process_comparison(
     let own = own && !holds_unsized_call(left) && !holds_unsized_call(right);
     let numeric_family = own
         && matches!(left_type, crate::types::Ty::Array { family: Some(family), .. }
-        if context.functions.nominal_type_key(*family).is_some_and(|key| {
-            context.design.array_element_of_family.contains_key(&key)
-        }));
+        if context.design.array_element_of_family.contains_key(family));
     // The rule reads each operand's companion through its layout; a computed
     // one (`(a or b) != a`) has none of its own.
     if numeric_family {
@@ -15079,8 +15097,8 @@ fn inherit_receiver_layout(
                 }),
             ) => left == right,
             (Some(left), Some(right)) => {
-                let left = process_type_key(left, context);
-                left.is_some() && left == process_type_key(right, context)
+                let left = process_type_identity(left, context);
+                left.is_some() && left == process_type_identity(right, context)
             }
             _ => false,
         }
@@ -16391,14 +16409,16 @@ fn value_ref_with_type_inner(
                     None => ProcessValueKind::Definition(definition),
                 }
             } else {
-                // `Entity::f`: the owner's registered key, which is module
-                // qualified for an entity (#391).
-                ProcessValueKind::Intrinsic(
-                    context
+                // `Entity::f`: the member of the owner the path selects
+                // (#391); with none, a blanket impl's.
+                ProcessValueKind::Associated {
+                    owner: context
                         .functions
-                        .associated_path_key(path)
-                        .unwrap_or_else(|| path_name(path)),
-                )
+                        .associated_path_owner(path)
+                        .map(|owner| context.functions.impl_owner_of(owner)),
+                    trait_: None,
+                    name: path.segments.last().map_or_else(String::new, |name| name.text.clone()),
+                }
             }
         }
         ast::Expr::Int { text, .. } => ProcessValueKind::Number(parse_number(text, ty.as_ref())),
@@ -17235,8 +17255,10 @@ fn value_ref_with_type_inner(
                 (Some(id), _) => context.functions.impl_method(*id),
                 (None, ast::Expr::Field { field, .. }) => receiver
                     .and_then(|receiver| process_value_type(receiver, context))
-                    .and_then(|ty| process_type_key(&ty, context))
-                    .and_then(|owner| context.functions.get_associated(&owner, &field.text)),
+                    .and_then(|ty| process_impl_owner(&ty, context))
+                    .and_then(|owner| {
+                        context.functions.get_associated_of(Some(owner), &field.text)
+                    }),
                 (None, callee) => context.functions.get(callee),
             };
             let declared = match function {
@@ -17596,8 +17618,12 @@ fn value_ref_with_type_inner(
                         context.functions.impl_method(*id)
                     } else {
                         process_value_type(receiver, context)
-                            .and_then(|ty| process_type_key(&ty, context))
-                            .and_then(|owner| context.functions.get_associated(&owner, &field.text))
+                            .and_then(|ty| process_impl_owner(&ty, context))
+                            .and_then(|owner| {
+                                context
+                                    .functions
+                                    .get_associated_of(Some(owner), &field.text)
+                            })
                     };
                     function.and_then(|function| {
                         if returns_receiver_type(function, receiver, context) {
@@ -18599,6 +18625,7 @@ fn source_value_width(
         }
         ProcessValueKind::Definition(_)
         | ProcessValueKind::Intrinsic(_)
+        | ProcessValueKind::Associated { .. }
         | ProcessValueKind::Default
         | ProcessValueKind::Attribute { .. }
         | ProcessValueKind::Range { .. }
@@ -20866,13 +20893,24 @@ mod tests {
 
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let functions = process_functions(&modules, &resolved, &typed);
+        // The declaration each module's one struct introduces.
+        let declared = |module: usize| {
+            modules[module]
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    ast::Item::Struct(declaration) => resolved.declared(declaration.name.span),
+                    _ => None,
+                })
+                .unwrap()
+        };
         assert_eq!(
-            functions.canonical_type_key("std::bits::unsigned"),
-            "unsigned"
+            functions.nominal_type_key(declared(0)).as_deref(),
+            Some("unsigned")
         );
         assert_eq!(
             functions
-                .get_associated("Plain", "label")
+                .get_associated_of(Some(functions.impl_owner_of(declared(1))), "label")
                 .map(|function| function.name.text.as_str()),
             Some("label")
         );

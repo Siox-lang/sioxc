@@ -833,11 +833,22 @@ fn inline_call_once(
                 Some(base),
             )
         }
-        (ProcessValueKind::Intrinsic(name), None) => {
-            let (owner, method) = name.rsplit_once("::")?;
-            let owner = context.functions.canonical_type_key(owner);
-            (context.functions.get_associated(&owner, method)?, None)
-        }
+        (
+            ProcessValueKind::Associated {
+                owner,
+                trait_,
+                name,
+            },
+            None,
+        ) => (
+            match (owner, trait_) {
+                (Some(owner), Some(trait_)) => {
+                    context.functions.get_trait_associated(owner, trait_, &name)
+                }
+                (owner, _) => context.functions.get_associated_of(owner, &name),
+            }?,
+            None,
+        ),
         _ => return None,
     };
     let format = match context.process_ir.values[callee.0 as usize].kind {

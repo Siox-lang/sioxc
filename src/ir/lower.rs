@@ -132,12 +132,8 @@ pub fn lower_in(
         .filter(|&family| l.family_signed(family))
         .collect();
     for &family in &l.array_families {
-        if let Some((key, element)) = l
-            .free_fns
-            .nominal_type_key(family)
-            .zip(l.family_element_enum(family))
-        {
-            l.out.array_element_of_family.insert(key, element);
+        if let Some(element) = l.family_element_enum(family) {
+            l.out.array_element_of_family.insert(family, element);
         }
     }
     // Retain concrete declaration shapes even when no instance flattens that
@@ -527,7 +523,7 @@ struct Lowering<'a> {
     /// Local name -> its backing struct representation. This differs from
     /// `local_struct` for an applied view (`Controller Bus`): methods dispatch
     /// on `Controller`, while reads of the aggregate bind all fields of `Bus`.
-    local_struct_repr: HashMap<String, String>,
+    local_struct_repr: HashSet<String>,
     /// Locals of the symbol base type `Char`.
     local_char: std::collections::HashSet<String>,
     /// Array-typed locals -> their ordered element indices (whole-array

@@ -574,9 +574,9 @@ impl<'a> Lowering<'a> {
                     // than `Logic`'s 4 (#561).
                     let element = expr_path(base)
                         .and_then(|p| self.locals.get(&p))
-                        .and_then(|id| self.out.array_element_enums.get(&id.0))
-                        .and_then(|element| self.free_fns.enum_key_id(element))
-                        .and_then(|owner| self.free_fns.enum_width(owner));
+                        .and_then(|id| self.sig_type.get(&id.0))
+                        .and_then(|&family| self.family_element(family))
+                        .and_then(|(owner, _)| self.free_fns.enum_width(owner));
                     return Some(element.unwrap_or(4));
                 }
                 Some((a.max(b) - a.min(b) + 1) as u32)
@@ -923,7 +923,8 @@ impl<'a> Lowering<'a> {
         // with `c: signed<8>` divided as unsigned kernel words.
         let family = match (lhs, self.operand_type(lhs), rhs_family) {
             (ast::Expr::Int { .. }, Some(left), Some(right))
-                if self.is_kernel(Some(left), "integer") && self.family_element(right).is_some() =>
+                if self.is_kernel(Some(left), "integer")
+                    && self.family_element(right).is_some() =>
             {
                 right
             }
@@ -1500,15 +1501,17 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Whether a type resolves to `expected` after alias expansion.
+    /// Whether a type resolves to the kernel builtin `expected` after alias
+    /// expansion, by the declaration its head names: a user type spelled
+    /// like the kernel is not it.
     pub(super) fn type_resolves_to(&self, ty: &ast::Type, expected: &str) -> bool {
+        let Some(kernel) = self.resolved.builtin(expected) else {
+            return false;
+        };
         let mut ty = ty;
         let mut seen = std::collections::HashSet::new();
         loop {
-            let Some(name) = type_head_name(ty) else {
-                return false;
-            };
-            if name == expected {
+            if self.free_fns.type_head_id(ty) == Some(kernel) {
                 return true;
             }
             let ast::Type::Path(path) = ty else {

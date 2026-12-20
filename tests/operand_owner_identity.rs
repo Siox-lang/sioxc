@@ -216,3 +216,72 @@ impl T {
         assert!(report.contains("|HW 111 112|"), "{name}: {report}");
     }
 }
+
+/// A testbench `T::f` call selects `T`'s member by the owner its path
+/// resolves to, and a trait's static default by the implementing owner and
+/// the trait: same-named structs in two modules, one named like the kernel
+/// `Char`, each keep their own.
+#[test]
+fn testbench_associated_calls_select_by_owner() {
+    for name in ["Char", "Other"] {
+        let module = |module: &str, value: i64| {
+            format!(
+                "module {module};
+pub trait Meter {{ static fn tag() -> integer {{ return {value} + 1; }} }}
+pub struct {name} {{ pub v: integer }}
+impl {name} {{ pub static fn label() -> integer {{ return {value}; }} }}
+impl Meter for {name} {{}}
+"
+            )
+        };
+        let input = format!(
+            r#"module probe;
+use A = a::{name};
+use B = b::{name};
+use a::Meter;
+#[test] entity T {{}}
+impl T {{
+    process {{
+        let x: integer = A::label();
+        let y: integer = B::label();
+        let z: integer = A::tag();
+        let c: Char = 'a';
+        print!("|TB {{}} {{}} {{}} {{}}|", x, y, z, c);
+    }}
+}}"#
+        );
+        let report = run(
+            &format!("associated_{name}"),
+            &[("a.siox", &module("a", 10)), ("b.siox", &module("b", 20))],
+            &input,
+        );
+        assert!(report.contains("|TB 10 20 11 a|"), "{name}: {report}");
+    }
+}
+
+/// A testbench function taking a user struct named `Char` and returning the
+/// kernel `Char` returns a character, not its argument's shape; one
+/// returning the struct returns the struct.
+#[test]
+fn testbench_kernel_char_result_is_not_a_user_char_argument() {
+    for name in ["Char", "Other"] {
+        let user = format!("module u;\npub struct {name} {{ pub v: integer }}\n");
+        let input = format!(
+            r#"module probe;
+use U = u::{name};
+fn code(c: U) -> Char {{ if c.v > 0 {{ return 'z'; }} return 'y'; }}
+fn same(c: U) -> U {{ return {{ .v = c.v + 1 }}; }}
+#[test] entity T {{}}
+impl T {{
+    process {{
+        let x: U = {{ .v = 7 }};
+        let c: Char = code(x);
+        let y: U = same(x);
+        print!("|TB {{}} {{}}|", c, y.v);
+    }}
+}}"#
+        );
+        let report = run(&format!("char_result_{name}"), &[("u.siox", &user)], &input);
+        assert!(report.contains("|TB z 8|"), "{name}: {report}");
+    }
+}

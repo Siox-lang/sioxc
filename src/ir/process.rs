@@ -1025,6 +1025,18 @@ pub enum ProcessValueKind {
     Definition(DefId),
     /// A compiler/runtime name that intentionally has no source declaration.
     Intrinsic(String),
+    /// An associated function selected by its owner's identity: `T::f`
+    /// (`owner` `None` selects blanket impls only), or trait `Tr`'s member
+    /// for `T`. `name` is the member's; the call is never selected by a
+    /// spelled owner.
+    Associated {
+        /// The implementing owner.
+        owner: Option<crate::ir::ImplOwner>,
+        /// The trait whose member is meant, when it is a trait's.
+        trait_: Option<DefId>,
+        /// The member's name.
+        name: String,
+    },
     /// The recursive default value of the declared [`ProcessValue::ty`].
     ///
     /// This represents zero-argument type construction (`T()` and
@@ -2613,6 +2625,7 @@ fn try_for_each_process_value_dependency(
         | ProcessValueKind::Signal { .. }
         | ProcessValueKind::Definition(_)
         | ProcessValueKind::Intrinsic(_)
+        | ProcessValueKind::Associated { .. }
         | ProcessValueKind::Default
         | ProcessValueKind::Parameter { .. }
         | ProcessValueKind::Invalid => Continue(()),
@@ -2705,6 +2718,7 @@ pub(crate) fn remap_process_value_dependencies(
         | ProcessValueKind::Signal { .. }
         | ProcessValueKind::Definition(_)
         | ProcessValueKind::Intrinsic(_)
+        | ProcessValueKind::Associated { .. }
         | ProcessValueKind::Default
         | ProcessValueKind::Parameter { .. }
         | ProcessValueKind::Invalid => {}

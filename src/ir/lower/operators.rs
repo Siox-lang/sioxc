@@ -42,9 +42,26 @@ impl<'a> Lowering<'a> {
         self.enum_variant(en, &format!("'{ch}'"))
     }
 
+    /// The enum a signal holds, by the declaration its layout recorded.
+    pub(super) fn signal_enum(&self, signal: SignalId) -> Option<DefId> {
+        self.sig_type
+            .get(&signal.0)
+            .filter(|&&ty| self.is_enum(ty))
+            .map(|&(owner, _)| owner)
+    }
+
+    /// [`Self::char_disc`] in the enum a signal holds.
+    pub(super) fn signal_char_disc(&self, signal: SignalId, ch: char) -> Option<u64> {
+        self.char_disc_of(ch, (self.signal_enum(signal)?, None))
+    }
+
     /// [`Self::char_disc`] in the enum an operand type is.
     pub(super) fn char_disc_of(&self, ch: char, ty: ImplOwner) -> Option<u64> {
-        let variant = format!("'{ch}'");
+        self.enum_variant_of(ty, &format!("'{ch}'"))
+    }
+
+    /// [`Self::enum_variant`] in the enum an operand type is.
+    pub(super) fn enum_variant_of(&self, ty: ImplOwner, variant: &str) -> Option<u64> {
         self.enum_members_of(ty)?
             .find_map(|(name, value)| (name == variant).then_some(value))
     }
@@ -297,8 +314,8 @@ impl<'a> Lowering<'a> {
         // position in the enum's *own* declaration (VHDL `T'pos`) — data-driven
         // from shared enum facts, not a hardcoded Logic map, so a user char enum
         // (`enum Color { 'r','g','b' }`) resolves correctly.
-        if let (Some(en), Expr::Logic(c)) = (&sig.enum_type, &expr) {
-            if let Some(d) = self.char_disc(*c, en) {
+        if let (Some(_), Expr::Logic(c)) = (&sig.enum_type, &expr) {
+            if let Some(d) = self.signal_char_disc(target, *c) {
                 return Expr::Const(d);
             }
         }
@@ -736,11 +753,7 @@ impl<'a> Lowering<'a> {
     /// already carries for a foreign call: argument representations do not
     /// determine a declared return type. An inlined siox call is no different.
     pub(super) fn declares_kernel_integer(&self, e: &ast::Expr) -> bool {
-        if self
-            .block_local_type(e)
-            .and_then(|ty| self.free_fns.type_head_key(&ty))
-            .is_some_and(|name| name == "integer")
-        {
+        if self.written_is_kernel(self.block_local_type(e).as_ref(), "integer") {
             return true;
         }
         // A parameter of the function being inlined, declared `integer`. The
@@ -760,16 +773,15 @@ impl<'a> Lowering<'a> {
         // interdependent — a signed compare that zero-extends its operand is no
         // better than an unsigned one.)
         if let ast::Expr::Path(p) = callee.as_ref() {
-            if p.segments.len() == 1 && p.segments[0].text == "integer" {
+            if self.is_kernel(self.type_path_owner(p), "integer") {
                 return true;
             }
         }
         // A module function whose declared return type is `integer`.
-        self.free_fns
-            .get(callee)
-            .and_then(|f| f.ret.as_ref())
-            .and_then(type_head_name)
-            == Some("integer")
+        self.written_is_kernel(
+            self.free_fns.get(callee).and_then(|f| f.ret.as_ref()),
+            "integer",
+        )
     }
 
     /// Whether a binary operation uses kernel-`integer` semantics, from both

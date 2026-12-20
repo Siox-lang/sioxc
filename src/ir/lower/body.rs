@@ -375,10 +375,7 @@ impl<'a> Lowering<'a> {
                             for (c, i) in text.chars().zip(&indices) {
                                 if let Some(&id) = self.locals.get(&format!("{}[{i}]", l.name.text))
                                 {
-                                    let en = self.out.signals[id.0 as usize].enum_type.clone();
-                                    let v = en
-                                        .and_then(|e| self.char_disc(c, &e))
-                                        .unwrap_or(c as u32 as u64);
+                                    let v = self.signal_char_disc(id, c).unwrap_or(c as u32 as u64);
                                     self.out.signals[id.0 as usize].init = vec![v];
                                 }
                             }

@@ -307,16 +307,16 @@ impl Lowering<'_> {
                 if name == "Self" {
                     return shapes.get("self").cloned();
                 }
-                if function
-                    .generics
-                    .params
-                    .iter()
-                    .any(|parameter| parameter.name.text == *name)
-                {
+                // The function's own binder, by identity, not its spelling.
+                let binder = self.resolved.resolved(path.span).filter(|&binder| {
+                    function.generics.params.iter().any(|parameter| {
+                        self.resolved.declared(parameter.name.span) == Some(binder)
+                    })
+                });
+                if let Some(binder) = binder {
                     return function.params.iter().find_map(|parameter| {
-                        (matches!(parameter.ty, Some(ast::Type::Path(_)))
-                            && parameter.ty.as_ref().and_then(type_head_name)
-                                == Some(name.as_str()))
+                        (matches!(&parameter.ty, Some(ast::Type::Path(written))
+                            if self.resolved.resolved(written.span) == Some(binder)))
                         .then(|| shapes.get(&parameter.name.as_ref()?.text).cloned())
                         .flatten()
                     });

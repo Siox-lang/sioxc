@@ -153,9 +153,8 @@ impl<'a> Lowering<'a> {
                 self.free_fns.kernel_input(kernel)?
             }
         };
-        let signedness = |id: DefId| {
-            super::source_processes::integer_word_signedness(id, &self.free_fns)
-        };
+        let signedness =
+            |id: DefId| super::source_processes::integer_word_signedness(id, &self.free_fns);
         if let (Some(_), Some(source_signed)) = (
             signedness(target.0),
             match source {
@@ -900,12 +899,10 @@ impl<'a> Lowering<'a> {
                     shapes.insert(n.text.clone(), layout);
                 }
                 let value = match argument {
-                    Val::Scalar(v) => Val::Scalar(
-                        self.resolve_char_literal(
-                            p.ty.as_ref().and_then(|ty| self.written_type(ty, None)),
-                            v,
-                        ),
-                    ),
+                    Val::Scalar(v) => Val::Scalar(self.resolve_char_literal(
+                        p.ty.as_ref().and_then(|ty| self.written_type(ty, None)),
+                        v,
+                    )),
                     other => other,
                 };
                 fenv.insert(
@@ -942,14 +939,20 @@ impl<'a> Lowering<'a> {
                 // operators on the caller's concrete type.
                 // A literal argument (`'1'`, `"01--"`) has no family of its
                 // own: the parameter's declared type names it.
-                let generic_parameter = p.ty.as_ref().and_then(type_head_name).is_some_and(|name| {
-                    f.generics.params.iter().any(|g| g.name.text == name)
-                });
-                let declared = p
-                    .ty
-                    .as_ref()
-                    .filter(|_| !generic_parameter)
-                    .and_then(|ty| self.written_type(ty, None));
+                // The function's own binder, by identity, not its spelling.
+                let generic_parameter =
+                    p.ty.as_ref()
+                        .and_then(|ty| type_def_id(ty, self.resolved))
+                        .is_some_and(|binder| {
+                            f.generics
+                                .params
+                                .iter()
+                                .any(|g| self.resolved.declared(g.name.span) == Some(binder))
+                        });
+                let declared =
+                    p.ty.as_ref()
+                        .filter(|_| !generic_parameter)
+                        .and_then(|ty| self.written_type(ty, None));
                 // ...and a bare integer for a vector parameter is that vector:
                 // read as `integer`, `b nand 7` in `f(165)` found no impl and
                 // the call lowered to nothing.
@@ -1032,7 +1035,7 @@ impl<'a> Lowering<'a> {
         ret: &ast::Type,
         span: crate::diag::Span,
     ) -> Expr {
-        if type_head_name(ret).is_some_and(|h| matches!(h, "real" | "integer")) {
+        if self.type_resolves_to(ret, "real") || self.type_resolves_to(ret, "integer") {
             return v;
         }
         let w = type_width(ret, &self.cur_env, &self.free_fns);
@@ -1222,15 +1225,13 @@ impl<'a> Lowering<'a> {
         let max_depth = if is_op_method { 20 } else { 16 };
         if self.inline_depth.get() > max_depth {
             if self.depth_exceeded.borrow().is_empty() {
-                self.depth_exceeded
-                    .borrow_mut()
-                    .push((
-                        format!(
-                            "{}.{method}",
-                            owner.map_or_else(|| "<array>".to_owned(), |ty| self.type_key(ty))
-                        ),
-                        ast::expr_span(callee),
-                    ));
+                self.depth_exceeded.borrow_mut().push((
+                    format!(
+                        "{}.{method}",
+                        owner.map_or_else(|| "<array>".to_owned(), |ty| self.type_key(ty))
+                    ),
+                    ast::expr_span(callee),
+                ));
             }
             return None;
         }
@@ -1372,9 +1373,7 @@ impl<'a> Lowering<'a> {
                 }
                 // A parameter declared `integer` makes the body's operations
                 // signed, which its recorded types cannot say.
-                if declared_integer
-                    && self.param_integers.borrow_mut().insert(n.text.clone())
-                {
+                if declared_integer && self.param_integers.borrow_mut().insert(n.text.clone()) {
                     added_integers.push(n.text.clone());
                 }
                 // The width travels with the family: a nested inline (e.g.
@@ -1664,8 +1663,8 @@ impl<'a> Lowering<'a> {
                 .operand_type(arg)
                 .is_some_and(|ty| self.is_family(ty) || self.is_enum(ty))
                 || self
-                .source_evaluated_width(&v)
-                .is_some_and(|width| width < 64));
+                    .source_evaluated_width(&v)
+                    .is_some_and(|width| width < 64));
         Some(match target_w {
             Some(w) if w > 0 => self.source_slice(&v, w - 1, 0, ast::expr_span(callee)),
             None if raw_operand => self.source_slice(&v, 63, 0, ast::expr_span(callee)),
@@ -1716,9 +1715,9 @@ impl<'a> Lowering<'a> {
             // checker has already made them agree. Without this an `if`/`match`
             // over `signed` values had no family and compared unsigned, while
             // a struct field or a conversion in the same position did not.
-            ast::Expr::IfExpr { then, els, .. } => self
-                .operand_type(then)
-                .or_else(|| self.operand_type(els)),
+            ast::Expr::IfExpr { then, els, .. } => {
+                self.operand_type(then).or_else(|| self.operand_type(els))
+            }
             ast::Expr::Match { arms, .. } => arms
                 .iter()
                 .filter_map(|a| a.value_expr())
@@ -1949,12 +1948,11 @@ impl<'a> Lowering<'a> {
                 Val::Fields(out)
             }
             LayoutKind::Scalar {
-                domain: crate::ir::ScalarDomain::Enum(name),
+                domain: crate::ir::ScalarDomain::Enum(_),
+                owner,
                 ..
             } => {
-                let value = self
-                    .free_fns
-                    .enum_key_id(name)
+                let value = owner
                     .and_then(|owner| self.source_type_default(owner))
                     .unwrap_or(0);
                 Val::Scalar(Expr::Const(value))
@@ -2481,12 +2479,10 @@ impl<'a> Lowering<'a> {
                                 Val::Scalar(Expr::Const(w as u64)),
                             );
                             self.bind_range_attrs(&mut fenv, &n.text, a, env);
-                            let declared = p
-                                .ty
-                                .as_ref()
-                                .and_then(|declared| self.written_type(declared, ty));
-                            let declared_integer =
-                                self.written_is_kernel(p.ty.as_ref(), "integer");
+                            let declared =
+                                p.ty.as_ref()
+                                    .and_then(|declared| self.written_type(declared, ty));
+                            let declared_integer = self.written_is_kernel(p.ty.as_ref(), "integer");
                             if let Some(mut fam) = self.operand_type(a).or(declared) {
                                 if let Some(ty) = ty.filter(|_| {
                                     self.is_kernel(Some(fam), "integer") && !declared_integer
@@ -2966,21 +2962,7 @@ impl<'a> Lowering<'a> {
     /// declaration its head resolves to (through a transparent alias): a
     /// user type spelled like the kernel is not it.
     pub(super) fn written_is_kernel(&self, ty: Option<&ast::Type>, name: &str) -> bool {
-        let Some(ty) = ty else {
-            return false;
-        };
-        let mut head = ty;
-        while let ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } = head {
-            head = base;
-        }
-        let head = self.resolve_alias(head);
-        let head = match head {
-            ast::Type::Generic { base, .. } => base.as_ref(),
-            other => other,
-        };
-        self.resolved
-            .builtin(name)
-            .is_some_and(|kernel| self.free_fns.type_head_id(head) == Some(kernel))
+        ty.is_some_and(|ty| self.type_resolves_to(ty, name))
     }
 
     /// Type a function's `let` like a parameter: its family and width for

@@ -281,6 +281,8 @@ pub struct Resolved {
     implicit_fields: HashMap<Span, String>,
     /// Qualified accesses selected as attributes rather than namespace members.
     attribute_accesses: HashSet<Span>,
+    /// The generated struct each tuple arity lowers to.
+    tuple_structs: HashMap<usize, DefId>,
 }
 
 impl Resolved {
@@ -330,6 +332,16 @@ impl Resolved {
             self.parameter_kinds.insert(id, kind);
         }
         id
+    }
+
+    /// Record the generated struct a tuple of `arity` elements lowers to.
+    pub(crate) fn register_tuple_struct(&mut self, arity: usize, id: DefId) {
+        self.tuple_structs.insert(arity, id);
+    }
+
+    /// The generated struct a tuple of `arity` elements lowers to.
+    pub(crate) fn tuple_struct(&self, arity: usize) -> Option<DefId> {
+        self.tuple_structs.get(&arity).copied()
     }
 
     /// Generated references have their own source spans, distinct from checked user uses.
@@ -471,6 +483,13 @@ impl Resolved {
 
     pub(crate) fn builtin(&self, name: &str) -> Option<DefId> {
         self.builtins.get(name).copied()
+    }
+
+    /// The kernel name `id` declares, when it is a kernel builtin: a user
+    /// declaration spelled like one is not.
+    pub(crate) fn builtin_name(&self, id: DefId) -> Option<&str> {
+        let name = self.def(id)?.name.as_str();
+        (self.builtin(name) == Some(id)).then_some(name)
     }
 }
 

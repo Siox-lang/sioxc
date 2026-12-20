@@ -336,22 +336,21 @@ impl<'a> Lowering<'a> {
             } => {
                 // Field order comes from the construct's type, or (for a
                 // name-less `{ ..base, .. }`) from the spread base's struct type.
-                let struct_name: Option<String> = ty
+                let struct_name: Option<DefId> = ty
                     .as_ref()
-                    .and_then(|ty| self.free_fns.type_head_key(ty))
+                    .and_then(|ty| self.free_fns.struct_type_id(ty))
                     .or_else(|| {
                         spread
                             .as_ref()
                             .and_then(|b| expr_path(b))
-                            .and_then(|p| self.local_struct_repr.get(&p).cloned())
+                            .and_then(|p| self.local_struct_backing(&p))
                     });
                 let field_order: Option<Vec<String>> = struct_name
-                    .as_deref()
-                    .and_then(|n| self.raw_struct_fields(n))
+                    .and_then(|owner| self.raw_struct_fields_of(owner))
                     .map(|fs| fs.into_iter().map(|(n, _)| n).collect());
                 let mut fields: Vec<(String, Expr)> = Vec::new();
                 // `{ ..base, .. }`: seed every field from `base` before overrides.
-                if let (Some(base), Some(sname)) = (spread, struct_name.as_deref()) {
+                if let (Some(base), Some(sname)) = (spread, struct_name) {
                     // Copy per *leaf*, not per top-level field: a field that is
                     // itself a struct has no scalar form, so reading it whole
                     // would yield `Unknown` and silently drop everything nested
@@ -393,8 +392,7 @@ impl<'a> Lowering<'a> {
                     // one is itself a struct literal rather than the concat it
                     // lexes as.
                     let field_ty = struct_name
-                        .as_deref()
-                        .and_then(|n| self.free_fns.structure_by_key(n))
+                        .and_then(|owner| self.free_fns.declarations().structure(owner))
                         .and_then(|sd| sd.fields.iter().find(|f| f.name.text == fname))
                         .map(|f| f.ty.clone());
                     let vals: Vec<(String, Expr)> = match &a
@@ -568,10 +566,20 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The struct declaration a struct-typed local's fields come from: an
+    /// applied view's backing struct.
+    pub(super) fn local_struct_backing(&self, name: &str) -> Option<DefId> {
+        self.local_struct
+            .get(name)
+            .map(|&(owner, backing)| backing.unwrap_or(owner))
+    }
+
     /// The per-field value of a struct-typed local (`p` -> `p.re`, `p.im`).
     pub(super) fn struct_local_val(&self, name: &str) -> Option<Val> {
-        let sname = self.local_struct_repr.get(name)?;
-        let s = self.free_fns.structure_by_key(sname)?;
+        let s = self
+            .free_fns
+            .declarations()
+            .structure(self.local_struct_backing(name)?)?;
         Some(Val::Fields(
             s.fields
                 .iter()
@@ -603,7 +611,7 @@ impl<'a> Lowering<'a> {
     /// The aggregate value of a struct- or array-typed signal, as its leaves.
     pub(super) fn aggregate_signal_val(&self, name: &str) -> Option<Val> {
         let registered =
-            self.local_struct_repr.contains_key(name) || self.local_array.contains_key(name);
+            self.local_struct_repr.contains(name) || self.local_array.contains_key(name);
         // A child's aggregate port (`c.p_out`) is registered nowhere, only
         // its leaves are; they are its value (#285).
         let nested = name.contains('.') || name.contains('[');

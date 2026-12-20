@@ -153,7 +153,21 @@ fn unresolved_generic_self_does_not_select_a_same_spelled_concrete_owner() {
         functions.nominal_type_key(owner).as_deref(),
         Some("model::T")
     );
-    assert!(functions.get_associated("model::T", "new").is_some());
+    // By identity the concrete struct selects its own `new`, distinct from
+    // the blanket impl's that an owner-less (generic) receiver selects.
+    let concrete = modules[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Struct(declaration) => resolved.declared(declaration.name.span),
+            _ => None,
+        })
+        .unwrap();
+    let own = functions
+        .get_associated_of(Some(functions.impl_owner_of(concrete)), "new")
+        .unwrap();
+    let blanket = functions.get_associated_of(None, "new").unwrap();
+    assert!(!std::ptr::eq(own, blanket));
     assert!(functions.get(call).is_none());
 }
 

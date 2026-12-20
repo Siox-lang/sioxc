@@ -1031,6 +1031,7 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
             ProcessValueKind::Suffixed { .. }
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
+            | ProcessValueKind::Associated { .. }
             | ProcessValueKind::Range { .. }
             | ProcessValueKind::Invalid => false,
             // A recursive call of a shared value function: a native call.

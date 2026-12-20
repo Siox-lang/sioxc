@@ -78,10 +78,6 @@ pub struct FunctionIndex<'a> {
     /// instance being lowered; every width environment reads them by
     /// identity, never by a declaration's name.
     pub(in crate::ir) constant_words: HashMap<ConstMember, i64>,
-    /// Nominal declarations sorted by name, built on first use: a lowering
-    /// type key finds its few same-named candidates without scanning every
-    /// definition per lookup.
-    nominal_by_name: std::sync::OnceLock<Vec<DefId>>,
 }
 
 /// The owner of associated functions: the implementing owner (`None` for a
@@ -107,7 +103,6 @@ impl<'a> FunctionIndex<'a> {
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
             constant_words: HashMap::new(),
-            nominal_by_name: std::sync::OnceLock::new(),
         }
     }
 
@@ -714,23 +709,10 @@ impl<'a> FunctionIndex<'a> {
     }
 
     /// Look up an associated declaration after the caller has resolved the
-    /// receiver/owner type. This is used by Process lowering for ordinary
-    /// method syntax, whose callee is a field expression rather than a path.
-    pub fn get_associated(&self, owner: &str, name: &str) -> Option<&'a ast::FnDecl> {
-        let key = self.type_key_owner(owner);
-        // A serialized trait-qualified call name (`Owner#Trait::f`).
-        if let Some((owner, trait_)) = owner.split_once('#').filter(|_| key.is_none()) {
-            return self.get_trait_associated(
-                self.type_key_owner(owner)?,
-                self.trait_key_id(trait_)?,
-                name,
-            );
-        }
-        self.associated_of(key, name)
-    }
-
-    /// [`Self::get_associated`] for a resolved owner; `None` (an owner no
-    /// declaration names, such as a fixed array) has the blanket impls' only.
+    /// receiver/owner type, as Process lowering does for ordinary method
+    /// syntax, whose callee is a field expression rather than a path.
+    /// `None` (an owner no declaration names, such as a fixed array) has the
+    /// blanket impls' only.
     pub(crate) fn get_associated_of(
         &self,
         owner: Option<ImplOwner>,
@@ -739,15 +721,8 @@ impl<'a> FunctionIndex<'a> {
         self.associated_of(owner, name)
     }
 
-    /// The trait a [`Self::trait_key`] names.
-    fn trait_key_id(&self, key: &str) -> Option<DefId> {
-        (0..self.resolved.defs().len())
-            .filter_map(|index| Some(DefId(u32::try_from(index).ok()?)))
-            .find(|id| self.trait_key(*id).as_deref() == Some(key))
-    }
-
-    /// [`Self::get_associated`] for a resolved owner (`None`: one the
-    /// lowering key named no declaration for, which only a blanket serves).
+    /// [`Self::get_associated_of`] (`None`: no declared owner, which only a
+    /// blanket serves).
     fn associated_of(&self, key: Option<ImplOwner>, name: &str) -> Option<&'a ast::FnDecl> {
         let member = |owner: Option<ImplOwner>| self.associated_member((owner, None), name);
         if let Some(function) = key.and_then(|key| member(Some(key))) {
@@ -843,48 +818,6 @@ impl<'a> FunctionIndex<'a> {
         }
     }
 
-    /// The declaration a lowering type key names: the inverse of
-    /// [`Self::type_id_key`], also accepting the qualified spelling. Lowering
-    /// still carries value types as keys; implementation tables index the
-    /// identity this returns, so namesakes never share a table entry.
-    pub(crate) fn type_key_id(&self, key: &str) -> Option<DefId> {
-        use crate::resolve::DefKind;
-        let leaf = key.rsplit("::").next()?;
-        let name = |id: &DefId| self.resolved.def(*id).map_or("", |d| d.name.as_str());
-        let sorted = self.nominal_by_name.get_or_init(|| {
-            let mut ids = (0..self.resolved.defs().len())
-                .filter_map(|index| Some(DefId(u32::try_from(index).ok()?)))
-                .filter(|id| {
-                    matches!(
-                        self.resolved.kind_of(*id),
-                        Some(
-                            DefKind::Struct
-                                | DefKind::Enum
-                                | DefKind::View
-                                | DefKind::Entity
-                                | DefKind::TypeAlias
-                        )
-                    )
-                })
-                .collect::<Vec<_>>();
-            ids.sort_by(|a, b| name(a).cmp(name(b)));
-            ids
-        });
-        let start = sorted.partition_point(|id| name(id) < leaf);
-        let mut owners = sorted[start..]
-            .iter()
-            .take_while(|id| name(id) == leaf)
-            .filter(|&&id| {
-                self.nominal_type_key(id).as_deref() == Some(key)
-                    || self.resolved.qualified_name_str(id) == Some(key)
-            })
-            .map(|&id| self.canonical_owner(id));
-        let Some(owner) = owners.next() else {
-            return self.resolved.builtin(key);
-        };
-        owners.all(|other| other == owner).then_some(owner)
-    }
-
     /// The owner a declaration's implementations are registered under: a
     /// view's overloads share their group.
     pub(crate) fn impl_owner_of(&self, id: DefId) -> ImplOwner {
@@ -959,17 +892,6 @@ impl<'a> FunctionIndex<'a> {
         }
     }
 
-    /// The owner a lowering type key names; an applied view key
-    /// (`Sink@Stream`) names the view and its backing declaration.
-    pub(crate) fn type_key_owner(&self, key: &str) -> Option<ImplOwner> {
-        match key.split_once('@') {
-            Some((view, backing)) => {
-                Some((self.type_key_id(view)?, Some(self.type_key_id(backing)?)))
-            }
-            None => Some((self.type_key_id(key)?, None)),
-        }
-    }
-
     /// The lowering type key of an owner, for consumers still keyed by name.
     pub(crate) fn owner_key(&self, (head, backing): ImplOwner) -> Option<String> {
         let head = self.type_id_key(head)?;
@@ -1000,10 +922,7 @@ impl<'a> FunctionIndex<'a> {
 
     /// The owner of the struct a tuple of `arity` elements lowers to.
     pub(crate) fn tuple_owner(&self, arity: usize) -> Option<ImplOwner> {
-        Some((
-            self.type_key_id(&crate::types::tuple_struct_name(arity))?,
-            None,
-        ))
+        Some((self.resolved.tuple_struct(arity)?, None))
     }
 
     /// The declaration a type path names, as [`Self::type_path_key`] selects it.
@@ -1026,29 +945,6 @@ impl<'a> FunctionIndex<'a> {
                 .entity_id(id)
                 .or_else(|| (self.resolved.kind_of(id) == Some(DefKind::TypeAlias)).then_some(id)),
         }
-    }
-
-    /// Canonicalize a checked nominal name through the same collision policy
-    /// used when implementation declarations enter this index. Checked array
-    /// families may retain their fully qualified identity
-    /// (`std::bits::unsigned`) while the unique std declaration deliberately
-    /// keeps the compact `unsigned` dispatch key; both spellings must select
-    /// the same source implementation.
-    pub fn canonical_type_key(&self, key: &str) -> String {
-        if !key.contains("::") {
-            return key.to_string();
-        }
-        self.resolved
-            .defs()
-            .iter()
-            .enumerate()
-            .find_map(|(index, _definition)| {
-                let id = DefId(u32::try_from(index).ok()?);
-                (self.resolved.qualified_name_str(id) == Some(key))
-                    .then(|| self.nominal_type_key(id))
-                    .flatten()
-            })
-            .unwrap_or_else(|| key.to_string())
     }
 
     /// Resolve a call expression to the declaration selected by name
@@ -1174,6 +1070,11 @@ impl<'a> FunctionIndex<'a> {
 
     /// Resolver-selected identity of a path that names a struct.
     pub fn struct_path_key(&self, path: &ast::Path) -> Option<String> {
+        self.struct_id_key(self.struct_path_id(path)?)
+    }
+
+    /// The struct a path names, by its resolution.
+    pub(crate) fn struct_path_id(&self, path: &ast::Path) -> Option<DefId> {
         // Internal declaration-layout paths carry the declaration span, not a
         // separate source use. Both identify the same nominal struct; never
         // resolve a missing identity from its leaf spelling.
@@ -1186,9 +1087,18 @@ impl<'a> FunctionIndex<'a> {
         } else {
             id
         };
-        (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Struct))
-            .then(|| self.struct_id_key(id))
-            .flatten()
+        (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Struct)).then_some(id)
+    }
+
+    /// The struct a type expression's head names (`Pair`, `Pair<integer>`).
+    pub(crate) fn struct_type_id(&self, ty: &ast::Type) -> Option<DefId> {
+        match ty {
+            ast::Type::Path(path) => self.struct_path_id(path),
+            ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
+                self.struct_type_id(base)
+            }
+            ast::Type::View { .. } | ast::Type::Tuple { .. } => None,
+        }
     }
 
     /// Resolver-selected identity of a path that names an entity. Entities
@@ -1269,20 +1179,10 @@ impl<'a> FunctionIndex<'a> {
             })
     }
 
-    /// Stable lookup key for `Type::function`, based on the resolved owner
-    /// rather than the spelling at the call site.  Thus an imported
-    /// `Pair::tag` and its fully qualified `a::record::Pair::tag` spelling
-    /// select the same implementation without conflating another module's
-    /// `Pair`.
-    pub(crate) fn associated_path_key(&self, path: &ast::Path) -> Option<String> {
-        let owner = self.type_id_key(self.associated_path_owner(path)?)?;
-        Some(format!("{owner}::{}", path.segments.last()?.text))
-    }
-
     /// The resolved owner `Type::function` calls into: the path's own owner
     /// when it declares the member, else the owner a generic or alias
     /// qualifier selects.
-    fn associated_path_owner(&self, path: &ast::Path) -> Option<DefId> {
+    pub(crate) fn associated_path_owner(&self, path: &ast::Path) -> Option<DefId> {
         let function = path.segments.last()?;
         let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
         let id = self.resolved.resolved(owner.span)?;
@@ -1344,7 +1244,9 @@ impl<'a> FunctionIndex<'a> {
         self.enum_values.as_deref()?.width(owner)
     }
 
-    /// Borrow an original struct at a legacy IR key boundary, never by leaf alone.
+    /// The struct an output key names, never by leaf alone: a test oracle
+    /// for the key policy; lowering selects structs by identity.
+    #[cfg(test)]
     pub(crate) fn structure_by_key(&self, key: &str) -> Option<&'a ast::StructDecl> {
         let leaf = key.rsplit("::").next()?;
         let mut structures = self
@@ -1365,8 +1267,8 @@ impl<'a> FunctionIndex<'a> {
         self.layout_nominal_key(id)
     }
 
-    /// Structs, enums and views share the lowering type-key space
-    /// ([`Self::type_key_id`]), so a collision across their kinds needs the
+    /// Structs, enums and views share the lowering type-key space, so a
+    /// collision across their kinds needs the
     /// same qualification as a collision within one: a struct `a::Foo`
     /// and a view `v::Foo` must not both be keyed `Foo`.
     fn layout_nominal_key(&self, id: DefId) -> Option<String> {
@@ -1446,14 +1348,11 @@ impl<'a> FunctionIndex<'a> {
         }
     }
 
-    /// The declaration a type expression's head names: its resolution, or
-    /// for an internal path that carries a type key, that key's declaration.
+    /// The declaration a type expression's head names, by its resolution.
     /// The identity [`Self::type_head_key`] spells; views and tuples have none.
     pub(crate) fn type_head_id(&self, ty: &ast::Type) -> Option<DefId> {
         match ty {
-            ast::Type::Path(path) => self
-                .type_path_id(path)
-                .or_else(|| self.type_key_id(&self.type_path_key(path)?)),
+            ast::Type::Path(path) => self.type_path_id(path),
             ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
                 self.type_head_id(base)
             }

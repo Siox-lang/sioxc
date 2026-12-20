@@ -499,7 +499,7 @@ impl<'a> Lowering<'a> {
 
     /// The bit width of a block local's type.
     pub(super) fn block_local_width(&self, ty: &ast::Type) -> u32 {
-        self.enum_representation(ty)
+        self.enum_representation_owner(ty)
             .map(|(width, _)| width)
             .or_else(|| self.ranged_numeric(ty).map(|(width, _, _)| width))
             .unwrap_or_else(|| type_width(ty, &self.cur_env, &self.free_fns))
@@ -579,9 +579,9 @@ impl<'a> Lowering<'a> {
         let Val::Scalar(mut expression) = value else {
             return value;
         };
-        if let Some((_, enum_name)) = self.enum_representation(ty) {
+        if let Some((_, owner)) = self.enum_representation_owner(ty) {
             if let Expr::Logic(character) = expression {
-                if let Some(discriminant) = self.char_disc(character, &enum_name) {
+                if let Some(discriminant) = self.char_disc_of(character, (owner, None)) {
                     expression = Expr::Const(discriminant);
                 } else {
                     expression = Expr::Logic(character);
