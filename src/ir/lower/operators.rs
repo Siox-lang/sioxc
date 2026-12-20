@@ -354,7 +354,14 @@ impl<'a> Lowering<'a> {
                 hi: Box::new(number(low)),
                 span,
             };
-            let value = self.inline_in_format(function, &index, e, std::slice::from_ref(e), env)?;
+            let value = self.inline_in_format(
+                function,
+                Some(family),
+                &index,
+                e,
+                std::slice::from_ref(e),
+                env,
+            )?;
             // A word of the format: a sign-extended source carries no bits
             // above it.
             Some(if len < 64 {

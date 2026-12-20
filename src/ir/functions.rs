@@ -858,6 +858,28 @@ impl<'a> FunctionIndex<'a> {
         owners.all(|other| other == owner).then_some(owner)
     }
 
+    /// Whether `function` is declared to return `owner` itself: a written
+    /// `Self`, or a return type resolving to that declaration. A namesake
+    /// that merely shares its spelling (`a::Word` returned from an impl on
+    /// `b::Word`) is not the owner, and a renamed import of it is.
+    pub(crate) fn returns_owner(&self, function: &ast::FnDecl, owner: DefId) -> bool {
+        self.returns_self(function)
+            || function
+                .ret
+                .as_ref()
+                .is_some_and(|ret| self.type_head_id(ret) == Some(owner))
+    }
+
+    /// Whether `function`'s written return type is `Self`.
+    pub(crate) fn returns_self(&self, function: &ast::FnDecl) -> bool {
+        let mut head = function.ret.as_ref();
+        while let Some(ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. }) = head {
+            head = Some(base);
+        }
+        matches!(head, Some(ast::Type::Path(path))
+            if matches!(path.segments.as_slice(), [only] if only.text == "Self"))
+    }
+
     /// Overloads of one view (`view Sink for A`, `view Sink for B`) share
     /// a name and a group; as an owner they are the group.
     fn canonical_owner(&self, id: DefId) -> DefId {
