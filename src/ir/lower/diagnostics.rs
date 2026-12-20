@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// What a deferred item writes: the signals it drives, those its clocked
+/// part updates, and the bits it drives of those it drives only part of.
+pub(super) type ProceduralWrites = (
+    Vec<SignalId>,
+    Vec<SignalId>,
+    Vec<(SignalId, Vec<(u32, u32)>)>,
+);
+
 impl<'a> Lowering<'a> {
     /// Combinational-loop lint (W-P010): a combinational signal whose value
     /// depends on itself through only combinational drivers is a zero-delay
@@ -52,6 +60,121 @@ impl<'a> Lowering<'a> {
         }
         for t in looped {
             let signal = &self.out.signals[t as usize];
+            let path = signal.path.clone();
+            self.sink.emit(
+                crate::diag::Diagnostic::warning(format!(
+                    "`{path}` is in a combinational loop — its value depends on itself \
+                     with no register in the path, so it has no settled value"
+                ))
+                .with_code(crate::diag::codes::COMBINATIONAL_LOOP)
+                .at(signal.declaration_span)
+                .help("break the loop with a clocked register, or an unconditional default"),
+            );
+        }
+    }
+
+    /// The combinational-loop lint (W-P010) for loops through what the
+    /// procedural items lowered to, which the design does not run as
+    /// drivers. They are judged element by element: a write depends on the
+    /// writes of the bits it reads, so `x[i] = x[i - 1] xor a[i]` is a
+    /// chain, not a loop, as the drivers' separated elements are.
+    pub(super) fn lint_procedural_loops(&mut self) {
+        use std::collections::{BTreeSet, HashSet};
+        if self.deferred.drivers.is_empty() {
+            return;
+        }
+        // The design's drivers, with combined elements apart and without
+        // the stand-ins for procedural items, then the items' own.
+        let standing = |driver: &&Driver| {
+            !self.standin_contexts.contains(&driver.ctx)
+                && !self.combined_contexts.contains(&driver.ctx)
+        };
+        let mut drivers: Vec<&Driver> = (self.hardware.drivers.iter())
+            .chain(&self.combined.drivers)
+            .filter(standing)
+            .collect();
+        let live = drivers.len();
+        drivers.extend(&self.deferred.drivers);
+        let width = |signal: u32| self.out.signals[signal as usize].width.max(1);
+        let writes: Vec<(u32, Vec<(u32, u32)>)> = (drivers.iter())
+            .map(|driver| {
+                let bits = match driver.part.as_slice() {
+                    [] => vec![(width(driver.target.0) - 1, 0)],
+                    part => part.to_vec(),
+                };
+                (driver.target.0, bits)
+            })
+            .collect();
+        let mut writers: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (index, (target, _)) in writes.iter().enumerate() {
+            writers.entry(*target).or_default().push(index);
+        }
+        // What each write reads continuously, by bits: not what a signal
+        // holds, and not an event's history.
+        let arena = self.source_values.borrow();
+        let reads = |driver: &Driver| {
+            let mut parts = Vec::new();
+            let mut pending: Vec<ProcessValueId> = (driver.cond.iter())
+                .chain([&driver.expr])
+                .map(element_order::canonical)
+                .collect();
+            let mut seen = HashSet::new();
+            while let Some(id) = pending.pop() {
+                if arena.holds.contains(&id) || !seen.insert(id) {
+                    continue;
+                }
+                if let Some(part) = element_order::signal_part(&arena.ir, id) {
+                    parts.push(part);
+                    continue;
+                }
+                let kind = &arena.ir.values[id.0 as usize].kind;
+                if let ProcessValueKind::Signal {
+                    signals,
+                    state: ProcessSignalState::Current,
+                } = kind
+                {
+                    parts.extend(signals.iter().map(|s| (s.0, width(s.0) - 1, 0)));
+                }
+                for_each_process_value_dependency(kind, |child| pending.push(child));
+            }
+            parts
+        };
+        let edges: Vec<Vec<usize>> = (drivers.iter())
+            .map(|driver| {
+                let mut next = BTreeSet::new();
+                for (signal, hi, lo) in reads(driver) {
+                    for &writer in writers.get(&signal).into_iter().flatten() {
+                        if (writes[writer].1.iter()).any(|&(h, l)| l <= hi && lo <= h) {
+                            next.insert(writer);
+                        }
+                    }
+                }
+                next.into_iter().collect()
+            })
+            .collect();
+        drop(arena);
+        // A write on a cycle reaches itself; one through a procedural item's
+        // writes is this lint's to report.
+        let reaches_self = |start: usize| {
+            let (mut stack, mut seen) = (edges[start].clone(), HashSet::new());
+            while let Some(at) = stack.pop() {
+                if at == start {
+                    return true;
+                }
+                if seen.insert(at) {
+                    stack.extend(&edges[at]);
+                }
+            }
+            false
+        };
+        let mut looped = BTreeSet::new();
+        for (index, (target, _)) in writes.iter().enumerate().skip(live) {
+            if reaches_self(index) {
+                looped.insert(self.element_of.get(target).copied().unwrap_or(*target));
+            }
+        }
+        for signal in looped {
+            let signal = &self.out.signals[signal as usize];
             let path = signal.path.clone();
             self.sink.emit(
                 crate::diag::Diagnostic::warning(format!(
@@ -914,7 +1037,8 @@ impl<'a> Lowering<'a> {
         &mut self,
         item: &ast::ImplItem,
         bound: Option<crate::diag::Span>,
-        (writes, registers): (Vec<SignalId>, Vec<SignalId>),
+        (writes, registers, parts): ProceduralWrites,
+        bindings: Vec<(String, i64)>,
     ) {
         let (span, label) = match item {
             ast::ImplItem::Process(process) => (process.span, process.label.as_ref()),
@@ -933,7 +1057,7 @@ impl<'a> Lowering<'a> {
             .out
             .procedural_items
             .iter()
-            .any(|item| item.path == path && item.span == span)
+            .any(|item| item.path == path && item.span == span && item.bindings == bindings)
         {
             return;
         }
@@ -942,7 +1066,9 @@ impl<'a> Lowering<'a> {
             path,
             span,
             label,
+            bindings,
             writes,
+            parts,
             registers,
             contributions: Vec::new(),
             aliases,

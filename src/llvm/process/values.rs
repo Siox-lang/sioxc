@@ -366,25 +366,24 @@ fn process_value_in_layout_built<'ctx>(
             } else if signals.len() == 1
                 && matches!(
                     layout.kind,
-                    LayoutKind::Scalar {
-                        domain: siox::ir::ScalarDomain::Integer,
-                        ..
-                    }
+                    LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
                 )
             {
                 // Constrained integers use the leaf signal's physical width,
                 // while their containing scalar layout uses the consumer's
                 // mathematical width. Re-emit the scalar at that width so a
                 // negative range sign-extends and a non-negative range
-                // zero-extends. Packed resize remains raw bit-pattern logic.
-                process_value_at(
+                // zero-extends. Packed resize remains raw bit-pattern logic,
+                // and a scalar of codes (a `Logic`) is a plane's element, as
+                // a variable of it is.
+                plane_at(
                     context,
                     module,
                     builder,
                     design,
                     id,
-                    width,
-                    true,
+                    (layout, width),
+                    integer_scalar(layout),
                     active,
                     index_sites,
                     cache,

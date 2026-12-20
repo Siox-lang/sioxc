@@ -678,7 +678,7 @@ impl<'a> Lowering<'a> {
 
     /// Record the signals an untaken generate-`if` branch names, and every
     /// leaf of them, as unbuilt.
-    fn mark_unbuilt(&mut self, block: &ast::Block) {
+    pub(super) fn mark_unbuilt(&mut self, block: &ast::Block) {
         let mut paths = Vec::new();
         crate::syntax::walk::walk_block(&mut block.clone(), &mut |e| {
             if let Some(path) = expr_path(e) {
@@ -1367,6 +1367,16 @@ impl<'a> Lowering<'a> {
                         self.report_bad_assign_target(target);
                     }
                 }
+                // A constant condition (a generate's index written in, a
+                // parameter) takes one branch: the other writes nothing, as
+                // in combinational position.
+                ast::Stmt::If(iff) if self.eval_const(&iff.cond, &self.cur_env).is_some() => {
+                    if self.eval_const(&iff.cond, &self.cur_env) != Some(0) {
+                        self.lower_event_block(&iff.then, cond.clone(), out);
+                    } else if let Some(eb) = iff.else_.as_deref() {
+                        self.lower_event_else(eb, cond.clone(), out);
+                    }
+                }
                 ast::Stmt::If(iff) => {
                     let c = self.lower_expr(&iff.cond);
                     let span = ast::expr_span(&iff.cond);
@@ -1499,6 +1509,13 @@ impl<'a> Lowering<'a> {
     ) {
         match eb {
             ast::ElseBranch::Block(b) => self.lower_event_block(b, cond, out),
+            ast::ElseBranch::If(inner) if self.eval_const(&inner.cond, &self.cur_env).is_some() => {
+                if self.eval_const(&inner.cond, &self.cur_env) != Some(0) {
+                    self.lower_event_block(&inner.then, cond, out);
+                } else if let Some(eb) = inner.else_.as_deref() {
+                    self.lower_event_else(eb, cond, out);
+                }
+            }
             ast::ElseBranch::If(inner) => {
                 let c = self.lower_expr(&inner.cond);
                 let span = ast::expr_span(&inner.cond);

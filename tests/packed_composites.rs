@@ -344,7 +344,8 @@ impl E {
     // A view gives each field of each element its own direction: a signal
     // per leaf.
     assert_eq!(paths("E.bus"), 4);
-    // A runtime index writes the one signal, with one driver.
+    // A runtime index writes the one signal, with one driver: a process,
+    // as hardware runs, or the evaluator's driver.
     let mem = design
         .signals
         .iter()
@@ -353,7 +354,9 @@ impl E {
         .drivers
         .iter()
         .filter(|driver| Some(driver.target.0 as usize) == mem);
-    assert_eq!(writers.count(), 1);
+    let processes = (design.procedural_items.iter())
+        .filter(|item| (item.writes.iter()).any(|signal| Some(signal.0 as usize) == mem));
+    assert_eq!(writers.count() + processes.count(), 1);
 }
 
 /// An array of structs, one with a struct in it, read and written by element
@@ -1019,7 +1022,11 @@ fn design(name: &str, source: &str) -> siox::ir::Design {
             SourceInput::memory(dir.join(format!("{name}.siox")), source),
             Emit::Ir,
         )
-        .with_output(dir.join(name)),
+        .with_output(dir.join(name))
+        // The evaluator's driver graph, kept for comparison: as a process a
+        // field of a table is 152 instructions at any size, the entry looked
+        // up and built whole once for its values and once for its codes.
+        .with_hardware_processes(false),
     );
     let _ = std::fs::remove_dir_all(dir);
     assert!(

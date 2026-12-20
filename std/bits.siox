@@ -763,8 +763,9 @@ impl Into<[Logic]> for signed {
 // A vector's elements as a `Logic[]`, the most significant first.
 fn elements<T>(value: T) -> [Logic] {
     let r: [Logic; value::length];
+    // By label from the highest: a slice keeps its own (`u[7..4]` is 7..4).
     for k in 0..value::length - 1 {
-        r[k] = value[value::length - 1 - k];
+        r[k] = value[value::high - k];
     }
     return r;
 }

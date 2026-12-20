@@ -14,8 +14,15 @@ pub struct ProceduralItem {
     pub span: crate::diag::Span,
     /// Its qualified label, if it has one.
     pub label: Option<String>,
+    /// The loop values of the generates that built it, outermost first:
+    /// the statement at `span` with each written in is the item.
+    pub bindings: Vec<(String, i64)>,
     /// The signals it writes continuously, as a driver does.
     pub writes: Vec<SignalId>,
+    /// The bits, `(high, low)`, it writes of those it writes only part of,
+    /// as its drivers' parts are: beside other writers, an element is
+    /// resolved only among those that write it.
+    pub parts: Vec<(SignalId, Vec<(u32, u32)>)>,
     /// The signals its clocked part updates, which hold between updates.
     pub registers: Vec<SignalId>,
     /// Resolved signals it writes beside other drivers, each through a

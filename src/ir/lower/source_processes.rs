@@ -2535,16 +2535,49 @@ pub fn lower(
         let items = crate::testbench::implementation_items(modules, resolved, entity);
         let statements = items.iter().find_map(|candidate| match candidate {
             ImplItem::Process(process) if process.span == item.span => {
-                Some(process.body.stmts.as_slice())
+                Some(process.body.stmts.clone())
             }
             ImplItem::Stmt(statement) if ast::stmt_span(statement) == item.span => {
-                Some(std::slice::from_ref(statement))
+                Some(vec![statement.clone()])
             }
+            // A statement a generate built, its loop values written in.
+            // A concurrent one reads the generate's block locals it names
+            // (`let s: T = a[k] + 1; y[k] = s;`): they open the item.
+            ImplItem::Stmt(statement) => generate_leaf(statement, item.span).map(|(leaf, lets)| {
+                let written = |statement: &Stmt| {
+                    (item.bindings.iter()).fold(statement.clone(), |statement, (name, value)| {
+                        crate::ir::subst_stmt(&statement, name, *value)
+                    })
+                };
+                match written(leaf) {
+                    Stmt::Process(process) => process.body.stmts,
+                    statement => {
+                        let mut read =
+                            crate::syntax::pretty::print_stmts(std::slice::from_ref(&statement));
+                        let mut opening = Vec::new();
+                        for local in lets.into_iter().rev() {
+                            let Stmt::Let(declaration) = local else {
+                                continue;
+                            };
+                            if super::block_locals::mentions_name(&read, &declaration.name.text) {
+                                read.push_str(&crate::syntax::pretty::print_stmts(
+                                    std::slice::from_ref(local),
+                                ));
+                                opening.push(written(local));
+                            }
+                        }
+                        opening.reverse();
+                        opening.push(statement);
+                        opening
+                    }
+                }
+            }),
             _ => None,
         });
         let Some(statements) = statements else {
             continue;
         };
+        let statements = statements.as_slice();
         let id = ProcessId(process_ir.processes.len() as u32);
         // The instance's parameters fold as constants (`unsigned<W>`).
         let mut instance_integers = constant_integers.clone();
@@ -2647,11 +2680,17 @@ pub fn lower(
             let mut process = lower_process(
                 id,
                 owner,
-                Some(
-                    item.label
-                        .clone()
-                        .unwrap_or_else(|| format!("{}::<procedural:{}>", item.path, id.0)),
-                ),
+                // Unlabeled, a hardware item is named for the first signal
+                // it writes, as a combinational one always was.
+                Some(item.label.clone().unwrap_or_else(|| {
+                    match (item.writes.iter().chain(&item.registers)).next() {
+                        Some(signal) => format!(
+                            "{}::<hardware:{}>",
+                            item.path, design.signals[signal.0 as usize].path
+                        ),
+                        _ => format!("{}::<procedural:{}>", item.path, id.0),
+                    }
+                })),
                 item.span,
                 // Reactive from the start: a hardware write does not settle.
                 ProcessActivation::Reactive {
@@ -3162,31 +3201,68 @@ fn start_neutral(
         };
         let layout = ir.value_layouts.get(place.0 as usize).cloned().flatten();
         let width = design.signal_width(signal);
-        let kind = match layout.as_ref().map(|layout| &layout.kind) {
-            Some(LayoutKind::Packed {
+        // A vector of codes is the code's symbol, once an element.
+        let symbols = |layout: &SourceLayout, width: Option<u32>| {
+            let LayoutKind::Packed {
                 element_enum: Some(element),
+                field,
                 ..
-            }) => {
-                let Some(symbol) = design
-                    .enum_syms
-                    .get(element)
-                    .and_then(|symbols| symbols.get(&code))
+            } = &layout.kind
+            else {
+                return None;
+            };
+            let symbol = design.enum_syms.get(element)?.get(&code)?;
+            let mut characters = symbol.trim_matches('\'').chars();
+            let (Some(character), None) = (characters.next(), characters.next()) else {
+                return None;
+            };
+            // One character an element, `field` bits each.
+            let elements = width?.checked_div(*field)?;
+            Some(ProcessValueKind::String(
+                std::iter::repeat_n(character, elements as usize).collect(),
+            ))
+        };
+        let value = ir.values[place.0 as usize].clone();
+        let kind = match layout.as_ref().map(|layout| (layout, &layout.kind)) {
+            Some((layout, LayoutKind::Packed { .. })) => match symbols(layout, width) {
+                Some(kind) => kind,
+                None => continue,
+            },
+            // An array of such vectors, each of them.
+            Some((
+                _,
+                LayoutKind::Array {
+                    range: Some(range),
+                    element,
+                },
+            )) if matches!(element.kind, LayoutKind::Packed { .. }) => {
+                let (Some(count), Some(crate::types::Ty::Array { elem, .. })) =
+                    (range.len(), value.ty.as_ref())
                 else {
                     continue;
                 };
-                let symbol = symbol.trim_matches('\'');
-                let mut characters = symbol.chars();
-                let (Some(character), None) = (characters.next(), characters.next()) else {
+                let Some(each) = symbols(element, element.packed_width()) else {
                     continue;
                 };
-                let Some(width) = width else {
-                    continue;
-                };
-                ProcessValueKind::String(std::iter::repeat_n(character, width as usize).collect())
+                let first = ir.values.len() as u32;
+                for _ in 0..count {
+                    ir.value_layouts.resize(ir.values.len(), None);
+                    ir.value_layouts.push(Some((**element).clone()));
+                    ir.values.push(ProcessValue {
+                        kind: each.clone(),
+                        ty: Some((**elem).clone()),
+                        bit_width: element.packed_width(),
+                        ..value.clone()
+                    });
+                }
+                ProcessValueKind::Array(
+                    (first..ir.values.len() as u32)
+                        .map(ProcessValueId)
+                        .collect(),
+                )
             }
             _ => ProcessValueKind::Number(ProcessNumber::Integer(vec![code])),
         };
-        let value = ir.values[place.0 as usize].clone();
         let id = ProcessValueId(ir.values.len() as u32);
         ir.value_layouts.resize(id.0 as usize, None);
         ir.value_layouts.push(layout);
@@ -5054,6 +5130,57 @@ fn assignment_base(target: &ast::Expr) -> Option<&ast::Path> {
     match target {
         ast::Expr::Path(path) => Some(path),
         ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => assignment_base(base),
+        _ => None,
+    }
+}
+
+/// The statement at `span` inside the generate `statement`: one it builds.
+/// The statement at `span` inside generate `statement`, and the block
+/// locals declared before it in the blocks around it, outermost first.
+fn generate_leaf(
+    statement: &ast::Stmt,
+    span: crate::diag::Span,
+) -> Option<(&ast::Stmt, Vec<&ast::Stmt>)> {
+    fn within(
+        block: &ast::Block,
+        span: crate::diag::Span,
+    ) -> Option<(&ast::Stmt, Vec<&ast::Stmt>)> {
+        let mut lets = Vec::new();
+        for nested in &block.stmts {
+            let found = match nested {
+                Stmt::Process(process) if process.span == span => Some((nested, Vec::new())),
+                nested if ast::stmt_span(nested) == span => Some((nested, Vec::new())),
+                Stmt::Let(_) => {
+                    lets.push(nested);
+                    None
+                }
+                nested => generate_leaf(nested, span),
+            };
+            if let Some((leaf, inner)) = found {
+                lets.extend(inner);
+                return Some((leaf, lets));
+            }
+        }
+        None
+    }
+    let within = |block| within(block, span);
+    match statement {
+        Stmt::For { body, .. } => within(body),
+        Stmt::If(conditional) => within(&conditional.then).or_else(|| {
+            let mut otherwise = conditional.else_.as_deref();
+            while let Some(branch) = otherwise {
+                match branch {
+                    ElseBranch::Block(block) => return within(block),
+                    ElseBranch::If(nested) => {
+                        if let Some(found) = within(&nested.then) {
+                            return Some(found);
+                        }
+                        otherwise = nested.else_.as_deref();
+                    }
+                }
+            }
+            None
+        }),
         _ => None,
     }
 }
@@ -8422,6 +8549,129 @@ enum AssignedValue<'e> {
     Lowered(ProcessValueId),
 }
 
+/// `{x, y} = v` where every part is a signal: each part takes its elements
+/// of `v`, from the top of its bits (the highest label) down, as a write of
+/// its own, as a concatenation is read. The writes are staged, so
+/// no part sees another's. `None` where a part is not a signal, or the
+/// elements do not divide by label.
+fn assign_signal_parts(
+    target: &ast::Expr,
+    parts: &[ast::Expr],
+    value: &AssignedValue<'_>,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) -> Option<Option<ProcessBlockId>> {
+    if parts.is_empty()
+        || parts.iter().any(|part| {
+            !matches!(
+                assignment_semantics(part, process, context),
+                ProcessAssignment::StagedSignal
+            )
+        })
+    {
+        return None;
+    }
+    let counts = (parts.iter())
+        .map(
+            |part| match context.typed.expr_type(ast::expr_span(part))? {
+                crate::types::Ty::Array { len, .. } if *len > 0 => Some(*len),
+                crate::types::Ty::Named(..) => Some(1),
+                _ => None,
+            },
+        )
+        .collect::<Option<Vec<u32>>>()?;
+    // A place is read as it is stored, its bits split from the top, as the
+    // evaluator splits it: converted to the concatenation's type, an array's
+    // leftmost element would be the top instead. Any other value is worked
+    // out as the concatenation's type.
+    let whole = context.typed.expr_type(ast::expr_span(target)).cloned();
+    let assigned = match value {
+        AssignedValue::Source(value) if process_connection_is_place(value) => {
+            let span = ast::expr_span(value);
+            let held = !context.widening.insert(span);
+            let place = value_ref(value, process, context);
+            if !held {
+                context.widening.remove(&span);
+            }
+            place
+        }
+        AssignedValue::Source(value) => {
+            value_ref_with_type(value, process, context, whole.as_ref())
+        }
+        AssignedValue::Lowered(value) => *value,
+    };
+    let whole_layout = process_value_source_layout(assigned, context.process_ir)
+        .cloned()
+        .or_else(|| {
+            whole
+                .as_ref()
+                .and_then(|ty| process_layout_for_type(ty, span, context))
+        });
+    let range = match whole_layout.as_ref()?.kind {
+        LayoutKind::Packed {
+            range: Some(range), ..
+        }
+        | LayoutKind::Array {
+            range: Some(range), ..
+        } => range,
+        _ => return None,
+    };
+    if u32::try_from(range.len()?).ok()? != counts.iter().sum::<u32>() {
+        return None;
+    }
+    let step = |label: i64, by: u32| label - i64::from(by);
+    let mut label = range.left.max(range.right);
+    let mut slices = Vec::with_capacity(parts.len());
+    for (part, count) in parts.iter().zip(&counts) {
+        let ty = context.typed.expr_type(ast::expr_span(part)).cloned();
+        let place = value_ref(part, process, context);
+        let width = context.process_ir.values[place.0 as usize].bit_width;
+        let last = step(label, count - 1);
+        // A slice is written in the direction its value is declared.
+        let (left, right) = match range.ascending() {
+            true => (last, label),
+            false => (label, last),
+        };
+        let kind = match count {
+            1 => ProcessValueKind::Index {
+                base: assigned,
+                index: push_value(
+                    span,
+                    Some(crate::types::Ty::Integer),
+                    Some(64),
+                    ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
+                    context,
+                ),
+            },
+            _ => ProcessValueKind::PackedSlice {
+                base: assigned,
+                left,
+                right,
+            },
+        };
+        slices.push(push_value(span, ty, width, kind, context));
+        label = step(last, 1);
+    }
+    let mut block = block;
+    for (part, slice) in parts.iter().zip(slices) {
+        match assign_process_value(
+            part,
+            AssignedValue::Lowered(slice),
+            None,
+            span,
+            context,
+            process,
+            block,
+        ) {
+            Some(next) => block = next,
+            None => return Some(None),
+        }
+    }
+    Some(Some(block))
+}
+
 /// Assign `value` to the place `target` names: a staged signal write, an
 /// immediate local store, or a scheduled one with `after`; a write that
 /// drives the design at time zero settles before the process continues.
@@ -8434,6 +8684,13 @@ fn assign_process_value(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
+    if let (ast::Expr::Concat { parts, .. }, None) = (target, after) {
+        if let Some(next) =
+            assign_signal_parts(target, parts, &value, span, context, process, block)
+        {
+            return next;
+        }
+    }
     let source_semantics = assignment_semantics(target, process, context);
     let target_type = context.typed.expr_type(ast::expr_span(target)).cloned();
     let source_target = target;
@@ -13297,6 +13554,19 @@ fn instance_array_layout(
     else {
         return layout;
     };
+    // An array of instance arrays (`[[Cell; 2]; 2]`): its elements are
+    // laid out as the first one's slots are.
+    if let LayoutKind::Array { .. } = &element.kind {
+        let inner = format!("{path}[{}]", range.left);
+        let element = instance_array_layout(&inner, (**element).clone(), design);
+        return crate::ir::SourceLayout {
+            span: layout.span,
+            kind: LayoutKind::Array {
+                range: Some(*range),
+                element: Box::new(element),
+            },
+        };
+    }
     let LayoutKind::Opaque { name, .. } = &element.kind else {
         return layout;
     };
@@ -14082,21 +14352,23 @@ fn view_method<'a>(
     name: &str,
     context: &LoweringContext<'a>,
 ) -> Option<&'a ast::FnDecl> {
-    let group;
-    let layout = match process_value_source_layout(receiver, context.process_ir) {
-        Some(layout) => layout,
-        None => {
-            group = signal_group_layout(receiver, context)?;
-            &group
-        }
+    let viewed = |layout: &SourceLayout| match &layout.kind {
+        LayoutKind::Struct {
+            view: Some(view), ..
+        } => Some(view.clone()),
+        _ => None,
     };
-    let LayoutKind::Struct {
-        view: Some(view), ..
-    } = &layout.kind
-    else {
-        return None;
-    };
-    context.functions.get_associated(view, name)
+    // A port's stored layout is its struct's; the view is the port's own.
+    let view = process_value_source_layout(receiver, context.process_ir)
+        .and_then(viewed)
+        .or_else(|| viewed(&signal_group_layout(receiver, context)?))?;
+    // A port through a view (`rx: Stream Sink`) is laid out as
+    // `Sink@Stream`, as `impl Trait for Stream Sink` is keyed, while
+    // `impl Sink` is keyed by the view alone (#897).
+    (context.functions.get_associated(&view, name)).or_else(|| {
+        let (view, _) = view.split_once('@')?;
+        context.functions.get_associated(view, name)
+    })
 }
 
 /// Inline a pure, value-returning Siox function into the Process value arena.
@@ -14815,6 +15087,9 @@ fn operand_source_layout(
         ProcessValueKind::Field { .. } => {
             store_field_layout(operand, process, context.process_ir).cloned()
         }
+        // A group of signals (an array kept as a signal per element): the
+        // layout declared where its leaves are.
+        ProcessValueKind::Signal { .. } => signal_group_layout(operand, context),
         // `self[i]` of a store, a variable or a field (`e.buf.pop()`): its
         // element. In a generic body (`let last: T = self[..]`) the checker
         // leaves the type open and this is where the local's shape comes
@@ -18138,10 +18413,15 @@ fn value_ref_with_type_inner(
             return value;
         }
         // A generic value parameter the active inline binds (`N`), or the
-        // instance's own (`K` of `entity Adder<K>`), in a hardware item.
+        // instance's own (`K` of `entity Adder<K>`), in a hardware item: its
+        // 64-bit pattern, a negative one's two's complement (#484).
         if let Some(bound) = bound_generic_value(path, context)
             .or_else(|| instance_parameter(path, context))
-            .and_then(|bound| u64::try_from(bound).ok())
+            .and_then(|bound| {
+                (i64::try_from(bound).map(|bound| bound as u64))
+                    .or_else(|_| u64::try_from(bound))
+                    .ok()
+            })
         {
             return push_value(
                 ast::expr_span(expression),
@@ -19891,6 +20171,128 @@ fn element_array_concat(
     Some(elements)
 }
 
+/// The declared layout of the value that `signal` alone stores: its own,
+/// or, where the value is of another shape (a struct of one field, whose
+/// field is its only leaf), the enclosing declaration's that has no other
+/// leaf.
+fn stored_value_layout<'a>(
+    signal: SignalId,
+    ty: Option<&crate::types::Ty>,
+    span: crate::diag::Span,
+    context: &'a LoweringContext<'_>,
+) -> Option<&'a SourceLayout> {
+    let design = context.design;
+    let path = &design.signals.get(signal.0 as usize)?.path;
+    let own = design.source_layouts.get(path);
+    let Some(typed) = stored_type_layout(ty, span, context) else {
+        return own;
+    };
+    let shape = |layout: &SourceLayout| same_stored_shape(layout, &typed);
+    if own.is_some_and(shape) {
+        return own;
+    }
+    // Only this signal under the enclosing path: derived signals (`$meta`,
+    // `$driver`) aside.
+    let alone = |prefix: &str| {
+        design.signals.iter().enumerate().all(|(index, other)| {
+            index == signal.0 as usize
+                || other.path.contains('$')
+                || !(other.path == prefix
+                    || (other.path.strip_prefix(prefix))
+                        .is_some_and(|rest| rest.starts_with(['.', '['])))
+        })
+    };
+    let mut prefix = path.as_str();
+    while let Some(end) = prefix.rfind(['.', '[']) {
+        prefix = &prefix[..end];
+        if !alone(prefix) {
+            break;
+        }
+        if let Some(layout) = (design.source_layouts.get(prefix)).filter(|layout| shape(layout)) {
+            return Some(layout);
+        }
+    }
+    own
+}
+
+/// The declared layout of the value a group of signals stores, where it is
+/// a struct: the declaration over exactly those leaves that is of the
+/// value's struct (`c: Container<Pair>`, not the `Pair` that is its one
+/// field). `None` leaves the backend to find it.
+fn group_value_layout<'a>(
+    signals: &[SignalId],
+    ty: Option<&crate::types::Ty>,
+    span: crate::diag::Span,
+    context: &'a LoweringContext<'_>,
+) -> Option<&'a SourceLayout> {
+    let typed = stored_type_layout(ty, span, context)?;
+    let design = context.design;
+    let leaves = (signals.iter())
+        .map(|signal| design.signals.get(signal.0 as usize))
+        .collect::<Option<Vec<_>>>()?;
+    let width = leaves.iter().map(|leaf| leaf.width).sum::<u32>();
+    let first = leaves.first()?.path.as_str();
+    let under = |prefix: &str| {
+        leaves.iter().all(|leaf| {
+            (leaf.path.strip_prefix(prefix)).is_some_and(|rest| rest.starts_with(['.', '[']))
+        })
+    };
+    // From the innermost declaration over all of them outwards, while one
+    // holds no more than they do.
+    for (at, _) in first
+        .match_indices(['.', '['])
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        let prefix = &first[..at];
+        if !under(prefix) {
+            continue;
+        }
+        let Some(layout) = design.source_layouts.get(prefix) else {
+            continue;
+        };
+        if layout.packed_width() != Some(width) {
+            return None;
+        }
+        if same_stored_shape(layout, &typed) {
+            return Some(layout);
+        }
+    }
+    None
+}
+
+/// The layout a value of `ty` has, where a declaration enclosing the
+/// signals that store it may be of another shape: a struct, or an array
+/// of unpacked elements.
+fn stored_type_layout(
+    ty: Option<&crate::types::Ty>,
+    span: crate::diag::Span,
+    context: &LoweringContext<'_>,
+) -> Option<SourceLayout> {
+    match ty? {
+        named @ crate::types::Ty::Named(..) => struct_layout_with_arguments(named, span, context)
+            .or_else(|| process_layout_for_type(named, span, context)),
+        array @ crate::types::Ty::Array {
+            family: None, len, ..
+        } if *len > 0 => process_layout_for_type(array, span, context),
+        _ => None,
+    }
+}
+
+/// Whether a declared layout is of the shape a value's type lays out: the
+/// same kind, a struct of the same name, an array of as many elements.
+fn same_stored_shape(layout: &SourceLayout, typed: &SourceLayout) -> bool {
+    match (&layout.kind, &typed.kind) {
+        (LayoutKind::Struct { name, .. }, LayoutKind::Struct { name: other, .. }) => name == other,
+        (LayoutKind::Array { range, .. }, LayoutKind::Array { range: other, .. }) => {
+            range.as_ref().and_then(|range| range.len())
+                == other.as_ref().and_then(|other| other.len())
+        }
+        (kind, other) => std::mem::discriminant(kind) == std::mem::discriminant(other),
+    }
+}
+
 fn push_value(
     span: crate::diag::Span,
     ty: Option<crate::types::Ty>,
@@ -19912,12 +20314,12 @@ fn push_value(
         ProcessValueKind::Signal { signals, state }
             if signals.len() == 1 && !matches!(state, ProcessSignalState::Event) =>
         {
-            context
-                .design
-                .signals
-                .get(signals[0].0 as usize)
-                .and_then(|signal| context.design.source_layouts.get(&signal.path))
-                .cloned()
+            stored_value_layout(signals[0], ty.as_ref(), span, context).cloned()
+        }
+        ProcessValueKind::Signal { signals, state }
+            if !matches!(state, ProcessSignalState::Event) =>
+        {
+            group_value_layout(signals, ty.as_ref(), span, context).cloned()
         }
         // A default needs its scalar nominal identity too: a derived enum's
         // first discriminant may be nonzero and can collide by leaf name with

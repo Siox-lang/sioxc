@@ -504,6 +504,17 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                 };
                 width_matches.then_some(place)
             }
+            // Part of an element selected at run time (`tarr[i][3..0]`).
+            ProcessValueKind::PackedSlice { base, left, right } => {
+                let mut place = walk(design, *base)?;
+                let span = packed_span(process_value_layout(design, *base)?, *left, *right)?;
+                if span.reversed() {
+                    return None;
+                }
+                place.constant_offset = place.constant_offset.checked_add(span.bits().1)?;
+                place.width = span.width();
+                (value.bit_width == Some(place.width)).then_some(place)
+            }
             _ => None,
         }
     }
@@ -980,19 +991,78 @@ pub(super) fn stage_storage_metadata<'ctx>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Where each of `signals`, the leaves of one value, sits in that value laid
+/// out as `layout`: one after another, or, where the layout overlays some
+/// (a payload enum's variants share their bits), each at its own place.
+pub(super) fn signal_group_offsets(
+    design: &Design,
+    signals: &[SignalId],
+    layout: Option<&SourceLayout>,
+) -> Option<Vec<u32>> {
+    let widths = (signals.iter())
+        .map(|signal| design.signal_width(*signal))
+        .collect::<Option<Vec<u32>>>()?;
+    fn overlays(layout: &SourceLayout) -> bool {
+        layout.is_overlay()
+            || match &layout.kind {
+                LayoutKind::Struct { fields, .. } => {
+                    fields.iter().any(|field| overlays(&field.layout))
+                }
+                LayoutKind::Array { element, .. } => overlays(element),
+                _ => false,
+            }
+    }
+    let Some(layout) = layout.filter(|layout| overlays(layout)) else {
+        let starts = widths.iter().scan(0u32, |offset, width| {
+            let start = *offset;
+            *offset += width;
+            Some(start)
+        });
+        return Some(starts.collect());
+    };
+    let paths = (signals.iter())
+        .map(|signal| {
+            design
+                .signals
+                .get(signal.0 as usize)
+                .map(|signal| signal.path.as_str())
+        })
+        .collect::<Option<Vec<&str>>>()?;
+    let first = paths.first()?;
+    let projected = |root: &str| {
+        (paths.iter()).all(|path| {
+            path.strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with(['.', '[']))
+        })
+    };
+    let root = (first.match_indices(['.', '[']))
+        .rev()
+        .map(|(at, _)| &first[..at])
+        .find(|root| projected(root))?;
+    (paths.iter().zip(&widths))
+        .map(|(path, width)| {
+            let slice = projection_slice(layout, path.strip_prefix(root)?)?;
+            (slice.width == *width).then_some(slice.offset)
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn stage_signal_group<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
     signals: &[SignalId],
+    offsets: &[u32],
     value: IntValue<'ctx>,
     span: siox::diag::Span,
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
-    let mut offset = 0u32;
-    for signal in signals {
+    let mut end = 0u32;
+    for (signal, &offset) in signals.iter().zip(offsets) {
         let width = design.signal_width(*signal)?;
+        end = end.max(offset.checked_add(width)?);
         let part = extract_region(builder, value, offset, width)?;
         if design.signals.get(signal.0 as usize)?.range.is_some() {
             let checked_width = width.max(64);
@@ -1013,7 +1083,6 @@ pub(super) fn stage_signal_group<'ctx>(
             )?;
         }
         stage_signal(module, builder, *signal, part)?;
-        offset = offset.checked_add(width)?;
     }
-    (offset == value.get_type().get_bit_width()).then_some(())
+    (signals.len() == offsets.len() && end == value.get_type().get_bit_width()).then_some(())
 }

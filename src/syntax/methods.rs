@@ -1383,15 +1383,17 @@ fn method_process(
         value
     });
     // Every signal the body writes falls back to its default when the
-    // method is not called; locals the body declares are its own.
+    // method is not called; locals the body declares are its own. One it
+    // writes only on a clock edge is state, which holds between them.
     let mut locals = HashSet::new();
-    let mut written = Vec::new();
+    let (mut written, mut unclocked) = (Vec::new(), Vec::new());
     for statement in &stmts {
-        written_roots(statement, &mut locals, &mut written);
+        written_roots(statement, &mut locals, &mut written, true);
+        written_roots(statement, &mut HashSet::new(), &mut unclocked, false);
     }
     let mut items = Vec::new();
     let mut process_body = Vec::new();
-    for target in written.iter().filter(|w| !locals.contains(*w)) {
+    for target in (written.iter()).filter(|w| !locals.contains(*w) && unclocked.contains(*w)) {
         let Some(ty) = declared.get(target) else {
             continue;
         };
@@ -1459,7 +1461,14 @@ fn contains_return(statement: &Stmt) -> bool {
 }
 
 /// The root names a statement assigns, and the locals it declares.
-fn written_roots(statement: &Stmt, locals: &mut HashSet<String>, out: &mut Vec<String>) {
+/// The signals `statement` writes, by root name, and in `locals` the locals
+/// it declares; with `clocked` false, not those written in clocked logic.
+fn written_roots(
+    statement: &Stmt,
+    locals: &mut HashSet<String>,
+    out: &mut Vec<String>,
+    clocked: bool,
+) {
     match statement {
         Stmt::Let(declaration) => {
             locals.insert(declaration.name.text.clone());
@@ -1477,17 +1486,18 @@ fn written_roots(statement: &Stmt, locals: &mut HashSet<String>, out: &mut Vec<S
                 }
             }
         }
+        Stmt::If(chain) if !clocked && chain_has_edge(chain) => {}
         Stmt::If(chain) => {
             let mut link = Some(chain);
             while let Some(current) = link {
                 for inner in &current.then.stmts {
-                    written_roots(inner, locals, out);
+                    written_roots(inner, locals, out, clocked);
                 }
                 link = match current.else_.as_deref() {
                     Some(ElseBranch::If(next)) => Some(next),
                     Some(ElseBranch::Block(block)) => {
                         for inner in &block.stmts {
-                            written_roots(inner, locals, out);
+                            written_roots(inner, locals, out, clocked);
                         }
                         None
                     }
@@ -1498,13 +1508,13 @@ fn written_roots(statement: &Stmt, locals: &mut HashSet<String>, out: &mut Vec<S
         Stmt::Match(m) => {
             for arm in &m.arms {
                 for inner in &arm.body.stmts {
-                    written_roots(inner, locals, out);
+                    written_roots(inner, locals, out, clocked);
                 }
             }
         }
         Stmt::For { body, .. } | Stmt::While { body, .. } => {
             for inner in &body.stmts {
-                written_roots(inner, locals, out);
+                written_roots(inner, locals, out, clocked);
             }
         }
         _ => {}

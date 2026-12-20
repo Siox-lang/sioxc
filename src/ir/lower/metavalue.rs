@@ -334,7 +334,8 @@ impl<'a> Lowering<'a> {
     /// Allocate the next driver context. Writes within one context override;
     /// writes across contexts resolve.
     pub(super) fn next_ctx(&mut self) -> u32 {
-        self.cur_ctx += 1;
+        self.last_ctx += 1;
+        self.cur_ctx = self.last_ctx;
         if !self.cur_instance_path.is_empty() {
             self.hardware
                 .context_paths
@@ -1870,7 +1871,9 @@ impl<'a> Lowering<'a> {
             &computed,
             &layouts,
         );
-        for expression in self.hardware.expressions_mut() {
+        // What the lints read of the procedural items too.
+        let drafts = [&mut self.hardware, &mut self.deferred, &mut self.combined];
+        for expression in drafts.into_iter().flat_map(HardwareDraft::expressions_mut) {
             arena.remap_expression(expression, &mapped);
         }
     }

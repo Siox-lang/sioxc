@@ -67,12 +67,17 @@ mod whole_words {
         let dir = std::env::temp_dir().join(format!("siox_words_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // The programs run as processes. What is measured is the
+        // evaluator's whole-word graph, kept for comparison while hardware
+        // runs as processes: its drivers are the evaluator's.
+        let measured = !matches!(emit, Emit::TestExecutable);
         let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
             CompileRequest::new(
                 SourceInput::memory(dir.join(format!("{name}.siox")), source),
                 emit,
             )
-            .with_output(dir.join("out")),
+            .with_output(dir.join("out"))
+            .with_hardware_processes(!measured),
         );
         assert!(
             compilation.succeeded(),

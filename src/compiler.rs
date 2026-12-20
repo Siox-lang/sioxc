@@ -154,7 +154,8 @@ pub struct CompileRequest {
     pub dependency_info: Option<PathBuf>,
     /// Emit source DWARF directly from Process IR and disable LLVM optimization.
     pub debug: bool,
-    /// Simulate hardware as procedural processes (`-Z hardware-processes`).
+    /// Simulate hardware as procedural processes, the default; `false` is
+    /// the evaluator's drivers and event blocks (`-Z evaluator`).
     pub hardware_processes: bool,
     /// Lint levels from the command line (`-A`/`-W`/`-D`/`-F`), in the order
     /// given; later entries override earlier ones, and source directives
@@ -194,7 +195,7 @@ impl CompileRequest {
             output: None,
             dependency_info: None,
             debug: false,
-            hardware_processes: false,
+            hardware_processes: true,
             lints: Vec::new(),
             link: Vec::new(),
             module_sources: Vec::new(),
@@ -242,8 +243,8 @@ impl CompileRequest {
         self
     }
 
-    /// Simulate hardware as procedural processes, as a testbench's are
-    /// (`-Z hardware-processes`).
+    /// Simulate hardware as procedural processes, as a testbench's are (the
+    /// default), or by the evaluator (`-Z evaluator`).
     pub fn with_hardware_processes(mut self, hardware_processes: bool) -> Self {
         self.hardware_processes = hardware_processes;
         self

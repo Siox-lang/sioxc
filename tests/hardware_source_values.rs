@@ -1,6 +1,9 @@
 //! Source hardware function locals retain canonical identities. Std-defined
 //! float arithmetic must compile as hardware without tree growth, even when
 //! caller ports shadow the library's integer local names.
+//!
+//! These are the evaluator's driver graphs, which it keeps for comparison
+//! while hardware runs as processes.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
@@ -20,7 +23,8 @@ impl Dut {
             CompileRequest::new(
                 SourceInput::memory("/virtual/canonical_api.siox", source),
                 Emit::Metadata,
-            ),
+            )
+            .with_hardware_processes(false),
         );
         assert!(
             compilation.succeeded(),
@@ -88,11 +92,13 @@ impl Dut {
     history = all;
 }
 "#;
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/aggregate_history.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -133,11 +139,13 @@ fn concatenation_parts_keep_their_source_anchors() {
     let source = "module concat_anchors; use std::bits::unsigned;\n\
         entity Dut { a: unsigned<4> in, b: unsigned<4> in, y: unsigned<8> out }\n\
         impl Dut { y = {a, b}; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/concat_anchors.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -180,11 +188,13 @@ fn if_expression_operands_keep_their_own_source_spans() {
     let source = "module if_anchors; use std::bits::unsigned;\n\
         entity Dut { flag: Bit in, y: unsigned<4> out }\n\
         impl Dut { y = if flag { 3 } else { 7 }; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/if_anchors.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -224,11 +234,13 @@ fn negative_packed_read_offsets_keep_integer_evaluation_boundaries() {
           ascending: Logic out, descending: Logic out }\n\
         impl Dut { let reverse: unsigned<-64..63>; reverse = a;\n\
           ascending = reverse[index]; descending = a[index]; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/negative_read_boundaries.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -265,11 +277,13 @@ fn source_selection_nodes_retain_access_and_index_spans() {
         entity Dut { a: unsigned<16> in, index: integer in,\n\
           y: unsigned<4> out, element: Logic out }\n\
         impl Dut { y = a[11..8]; element = a[index]; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/selection_anchors.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -315,11 +329,13 @@ fn packed_runtime_writes_have_one_update_per_storage_plane() {
         entity Dut { clk: Bit in, index: integer in, data: Logic in, q: Logic out }\n\
         impl Dut { let word: unsigned<128> = 0;\n\
           if clk.rising() { word[index] = data; } q = word[index]; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/compact_writes.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -354,11 +370,13 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
           let value: unsigned<64> = unsigned<64>(labs(a)); return [value, value]; }\n\
         entity E { a: integer in, b: [unsigned<64>; 7..6] in, y: [unsigned<64>; 2..3] out }\n\
         impl E { y = supply(a) and b; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/operator_sharing.siox", source),
             Emit::LlvmIr,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -393,11 +411,13 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
         #[test] entity Test {}\n\
         impl Test { let a: [unsigned<4>; 2] = [0, 0]; let b: Bit = '0';\n\
           let dut: Dut = { .a = a, .b = b }; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/connected_planes.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -461,11 +481,13 @@ fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
         entity E { y: unsigned<4> out }\n\
         impl E { let a: [unsigned<4>; -1..0] = [\"1XZ0\", \"0ZX1\"];\n\
           let r: Record = Record { .bits = \"1XZ0\" }; y = a[-1]; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/literal_planes.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -511,11 +533,13 @@ fn procedure_arguments_share_foreign_values_without_caller_name_capture() {
         fn forward(pair: Pair, value: integer) { store(pair, value); }\n\
         entity E { a: integer in, first: integer out, second: integer out }\n\
         impl E { let pair: Pair; forward(pair, labs(a)); first = pair.first; second = pair.second; }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/procedure_sharing.siox", source),
             Emit::LlvmIr,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -554,7 +578,8 @@ fn complete_aggregate_stores_cover_all_leaves_without_hiding_partial_latches() {
             CompileRequest::new(
                 SourceInput::memory("/virtual/aggregate_coverage.siox", source),
                 Emit::Metadata,
-            ),
+            )
+            .with_hardware_processes(false),
         );
         assert!(
             compilation.succeeded(),
@@ -587,7 +612,8 @@ fn hardware_float_inline_retains_shared_values_and_lexical_types() {
     )
     .unwrap();
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(SourceInput::path(&entry), Emit::Metadata),
+        CompileRequest::new(SourceInput::path(&entry), Emit::Metadata)
+            .with_hardware_processes(false),
     );
     let _ = std::fs::remove_dir_all(dir);
     let rendered = compilation.render_diagnostics();
@@ -623,11 +649,13 @@ fn repeated_block_local_updates_keep_linear_graphs_and_declared_widths() {
         source.push_str("x = x + x;\n");
     }
     source.push_str("s = x; } else { s = 0; } }\n");
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/updates.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -669,11 +697,13 @@ fn nested_calls_share_repeated_arguments_without_intermediate_lets() {
         expression = format!("double({expression})");
     }
     let source = format!("module nested;\nfn double(x: integer) -> integer {{ return x + x; }}\nentity E {{ a: integer in, s: integer out }}\nimpl E {{ s = {expression}; }}\n");
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/nested.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -692,11 +722,13 @@ fn nested_calls_share_repeated_arguments_without_intermediate_lets() {
 #[test]
 fn repeated_static_array_parameter_reads_do_not_duplicate_foreign_argument_calls() {
     let source = "module shared_array;\nextern \"C\" { fn labs(x: integer) -> integer; }\nfn twice(v: [integer; 2]) -> integer { return v[0] + v[0]; }\nentity E { a: integer in, s: integer out }\nimpl E { s = twice([labs(a), 0]); }\n";
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/shared_array.siox", source),
             Emit::LlvmIr,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -728,11 +760,13 @@ fn repeated_static_array_parameter_reads_do_not_duplicate_foreign_argument_calls
 #[test]
 fn long_source_alias_chains_are_linear_and_do_not_recurse_per_statement() {
     let source = alias_source(2_000);
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/aliases.siox", source),
             Emit::Metadata,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",
@@ -750,11 +784,13 @@ fn long_source_alias_chains_are_linear_and_do_not_recurse_per_statement() {
 #[cfg(feature = "llvm")]
 #[test]
 fn typed_aliases_do_not_recompute_arithmetic_at_each_consumers_width() {
-    let compilation =
-        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
             SourceInput::memory("/virtual/aliases.siox", alias_source(30)),
             Emit::LlvmIr,
-        ));
+        )
+        .with_hardware_processes(false),
+    );
     assert!(
         compilation.succeeded(),
         "{}",

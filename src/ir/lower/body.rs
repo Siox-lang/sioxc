@@ -257,6 +257,14 @@ impl<'a> Lowering<'a> {
                                 .is_some_and(|head| self.cur_type_env.contains_key(head));
                         if entity {
                             self.instance_arrays.insert(l.name.text.clone());
+                            // Simulated as processes, a runtime index into
+                            // it (`cells[k].load(v)`) writes through its
+                            // labels, as a testbench's does (#309).
+                            if let Some(ty) = l.ty.as_ref().filter(|_| self.hardware_processes) {
+                                let layout = self.source_layout(ty, env);
+                                (self.out.source_layouts)
+                                    .insert(format!("{path}.{}", l.name.text), layout);
+                            }
                             // Each level's labels, for bounds checks; no signals.
                             for slot in &slots {
                                 let mut prefix = l.name.text.clone();
@@ -1055,104 +1063,30 @@ impl<'a> Lowering<'a> {
         // statements receive separate contexts (parallel-driver resolution).
         for im in &impls {
             for item in &im.items {
-                let drivers = self.hardware.drivers.len();
-                let event_blocks = self.hardware.event_blocks.len();
-                let unresolved = self.unresolved_names.borrow().len();
-                let depth_exceeded = self.depth_exceeded.borrow().len();
-                self.procedural_loop.set(None);
-                match item {
-                    ast::ImplItem::Process(process) => {
-                        self.lint_generated_dead_assignments(process.body.stmts.iter());
-                        self.next_ctx();
-                        // A conflicting-driver error points at the process.
-                        self.ctx_span.insert(self.cur_ctx, process.span);
-                        if let Some(label) = &process.label {
-                            self.out.process_labels.insert(
-                                self.cur_ctx,
-                                format!("{}::{}", self.cur_instance_path, label.text),
-                            );
+                // With hardware simulated as processes, a generate that
+                // builds no instance is elaborated here, as the evaluator
+                // unrolls it: each statement it builds, its loop values
+                // written in, is an item of its own (VHDL's `for … generate`).
+                let leaves = match item {
+                    ast::ImplItem::Stmt(statement) if self.hardware_processes => {
+                        self.generate_leaves(statement, env)
+                    }
+                    _ => None,
+                };
+                match leaves {
+                    Some((leaves, untaken)) => {
+                        for block in &untaken {
+                            self.mark_unbuilt(block);
                         }
-                        self.lower_combinational_block(&process.body, None);
-                    }
-                    ast::ImplItem::Stmt(statement) => {
-                        self.next_ctx();
-                        self.ctx_span
-                            .insert(self.cur_ctx, ast::stmt_span(statement));
-                        // A labelled concurrent assignment is its own driver
-                        // context, so its label names that context as a
-                        // process label does.
-                        if let ast::Stmt::Assign {
-                            label: Some(label), ..
-                        } = statement
-                        {
-                            self.out.process_labels.insert(
-                                self.cur_ctx,
-                                format!("{}::{}", self.cur_instance_path, label.text),
-                            );
+                        for (leaf, bindings) in leaves {
+                            let leaf = match leaf {
+                                ast::Stmt::Process(process) => ast::ImplItem::Process(process),
+                                statement => ast::ImplItem::Stmt(statement),
+                            };
+                            self.lower_impl_item(&leaf, env, bindings);
                         }
-                        self.lower_stmt(statement, None);
                     }
-                    _ => {}
-                }
-                // A loop that does not unroll has no driver graph: the item
-                // is simulated as a procedural process instead (no RTL form).
-                // With hardware simulated as processes, every item is.
-                let bound = self.procedural_loop.take();
-                let procedural = bound.is_some()
-                    || (self.hardware_processes
-                        && match item {
-                            ast::ImplItem::Process(_) => true,
-                            // A generate that builds instances is structure:
-                            // elaboration unrolls it, and its wiring stays.
-                            ast::ImplItem::Stmt(statement) => {
-                                let mut built = Vec::new();
-                                gather_generate(
-                                    statement,
-                                    env,
-                                    &crate::elab::GenPath::default(),
-                                    &self.entities,
-                                    self.resolved,
-                                    &self.free_fns,
-                                    &mut built,
-                                );
-                                built.is_empty()
-                            }
-                            _ => false,
-                        });
-                if procedural {
-                    let mut registers: Vec<SignalId> = (self.hardware.event_blocks[event_blocks..])
-                        .iter()
-                        .flat_map(|block| block.updates.iter().map(|update| update.target))
-                        .collect();
-                    registers.sort_by_key(|signal| signal.0);
-                    registers.dedup();
-                    let mut writes: Vec<SignalId> = (self.hardware.drivers[drivers..].iter())
-                        .map(|driver| driver.target)
-                        .chain(match item {
-                            ast::ImplItem::Process(process) => {
-                                (self.block_covered_targets(&process.body).into_iter())
-                                    .map(SignalId)
-                                    .collect()
-                            }
-                            _ => Vec::new(),
-                        })
-                        .filter(|signal| !registers.contains(signal))
-                        .collect();
-                    writes.sort_by_key(|signal| signal.0);
-                    writes.dedup();
-                    self.procedural_driven
-                        .extend(writes.iter().chain(&registers).map(|signal| signal.0));
-                    self.hardware.drivers.truncate(drivers);
-                    self.hardware.event_blocks.truncate(event_blocks);
-                    // What failed to lower as a driver graph is the CFG's to
-                    // judge: it reports its own errors.
-                    self.unresolved_names.borrow_mut().truncate(unresolved);
-                    self.depth_exceeded.borrow_mut().truncate(depth_exceeded);
-                    // A bound on an unbound generic parameter is constant
-                    // once instantiated: nothing to simulate or warn about.
-                    if !self.has_unbound_parameters() {
-                        self.defer_procedural_item(item, bound, (writes, registers));
-                    }
+                    None => self.lower_impl_item(item, env, Vec::new()),
                 }
             }
         }
@@ -1176,6 +1110,330 @@ impl<'a> Lowering<'a> {
         self.const_ranges = saved_const_ranges;
         self.cur_instance_path = saved_instance_path;
         ports
+    }
+
+    /// Lower one item of an implementation, a generate's elaborated
+    /// statement among them (`bindings`, its loop values): as drivers and
+    /// event blocks, or, simulated as a procedural process, deferred.
+    fn lower_impl_item(
+        &mut self,
+        item: &ast::ImplItem,
+        env: &HashMap<String, i64>,
+        bindings: Vec<(String, i64)>,
+    ) {
+        let drivers = self.hardware.drivers.len();
+        let event_blocks = self.hardware.event_blocks.len();
+        let unresolved = self.unresolved_names.borrow().len();
+        let depth_exceeded = self.depth_exceeded.borrow().len();
+        self.procedural_loop.set(None);
+        match item {
+            ast::ImplItem::Process(process) => {
+                self.lint_generated_dead_assignments(process.body.stmts.iter());
+                self.next_ctx();
+                // A conflicting-driver error points at the process.
+                self.ctx_span.insert(self.cur_ctx, process.span);
+                if let Some(label) = &process.label {
+                    self.out.process_labels.insert(
+                        self.cur_ctx,
+                        format!("{}::{}", self.cur_instance_path, label.text),
+                    );
+                }
+                self.lower_combinational_block(&process.body, None);
+            }
+            ast::ImplItem::Stmt(statement) => {
+                self.next_ctx();
+                self.ctx_span
+                    .insert(self.cur_ctx, ast::stmt_span(statement));
+                // A labelled concurrent assignment is its own driver
+                // context, so its label names that context as a
+                // process label does.
+                if let ast::Stmt::Assign {
+                    label: Some(label), ..
+                } = statement
+                {
+                    self.out.process_labels.insert(
+                        self.cur_ctx,
+                        format!("{}::{}", self.cur_instance_path, label.text),
+                    );
+                }
+                self.lower_stmt(statement, None);
+            }
+            _ => {}
+        }
+        // A loop that does not unroll has no driver graph: the item
+        // is simulated as a procedural process instead (no RTL form).
+        // With hardware simulated as processes, every item is.
+        let bound = self.procedural_loop.take();
+        let procedural = bound.is_some()
+            || (self.hardware_processes
+                && match item {
+                    ast::ImplItem::Process(_) => true,
+                    // A generate that builds instances is structure:
+                    // elaboration unrolls it, and its wiring stays.
+                    ast::ImplItem::Stmt(statement) => {
+                        let mut built = Vec::new();
+                        gather_generate(
+                            statement,
+                            env,
+                            &crate::elab::GenPath::default(),
+                            &self.entities,
+                            self.resolved,
+                            &self.free_fns,
+                            &mut built,
+                        );
+                        built.is_empty()
+                    }
+                    _ => false,
+                });
+        if procedural {
+            let mut registers: Vec<SignalId> = (self.hardware.event_blocks[event_blocks..])
+                .iter()
+                .flat_map(|block| block.updates.iter().map(|update| update.target))
+                .collect();
+            registers.sort_by_key(|signal| signal.0);
+            registers.dedup();
+            let mut writes: Vec<SignalId> = (self.hardware.drivers[drivers..].iter())
+                .map(|driver| driver.target)
+                .chain(match item {
+                    ast::ImplItem::Process(process) => {
+                        (self.block_covered_targets(&process.body).into_iter())
+                            .map(SignalId)
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                })
+                .filter(|signal| !registers.contains(signal))
+                .collect();
+            writes.sort_by_key(|signal| signal.0);
+            writes.dedup();
+            // The bits it writes of a signal, where it writes only part of
+            // it: in its drivers and its clocked updates.
+            let mut parts: Vec<(SignalId, Vec<(u32, u32)>)> = Vec::new();
+            let mut whole = std::collections::HashSet::new();
+            let written = (self.hardware.drivers[drivers..].iter())
+                .map(|driver| (driver.target, &driver.part))
+                .chain(
+                    (self.hardware.event_blocks[event_blocks..].iter())
+                        .flat_map(|block| &block.updates)
+                        .map(|update| (update.target, &update.part)),
+                );
+            for (target, part) in written {
+                if part.is_empty() {
+                    whole.insert(target);
+                    continue;
+                }
+                match parts.iter_mut().find(|(signal, _)| *signal == target) {
+                    Some((_, bits)) => bits.extend(part),
+                    None => parts.push((target, part.clone())),
+                }
+            }
+            parts.retain(|(signal, _)| {
+                (writes.contains(signal) || registers.contains(signal)) && !whole.contains(signal)
+            });
+            self.procedural_driven
+                .extend(writes.iter().chain(&registers).map(|signal| signal.0));
+            // The design runs the item as a process; the lints still read
+            // what it lowered to here.
+            let lowered = self.hardware.drivers.split_off(drivers);
+            let clocked = self.hardware.event_blocks.split_off(event_blocks);
+            if !self.has_unbound_parameters() {
+                self.deferred.drivers.extend(lowered);
+                self.deferred.event_blocks.extend(clocked);
+            }
+            // What failed to lower as a driver graph is the CFG's to
+            // judge: it reports its own errors. A call that recursed past
+            // the inline limit has no hardware form either way, but in an
+            // item whose loop did not unroll, where the limit may be the
+            // loop's.
+            self.unresolved_names.borrow_mut().truncate(unresolved);
+            if bound.is_some() {
+                self.depth_exceeded.borrow_mut().truncate(depth_exceeded);
+            }
+            // A bound on an unbound generic parameter is constant
+            // once instantiated: nothing to simulate or warn about.
+            if !self.has_unbound_parameters() {
+                self.defer_procedural_item(item, bound, (writes, registers, parts), bindings);
+            }
+        }
+    }
+
+    /// The statements a generate `statement` builds, elaborated: a `for`
+    /// over a constant range unrolled with its value written in, the taken
+    /// branch of an `if` on a constant, nested generates likewise, each
+    /// with the loop values it was built with. `None` for a statement that
+    /// is not such a generate, or one that builds instances, which is
+    /// structure.
+    fn generate_leaves(
+        &self,
+        statement: &ast::Stmt,
+        env: &HashMap<String, i64>,
+    ) -> Option<GenerateLeaves> {
+        let mut built = Vec::new();
+        gather_generate(
+            statement,
+            env,
+            &crate::elab::GenPath::default(),
+            &self.entities,
+            self.resolved,
+            &self.free_fns,
+            &mut built,
+        );
+        if !built.is_empty() {
+            return None;
+        }
+        let mut leaves = (Vec::new(), Vec::new());
+        self.elaborate_generate(
+            statement,
+            &mut self.cur_env.clone(),
+            &mut Vec::new(),
+            &mut leaves,
+        )
+        .then_some(leaves)
+    }
+
+    /// Push what `statement` builds onto `leaves`, if it is a generate:
+    /// whether it was one.
+    fn elaborate_generate(
+        &self,
+        statement: &ast::Stmt,
+        env: &mut HashMap<String, i64>,
+        bindings: &mut Vec<(String, i64)>,
+        leaves: &mut GenerateLeaves,
+    ) -> bool {
+        // Block locals are immediate values: a block that writes its own
+        // runs in order, as one item, where its statements apart would each
+        // see the locals as declared.
+        if assigns_block_locals(statement, &mut Vec::new()) {
+            return false;
+        }
+        let build = |block: &ast::Block,
+                     env: &mut HashMap<String, i64>,
+                     bindings: &mut Vec<(String, i64)>,
+                     leaves: &mut GenerateLeaves| {
+            for nested in &block.stmts {
+                if matches!(nested, ast::Stmt::Let(_)) {
+                    continue;
+                }
+                if !self.elaborate_generate(nested, env, bindings, leaves) {
+                    leaves.0.push((nested.clone(), bindings.clone()));
+                }
+            }
+        };
+        match statement {
+            ast::Stmt::For {
+                var,
+                range: ast::Expr::Range { lo, hi, .. },
+                body,
+                ..
+            } => {
+                let (Some(left), Some(right)) =
+                    (self.eval_const(lo, env), self.eval_const(hi, env))
+                else {
+                    return false;
+                };
+                let saved = env.get(&var.text).copied();
+                for index in loop_range(left, right) {
+                    env.insert(var.text.clone(), index);
+                    bindings.push((var.text.clone(), index));
+                    let unrolled = ast::Block {
+                        stmts: (body.stmts.iter())
+                            .map(|nested| subst_stmt(nested, &var.text, index))
+                            .collect(),
+                        span: body.span,
+                    };
+                    build(&unrolled, env, bindings, leaves);
+                    bindings.pop();
+                }
+                match saved {
+                    Some(value) => env.insert(var.text.clone(), value),
+                    None => env.remove(&var.text),
+                };
+                true
+            }
+            ast::Stmt::If(conditional) if !expr_is_event(&conditional.cond) => {
+                let Some(taken) = self.eval_const(&conditional.cond, env) else {
+                    return false;
+                };
+                // What an untaken branch declares is not built.
+                if taken != 0 {
+                    build(&conditional.then, env, bindings, leaves);
+                    let mut untaken = conditional.else_.as_deref();
+                    while let Some(branch) = untaken {
+                        untaken = match branch {
+                            ast::ElseBranch::Block(block) => {
+                                leaves.1.push(block.clone());
+                                None
+                            }
+                            ast::ElseBranch::If(nested) => {
+                                leaves.1.push(nested.then.clone());
+                                nested.else_.as_deref()
+                            }
+                        };
+                    }
+                } else {
+                    leaves.1.push(conditional.then.clone());
+                    match conditional.else_.as_deref() {
+                        Some(ast::ElseBranch::Block(block)) => build(block, env, bindings, leaves),
+                        Some(ast::ElseBranch::If(nested)) => {
+                            let nested = ast::Stmt::If(nested.clone());
+                            if !self.elaborate_generate(&nested, env, bindings, leaves) {
+                                leaves.0.push((nested, bindings.clone()));
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What a generate builds, elaborated: each statement with the loop values
+/// it was built with, and the untaken branches, whose signals are unbuilt.
+type GenerateLeaves = (Vec<(ast::Stmt, Vec<(String, i64)>)>, Vec<ast::Block>);
+
+/// Whether `statement` assigns a block local it or an enclosing block
+/// declared (`let pair: Pair = …; pair.first = …;`), `locals` being those in
+/// scope.
+fn assigns_block_locals(statement: &ast::Stmt, locals: &mut Vec<String>) -> bool {
+    let block = |block: &ast::Block, locals: &mut Vec<String>| {
+        let scope = locals.len();
+        let found = (block.stmts.iter()).any(|nested| assigns_block_locals(nested, locals));
+        locals.truncate(scope);
+        found
+    };
+    match statement {
+        ast::Stmt::Let(declaration) => {
+            locals.push(declaration.name.text.clone());
+            false
+        }
+        ast::Stmt::Assign { target, .. } => {
+            let mut root = target;
+            while let ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } = root {
+                root = base;
+            }
+            matches!(root, ast::Expr::Path(path)
+                if matches!(path.segments.as_slice(), [name] if locals.contains(&name.text)))
+        }
+        ast::Stmt::If(conditional) => {
+            let mut link = Some(conditional);
+            while let Some(current) = link {
+                if block(&current.then, locals) {
+                    return true;
+                }
+                link = match current.else_.as_deref() {
+                    Some(ast::ElseBranch::Block(otherwise)) => return block(otherwise, locals),
+                    Some(ast::ElseBranch::If(nested)) => Some(nested),
+                    None => None,
+                };
+            }
+            false
+        }
+        ast::Stmt::For { body, .. } | ast::Stmt::While { body, .. } => block(body, locals),
+        ast::Stmt::Match(selection) => (selection.arms.iter()).any(|arm| block(&arm.body, locals)),
+        _ => false,
     }
 }
 

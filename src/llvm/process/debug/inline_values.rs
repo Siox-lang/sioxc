@@ -2572,6 +2572,9 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
     });
     // Constants need no execution. Other bindings become available only when
     // their ordinary SSA value is actually emitted (never inspect by reevaluation).
+    // Captured with the reference setup, ahead of the first source line a
+    // function-name breakpoint stops at.
+    builder.set_current_debug_location(inline_caller.unwrap_or(entry_location));
     for binding in source.parameters.iter().chain(&source.locals) {
         for id in binding.values() {
             let width = design.process_ir.values[id.0 as usize]
@@ -2592,6 +2595,45 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             {
                 capture_value(builder, design, cache, id, value);
             }
+        }
+    }
+    // A signal, or a group of them, bound to a parameter is a place: its
+    // current value is there to read at entry, as a local's is, where the
+    // body reads parts of it alone (`value.count`) or none.
+    for binding in &source.parameters {
+        for id in binding.values() {
+            let signal = matches!(
+                design.process_ir.values[id.0 as usize].kind,
+                ProcessValueKind::Signal {
+                    state: ProcessSignalState::Current,
+                    ..
+                }
+            );
+            if !signal || cache.parameters.contains_key(&id) {
+                continue;
+            }
+            let Some(width) = design.process_ir.values[id.0 as usize].bit_width else {
+                continue;
+            };
+            // Read, and so captured, with the reference setup.
+            let source_location =
+                (cache.source_location).replace(inline_caller.unwrap_or(entry_location));
+            let read = process_value_at(
+                debug.context,
+                module,
+                builder,
+                design,
+                id,
+                width,
+                false,
+                Some(debug.context.bool_type().const_zero()),
+                &HashMap::new(),
+                cache,
+            );
+            if let Some(value) = read {
+                capture_value(builder, design, cache, id, value);
+            }
+            cache.source_location = source_location;
         }
     }
     let argument_entry = builder.get_insert_block()?;

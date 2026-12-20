@@ -1242,7 +1242,9 @@ impl T {
         let ordinary = directory.join("ordinary.bin");
         for (binary, debugging) in [(&debug, true), (&ordinary, false)] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-            command.args(["--std", "std", "--test"]);
+            // Demand-driven hardware values and their inline frames are the
+            // evaluator's, which stays one release beside hardware as processes.
+            command.args(["--std", "std", "--test", "-Z", "evaluator"]);
             if debugging {
                 command.arg("--debug");
             }
@@ -1857,7 +1859,9 @@ impl T {
     let ordinary = directory.join("ordinary.bin");
     for (binary, debugging) in [(&debug, true), (&ordinary, false)] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-        command.args(["--std", "std", "--test"]);
+        // Demand-driven hardware values and their inline frames are the
+        // evaluator's, which stays one release beside hardware as processes.
+        command.args(["--std", "std", "--test", "-Z", "evaluator"]);
         if debugging {
             command.arg("--debug");
         }
@@ -2812,7 +2816,9 @@ assert sorted(quotient_seen) == [(0, 0), (0, 1), (10, 1), (10, 2)], quotient_see
         let mut outputs = Vec::new();
         for (binary, debugging) in [(&debug, true), (&ordinary, false)] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-            command.args(["--std", "std", "--test"]);
+            // Demand-driven hardware values and their inline frames are the
+            // evaluator's, which stays one release beside hardware as processes.
+            command.args(["--std", "std", "--test", "-Z", "evaluator"]);
             if debugging {
                 command.arg("--debug");
             }
@@ -2872,7 +2878,9 @@ assert sorted(quotient_seen) == [(0, 0), (0, 1), (10, 1), (10, 2)], quotient_see
         let mut failures = Vec::new();
         for (binary, debugging) in [(&debug, true), (&ordinary, false)] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-            command.args(["--std", "std", "--test"]);
+            // Demand-driven hardware values and their inline frames are the
+            // evaluator's, which stays one release beside hardware as processes.
+            command.args(["--std", "std", "--test", "-Z", "evaluator"]);
             if debugging {
                 command.arg("--debug");
             }
@@ -3258,7 +3266,9 @@ assert Counter(seen) == Counter([('left', 65), ('left', 65), ('right', 66),
                 "ordinary.bin"
             });
             let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-            command.args(["--std", "std", "--test"]);
+            // Demand-driven hardware values and their inline frames are the
+            // evaluator's, which stays one release beside hardware as processes.
+            command.args(["--std", "std", "--test", "-Z", "evaluator"]);
             if debugging {
                 command.arg("--debug");
             }
@@ -3426,7 +3436,9 @@ assert sorted(seen) == [('left', -9), ('left', 5), ('right', -9), ('right', 5)],
                 let ordinary = directory.join("ordinary.bin");
                 for (binary, debugging) in [(&debug, true), (&ordinary, false)] {
                     let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-                    command.args(["--std", "std", "--test"]);
+                    // Demand-driven hardware values and their inline frames are the
+                    // evaluator's, which stays one release beside hardware as processes.
+                    command.args(["--std", "std", "--test", "-Z", "evaluator"]);
                     if debugging {
                         command.arg("--debug");
                     }
@@ -3579,7 +3591,9 @@ assert int(gdb.parse_and_eval('$_exitcode')) == 0
         let ordinary = directory.join("ordinary.bin");
         for (binary, debugging) in [(&debug, true), (&ordinary, false)] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-            command.args(["--std", "std", "--test"]);
+            // Demand-driven hardware values and their inline frames are the
+            // evaluator's, which stays one release beside hardware as processes.
+            command.args(["--std", "std", "--test", "-Z", "evaluator"]);
             if debugging {
                 command.arg("--debug");
             }
@@ -3764,7 +3778,9 @@ assert int(gdb.parse_and_eval('$_exitcode')) == 0
                     let mut outputs = Vec::new();
                     for (binary, debugging) in [(&ordinary, false), (&debug, true)] {
                         let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-                        command.args(["--std", "std", "--test"]);
+                        // Demand-driven hardware values and their inline frames are the
+                        // evaluator's, which stays one release beside hardware as processes.
+                        command.args(["--std", "std", "--test", "-Z", "evaluator"]);
                         if debugging {
                             command.arg("--debug");
                         }
@@ -3948,7 +3964,9 @@ assert int(gdb.parse_and_eval('$_exitcode')) == 0
         let mut outputs = Vec::new();
         for (binary, debugging) in [(&ordinary, false), (&debug, true)] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-            command.args(["--std", "std", "--test"]);
+            // Demand-driven hardware values and their inline frames are the
+            // evaluator's, which stays one release beside hardware as processes.
+            command.args(["--std", "std", "--test", "-Z", "evaluator"]);
             if debugging {
                 command.arg("--debug");
             }
@@ -4324,7 +4342,9 @@ impl T {
     let ordinary = directory.join("ordinary.bin");
     for (binary, debugging) in [(&debug, true), (&ordinary, false)] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-        command.args(["--std", "std", "--test"]);
+        // Demand-driven hardware values and their inline frames are the
+        // evaluator's, which stays one release beside hardware as processes.
+        command.args(["--std", "std", "--test", "-Z", "evaluator"]);
         if debugging {
             command.arg("--debug");
         }

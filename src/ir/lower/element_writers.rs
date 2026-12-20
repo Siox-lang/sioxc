@@ -119,8 +119,12 @@ impl<'a> Lowering<'a> {
 
     fn combine_writers(&mut self, signal: SignalId, writers: &Writers) {
         let span = self.out.signals[signal.0 as usize].declaration_span;
-        self.cur_ctx += 1;
-        let ctx = self.cur_ctx;
+        self.last_ctx += 1;
+        let ctx = self.last_ctx;
+        // Writers that all stand for procedural items stand for them together.
+        if (writers.keys()).all(|(writer, _)| self.standin_contexts.contains(writer)) {
+            self.standin_contexts.insert(ctx);
+        }
         let owner = (writers.keys())
             .find_map(|(ctx, _)| self.hardware.context_paths.get(ctx))
             .cloned();
@@ -141,14 +145,20 @@ impl<'a> Lowering<'a> {
         // context.
         type Write = (Option<Expr>, Expr);
         let mut writes: BTreeMap<(u32, bool), Vec<Write>> = BTreeMap::new();
-        self.hardware.drivers.retain(|driver| {
-            let keep = driver.target != signal;
-            if !keep {
-                let write = (driver.cond.clone(), driver.expr.clone());
-                writes.entry((driver.ctx, false)).or_default().push(write);
-            }
-            keep
-        });
+        let (combined, kept): (Vec<Driver>, Vec<Driver>) =
+            std::mem::take(&mut self.hardware.drivers)
+                .into_iter()
+                .partition(|driver| driver.target == signal);
+        self.hardware.drivers = kept;
+        for driver in &combined {
+            let write = (driver.cond.clone(), driver.expr.clone());
+            writes.entry((driver.ctx, false)).or_default().push(write);
+        }
+        // Beside procedural items, the loop lint reads the elements apart.
+        if self.hardware_processes {
+            self.combined_contexts.insert(ctx);
+            self.combined.drivers.extend(combined);
+        }
         let mut blocks = std::mem::take(&mut self.hardware.event_blocks);
         let mut events: Vec<Expr> = Vec::new();
         for block in &blocks {

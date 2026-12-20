@@ -80,6 +80,10 @@ impl<'a> Lowering<'a> {
             procedural_loop: std::cell::Cell::new(None),
             parametric_unknown: std::cell::Cell::new(false),
             procedural_driven: HashSet::new(),
+            deferred: HardwareDraft::default(),
+            standin_contexts: HashSet::new(),
+            combined: HardwareDraft::default(),
+            combined_contexts: HashSet::new(),
             port_aliases: HashMap::new(),
             procedural_bounds: HashSet::new(),
             hardware_processes: false,
@@ -135,6 +139,7 @@ impl<'a> Lowering<'a> {
             local_numeric: HashMap::new(),
             array_families: std::collections::HashSet::new(),
             cur_ctx: 0,
+            last_ctx: 0,
             ctx_span: HashMap::new(),
             sig_type: HashMap::new(),
         }

@@ -241,6 +241,13 @@ fn elements_of_wide_values() {
 
 /// The LLVM IR of each hardware process of `body` over `width` elements.
 fn processes(width: u32, body: &str) -> Vec<String> {
+    processes_as(width, body, true)
+}
+
+/// As [`processes`], with `processes` false the evaluator's driver graph,
+/// kept for comparison: a procedural element write stages a masked whole
+/// value, not yet its word.
+fn processes_as(width: u32, body: &str, processes: bool) -> Vec<String> {
     let last = width - 1;
     let source = format!(
         "module words;\n\
@@ -259,7 +266,8 @@ fn processes(width: u32, body: &str) -> Vec<String> {
             SourceInput::memory(dir.join(format!("{name}.siox")), &source),
             Emit::Ir,
         )
-        .with_output(dir.join(&name)),
+        .with_output(dir.join(&name))
+        .with_hardware_processes(processes),
     );
     assert!(
         compilation.succeeded(),
@@ -351,7 +359,7 @@ fn a_run_time_element_writes_only_its_words() {
 #[test]
 fn a_run_time_element_write_stages_only_its_word() {
     let body = "process { y = a; y[i] = v; } process { z = c; z[i] = v; }";
-    let writers = processes(1024, body)
+    let writers = processes_as(1024, body, false)
         .into_iter()
         .filter(|process| process.contains("call void @sx.process.stage."))
         .collect::<Vec<_>>();

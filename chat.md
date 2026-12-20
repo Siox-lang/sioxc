@@ -1079,3 +1079,29 @@ in 104 tests. What stays larger is mostly loops kept as loops (the step-1
 direction: simulate as GHDL/NVC do; std's `count_ones` and friends, a
 `for` filling an array) where the evaluator folds or rewrites them, and a
 heavy generic word-insert for a runtime-indexed element write.
+
+### 2026-12-20 — Claude — step 3: hardware as processes by default (feat/hw-default)
+
+Touches lowering (`ir/lower/*`), process codegen (`llvm/process/*`) and
+`llvm/emit.rs` (`sx_settle`). Branch from `feat/hw-processes`; nothing pushed.
+
+The default is now processes; `-Z evaluator` / `with_hardware_processes(false)`
+opts out. Gates: suite green, corpus 255/255 (bitpack too), UI 68/68, JSON,
+gdb. Changes the flip needed: `sx_settle` runs ready processes after the
+event blocks; generate leaves that write their own locals stay one item; a
+clocked `if` with a constant condition lowers its taken branch only; driver
+context numbers are never reused (an output connection's was the next
+item's); contested composites split into contributions; signal-group
+layouts; `View@Type` trait methods; edge-only method state holds; debug
+frames read signal-group parameters; std `elements` by `value::high`.
+
+Pinned to the evaluator, with notes: tests of its driver graph and
+whole-word lowering, the debugger's demand-driven partial returns (process
+code runs a function whole), and five size tests where processes are
+still larger: bit counts (~720 LLVM instructions vs 32), an 8-bit element
+write (107 beyond a copy vs 50), a 1,024-bit element write (masked whole
+stage, not a word), a literal array operand (values grow with elements), a
+field of a constant table (152 vs 100: the entry built whole twice).
+Open for the owner: whether "value graphs no larger" must hold before the
+flip lands; `integer(s)` of a signed vector (spec: raw bits; the evaluator
+sign-extends, the processes follow the spec).

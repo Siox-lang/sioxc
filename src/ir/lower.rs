@@ -224,22 +224,29 @@ pub fn lower_with(
     l.report_unresolved_names();
     l.report_unelaborated_instance_uses();
     l.report_unsupported_exprs();
-    l.lint_possible_latches();
+    l.with_deferred(Lowering::lint_possible_latches);
     l.split_procedural_contributions();
     l.prepare_test_input_metavalues(modules, hier);
     l.combine_element_writers();
-    l.report_clocked_conflicts();
+    l.with_deferred(Lowering::report_clocked_conflicts);
+    l.report_deferred_conflicts();
     l.resolve_driver_contexts();
     l.propagate_metavalues();
     // Finalized write/guard roots join their operands before representation
     // passes. Reconstruction, literal resolution and lookup recognition all
     // operate on the same dependency-ordered canonical arena.
     hardware::canonicalize_draft(hier, &l.out, &mut l.hardware, l.source_values.get_mut());
+    hardware::canonicalize_draft(hier, &l.out, &mut l.deferred, l.source_values.get_mut());
+    hardware::canonicalize_draft(hier, &l.out, &mut l.combined, l.source_values.get_mut());
     l.reconstruct_reads();
     l.separate_fed_elements();
     l.lint_combinational_loops();
+    l.lint_procedural_loops();
     l.lint_undriven_outputs();
-    l.lint_unused_signals();
+    l.with_deferred(Lowering::lint_unused_signals);
+    // What the lints read of the procedural items is read.
+    l.deferred = HardwareDraft::default();
+    l.combined = HardwareDraft::default();
     // Resolve any logic literal that no typed context claimed to its position
     // in std's default logic type, so the IR the backends consume carries only
     // `Const`s — no raw chars, no compiler-side value table.
@@ -395,6 +402,19 @@ struct Lowering<'a> {
     parametric_unknown: std::cell::Cell<bool>,
     /// Signals a procedural item writes, for the undriven-output lint.
     procedural_driven: HashSet<u32>,
+    /// What the items simulated as procedural processes lowered to as
+    /// drivers and event blocks, moved aside: the design does not run them,
+    /// but the lints read them beside the rest ([`Lowering::with_deferred`]).
+    deferred: HardwareDraft,
+    /// The contexts of the drivers that stand for a procedural item's
+    /// contribution to a resolved signal: with `deferred` read, the item's
+    /// own writes are there.
+    standin_contexts: HashSet<u32>,
+    /// With procedural items deferred, the drivers of elements that were
+    /// combined into one driver of their signal, moved aside, and the
+    /// contexts of the combinations: the loop lint reads elements apart.
+    combined: HardwareDraft,
+    combined_contexts: HashSet<u32>,
     /// Each instance's `inout` ports that share a parent net, as the port's
     /// own signal and that net's: its procedural items write and read the
     /// net, as its drivers do.
@@ -613,6 +633,9 @@ struct Lowering<'a> {
     /// The active driver context (bumped per process/concurrent statement or
     /// connection).
     cur_ctx: u32,
+    /// The last driver context handed out. A context that ends restores
+    /// `cur_ctx`, but its number stays taken.
+    last_ctx: u32,
     /// Driver context -> the source site that created it (a port connection's
     /// value expression). Lets the conflicting-driver error point at each
     /// contributing connection instead of naming only the signal.

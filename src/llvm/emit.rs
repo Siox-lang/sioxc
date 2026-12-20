@@ -16,7 +16,10 @@ use inkwell::IntPredicate;
 
 #[cfg(test)]
 use siox::ir::{BinOp, UnOp};
-use siox::ir::{Design, Expr, IndexSite, ProcessKind, SignalId};
+use siox::ir::{
+    Design, Expr, IndexSite, ProcessActivation, ProcessCfg, ProcessKind, ProcessRegion,
+    ProcessSensitivity, SignalId,
+};
 
 /// LLVM's `IntegerType::MAX_INT_BITS` (from `llvm/IR/DerivedTypes.h`).
 /// This is a backend capability, not a siox language/container limit.
@@ -1981,6 +1984,11 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .add_function("sx_reset", void.fn_type(&[], false), None);
         self.builder
             .position_at_end(self.ctx.append_basic_block(reset, "e"));
+        if !self.test_executable && !self.settled_processes().is_empty() {
+            self.builder
+                .build_store(self.settle_fresh_ptr(), i8.const_int(1, false))
+                .unwrap();
+        }
         self.builder
             .build_call(f, &[i32.const_all_ones().into()], "")
             .unwrap();
@@ -2776,8 +2784,87 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.store("cur", target, next);
             self.mark_event(target, prev, next);
         }
+        // 4b. hardware simulated as processes: each that an input of changed
+        // this delta (every one, first after a reset) runs from its start,
+        // and what they stage is committed together.
+        let processes = self.settled_processes();
+        if !processes.is_empty() {
+            let byte = self.ctx.i8_type();
+            let fresh_ptr = self.settle_fresh_ptr();
+            let fresh = self
+                .builder
+                .build_load(byte, fresh_ptr, "fresh")
+                .unwrap()
+                .into_int_value();
+            let fresh = self
+                .builder
+                .build_int_compare(IntPredicate::NE, fresh, byte.const_zero(), "fresh.set")
+                .unwrap();
+            for process in processes {
+                let mut ready = fresh;
+                if let ProcessActivation::Reactive { sensitivity } = &process.activation {
+                    for item in sensitivity {
+                        let changed = match item {
+                            ProcessSensitivity::Signal(signal) => {
+                                let event = self.load("event", signal.to_owned());
+                                self.builder
+                                    .build_int_compare(
+                                        IntPredicate::NE,
+                                        event,
+                                        event.get_type().const_zero(),
+                                        "input.event",
+                                    )
+                                    .unwrap()
+                            }
+                            ProcessSensitivity::Storage(_) => i1.const_all_ones(),
+                        };
+                        ready = self.builder.build_or(ready, changed, "ready").unwrap();
+                    }
+                }
+                let run = self.ctx.append_basic_block(f, "settle.process");
+                let next = self.ctx.append_basic_block(f, "settle.process.next");
+                self.builder
+                    .build_conditional_branch(ready, run, next)
+                    .unwrap();
+                self.builder.position_at_end(run);
+                let entry = self
+                    .ctx
+                    .i32_type()
+                    .const_int(u64::from(process.entry.0), false);
+                self.builder
+                    .build_call(
+                        self.process_entry_declaration(process.id),
+                        &[entry.into()],
+                        "",
+                    )
+                    .unwrap();
+                self.builder.build_unconditional_branch(next).unwrap();
+                self.builder.position_at_end(next);
+            }
+            self.builder
+                .build_store(fresh_ptr, byte.const_zero())
+                .unwrap();
+            let commit = self
+                .module
+                .get_function("sx_process_commit")
+                .expect("process commit");
+            let changed = match self
+                .builder
+                .build_call(commit, &[], "committed")
+                .unwrap()
+                .try_as_basic_value()
+            {
+                inkwell::values::ValueKind::Basic(value) => value.into_int_value(),
+                _ => unreachable!("commit returns whether anything changed"),
+            };
+            let changed = self
+                .builder
+                .build_int_compare(IntPredicate::NE, changed, byte.const_zero(), "changed")
+                .unwrap();
+            any = self.builder.build_or(any, changed, "any").unwrap();
+        }
         // 5. re-settle combinational after commits.
-        if committed {
+        if committed || !self.settled_processes().is_empty() {
             self.emit_comb_pass(comb_helpers);
         }
         // 6. advance old <- snap, so changes made *in* this delta appear as
@@ -2814,6 +2901,45 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.store("event", SignalId(i), self.c(0));
         }
         self.builder.build_return(None).unwrap();
+    }
+
+    /// The processes `sx_settle` runs itself: hardware simulated as
+    /// procedural processes, woken by their inputs.
+    fn settled_processes(&self) -> Vec<&'d ProcessCfg> {
+        (self.design.process_ir.processes.iter())
+            .filter(|process| {
+                matches!(process.activation, ProcessActivation::Reactive { .. })
+                    && matches!(process.region, ProcessRegion::Procedural)
+            })
+            .collect()
+    }
+
+    /// Whether `sx_settle` has not run since the last reset: every process
+    /// it runs then runs once, as at time zero.
+    fn settle_fresh_ptr(&self) -> PointerValue<'ctx> {
+        let byte = self.ctx.i8_type();
+        let global = self
+            .module
+            .get_global("sx.settle.fresh")
+            .unwrap_or_else(|| {
+                let global = self.module.add_global(byte, None, "sx.settle.fresh");
+                global.set_initializer(&byte.const_int(1, false));
+                global.set_linkage(Linkage::Internal);
+                global
+            });
+        global.as_pointer_value()
+    }
+
+    /// The entry of a process, declared here for `sx_settle` and defined
+    /// with the other entries.
+    fn process_entry_declaration(&self, process: siox::ir::ProcessId) -> FunctionValue<'ctx> {
+        let name = format!("sx.process.{}", process.0);
+        self.module.get_function(&name).unwrap_or_else(|| {
+            let i32 = self.ctx.i32_type();
+            let kind = self.ctx.i8_type().fn_type(&[i32.into()], false);
+            self.module
+                .add_function(&name, kind, Some(Linkage::Internal))
+        })
     }
 
     /// Call one combinational settle pass. The process bodies live in helpers

@@ -748,7 +748,7 @@ impl<'a> Lowering<'a> {
     }
 }
 
-fn canonical(value: &Expr) -> ProcessValueId {
+pub(super) fn canonical(value: &Expr) -> ProcessValueId {
     match value {
         Expr::Canonical { value, .. } => *value,
         _ => unreachable!("hardware writes are canonical once their reads are"),
@@ -756,7 +756,7 @@ fn canonical(value: &Expr) -> ProcessValueId {
 }
 
 /// The part of a signal's present value that a slice reads.
-fn signal_part(arena: &ProcessIr, id: ProcessValueId) -> Option<Part> {
+pub(super) fn signal_part(arena: &ProcessIr, id: ProcessValueId) -> Option<Part> {
     let ProcessValueKind::BitSlice { base, high, low } = arena.values[id.0 as usize].kind else {
         return None;
     };

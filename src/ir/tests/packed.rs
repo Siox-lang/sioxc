@@ -5,7 +5,8 @@ use super::*;
 use crate::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use crate::ir::storage::companion_parts;
 
-/// A design run until its continuous drivers settle.
+/// A design run until its continuous drivers settle: the evaluator's driver
+/// graph, which it keeps for comparison while hardware runs as processes.
 struct Settled {
     design: Design,
     signals: Vec<u128>,
@@ -22,7 +23,8 @@ impl Settled {
             CompileRequest::new(
                 SourceInput::memory("/virtual/packed.siox", source),
                 Emit::Metadata,
-            ),
+            )
+            .with_hardware_processes(false),
         );
         assert!(
             compilation.succeeded(),

@@ -23,9 +23,14 @@ fn run(name: &str, source: &str, processes: bool, wave: Option<&std::path::Path>
     std::fs::write(&file, source).unwrap();
     let binary = dir.join(format!("{name}_{processes}"));
     let mut build = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-    if processes {
-        build.args(["-Z", "hardware-processes"]);
-    }
+    build.args([
+        "-Z",
+        if processes {
+            "hardware-processes"
+        } else {
+            "evaluator"
+        },
+    ]);
     let built = build
         .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
         .args(["--test", "-o"])

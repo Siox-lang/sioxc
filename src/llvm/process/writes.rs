@@ -298,14 +298,13 @@ pub(super) fn stage_group_codes<'ctx>(
     ) else {
         return Some(());
     };
-    let mut offset = 0u32;
-    for signal in signals {
+    let offsets = signal_group_offsets(design, signals, Some(layout))?;
+    for (signal, offset) in signals.iter().zip(offsets) {
         let width = design.signal_width(*signal)?;
         if let Some(&companion) = design.meta_of.get(&signal.0) {
             let part = extract_companion(builder, codes, offset, width)?;
             stage_signal_value(module, builder, SignalId(companion), part)?;
         }
-        offset = offset.checked_add(width)?;
     }
     Some(())
 }

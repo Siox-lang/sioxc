@@ -223,11 +223,17 @@ pub(super) fn process_entry<'ctx>(
 ) -> FunctionValue<'ctx> {
     let i8 = context.i8_type();
     let i32 = context.i32_type();
-    let function = module.add_function(
-        &format!("sx.process.{}", process.id.0),
-        i8.fn_type(&[i32.into()], false),
-        Some(Linkage::Internal),
-    );
+    // `sx_settle` may have declared it, to call it.
+    let name = format!("sx.process.{}", process.id.0);
+    let function = (module.get_function(&name))
+        .filter(|declared| declared.count_basic_blocks() == 0)
+        .unwrap_or_else(|| {
+            module.add_function(
+                &name,
+                i8.fn_type(&[i32.into()], false),
+                Some(Linkage::Internal),
+            )
+        });
     let builder = context.create_builder();
     let dispatch = context.append_basic_block(function, "dispatch");
     let invalid = context.append_basic_block(function, "invalid");
@@ -569,7 +575,16 @@ pub(super) fn process_entry<'ctx>(
                         // a place's write does: an `X` there is not a `1`.
                         let coded = design.meta_of.contains_key(&signal.0)
                             && matches!(process.region, siox::ir::ProcessRegion::Procedural);
-                        let value = if coded && !ranged {
+                        // So is an aggregate: a struct is laid out by its
+                        // declaration.
+                        let aggregate =
+                            process_value_layout(design, *target).is_some_and(|layout| {
+                                matches!(
+                                    layout.kind,
+                                    LayoutKind::Struct { .. } | LayoutKind::Array { .. }
+                                )
+                            });
+                        let value = if (coded || aggregate) && !ranged {
                             assignment_value(
                                 context,
                                 module,
@@ -643,6 +658,11 @@ pub(super) fn process_entry<'ctx>(
                             &builder,
                             design,
                             signals,
+                            &signal_group_offsets(
+                                design,
+                                signals,
+                                process_value_layout(design, *target),
+                            )?,
                             value,
                             *span,
                             range_sites,

@@ -35,7 +35,10 @@ impl Dut {
             SourceInput::memory(dir.join("effects.siox"), source),
             Emit::Object { top: None },
         )
-        .with_output(&object),
+        .with_output(&object)
+        // The evaluator's drivers and its two combinational passes a settle;
+        // it stays one release beside hardware simulated as processes.
+        .with_hardware_processes(false),
     );
     assert!(
         compilation.succeeded(),
@@ -123,6 +126,116 @@ int main(void) {{
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Hardware simulated as processes, through the object ABI: `sx_settle` runs
+/// a process when an input of it changed, each call once, in order.
+#[cfg(feature = "llvm")]
+#[test]
+fn object_settle_runs_hardware_processes_on_their_inputs() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    if Command::new("clang").arg("--version").output().is_err() {
+        eprintln!("skipping: clang not found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("siox_aot_processes_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let object = dir.join("processes.o");
+    let harness = dir.join("processes.c");
+    let binary = dir.join("processes");
+    let source = r#"
+module object_processes;
+extern "C" { fn mark(value: integer) -> integer; }
+struct Packet { pub a: integer, pub b: integer }
+fn spread(value: integer) -> Packet {
+    return { .a = value, .b = value };
+}
+entity Dut { clock: Bit in, enabled: Bool in, packet: Packet out, value: integer out }
+impl Dut {
+    packet = if enabled { spread(mark(65)) } else { { .a = 7, .b = 7 } };
+    if clock.rising() { value = mark(70); value = mark(71); }
+}
+"#;
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("processes.siox"), source),
+            Emit::Object { top: None },
+        )
+        .with_output(&object),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    let design = compilation.design.unwrap();
+    let id = |name: &str| {
+        (design.signals.iter())
+            .position(|signal| signal.path.ends_with(name))
+            .unwrap()
+    };
+    let (clock, value, enabled, a) = (id(".clock"), id(".value"), id(".enabled"), id(".packet.a"));
+    std::fs::write(&harness, format!(r#"
+#include <stdint.h>
+#include <stdio.h>
+extern void sx_reset(void);
+extern void sx_set(uint32_t id, uint64_t value);
+extern uint64_t sx_read(uint32_t id);
+extern void sx_settle(void);
+static unsigned calls[256];
+static unsigned order[2], order_count;
+int64_t mark(int64_t value) {{
+    ++calls[value];
+    if (value == 70 || value == 71) {{ if (order_count < 2) order[order_count] = value; ++order_count; }}
+    return value;
+}}
+int main(void) {{
+    sx_reset();
+    sx_settle();
+    if (calls[65] != 0 || calls[70] != 0 || calls[71] != 0) return 4;
+    if (sx_read({a}) != 7) return 6;
+    sx_set({enabled}, 1);
+    sx_settle();
+    if (calls[65] != 1 || sx_read({a}) != 65) {{
+        fprintf(stderr, "enabled: %u calls, a = %llu\n", calls[65], (unsigned long long)sx_read({a}));
+        return 1;
+    }}
+    sx_settle(); /* Nothing changed: nothing runs. */
+    if (calls[65] != 1) {{ fprintf(stderr, "stable settle called %u times\n", calls[65]); return 7; }}
+    sx_set({clock}, 1);
+    sx_settle();
+    if (calls[70] != 1 || calls[71] != 1) {{
+        fprintf(stderr, "overwritten/retained calls: %u/%u\n", calls[70], calls[71]); return 2;
+    }}
+    if (order_count != 2 || order[0] != 70 || order[1] != 71) return 5;
+    if (sx_read({value}) != 71) return 3;
+    sx_set({clock}, 0);
+    sx_settle(); /* A falling edge: no update. */
+    if (calls[70] != 1 || calls[71] != 1) return 8;
+    return 0;
+}}
+"#)).unwrap();
+    let link = Command::new("clang")
+        .arg(&harness)
+        .arg(&object)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&binary).output().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        run.status.success(),
+        "exit {:?}: {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 /// Signal ids are assigned in declaration order, which `--emit ir` prints:
 /// `Counter.clk`, `Counter.rst`, `Counter.n`.
 const HARNESS: &str = r#"
@@ -151,7 +264,9 @@ int main(void) {
     if (!sx_process_entries[0]) return 6;
     sx_reset();
     sx_set(V, 7);
-    if (sx_process_entries[0](sx_process_initial_blocks[0]) != 0) return 7;
+    /* Every process from its start: which is the driver of N is not the ABI's. */
+    for (uint32_t p = 0; p < sx_process_count; p++)
+        if (sx_process_entries[p](sx_process_initial_blocks[p]) != 0) return 7;
     if (sx_read(N) != 0) return 8; /* staged writes are not immediately visible */
     if (sx_process_commit() != 1 || sx_process_changed(N) != 1) return 9;
     if (sx_read(N) != 7) return 10;
