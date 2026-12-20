@@ -18,6 +18,9 @@ use std::sync::Arc;
 mod aggregates;
 mod defaults;
 mod source;
+// Used from the next commit on.
+#[allow(dead_code)]
+mod wide;
 pub(crate) use source::Source;
 
 /// Width-only packed vectors start at the MSB; ordinary array counts start
