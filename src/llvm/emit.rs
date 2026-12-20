@@ -347,6 +347,12 @@ pub(crate) fn build_module_with_debug<'ctx>(
             return Err("scheduler expressions must be canonical Process roots".into());
         }
     }
+    // A compiled source's process code that has no native lowering is a
+    // compile error. Hand-built fixtures without sources still reach the
+    // runtime's own `PROCESS_UNSUPPORTED` status, which stays transactional.
+    if sources.is_some() {
+        super::process::reject_unsupported_blocks(design, sources, &cg.canonical)?;
+    }
     super::process::declare_state(ctx, &cg.module, design);
     cg.declare();
     *cg.debug.borrow_mut() = if debug {
@@ -369,6 +375,9 @@ pub(crate) fn build_module_with_debug<'ctx>(
         &cg.canonical,
         debug_info.as_ref(),
     );
+    if sources.is_some() {
+        super::process::reject_unlowered_returns(&cg.module, design, sources)?;
+    }
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);
     }

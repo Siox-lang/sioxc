@@ -10389,7 +10389,25 @@ fn lower_process_raw_resize(
             crate::types::Ty::Named(..)
         )
     );
+    // `Pair([2, 3])` of `struct Pair<T>([T; 2])`: a newtype over an
+    // unpacked array is built from that one field, as `Pair { [2, 3] }` is.
+    // A raw resize of the array into the record had no lowering.
+    let array_field = match &target {
+        crate::types::Ty::Named(..) => {
+            process_layout_for_type(&target, *span, context).and_then(|layout| match layout.kind {
+                LayoutKind::Struct { fields, .. }
+                    if fields.len() == 1
+                        && matches!(fields[0].layout.kind, LayoutKind::Array { .. }) =>
+                {
+                    process_type_from_layout(&fields[0].layout, context.resolved)
+                }
+                _ => None,
+            })
+        }
+        _ => None,
+    };
     let operand_type = field_type
+        .or_else(|| array_field.clone())
         .or_else(|| literal_arithmetic(argument).map(|_| target.clone()))
         .or_else(|| tuple_literal.then(|| target.clone()))
         .or_else(|| {
@@ -10410,6 +10428,22 @@ fn lower_process_raw_resize(
             ty: Some(target.clone()),
             fields: fields.clone(),
             spread: *spread,
+        };
+        let width = context.process_ir.values[operand.0 as usize].bit_width;
+        let layout = process_layout_for_type(&target, *span, context);
+        let value = push_value(*span, Some(target), width, kind, context);
+        context.process_ir.value_layouts[value.0 as usize] = layout;
+        return Some(value);
+    }
+    if array_field.is_some() {
+        let kind = ProcessValueKind::Construct {
+            ty: Some(target.clone()),
+            fields: vec![ProcessAggregateField {
+                name: None,
+                value: Some(operand),
+                span: ast::expr_span(argument),
+            }],
+            spread: None,
         };
         let width = context.process_ir.values[operand.0 as usize].bit_width;
         let layout = process_layout_for_type(&target, *span, context);

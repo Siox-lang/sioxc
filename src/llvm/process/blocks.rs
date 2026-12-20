@@ -226,6 +226,167 @@ pub(super) fn block_is_supported(
     instructions && terminator
 }
 
+/// A reachable block outside the direct subset returns
+/// [`PROCESS_UNSUPPORTED`] and fails the test only when it runs. Report it
+/// while compiling instead, at the first instruction that cannot lower.
+pub(in crate::llvm) fn reject_unsupported_blocks(
+    design: &Design,
+    sources: Option<&siox::diag::SourceMap>,
+    facts: &HardwareValueFacts,
+) -> Result<(), String> {
+    let values = &facts.supported;
+    for process in &design.process_ir.processes {
+        let mut reachable = vec![false; process.blocks.len()];
+        let mut stack = vec![process.entry];
+        while let Some(id) = stack.pop() {
+            let Some(seen) = reachable.get_mut(id.0 as usize) else {
+                continue;
+            };
+            if std::mem::replace(seen, true) {
+                continue;
+            }
+            stack.extend(block_successors(&process.blocks[id.0 as usize].terminator));
+        }
+        for block in &process.blocks {
+            if !reachable[block.id.0 as usize] || block_is_supported(design, process, block, values)
+            {
+                continue;
+            }
+            let alone = |instruction: &ProcessInstruction| siox::ir::ProcessBlock {
+                id: block.id,
+                instructions: vec![instruction.clone()],
+                terminator: ProcessTerminator::Return {
+                    value: None,
+                    span: None,
+                },
+            };
+            let span = block
+                .instructions
+                .iter()
+                .find(|instruction| {
+                    !block_is_supported(design, process, &alone(instruction), values)
+                })
+                .map_or(process.span, instruction_span);
+            return Err(unlowered(process, block.id.0, span, sources));
+        }
+    }
+    Ok(())
+}
+
+fn instruction_span(instruction: &ProcessInstruction) -> siox::diag::Span {
+    match instruction {
+        ProcessInstruction::Declare { span, .. }
+        | ProcessInstruction::Assign { span, .. }
+        | ProcessInstruction::Schedule { span, .. }
+        | ProcessInstruction::Runtime { span, .. } => *span,
+    }
+}
+
+fn unlowered(
+    process: &ProcessCfg,
+    block: u32,
+    span: siox::diag::Span,
+    sources: Option<&siox::diag::SourceMap>,
+) -> String {
+    let location = sources
+        .and_then(|sources| sources.location(span))
+        .unwrap_or_default();
+    format!(
+        "no native lowering for this process code yet (process {} block {block}): {location}",
+        process.id.0
+    )
+}
+
+/// What [`reject_unsupported_blocks`] cannot see: a supported block whose
+/// emission still failed returns [`PROCESS_UNSUPPORTED`] as well. Any such
+/// return the dispatch can reach is a compile error too. The shared
+/// `invalid` block (a bad resume id, or a `match` no arm covered) is not
+/// lowering left undone.
+pub(in crate::llvm) fn reject_unlowered_returns(
+    module: &Module<'_>,
+    design: &Design,
+    sources: Option<&siox::diag::SourceMap>,
+) -> Result<(), String> {
+    use inkwell::values::{InstructionOpcode, Operand};
+    for process in &design.process_ir.processes {
+        let Some(dispatch) = module
+            .get_function(&format!("sx.process.{}", process.id.0))
+            .and_then(|function| function.get_first_basic_block())
+        else {
+            continue;
+        };
+        let invalid = dispatch
+            .get_terminator()
+            .and_then(|switch| switch.get_operand(1))
+            .and_then(|operand| match operand {
+                Operand::Block(invalid) => Some(invalid),
+                Operand::Value(_) => None,
+            });
+        let mut seen: std::collections::HashSet<_> = invalid.into_iter().collect();
+        // Each LLVM block with the Process IR block whose code it emits:
+        // `bbN` starts block N, and blocks emitted inside it inherit it.
+        let mut stack = vec![(dispatch, None)];
+        while let Some((block, owner)) = stack.pop() {
+            if !seen.insert(block) {
+                continue;
+            }
+            let owner = block
+                .get_name()
+                .to_str()
+                .ok()
+                .and_then(|name| name.strip_prefix("bb")?.parse::<u32>().ok())
+                .or(owner);
+            let Some(terminator) = block.get_terminator() else {
+                continue;
+            };
+            let returns_unsupported = terminator.get_opcode() == InstructionOpcode::Return
+                && matches!(terminator.get_operand(0), Some(Operand::Value(value))
+                    if value.is_int_value()
+                        && value.into_int_value().get_zero_extended_constant()
+                            == Some(u64::from(PROCESS_UNSUPPORTED)));
+            if returns_unsupported {
+                let owner = owner.unwrap_or(process.entry.0);
+                let span = process
+                    .blocks
+                    .get(owner as usize)
+                    .and_then(|block| block.instructions.first())
+                    .map_or(process.span, instruction_span);
+                return Err(unlowered(process, owner, span, sources));
+            }
+            stack.extend(
+                terminator
+                    .get_operands()
+                    .filter_map(|operand| match operand {
+                        Some(Operand::Block(target)) => Some((target, owner)),
+                        _ => None,
+                    }),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn block_successors(terminator: &ProcessTerminator) -> Vec<siox::ir::ProcessBlockId> {
+    match terminator {
+        ProcessTerminator::Goto(target) => vec![*target],
+        ProcessTerminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![*then_block, *else_block],
+        ProcessTerminator::Match { arms, fallback, .. } => {
+            arms.iter().map(|arm| arm.block).chain(*fallback).collect()
+        }
+        ProcessTerminator::For { body, exit, .. } => vec![*body, *exit],
+        ProcessTerminator::Suspend {
+            resume, operation, ..
+        } => std::iter::once(*resume)
+            .chain(operation.timeout())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_timed_suspend<'ctx>(
     context: &'ctx Context,
