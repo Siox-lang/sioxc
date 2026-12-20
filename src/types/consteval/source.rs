@@ -59,7 +59,7 @@ impl<'i, 'a> Source<'i, 'a> {
     pub(crate) fn word(&self, value: Value) -> Option<i64> {
         match value {
             Value::Integer(value) => i64::try_from(value).ok(),
-            Value::Natural(_) | Value::Real(_) => None,
+            Value::Wide(_) | Value::Natural(_) | Value::Real(_) => None,
             Value::Character(ch) => Some(i64::from(u32::from(ch))),
             Value::Enum { discriminant, .. } => Some(discriminant as i64),
             Value::Variant { owner, variant } => Some(self.enums?.value(owner, variant)? as i64),
@@ -437,7 +437,7 @@ impl<'i, 'a> Source<'i, 'a> {
 
     pub(super) fn value_type(&self, value: &Value) -> Option<DefId> {
         match value {
-            Value::Integer(_) => self.resolved().builtin("integer"),
+            Value::Integer(_) | Value::Wide(_) => self.resolved().builtin("integer"),
             Value::Natural(_) => self.resolved().builtin("natural"),
             Value::Real(_) => self.resolved().builtin("real"),
             Value::Character(_) => self.resolved().builtin("Char"),
@@ -1234,6 +1234,14 @@ impl<'i, 'a> Source<'i, 'a> {
                 BinOp::Or => return Some(Value::Integer(left | right)),
                 _ => left.cmp(right),
             },
+            (Value::Integer(_) | Value::Wide(_), Value::Integer(_) | Value::Wide(_)) => {
+                let (left, right) = (left.exact()?, right.exact()?);
+                match op {
+                    BinOp::And => return Some(Value::from_exact(left.and(&right))),
+                    BinOp::Or => return Some(Value::from_exact(left.or(&right))),
+                    _ => left.cmp(&right),
+                }
+            }
             (Value::Natural(left), Value::Natural(right)) => match op {
                 BinOp::And => return Some(Value::Natural(left & right)),
                 BinOp::Or => return Some(Value::Natural(left | right)),

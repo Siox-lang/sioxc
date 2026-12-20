@@ -18,10 +18,9 @@ use std::sync::Arc;
 mod aggregates;
 mod defaults;
 mod source;
-// Used from the next commit on.
-#[allow(dead_code)]
 mod wide;
 pub(crate) use source::Source;
+pub(crate) use wide::Wide;
 
 /// Width-only packed vectors start at the MSB; ordinary array counts start
 /// at zero. Explicit ranges are evaluated separately, in their written order.
@@ -95,6 +94,9 @@ impl IntegerDomain {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Integer(i128),
+    /// An exact integer outside `i128`, such as a wide packed word's number.
+    /// A number that fits is always an `Integer`.
+    Wide(Wide),
     Natural(u64),
     Real(f64),
     Character(char),
@@ -124,7 +126,7 @@ pub(crate) enum Value {
 impl Value {
     pub(crate) fn ty(&self) -> Option<Ty> {
         Some(match self {
-            Value::Integer(_) => Ty::Integer,
+            Value::Integer(_) | Value::Wide(_) => Ty::Integer,
             Value::Natural(_) => Ty::Natural,
             Value::Real(_) => Ty::Real,
             Value::Character(_) => Ty::Char,
@@ -154,6 +156,23 @@ impl Value {
         match self {
             Self::Integer(value) => Some(*value),
             _ => None,
+        }
+    }
+
+    /// An integer's exact number, whatever its size.
+    pub(crate) fn exact(&self) -> Option<Wide> {
+        match self {
+            Self::Integer(value) => Some(Wide::from_i128(*value)),
+            Self::Wide(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    /// The integer holding an exact number.
+    pub(crate) fn from_exact(value: Wide) -> Self {
+        match value.to_i128() {
+            Some(value) => Self::Integer(value),
+            None => Self::Wide(value),
         }
     }
 
@@ -228,8 +247,14 @@ pub(crate) trait Environment {
     fn literal_value(&self, text: &str) -> Option<Value> {
         if text.contains('.') {
             text.replace('_', "").parse().ok().map(Value::Real)
+        } else if let Some(value) = self.literal(text) {
+            Some(Value::Integer(value))
         } else {
-            self.literal(text).map(Value::Integer)
+            // A literal past `i128` is a number too, beyond the native word.
+            matches!(self.domain(), IntegerDomain::Analysis)
+                .then(|| Wide::parse_literal(text))
+                .flatten()
+                .map(Value::Wide)
         }
     }
 
@@ -406,12 +431,15 @@ pub(crate) fn evaluate(
     environment: &dyn Environment,
     depth: u32,
 ) -> Result<i128, NotConstant> {
-    evaluate_value(expression, environment, None, depth)?
-        .integer()
-        .ok_or(NotConstant {
-            span: expr_span(expression),
-            reason: Reason::Unsupported,
-        })
+    let value = evaluate_value(expression, environment, None, depth)?;
+    value.integer().ok_or(NotConstant {
+        span: expr_span(expression),
+        reason: if matches!(value, Value::Wide(_)) {
+            Reason::Overflow
+        } else {
+            Reason::Unsupported
+        },
+    })
 }
 
 pub(crate) fn evaluate_value(
@@ -703,9 +731,11 @@ impl<'a> Interpreter<'a> {
                     result?
                 } else {
                     match (op, value) {
-                        (UnOp::Neg, Value::Integer(value)) => Value::Integer(
-                            value.checked_neg().ok_or_else(|| fail(Reason::Overflow))?,
-                        ),
+                        (UnOp::Neg, Value::Integer(value)) => match value.checked_neg() {
+                            Some(value) => Value::Integer(value),
+                            None => Value::from_exact(Wide::from_i128(value).neg()),
+                        },
+                        (UnOp::Neg, Value::Wide(value)) => Value::from_exact(value.neg()),
                         (UnOp::Neg, Value::Real(value)) => Value::Real(-value),
                         (_, value) => environment
                             .unary_value(expression, &value)
@@ -1017,6 +1047,9 @@ impl<'a> Interpreter<'a> {
         } else {
             match (left, right) {
                 (Value::Integer(left), Value::Integer(right)) => return Ok(left <= right),
+                (Value::Integer(_) | Value::Wide(_), Value::Integer(_) | Value::Wide(_)) => {
+                    return Ok(left.exact() <= right.exact())
+                }
                 (Value::Character(left), Value::Character(right)) => return Ok(left <= right),
                 _ => {}
             }
@@ -1139,6 +1172,12 @@ impl<'a> Interpreter<'a> {
                     span,
                     reason: Reason::Overflow,
                 }),
+            Value::Wide(_) if matches!(self.environment.domain(), IntegerDomain::NativeWord) => {
+                Err(NotConstant {
+                    span,
+                    reason: Reason::Overflow,
+                })
+            }
             _ => Ok(value),
         }
     }
@@ -1155,12 +1194,44 @@ impl<'a> Interpreter<'a> {
             span: expr_span(expression),
             reason,
         };
+        let exact = |op| match (left.exact(), right.exact()) {
+            (Some(a), Some(b)) => aggregates::word_operation(op, &a, &b, None)
+                .map(Value::from_exact)
+                .map_err(fail),
+            _ => Err(fail(Reason::Unsupported)),
+        };
+        // A wide number (a packed word past `i128`) computes exactly.
+        if (matches!(left, Value::Wide(_)) || matches!(right, Value::Wide(_)))
+            && matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::Shl
+                    | BinOp::Shr
+            )
+        {
+            return exact(op);
+        }
         if let (Value::Integer(a), Value::Integer(b)) = (&left, &right) {
             let (a, b) = (*a, *b);
+            // Past `i128` the number carries on exactly; a consumer's
+            // native word rejects it.
             let value = match op {
-                BinOp::Add => a.checked_add(b).ok_or_else(|| fail(Reason::Overflow))?,
-                BinOp::Sub => a.checked_sub(b).ok_or_else(|| fail(Reason::Overflow))?,
-                BinOp::Mul => a.checked_mul(b).ok_or_else(|| fail(Reason::Overflow))?,
+                BinOp::Add => match a.checked_add(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
+                BinOp::Sub => match a.checked_sub(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
+                BinOp::Mul => match a.checked_mul(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
                 BinOp::Div | BinOp::Rem if b == 0 => return Err(fail(Reason::DivisionByZero)),
                 BinOp::Div | BinOp::Rem
                     if matches!(self.environment.domain(), IntegerDomain::NativeWord)
@@ -1169,7 +1240,10 @@ impl<'a> Interpreter<'a> {
                 {
                     return Err(fail(Reason::Overflow))
                 }
-                BinOp::Div => a.checked_div(b).ok_or_else(|| fail(Reason::Overflow))?,
+                BinOp::Div => match a.checked_div(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
                 BinOp::Rem => a.checked_rem(b).ok_or_else(|| fail(Reason::Overflow))?,
                 BinOp::Shl | BinOp::Shr => {
                     let shift = u32::try_from(b)

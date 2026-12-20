@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::resolve::{DefId, DefKind, ParameterKind, PersistentDefId, Resolved};
 
-use super::{consteval::Value, ConstantArgument, Ty, TypeArgument, Typed};
+use super::{consteval::Value, consteval::Wide, ConstantArgument, Ty, TypeArgument, Typed};
 
 /// A checked type expressed without compilation-local definition indices.
 /// This is a semantic product, not a serialized artifact or generic body format.
@@ -55,6 +55,8 @@ pub enum PersistentTypeArgument {
 pub enum PersistentConstant {
     /// A kernel integer.
     Integer(i128),
+    /// An integer outside `i128`: two's complement words, low first.
+    WideInteger(Vec<u64>),
     /// A kernel natural.
     Natural(u64),
     /// Canonical IEEE-754 bits.
@@ -267,6 +269,7 @@ impl<'a> TypeImportContext<'a> {
         };
         Ok(match constant {
             PersistentConstant::Integer(value) => Value::Integer(*value),
+            PersistentConstant::WideInteger(words) => Value::Wide(Wide::from_words(words)),
             PersistentConstant::Natural(value) => Value::Natural(*value),
             PersistentConstant::RealBits(value) => Value::Real(f64::from_bits(*value)),
             PersistentConstant::Character(value) => Value::Character(*value),
@@ -397,6 +400,7 @@ impl Typed {
         let definition = |id| persistent_definition(resolved, id);
         Ok(match value {
             Value::Integer(value) => PersistentConstant::Integer(*value),
+            Value::Wide(value) => PersistentConstant::WideInteger(value.limbs().to_vec()),
             Value::Natural(value) => PersistentConstant::Natural(*value),
             Value::Real(value) => {
                 PersistentConstant::RealBits(if *value == 0.0 { 0 } else { value.to_bits() })
