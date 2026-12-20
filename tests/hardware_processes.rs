@@ -5,7 +5,9 @@
 //! to learn: several processes driving one resolved signal, the elements a
 //! process leaves unwritten, an `inout` port sharing its parent's net, an
 //! element's `::event` and `::old`, a function parameter named as a signal of
-//! the instance, and an integer promoted to `real`.
+//! the instance, an integer promoted to `real`, element-wise operators on
+//! arrays, a write through a runtime index into a row of a 2-D array, and a
+//! trait method called through a view port.
 #![cfg(feature = "llvm")]
 
 use std::process::Command;
@@ -281,4 +283,114 @@ impl T {
     let vcd = std::fs::read_to_string(&wave).unwrap();
     assert!(vcd.contains("bus"), "{vcd}");
     assert!(!vcd.contains("$driver"), "{vcd}");
+}
+
+#[test]
+fn element_wise_operators_take_arrays_apart_by_position() {
+    both(
+        "elementwise",
+        "module elementwise;
+use std::logic::Logic;
+entity Ops {
+    a: [Logic; -1..1] in,
+    b: [Logic; 7..5] in,
+    pick: Bit in,
+    matrix: [[Logic; 9..7]; -1..0] in,
+    chosen: [Logic; 12..10] out,
+    flipped: [[Logic; -4..-2]; 7..6] out
+}
+impl Ops {
+    chosen = a and if pick == '1' { b } else { ['0', 'X', 'Z'] };
+    flipped = not matrix;
+}
+#[test]
+entity T {}
+impl T {
+    let a: [Logic; -1..1] = ['0', 'X', '1'];
+    let b: [Logic; 7..5] = ['1', '0', 'Z'];
+    let pick: Bit = '1';
+    let matrix: [[Logic; 9..7]; -1..0] = [['1', '1', '0'], ['X', '1', '1']];
+    let dut: Ops = { .a = a, .b = b, .pick = pick, .matrix = matrix };
+    await 1ns;
+    print!(\"chosen {} {} {}\", dut.chosen[12], dut.chosen[11], dut.chosen[10]);
+    pick = '0';
+    await 1ns;
+    print!(\"other {} {} {}\", dut.chosen[12], dut.chosen[11], dut.chosen[10]);
+    print!(\"flipped {} {} {}\", dut.flipped[7][-2], dut.flipped[6][-4], dut.flipped[6][-3]);
+}
+",
+        &[
+            "chosen '0' '0' 'X'",
+            "other '0' 'X' 'X'",
+            "flipped '1' 'X' '0'",
+        ],
+    );
+}
+
+#[test]
+fn a_runtime_index_writes_the_row_it_names() {
+    both(
+        "rows",
+        "module rows;
+use std::bits::unsigned;
+fn put(target: [unsigned<64>; 2], value: [unsigned<64>; 2]) { target = value; }
+entity Rows { clk: Bit in, index: integer in, k: unsigned<64> in, low: unsigned<64> out, high: unsigned<64> out }
+impl Rows {
+    let matrix: [[unsigned<64>; 9..8]; -1..0] = [[0, 0], [0, 0]];
+    if clk.rising() { put(matrix[index], [k + 7, k + 8]); }
+    low = matrix[-1][8];
+    high = matrix[0][9];
+}
+#[test]
+entity T {}
+impl T {
+    let clk: Bit = '0';
+    let index: integer = -1;
+    let k: unsigned<64> = 1;
+    let r: Rows = { .clk = clk, .index = index, .k = k };
+    await 1ns;
+    clk = '1';
+    await 1ns;
+    clk = '0';
+    index = 0;
+    k = 10;
+    await 1ns;
+    clk = '1';
+    await 1ns;
+    print!(\"rows {} {}\", r.low, r.high);
+}
+",
+        &["rows 9 17"],
+    );
+}
+
+#[test]
+fn a_view_ports_method_is_its_views() {
+    both(
+        "views",
+        "module views;
+use std::bits::unsigned;
+trait Readable<T> { fn read() -> T; }
+fn read<Bus: Readable, Value>(bus: Bus) -> Value { return bus.read(); }
+struct Pipe { pub forward: unsigned<8>, pub back: unsigned<8> }
+view Sender for Pipe { forward out, back in }
+view Receiver for Pipe { forward in, back out }
+impl Readable<unsigned<8>> for Pipe Sender { fn read() -> unsigned<8> { return self.back; } }
+impl Readable<unsigned<8>> for Pipe Receiver { fn read() -> unsigned<8> { return self.forward; } }
+entity Send { bus: Pipe Sender, value: unsigned<8> in, heard: unsigned<8> out }
+impl Send { bus.forward = value; heard = read(bus); }
+entity Receive { bus: Pipe Receiver, value: unsigned<8> in, heard: unsigned<8> out }
+impl Receive { bus.back = value; heard = read(bus); }
+#[test]
+entity T {}
+impl T {
+    let wire: Pipe;
+    let s: Send = { .bus = wire, .value = 3 };
+    let r: Receive = { .bus = wire, .value = 40 };
+    await 1ns;
+    print!(\"sender heard {} receiver heard {}\", s.heard, r.heard);
+}
+",
+        &["sender heard 40 receiver heard 3"],
+    );
 }

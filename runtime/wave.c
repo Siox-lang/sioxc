@@ -374,6 +374,14 @@ static void sx_wave_render_vcd(uint32_t descriptor) {
         const char *symbol =
             sx_wave_symbol(descriptor, sx_wave_value(descriptor));
         fputc(symbol && symbol[0] ? symbol[0] : 'x', sx_vcd);
+    } else if (kind == SX_WAVE_LOGIC_VECTOR && width == 1) {
+        /* One bit is a scalar change, whether or not it has codes. */
+        const char *symbol =
+            sx_wave_symbol(descriptor, sx_wave_discriminant(descriptor, 0));
+        int character = symbol && symbol[0] ? symbol[0] : 'x';
+        if (character != 'x' && character != 'z')
+            character = sx_wave_bit(signal, base) ? '1' : '0';
+        fputc(character, sx_vcd);
     } else if (kind == SX_WAVE_LOGIC_VECTOR) {
         fputc('b', sx_vcd);
         for (uint32_t remaining = width; remaining != 0; --remaining) {

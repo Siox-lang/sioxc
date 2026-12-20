@@ -1026,3 +1026,28 @@ a dynamic-index write into a row of a 2-D array signal
 (`hardware_procedure_places_test`), a trait method on a view port
 (`protocol_view_traits_test`), and `aggregate_operator_values_test`, which
 does not build. Tests: `tests/hardware_processes.rs`.
+
+### 2026-12-20 — Claude — step 2 follow-up: the last three, and two waveforms (feat/hw-processes)
+
+Correction to the entry above: of the 241, two gave the same output but a
+different waveform. With this follow-up, all 244 corpus testbenches give the
+same output and the same waveform with `-Z hardware-processes`; build time
++4.8%, run time equal. What changed:
+
+- An element-wise operator takes its operands apart at the value: a choice
+  between arrays (`a and if c { b } else { [..] }`) by its arms, an array of
+  arrays by its rows (`not matrix`), each row's elements through the
+  operator again (`source_processes.rs`, `process_array_operator_values`).
+- A write through a runtime index into an array whose rows are signals of
+  their own (`put(matrix[i], ..)`) becomes one guarded write per row
+  (`split_group_index_writes`).
+- A method on a view port is its view's (`bus: Spi SpiController`):
+  `view_method` looks the receiver's declared view up first.
+- Both pipelines: a number or character signal gets no metavalue companion
+  (`metavalue.rs`, `holds_no_metavalue`); default mode dumped an `integer`
+  port driven from a Logic vector as all `x` (`signed_widen_test`). And the
+  wave writer writes a one-bit signal with codes as a scalar change
+  (`runtime/wave.c`), as one without codes.
+
+Default mode still cannot build `matrix[index] = [..]` written directly in an
+impl (E-P017, older builds too); the switch can.

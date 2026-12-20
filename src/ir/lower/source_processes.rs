@@ -2644,7 +2644,7 @@ pub fn lower(
                 frames: Vec::new(),
                 frame_functions: Default::default(),
             };
-            lower_process(
+            let mut process = lower_process(
                 id,
                 owner,
                 Some(
@@ -2659,7 +2659,9 @@ pub fn lower(
                 },
                 statements,
                 &mut context,
-            )
+            );
+            split_group_index_writes(&mut process, &mut context);
+            process
         };
         process.root = root;
         redirect_contributions(&mut process, &item.contributions, &mut process_ir);
@@ -3204,6 +3206,168 @@ fn start_neutral(
     };
     writes.append(&mut entry.instructions);
     entry.instructions = writes;
+}
+
+/// A write through a runtime index into an array whose elements are signals
+/// apart (`m[i] = r`, each row of `m` a signal of its own), which has no
+/// place to stage into: one write of each element, taken where the index
+/// names it. The index is checked against the array's labels, as it is in
+/// a place.
+fn split_group_index_writes(process: &mut ProcessCfg, context: &mut LoweringContext<'_>) {
+    let mut block = 0;
+    while block < process.blocks.len() {
+        let found = (process.blocks[block].instructions.iter()).position(|instruction| {
+            matches!(instruction, ProcessInstruction::Assign { target, .. }
+                if group_index_write(*target, context).is_some())
+        });
+        let Some(at) = found else {
+            block += 1;
+            continue;
+        };
+        let ProcessInstruction::Assign {
+            semantics,
+            driver_context,
+            target,
+            value,
+            span,
+        } = process.blocks[block].instructions[at].clone()
+        else {
+            return;
+        };
+        let Some((index, range, elements)) = group_index_write(target, context) else {
+            return;
+        };
+        let target_type = context.process_ir.values[target.0 as usize].ty.clone();
+        let rest = process.blocks[block].instructions.split_off(at + 1);
+        process.blocks[block].instructions.truncate(at);
+        let after = ProcessBlockId(process.blocks.len() as u32);
+        let terminator = std::mem::replace(
+            &mut process.blocks[block].terminator,
+            ProcessTerminator::Goto(after),
+        );
+        process.blocks.push(ProcessBlock {
+            id: after,
+            instructions: rest,
+            terminator,
+        });
+        let checked = checked_process_index(index, span, range, context);
+        let mut from = block;
+        let mut label = range.left;
+        let count = elements.len();
+        for (position, leaves) in elements.into_iter().enumerate() {
+            let width = (leaves.iter())
+                .map(|leaf| context.design.signal_width(*leaf))
+                .sum::<Option<u32>>();
+            let place = push_value(
+                span,
+                target_type.clone(),
+                width,
+                ProcessValueKind::Signal {
+                    signals: leaves,
+                    state: ProcessSignalState::Current,
+                },
+                context,
+            );
+            let at_label = push_value(
+                span,
+                Some(crate::types::Ty::Integer),
+                Some(64),
+                ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
+                context,
+            );
+            let hit = push_value(
+                span,
+                None,
+                Some(1),
+                ProcessValueKind::Binary {
+                    operation: ProcessBinaryOp::Eq,
+                    left: checked,
+                    right: at_label,
+                },
+                context,
+            );
+            let write = ProcessBlockId(process.blocks.len() as u32);
+            process.blocks.push(ProcessBlock {
+                id: write,
+                instructions: vec![ProcessInstruction::Assign {
+                    semantics,
+                    driver_context,
+                    target: place,
+                    value,
+                    span,
+                }],
+                terminator: ProcessTerminator::Goto(after),
+            });
+            let next = match position + 1 == count {
+                true => after,
+                false => {
+                    let next = ProcessBlockId(process.blocks.len() as u32);
+                    process.blocks.push(ProcessBlock {
+                        id: next,
+                        instructions: Vec::new(),
+                        terminator: ProcessTerminator::Goto(after),
+                    });
+                    next
+                }
+            };
+            process.blocks[from].terminator = ProcessTerminator::Branch {
+                condition: hit,
+                then_block: write,
+                else_block: next,
+            };
+            from = next.0 as usize;
+            label = match range.ascending() {
+                true => label + 1,
+                false => label - 1,
+            };
+        }
+        block = after.0 as usize;
+    }
+}
+
+/// A runtime index into an array of signals apart, where `target` is one:
+/// the index, the array's labels, and each element's signals, first label
+/// first.
+fn group_index_write(
+    target: ProcessValueId,
+    context: &LoweringContext<'_>,
+) -> Option<(ProcessValueId, crate::ir::LayoutRange, Vec<Vec<SignalId>>)> {
+    let ProcessValueKind::Index { base, index } =
+        &context.process_ir.values.get(target.0 as usize)?.kind
+    else {
+        return None;
+    };
+    if arena_constant_integer(*index, &context.process_ir.values).is_some() {
+        return None;
+    }
+    let ProcessValueKind::Signal {
+        signals,
+        state: ProcessSignalState::Current,
+    } = &context.process_ir.values.get(base.0 as usize)?.kind
+    else {
+        return None;
+    };
+    if signals.len() < 2 {
+        return None;
+    }
+    let layout = process_value_source_layout(*base, context.process_ir)
+        .cloned()
+        .or_else(|| signal_group_layout(*base, context))?;
+    let LayoutKind::Array {
+        range: Some(range), ..
+    } = layout.kind
+    else {
+        return None;
+    };
+    let count = usize::try_from(range.len()?).ok()?;
+    if count == 0 || signals.len() % count != 0 {
+        return None;
+    }
+    let elements = signals
+        .chunks(signals.len() / count)
+        .map(<[_]>::to_vec)
+        .collect();
+    Some((*index, range, elements))
 }
 
 /// The layout declared for the signals `value` reads together, an array of
@@ -5394,7 +5558,8 @@ fn inline_process_procedure_call(
             // blanket impls' methods (`w.to_string()`).
             let owner = owner.unwrap_or_else(|| "*".to_string());
             (
-                context.functions.get_associated(&owner, &field.text)?,
+                view_method(receiver, &field.text, context)
+                    .or_else(|| context.functions.get_associated(&owner, &field.text))?,
                 Some(receiver),
             )
         }
@@ -13905,6 +14070,31 @@ fn process_value_is_string_literal(id: ProcessValueId, context: &LoweringContext
     )
 }
 
+/// The method `name` of the view `receiver` was declared through: a port
+/// `bus: Spi SpiController` has `SpiController`'s methods, where its struct
+/// alone names every view's.
+fn view_method<'a>(
+    receiver: ProcessValueId,
+    name: &str,
+    context: &LoweringContext<'a>,
+) -> Option<&'a ast::FnDecl> {
+    let group;
+    let layout = match process_value_source_layout(receiver, context.process_ir) {
+        Some(layout) => layout,
+        None => {
+            group = signal_group_layout(receiver, context)?;
+            &group
+        }
+    };
+    let LayoutKind::Struct {
+        view: Some(view), ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    context.functions.get_associated(view, name)
+}
+
 /// Inline a pure, value-returning Siox function into the Process value arena.
 /// Parameters and `let` bindings remain compile-time SSA aliases; control
 /// flow becomes value-level selection, so the backend never needs an AST or a
@@ -13943,7 +14133,8 @@ fn inline_process_call(
             // blanket impls' methods (`w.to_string()`).
             let owner = owner.unwrap_or_else(|| "*".to_string());
             (
-                context.functions.get_associated(&owner, &field.text)?,
+                view_method(receiver, &field.text, context)
+                    .or_else(|| context.functions.get_associated(&owner, &field.text))?,
                 Some(receiver),
             )
         }
@@ -13978,7 +14169,9 @@ fn inline_process_call(
                         .get_associated(&format!("{owner}#{key}"), method)
                 });
             (
-                qualified.or_else(|| context.functions.get_associated(&owner, method))?,
+                qualified
+                    .or_else(|| view_method(receiver, method, context))
+                    .or_else(|| context.functions.get_associated(&owner, method))?,
                 Some(receiver),
             )
         }
@@ -15360,6 +15553,53 @@ fn process_array_elements(
     else {
         return None;
     };
+    // A choice between arrays (`if c { b } else { [..] }`), whose arms are
+    // laid out apart: its elements are the choices between theirs, by
+    // position.
+    if process_value_source_layout(value, context.process_ir).is_none() {
+        if let Some(ProcessValueKind::Select {
+            condition,
+            then_value,
+            else_value,
+        }) = context
+            .process_ir
+            .values
+            .get(value.0 as usize)
+            .map(|value| value.kind.clone())
+        {
+            let then_elements = process_array_elements(then_value, ty, span, context)?;
+            let else_elements = process_array_elements(else_value, ty, span, context)?;
+            return then_elements
+                .into_iter()
+                .zip(else_elements)
+                .map(|(then_value, else_value)| {
+                    let width = context
+                        .process_ir
+                        .values
+                        .get(then_value.0 as usize)?
+                        .bit_width;
+                    Some(push_value(
+                        span,
+                        Some((**elem).clone()),
+                        width,
+                        ProcessValueKind::Select {
+                            condition,
+                            then_value,
+                            else_value,
+                        },
+                        context,
+                    ))
+                })
+                .collect();
+        }
+    }
+    // A group of signals keeps the layout its leaves' declaration has, for
+    // its elements' own reads to find.
+    if process_value_source_layout(value, context.process_ir).is_none() {
+        if let Some(layout) = signal_group_layout(value, context) {
+            context.process_ir.value_layouts[value.0 as usize] = Some(layout);
+        }
+    }
     let (range, element_width) = {
         let layout = process_value_source_layout(value, context.process_ir)?;
         let (range, element_width) = match &layout.kind {
@@ -15484,13 +15724,11 @@ fn inline_process_array_binary_operator(
     }
     let (
         crate::types::Ty::Array {
-            elem: left_element,
             len: left_len,
             family: None,
             ..
         },
         crate::types::Ty::Array {
-            elem: right_element,
             len: right_len,
             family: None,
             ..
@@ -15508,38 +15746,102 @@ fn inline_process_array_binary_operator(
     let result_type = return_type
         .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
         .unwrap_or(left_type);
-    if let Some(table) =
-        process_array_operator_table(symbol, &[left, right], result_type, span, context)
+    let result_type = result_type.clone();
+    process_array_operator_values(
+        symbol,
+        &[left, right],
+        &[left_type, right_type],
+        &result_type,
+        span,
+        process,
+        context,
+    )
+}
+
+/// `symbol` applied to the arrays `operands`, of `types`, element by
+/// element: through its table, or each element's own implementation inlined,
+/// or, for an element that is an array in turn, its elements'.
+fn process_array_operator_values(
+    symbol: &str,
+    operands: &[ProcessValueId],
+    types: &[&crate::types::Ty],
+    result_type: &crate::types::Ty,
+    span: crate::diag::Span,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    if let Some(table) = process_array_operator_table(symbol, operands, result_type, span, context)
     {
         return Some(table);
     }
-    let owner = process_type_key(left_element, context)?;
-    let input = process_type_key(right_element, context)?;
-    let function = context
-        .functions
-        .get_binary_operator(symbol, &owner, Some(&input))?;
-    let left = process_array_elements(left, left_type, span, context)?;
-    let right = process_array_elements(right, right_type, ast::expr_span(rhs), context)?;
-    let elements = left
-        .into_iter()
-        .zip(right)
-        .map(|(left, right)| {
-            inline_process_function(
-                function,
-                span,
-                Some(left),
-                &[right],
-                process,
-                context,
-                Some(left_element),
-            )
+    let elements = (types.iter())
+        .map(|ty| match ty {
+            crate::types::Ty::Array {
+                elem, family: None, ..
+            } => Some(elem.as_ref()),
+            _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    let result_type = return_type
-        .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
-        .cloned()
-        .unwrap_or_else(|| left_type.clone());
-    push_process_array(span, result_type, elements, context)
+    let (&first, _) = elements.split_first()?;
+    let nested = matches!(first, crate::types::Ty::Array { family: None, len, .. } if *len > 0);
+    let function = match (nested, elements.as_slice()) {
+        (true, _) => None,
+        (false, [operand]) => {
+            let owner = process_type_key(operand, context)?;
+            Some(context.functions.get_unary_operator(symbol, &owner)?)
+        }
+        (false, [left, right]) => {
+            let owner = process_type_key(left, context)?;
+            let input = process_type_key(right, context)?;
+            Some(
+                context
+                    .functions
+                    .get_binary_operator(symbol, &owner, Some(&input))?,
+            )
+        }
+        _ => return None,
+    };
+    let split = (operands.iter().zip(types))
+        .map(|(operand, ty)| process_array_elements(*operand, ty, span, context))
+        .collect::<Option<Vec<_>>>()?;
+    let count = split.first()?.len();
+    if split.iter().any(|operand| operand.len() != count) {
+        return None;
+    }
+    let result_element = match result_type {
+        crate::types::Ty::Array {
+            elem, family: None, ..
+        } => elem.as_ref().clone(),
+        _ => first.clone(),
+    };
+    let mut results = Vec::with_capacity(count);
+    for position in 0..count {
+        let at = split
+            .iter()
+            .map(|operand| operand[position])
+            .collect::<Vec<_>>();
+        results.push(match function {
+            None => process_array_operator_values(
+                symbol,
+                &at,
+                &elements,
+                &result_element,
+                span,
+                process,
+                context,
+            )?,
+            Some(function) => inline_process_function(
+                function,
+                span,
+                Some(at[0]),
+                &at[1..],
+                process,
+                context,
+                Some(first),
+            )?,
+        });
+    }
+    push_process_array(span, result_type.clone(), results, context)
 }
 
 /// Unary counterpart of [`inline_process_array_binary_operator`].
@@ -15554,44 +15856,24 @@ fn inline_process_array_unary_operator(
     if !context.functions.has_blanket_array_operator(symbol, 0) {
         return None;
     }
-    let crate::types::Ty::Array {
-        elem, family: None, ..
-    } = operand_type
-    else {
+    if !matches!(operand_type, crate::types::Ty::Array { family: None, .. }) {
         return None;
-    };
+    }
     let span = ast::expr_span(rhs);
     let operand = value_ref_with_type(rhs, process, context, Some(operand_type));
     let result_type = return_type
         .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
         .unwrap_or(operand_type);
-    if let Some(table) =
-        process_array_operator_table(symbol, &[operand], result_type, span, context)
-    {
-        return Some(table);
-    }
-    let owner = process_type_key(elem, context)?;
-    let function = context.functions.get_unary_operator(symbol, &owner)?;
-    let operands = process_array_elements(operand, operand_type, span, context)?;
-    let elements = operands
-        .into_iter()
-        .map(|operand| {
-            inline_process_function(
-                function,
-                span,
-                Some(operand),
-                &[],
-                process,
-                context,
-                Some(elem),
-            )
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let result_type = return_type
-        .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
-        .cloned()
-        .unwrap_or_else(|| operand_type.clone());
-    push_process_array(span, result_type, elements, context)
+    let result_type = result_type.clone();
+    process_array_operator_values(
+        symbol,
+        &[operand],
+        &[operand_type],
+        &result_type,
+        span,
+        process,
+        context,
+    )
 }
 
 /// Plane operations as process values of `width` bits: the testbench

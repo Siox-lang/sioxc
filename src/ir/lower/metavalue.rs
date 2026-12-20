@@ -507,6 +507,14 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Whether `signal` is a number or a character, which has no metavalue
+    /// to hold: what is assigned to it is converted, as `sext(a)` to an
+    /// `integer` is.
+    fn holds_no_metavalue(&self, signal: SignalId) -> bool {
+        let signal = &self.out.signals[signal.0 as usize];
+        signal.integer || signal.real || signal.char
+    }
+
     /// Whether a packed signal's elements take a value its value bit alone
     /// does not hold: a metavalue, or a plain enum's third variant (#561).
     fn carries_metavalues(&self, signal: SignalId) -> bool {
@@ -1476,6 +1484,7 @@ impl<'a> Lowering<'a> {
                 if companion_ids.contains(&d.target.0)
                     || self.out.meta_of.contains_key(&d.target.0)
                     || self.composite_elements.contains_key(&d.target.0)
+                    || self.holds_no_metavalue(d.target)
                 {
                     continue;
                 }
@@ -1489,6 +1498,7 @@ impl<'a> Lowering<'a> {
                     if companion_ids.contains(&update.target.0)
                         || self.out.meta_of.contains_key(&update.target.0)
                         || self.composite_elements.contains_key(&update.target.0)
+                        || self.holds_no_metavalue(update.target)
                     {
                         continue;
                     }
