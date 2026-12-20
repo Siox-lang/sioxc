@@ -916,6 +916,11 @@ impl<'a> Lowering<'a> {
         if self.fold_typed_constant(owner, constant, scope) {
             return true;
         }
+        // A packed word the shared evaluator owns folds there or not at all,
+        // never to a second value here.
+        if self.free_fns.constant_source().owns_word(constant) {
+            return false;
+        }
         let declared = self.resolve_alias(&constant.ty);
         // A written extent that has not folded yet is not an inferred extent.
         if matches!(declared, ast::Type::Indexed { index: Some(_), .. })

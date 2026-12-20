@@ -7,7 +7,8 @@ use super::{Binding, Environment, LocalKey, Reason, SelectedFunction, Value};
 use crate::resolve::declarations::{AppliedArguments, DeclarationIndex};
 use crate::resolve::{DefId, DefKind, Resolved};
 use crate::syntax::ast::{
-    BinOp, Expr, FnDecl, FnParam, GenericArg, Ident, ImplItem, Path, StructDecl, Type, UnOp,
+    BinOp, ConstDecl, Expr, FnDecl, FnParam, GenericArg, Ident, ImplItem, Path, StructDecl, Type,
+    UnOp,
 };
 use crate::types::enum_values::EnumValues;
 
@@ -643,6 +644,14 @@ impl<'i, 'a> Source<'i, 'a> {
         let family = self.declarations.scalar_type_id(base)?;
         let (rung, signed) = crate::types::numeric_rung(self.resolved(), family)?;
         (rung == 1).then(|| (index.as_deref().cloned(), signed))
+    }
+
+    /// Whether the interpreter alone folds this constant: a sized packed
+    /// word whose initializer is closed. No stage may fold it another way.
+    pub(crate) fn owns_word(&self, constant: &ConstDecl) -> bool {
+        self.packed_word_index(&constant.ty)
+            .is_some_and(|(index, _)| index.is_some())
+            && self.closed_word(&constant.value, &mut HashSet::new())
     }
 
     /// Whether a packed word's initializer folds at a width: literals,
