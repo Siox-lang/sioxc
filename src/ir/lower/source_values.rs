@@ -752,12 +752,13 @@ impl Lowering<'_> {
                 ) => Expr::Const(u64::from(character as u32)),
                 (
                     LayoutKind::Scalar {
-                        domain: ScalarDomain::Enum(name),
+                        domain: ScalarDomain::Enum(_),
+                        owner,
                         ..
                     },
                     Expr::Logic(character),
-                ) => self
-                    .char_disc(character, name)
+                ) => owner
+                    .and_then(|owner| self.char_disc_of(character, (owner, None)))
                     .map(Expr::Const)
                     .unwrap_or(Expr::Logic(character)),
                 (

@@ -254,7 +254,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn seed_struct_literal(
         &mut self,
         prefix: &str,
-        struct_name: Option<&str>,
+        struct_ty: Option<ImplOwner>,
         args: &[ast::ConnectArg],
         spread: Option<&ast::Expr>,
         span: crate::diag::Span,
@@ -282,8 +282,8 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        let fields: Vec<(String, ast::Type)> = struct_name
-            .and_then(|h| self.free_fns.structure_by_key(h))
+        let fields: Vec<(String, ast::Type)> = struct_ty
+            .and_then(|h| self.structure_of(h))
             .map(|sd| {
                 sd.fields
                     .iter()
@@ -324,14 +324,8 @@ impl<'a> Lowering<'a> {
                     let inner_ty = fields
                         .iter()
                         .find(|(n, _)| *n == field)
-                        .and_then(|(_, ty)| self.free_fns.type_head_key(ty));
-                    self.seed_struct_literal(
-                        &path,
-                        inner_ty.as_deref(),
-                        inner,
-                        inner_spread.as_deref(),
-                        span,
-                    );
+                        .and_then(|(_, ty)| self.free_fns.impl_owner(ty));
+                    self.seed_struct_literal(&path, inner_ty, inner, inner_spread.as_deref(), span);
                     continue;
                 }
                 // `{ .arr = [4, 5, 6] }` seeds `arr[0..2]`.
@@ -344,10 +338,7 @@ impl<'a> Lowering<'a> {
                     let indices = self.local_array.get(&path).cloned().unwrap_or_default();
                     for (c, i) in text.chars().zip(&indices) {
                         if let Some(&id) = self.locals.get(&format!("{path}[{i}]")) {
-                            let en = self.out.signals[id.0 as usize].enum_type.clone();
-                            let v = en
-                                .and_then(|e| self.char_disc(c, &e))
-                                .unwrap_or(c as u32 as u64);
+                            let v = self.signal_char_disc(id, c).unwrap_or(c as u32 as u64);
                             self.out.signals[id.0 as usize].init = vec![v];
                         }
                     }
@@ -393,7 +384,7 @@ impl<'a> Lowering<'a> {
                 // field of every element at zero. It is a struct literal in
                 // element position, read against the element's type like any
                 // other.
-                if let Some(struct_name) = self.local_struct.get(&path).cloned() {
+                if let Some(struct_ty) = self.local_struct.get(&path).copied() {
                     // `[Pt::default(), ..]`: a call returning one literal is
                     // that literal; it was skipped and zeroed (#708).
                     let folded = self.call_as_struct_literal(elem);
@@ -401,20 +392,14 @@ impl<'a> Lowering<'a> {
                     match elem {
                         ast::Expr::Construct { args, spread, .. } => self.seed_struct_literal(
                             &path,
-                            Some(&struct_name),
+                            Some(struct_ty),
                             args,
                             spread.as_deref(),
                             span,
                         ),
                         _ => {
-                            if let Some(args) = self.positional_struct_args(&struct_name, elem) {
-                                self.seed_struct_literal(
-                                    &path,
-                                    Some(&struct_name),
-                                    &args,
-                                    None,
-                                    span,
-                                );
+                            if let Some(args) = self.positional_struct_args(struct_ty, elem) {
+                                self.seed_struct_literal(&path, Some(struct_ty), &args, None, span);
                             }
                         }
                     }
@@ -448,7 +433,8 @@ impl<'a> Lowering<'a> {
         };
         let family = self
             .free_fns
-            .structure_by_key(&self.free_fns.struct_path_key(path)?)?;
+            .declarations()
+            .structure(self.free_fns.struct_path_id(path)?)?;
         (family.fields.is_empty() && matches!(family.base, Some(ast::Type::Indexed { .. })))
             .then_some(elems.as_slice())
     }
@@ -470,6 +456,11 @@ impl<'a> Lowering<'a> {
             return false;
         };
         let element = self.out.array_element_enums.get(&id.0).cloned();
+        let element_enum = self
+            .sig_type
+            .get(&id.0)
+            .and_then(|&family| self.family_element(family))
+            .map(|(element, _)| element);
         let encoding = element
             .as_deref()
             .and_then(|element| self.logic_encoding(element))
@@ -482,7 +473,7 @@ impl<'a> Lowering<'a> {
             let Some(&(_, position)) = positions.iter().find(|(at, _)| *at == label) else {
                 return false;
             };
-            let Some(disc) = self.const_init_value(value, element.as_deref(), false) else {
+            let Some(disc) = self.const_init_value(value, element_enum, false) else {
                 return false;
             };
             let (bit, meta) = match &encoding {
@@ -512,8 +503,7 @@ impl<'a> Lowering<'a> {
     /// value-only initializer while an equivalent scalar retains X/Z.
     pub(super) fn seed_constant_leaf(&mut self, id: SignalId, expression: &ast::Expr) -> bool {
         let signal = &self.out.signals[id.0 as usize];
-        let Some(mut words) =
-            self.const_init_words(expression, signal.enum_type.as_deref(), signal.char)
+        let Some(mut words) = self.const_init_words(expression, self.signal_enum(id), signal.char)
         else {
             return false;
         };
@@ -599,13 +589,13 @@ impl<'a> Lowering<'a> {
     /// unbound are then reported by the checks that already look for them.
     pub(super) fn positional_struct_args(
         &self,
-        struct_name: &str,
+        struct_ty: ImplOwner,
         value: &ast::Expr,
     ) -> Option<Vec<ast::ConnectArg>> {
         let ast::Expr::Concat { parts, span } = value else {
             return None;
         };
-        let declared = self.free_fns.structure_by_key(struct_name)?;
+        let declared = self.structure_of(struct_ty)?;
         Some(
             parts
                 .iter()
@@ -624,10 +614,10 @@ impl<'a> Lowering<'a> {
     /// as it is written (`= [1, 2]`) or converted (`= Vector<..>([1, 2])`).
     pub(super) fn newtype_array_args(
         &self,
-        struct_name: &str,
+        struct_ty: ImplOwner,
         value: &ast::Expr,
     ) -> Option<Vec<ast::ConnectArg>> {
-        let declared = self.free_fns.structure_by_key(struct_name)?;
+        let declared = self.structure_of(struct_ty)?;
         let [field] = declared.fields.as_slice() else {
             return None;
         };
@@ -674,8 +664,8 @@ impl<'a> Lowering<'a> {
     /// re-derived per site.
     pub(super) fn as_struct_literal(&self, ty: Option<&ast::Type>, value: &ast::Expr) -> ast::Expr {
         let Some(args) = ty
-            .and_then(|ty| self.free_fns.type_head_key(ty))
-            .and_then(|head| self.positional_struct_args(&head, value))
+            .and_then(|ty| self.free_fns.impl_owner(ty))
+            .and_then(|head| self.positional_struct_args(head, value))
         else {
             return value.clone();
         };
@@ -729,7 +719,8 @@ impl<'a> Lowering<'a> {
     ) -> Option<Vec<(String, ast::Expr)>> {
         let declared = self
             .free_fns
-            .structure_by_key(&self.free_fns.type_head_key(ty)?)?;
+            .declarations()
+            .structure(self.free_fns.struct_type_id(ty)?)?;
         let mut out = Vec::new();
         for (position, arg) in args.iter().enumerate() {
             let field = match &arg.field {
@@ -891,7 +882,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn const_init_words(
         &self,
         expression: &ast::Expr,
-        target: Option<&str>,
+        target: Option<DefId>,
         is_char: bool,
     ) -> Option<Vec<u64>> {
         if let Some((base, digits)) = Self::bit_string_parts(expression) {
@@ -939,7 +930,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn const_init_value(
         &self,
         e: &ast::Expr,
-        target: Option<&str>,
+        target: Option<DefId>,
         is_char: bool,
     ) -> Option<u64> {
         match e {
@@ -983,7 +974,7 @@ impl<'a> Lowering<'a> {
             // constant character.
             ast::Expr::CharLit { ch, .. } if is_char => Some(*ch as u32 as u64),
             ast::Expr::CharLit { ch, .. } => target
-                .and_then(|en| self.char_disc(*ch, en))
+                .and_then(|en| self.char_disc_of(*ch, (en, None)))
                 .or_else(|| self.char_disc(*ch, DEFAULT_LOGIC_TYPE)),
             // --- enum variants: a name resolved to its discriminant ---
             // Includes `Bool`'s `true`/`false` (desugared to `Bool::true` etc.).
@@ -1004,10 +995,10 @@ impl<'a> Lowering<'a> {
             // so the signal kept its default and read 0.
             ast::Expr::Call { callee, args, .. }
                 if (match callee.as_ref() {
-                    ast::Expr::Path(path) => self.free_fns.struct_path_key(path),
+                    ast::Expr::Path(path) => self.free_fns.struct_path_id(path),
                     _ => None,
                 })
-                .and_then(|name| self.free_fns.structure_by_key(&name))
+                .and_then(|owner| self.free_fns.declarations().structure(owner))
                 .is_some_and(|s| s.fields.is_empty() && s.base.is_some()) =>
             {
                 self.const_init_value(args.first()?, target, is_char)
@@ -1023,14 +1014,10 @@ impl<'a> Lowering<'a> {
         let mut out = HashMap::new();
         // Trait impls land in `op_impls` keyed by (trait, type); `impl Default for T`
         // has a `default()` whose constant body is `T`'s uninitialized default.
-        for (tr, ty, fns) in self.op_impls.iter() {
+        for (tr, owner_ty, fns) in self.op_impls.iter() {
             if tr != "Default" {
                 continue;
             }
-            let Some(ty) = self.free_fns.owner_key(ty) else {
-                continue;
-            };
-            let ty = ty.as_str();
             for (f, _, implementation) in fns {
                 if f.name.text != "default" {
                     continue;
@@ -1042,8 +1029,9 @@ impl<'a> Lowering<'a> {
                     for st in &body.stmts {
                         if let ast::Stmt::Return { value: Some(e), .. } = st {
                             let is_char = self.resolved.builtin("Char") == Some(owner)
-                                || struct_derives_kernel(ty, "Char", &self.free_fns);
-                            if let Some(v) = self.const_init_value(e, Some(ty), is_char) {
+                                || struct_derives_kernel(owner_ty.0, "Char", &self.free_fns);
+                            // A character literal reads against the type's own variants.
+                            if let Some(v) = self.const_init_value(e, Some(owner_ty.0), is_char) {
                                 out.insert(owner, v);
                             }
                         }

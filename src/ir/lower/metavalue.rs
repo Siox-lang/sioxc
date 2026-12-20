@@ -155,10 +155,7 @@ impl<'a> Lowering<'a> {
         // (`report_unpackable_enum_families`, #775).
         let families: Vec<DefId> = self.array_families.iter().copied().collect();
         for family in families {
-            let Some(element) = self.family_element_enum(family) else {
-                continue;
-            };
-            let Some(owner) = self.free_fns.enum_key_id(&element) else {
+            let Some(owner) = self.free_fns.family_element_enum(family) else {
                 continue;
             };
             if out.contains_key(&owner) {
@@ -200,17 +197,17 @@ impl<'a> Lowering<'a> {
             .collect();
         families.sort_by(|left, right| left.0.cmp(&right.0));
         for (family, owner) in families {
-            let Some(element) = self.family_element_enum(owner) else {
+            let Some(element_enum) = self.free_fns.family_element_enum(owner) else {
+                continue;
+            };
+            // The encoding table is keyed by the element's output name.
+            let Some(element) = self.free_fns.enum_id_key(element_enum) else {
                 continue;
             };
             if self.logic_encoding(&element).is_some() {
                 continue;
             }
-            let Some(members) = self
-                .free_fns
-                .enum_key_id(&element)
-                .and_then(|owner| self.free_fns.enum_members(owner))
-            else {
+            let Some(members) = self.free_fns.enum_members(element_enum) else {
                 continue;
             };
             let count = members.len();

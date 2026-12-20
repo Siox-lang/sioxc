@@ -807,9 +807,9 @@ impl<'a> Lowering<'a> {
                 // fixes: `scrutinee[k].matches('1')`, all of them together. A
                 // `-` position matches anything and adds nothing.
                 let element_matches = self
-                    .operand_type_name(scrutinee)
-                    .and_then(|family| self.array_element_enum(&family))
-                    .and_then(|element| self.find_method(&element, "matches", None))
+                    .operand_type(scrutinee)
+                    .and_then(|family| self.family_element(family))
+                    .and_then(|element| self.find_method(element, "matches", None))
                     .is_some();
                 if element_matches {
                     if let Some((left, right)) = self.operand_range(scrutinee, env) {
@@ -1065,7 +1065,7 @@ impl<'a> Lowering<'a> {
                 if matches!(
                     self.expr_types.get(&ast::expr_span(scrutinee)),
                     Some(crate::types::Ty::Char)
-                ) || self.operand_type_name(scrutinee).as_deref() == Some("Char") =>
+                ) || self.is_kernel(self.operand_type(scrutinee), "Char") =>
             {
                 Some(self.source_binary(BinOp::Eq, scrut, &Expr::Const(*ch as u64), *span))
             }

@@ -272,7 +272,9 @@ impl Lowering<'_> {
         // `v = [a, b]`, `v = Vector<..>([a, b])` on a newtype over an array
         // store the array in its position: `v.0 = [a, b]`. The literal lowers
         // unconverted, as it does inside its own `into`.
-        if let Some(LayoutKind::Struct { name, .. }) = self
+        if let Some(LayoutKind::Struct {
+            owner: Some(owner), ..
+        }) = self
             .folded_elem_path(target)
             .or_else(|| expr_path(target))
             .and_then(|path| self.persisted_layout(&path))
@@ -284,7 +286,9 @@ impl Lowering<'_> {
                     value: Some(array),
                     ..
                 }],
-            ) = self.newtype_array_args(name, value).as_deref()
+            ) = self
+                .newtype_array_args((owner.1.unwrap_or(owner.0), None), value)
+                .as_deref()
             {
                 let at = ast::expr_span(target);
                 let position = ast::Expr::Field {

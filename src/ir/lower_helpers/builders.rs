@@ -167,13 +167,17 @@ pub(in crate::ir) fn type_width_at(
         ast::Type::Tuple { elems, .. } => elems.iter().fold(0u32, |total, elem| {
             total.saturating_add(type_width_at(elem, env, fns, declarations, seen))
         }),
-        ast::Type::Path(_) => match fns.type_head_key(t).as_deref() {
+        // The kernel the head resolves to, never a type spelled like one.
+        ast::Type::Path(_) => match fns
+            .type_head_id(t)
+            .and_then(|head| fns.resolved().builtin_name(head))
+        {
             Some("integer") | Some("natural") | Some("real") => 64, // native kernel word / f64 bits
             Some("Char") => 32, // symbol storage (implementation detail)
             // A derived type inherits its base array's size/range: `struct Byte
             // : [Logic; 8]` is 8 bits, `struct Word : unsigned<16>` is 16 (spec:
             // nominal derivation reuses the base representation).
-            Some(_) => {
+            _ if fns.type_head_key(t).is_some() => {
                 let Some((owner, declaration)) = declarations.structure_for_type(t) else {
                     return 0;
                 };
@@ -188,7 +192,7 @@ pub(in crate::ir) fn type_width_at(
                 seen.remove(&owner);
                 width
             }
-            None => 0,
+            _ => 0,
         },
         // For `unsigned<8>` the index is the width; for `[Logic; 31..0]` it is the
         // span; unconstrained `[T]` stays width 0 ("set at use").
@@ -256,14 +260,17 @@ fn bind_generic_values(
 /// Representation follows the declared base chain; names such as `time` and
 /// `frequency` are not special to the compiler.
 pub(in crate::ir) fn struct_derives_kernel(
-    name: &str,
+    owner: DefId,
     kernel: &str,
     fns: &FunctionIndex<'_>,
 ) -> bool {
-    if name == kernel {
+    let Some(kernel) = fns.resolved().builtin(kernel) else {
+        return false;
+    };
+    if owner == kernel {
         return true;
     }
-    let Some(mut current) = fns.structure_by_key(name) else {
+    let Some(mut current) = fns.declarations().structure(owner) else {
         return false;
     };
     let declarations = fns.declarations();
@@ -287,10 +294,7 @@ pub(in crate::ir) fn struct_derives_kernel(
             ast::Type::Generic { base, .. } => base,
             _ => return false,
         };
-        if declarations.scalar_type_id(head).is_some_and(|owner| {
-            fns.resolved().kind_of(owner) == Some(crate::resolve::DefKind::Builtin)
-                && fns.type_head_key(head).as_deref() == Some(kernel)
-        }) {
+        if declarations.scalar_type_id(head) == Some(kernel) {
             return true;
         }
         let Some((_, declaration)) = declarations.structure_for_type(&base) else {

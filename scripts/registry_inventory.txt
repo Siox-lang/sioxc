@@ -2,7 +2,6 @@
 # migration entries are debt, NOT identity-safe exemptions. --strict rejects them.
 src/elab.rs:InstanceSpec.loop_env | state | one generated instance's lexical iteration bindings
 src/elab.rs:Parameters.values | state | evaluated parameters within one selected entity instance
-src/ir/design.rs:Design.array_element_of_family | output | exported element metadata for serialized family names
 src/ir/design.rs:Design.enum_bases | output | exported nominal representation names, not source contracts
 src/ir/design.rs:Design.enum_syms | output | waveform/runtime enum symbols indexed by serialized type names
 src/ir/design.rs:Design.logic_encodings | output | elaborated runtime truth/encoding tables, no AST declarations

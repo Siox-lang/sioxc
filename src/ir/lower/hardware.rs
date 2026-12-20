@@ -530,6 +530,7 @@ pub(super) fn normalized_value_width(
         | ProcessValueKind::StorageState { .. }
         | ProcessValueKind::Definition(_)
         | ProcessValueKind::Intrinsic(_)
+        | ProcessValueKind::Associated { .. }
         | ProcessValueKind::Default
         | ProcessValueKind::Field { .. }
         | ProcessValueKind::Attribute { .. }

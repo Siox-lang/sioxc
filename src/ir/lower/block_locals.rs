@@ -499,7 +499,7 @@ impl<'a> Lowering<'a> {
 
     /// The bit width of a block local's type.
     pub(super) fn block_local_width(&self, ty: &ast::Type) -> u32 {
-        self.enum_representation(ty)
+        self.enum_representation_owner(ty)
             .map(|(width, _)| width)
             .or_else(|| self.ranged_numeric(ty).map(|(width, _, _)| width))
             .unwrap_or_else(|| type_width(ty, &self.cur_env, &self.free_fns))
@@ -521,10 +521,11 @@ impl<'a> Lowering<'a> {
             }
             return Val::Fields(fields);
         }
-        let Some(head) = self.free_fns.type_head_key(ty) else {
-            return Val::Scalar(Expr::Const(0));
-        };
-        if let Some(fields) = self.struct_default_leaves(&head, "") {
+        if let Some(fields) = self
+            .free_fns
+            .type_head_id(ty)
+            .and_then(|head| self.struct_default_leaves(head, ""))
+        {
             return Val::Fields(fields);
         }
         let value = self
@@ -578,22 +579,24 @@ impl<'a> Lowering<'a> {
         let Val::Scalar(mut expression) = value else {
             return value;
         };
-        if let Some((_, enum_name)) = self.enum_representation(ty) {
+        if let Some((_, owner)) = self.enum_representation_owner(ty) {
             if let Expr::Logic(character) = expression {
-                if let Some(discriminant) = self.char_disc(character, &enum_name) {
+                if let Some(discriminant) = self.char_disc_of(character, (owner, None)) {
                     expression = Expr::Const(discriminant);
                 } else {
                     expression = Expr::Logic(character);
                 }
             }
         }
-        let head = self.free_fns.type_head_key(ty).unwrap_or_default();
-        if head == "Char" || struct_derives_kernel(&head, "Char", &self.free_fns) {
+        let head = self.free_fns.type_head_id(ty);
+        let derives =
+            |kernel| head.is_some_and(|head| struct_derives_kernel(head, kernel, &self.free_fns));
+        if derives("Char") {
             if let Expr::Logic(character) = expression {
                 expression = Expr::Const(character as u32 as u64);
             }
         }
-        if head == "real" || struct_derives_kernel(&head, "real", &self.free_fns) {
+        if derives("real") {
             return Val::Scalar(self.coerce_real(expression, span));
         }
         let width = self.block_local_width(ty);
@@ -679,11 +682,11 @@ impl<'a> Lowering<'a> {
             let path = match argument {
                 ast::Expr::Path(path) => path,
                 ast::Expr::Binary { op, lhs, rhs, span } => {
-                    let family = self.operand_type_name(lhs)?;
+                    let family = self.operand_type(lhs)?;
                     let function = self.source_binary_operator(
                         crate::syntax::pretty::bin_op(op),
-                        &family,
-                        self.operand_type_name(rhs).as_deref(),
+                        family,
+                        self.operand_type(rhs),
                         *span,
                     )?;
                     return result(function, lhs, std::slice::from_ref(rhs));
@@ -692,8 +695,8 @@ impl<'a> Lowering<'a> {
                     let ast::Expr::Field { base, field, .. } = callee.as_ref() else {
                         return None;
                     };
-                    let ty = self.operand_type_name(base)?;
-                    let function = self.find_method(&ty, &field.text, None)?;
+                    let ty = self.operand_type(base)?;
+                    let function = self.find_method(ty, &field.text, None)?;
                     return result(function, base, args);
                 }
                 _ => return None,

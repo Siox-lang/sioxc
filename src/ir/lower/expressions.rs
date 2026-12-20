@@ -574,9 +574,9 @@ impl<'a> Lowering<'a> {
                     // than `Logic`'s 4 (#561).
                     let element = expr_path(base)
                         .and_then(|p| self.locals.get(&p))
-                        .and_then(|id| self.out.array_element_enums.get(&id.0))
-                        .and_then(|element| self.free_fns.enum_key_id(element))
-                        .and_then(|owner| self.free_fns.enum_width(owner));
+                        .and_then(|id| self.sig_type.get(&id.0))
+                        .and_then(|&family| self.family_element(family))
+                        .and_then(|(owner, _)| self.free_fns.enum_width(owner));
                     return Some(element.unwrap_or(4));
                 }
                 Some((a.max(b) - a.min(b) + 1) as u32)
@@ -706,8 +706,8 @@ impl<'a> Lowering<'a> {
                 // its receiver: the result keeps the receiver's format.
                 ast::Expr::Field { base, field, .. } => {
                     let declared = self
-                        .operand_type_name(base)
-                        .and_then(|ty| self.find_method(&ty, &field.text, None))
+                        .operand_type(base)
+                        .and_then(|ty| self.find_method(ty, &field.text, None))
                         .and_then(|f| f.ret.as_ref())
                         .map(|ret| type_width(ret, &self.cur_env, &self.free_fns));
                     match declared {
@@ -783,15 +783,13 @@ impl<'a> Lowering<'a> {
         // Test families before lowering either operand. An integer literal
         // takes the other operand's family and width, on either side
         // (`255 xor a` as `a xor 255`).
-        // The family as the element table keys it.
-        let known = |family: crate::resolve::DefId| -> Option<String> {
-            self.free_fns
-                .nominal_type_key(family)
-                .filter(|key| self.out.array_element_of_family.contains_key(key))
+        // A family whose elements are an enum.
+        let known = |family: crate::resolve::DefId| -> Option<ImplOwner> {
+            Some((family, None)).filter(|family| self.family_element(*family).is_some())
         };
         let vector = |expression: &ast::Expr| {
-            self.operand_type_name(expression)
-                .filter(|family| self.out.array_element_of_family.contains_key(family))
+            self.operand_type(expression)
+                .filter(|family| self.family_element(*family).is_some())
                 .map(|family| (family, self.ast_width(expression)))
                 // In an operator body (`self xnor rhs` of an `unsigned<8>`
                 // impl) the operands are bound words; their checked type
@@ -808,12 +806,12 @@ impl<'a> Lowering<'a> {
         let literal = |expression: &ast::Expr| matches!(expression, ast::Expr::Int { .. });
         let (left, right) = match (vector(lhs), vector(rhs)) {
             (Some(left), Some(right)) => (left, right),
-            (Some(left), None) if literal(rhs) => (left.clone(), left),
-            (None, Some(right)) if literal(lhs) => (right.clone(), right),
+            (Some(left), None) if literal(rhs) => (left, left),
+            (None, Some(right)) if literal(lhs) => (right, right),
             _ => return None,
         };
         let operand =
-            |expression, (family, width): (String, _)| source_operators::OperatorOperand {
+            |expression, (family, width): (ImplOwner, _)| source_operators::OperatorOperand {
                 value: Val::Scalar(lower(expression)),
                 family: Some(family),
                 width,
@@ -920,21 +918,22 @@ impl<'a> Lowering<'a> {
         rhs: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let rhs_family = self.operand_type_name(rhs);
+        let rhs_family = self.operand_type(rhs);
         // A literal on the left takes the right operand's family: `102 / c`
         // with `c: signed<8>` divided as unsigned kernel words.
-        let family = match (lhs, self.operand_type_name(lhs), &rhs_family) {
+        let family = match (lhs, self.operand_type(lhs), rhs_family) {
             (ast::Expr::Int { .. }, Some(left), Some(right))
-                if left == "integer" && self.out.array_element_of_family.contains_key(right) =>
+                if self.is_kernel(Some(left), "integer")
+                    && self.family_element(right).is_some() =>
             {
-                right.clone()
+                right
             }
             (_, left, _) => left?,
         };
         let function = self.source_binary_operator(
             op,
-            &family,
-            rhs_family.as_deref(),
+            family,
+            rhs_family,
             ast::expr_span(lhs).to(ast::expr_span(rhs)),
         )?;
         let instance = self.hardware_impl_instance(function, lhs, std::slice::from_ref(rhs));
@@ -961,10 +960,7 @@ impl<'a> Lowering<'a> {
         // width, as a call returns its declared type in the testbench. A raw
         // kernel product is twice as wide (fixed-point bodies need those
         // bits), so `(c * d) / b` divided the unwrapped product.
-        let own = self
-            .free_fns
-            .type_key_id(&family)
-            .is_some_and(|owner| self.free_fns.returns_owner(function, owner));
+        let own = self.free_fns.returns_owner(function, family.0);
         let result_width = function
             .ret
             .as_ref()
@@ -972,8 +968,7 @@ impl<'a> Lowering<'a> {
             .and_then(|width| u32::try_from(width).ok())
             .unwrap_or(width);
         // Real-backed values already have the declared width and must retain their domain.
-        let real_backed =
-            family == "real" || struct_derives_kernel(&family, "real", &self.free_fns);
+        let real_backed = struct_derives_kernel(family.0, "real", &self.free_fns);
         match inlined {
             Val::Scalar(value) if own && result_width > 1 && !real_backed => {
                 Some(Val::Scalar(self.source_slice(
@@ -1114,8 +1109,8 @@ impl<'a> Lowering<'a> {
     ) -> Option<(i64, i64)> {
         let function = self.source_binary_operator(
             symbol,
-            &self.operand_type_name(lhs)?,
-            self.operand_type_name(rhs).as_deref(),
+            self.operand_type(lhs)?,
+            self.operand_type(rhs),
             ast::expr_span(lhs).to(ast::expr_span(rhs)),
         )?;
         self.declared_range(self.resolve_alias(function.ret.as_ref()?), &self.cur_env)
@@ -1381,8 +1376,8 @@ impl<'a> Lowering<'a> {
             if matches!(base.as_ref(), ast::Expr::Field { field, .. } if field.text == "0") {
                 return None;
             }
-            let owner = self.operand_type_name(base)?;
-            let declaration = self.free_fns.structure_by_key(&owner)?;
+            let owner = self.operand_type(base)?;
+            let declaration = self.structure_of(owner)?;
             let [field] = declaration.fields.as_slice() else {
                 return None;
             };
@@ -1391,13 +1386,13 @@ impl<'a> Lowering<'a> {
             {
                 return None;
             }
-            let input = self.operand_type_name(&self.index_argument(index)?);
+            let input = self.operand_type(&self.index_argument(index)?);
             let function = self
                 .free_fns
                 .select_binary_operator(
                     "[]",
-                    self.free_fns.type_key_owner(&owner)?,
-                    input.map(|input| self.key_input(&input)).as_ref(),
+                    owner,
+                    input.map(|input| self.operand_input(input)).as_ref(),
                 )?
                 .function;
             let parameter = function
@@ -1506,15 +1501,17 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Whether a type resolves to `expected` after alias expansion.
+    /// Whether a type resolves to the kernel builtin `expected` after alias
+    /// expansion, by the declaration its head names: a user type spelled
+    /// like the kernel is not it.
     pub(super) fn type_resolves_to(&self, ty: &ast::Type, expected: &str) -> bool {
+        let Some(kernel) = self.resolved.builtin(expected) else {
+            return false;
+        };
         let mut ty = ty;
         let mut seen = std::collections::HashSet::new();
         loop {
-            let Some(name) = type_head_name(ty) else {
-                return false;
-            };
-            if name == expected {
+            if self.free_fns.type_head_id(ty) == Some(kernel) {
                 return true;
             }
             let ast::Type::Path(path) = ty else {

@@ -57,18 +57,11 @@ impl<'a> Lowering<'a> {
             .source_layouts
             .insert(format!("{entity}.{name}"), layout.clone());
         match &layout.kind {
-            LayoutKind::Struct {
-                name: representation,
-                view,
-                fields,
-                ..
-            } => {
-                self.local_struct.insert(
-                    name.to_string(),
-                    view.clone().unwrap_or_else(|| representation.clone()),
-                );
-                self.local_struct_repr
-                    .insert(name.to_string(), representation.clone());
+            LayoutKind::Struct { owner, fields, .. } => {
+                if let Some(owner) = owner {
+                    self.local_struct.insert(name.to_string(), *owner);
+                }
+                self.local_struct_repr.insert(name.to_string());
                 for field in fields {
                     self.add_layout_signal(
                         entity,
@@ -96,13 +89,18 @@ impl<'a> Lowering<'a> {
             LayoutKind::Packed {
                 width,
                 family,
+                owner,
                 element_enum,
                 ..
             } => {
                 self.add_signal(entity, name, *width, declaration_span);
-                self.local_numeric.insert(name.to_string(), family.clone());
+                if let Some(owner) = owner {
+                    self.local_numeric.insert(name.to_string(), (*owner, None));
+                }
                 if let Some(&id) = self.locals.get(name) {
-                    self.sig_type.insert(id.0, family.clone());
+                    if let Some(owner) = owner {
+                        self.sig_type.insert(id.0, (*owner, None));
+                    }
                     if let Some(element) = element_enum {
                         self.out.array_element_enums.insert(id.0, element.clone());
                     }
@@ -120,16 +118,18 @@ impl<'a> Lowering<'a> {
                 width,
                 domain,
                 nominal,
+                owner,
                 value_range,
-                ..
             } => {
                 self.add_signal(entity, name, *width, declaration_span);
                 let Some(&id) = self.locals.get(name) else {
                     return;
                 };
                 if let Some(nominal) = nominal {
-                    self.local_numeric.insert(name.to_string(), nominal.clone());
-                    self.sig_type.insert(id.0, nominal.clone());
+                    if let Some(owner) = owner {
+                        self.local_numeric.insert(name.to_string(), (*owner, None));
+                        self.sig_type.insert(id.0, (*owner, None));
+                    }
                     if let Some(&default) = self.out.new_defaults.get(nominal) {
                         self.out.signals[id.0 as usize].init = vec![default];
                     }
@@ -146,8 +146,10 @@ impl<'a> Lowering<'a> {
                         self.local_char.insert(name.to_string());
                     }
                     ScalarDomain::Enum(enum_name) => {
-                        self.local_enum.insert(name.to_string(), enum_name.clone());
-                        self.sig_type.insert(id.0, enum_name.clone());
+                        if let Some(owner) = owner {
+                            self.local_enum.insert(name.to_string(), (*owner, None));
+                            self.sig_type.insert(id.0, (*owner, None));
+                        }
                         signal.enum_type = Some(enum_name.clone());
                         if let Some(&default) = self.out.new_defaults.get(enum_name) {
                             signal.init = vec![default];
@@ -172,20 +174,22 @@ impl<'a> Lowering<'a> {
     /// Already-resolved nominal identity, without manufacturing a source type use.
     pub(super) fn named_source_layout(
         &self,
-        name: &str,
+        ty: ImplOwner,
         span: crate::diag::Span,
     ) -> Option<SourceLayout> {
-        if let Some(declaration) = self.free_fns.structure_by_key(name) {
-            let definition = self.resolved.declared(declaration.name.span)?;
-            return self.out.type_layouts.get(&definition).cloned();
+        if self.structure_of(ty).is_some() {
+            return self.out.type_layouts.get(&ty.0).cloned();
         }
-        let owner = self.free_fns.enum_key_id(name)?;
+        let (owner, None) = ty else {
+            return None;
+        };
+        let name = self.free_fns.enum_id_key(owner)?;
         Some(SourceLayout {
             span,
             kind: LayoutKind::Scalar {
                 width: self.free_fns.enum_width(owner)?,
-                domain: ScalarDomain::Enum(name.to_owned()),
-                nominal: Some(name.to_owned()),
+                domain: ScalarDomain::Enum(name.clone()),
+                nominal: Some(name),
                 owner: Some(owner),
                 value_range: None,
             },
@@ -442,28 +446,19 @@ impl<'a> Lowering<'a> {
 
         let width = type_width(&ty, env, &self.free_fns);
         let head = self.free_fns.type_head_key(&ty);
-        // A kernel scalar carries no nominal name or owner.
-        let nominal = !matches!(
-            head.as_deref(),
-            Some("integer" | "natural" | "real" | "Char")
-        );
-        let domain = match head.as_deref() {
-            Some("real") => Some(ScalarDomain::Real),
-            Some("integer") => Some(ScalarDomain::Integer),
-            Some("natural") => Some(ScalarDomain::Natural),
-            Some("Char") => Some(ScalarDomain::Character),
-            Some(name) if struct_derives_kernel(name, "real", &self.free_fns) => {
-                Some(ScalarDomain::Real)
-            }
-            Some(name) if struct_derives_kernel(name, "integer", &self.free_fns) => {
-                Some(ScalarDomain::Integer)
-            }
-            Some(name) if struct_derives_kernel(name, "natural", &self.free_fns) => {
-                Some(ScalarDomain::Natural)
-            }
-            Some(name) if struct_derives_kernel(name, "Char", &self.free_fns) => {
-                Some(ScalarDomain::Character)
-            }
+        let head_id = self.free_fns.type_head_id(&ty);
+        // A kernel scalar carries no nominal name or owner: the builtin the
+        // head resolves to, never a user type spelled like one.
+        let derives = |kernel: &str| {
+            head_id.is_some_and(|id| struct_derives_kernel(id, kernel, &self.free_fns))
+        };
+        let nominal = !head_id
+            .is_some_and(|id| self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Builtin));
+        let domain = match head {
+            Some(_) if derives("real") => Some(ScalarDomain::Real),
+            Some(_) if derives("integer") => Some(ScalarDomain::Integer),
+            Some(_) if derives("natural") => Some(ScalarDomain::Natural),
+            Some(_) if derives("Char") => Some(ScalarDomain::Character),
             Some(_) if width != 0 => Some(ScalarDomain::Bits),
             _ => None,
         };
@@ -546,11 +541,9 @@ impl<'a> Lowering<'a> {
         Some(LayoutRange { left, right })
     }
 
-    /// The array family a lowering type key names, by its declaration.
-    pub(super) fn family_of_key(&self, key: &str) -> Option<DefId> {
-        self.free_fns
-            .type_key_id(key)
-            .filter(|owner| self.array_families.contains(owner))
+    /// The array family an operand type is, by its declaration.
+    pub(super) fn family_of(&self, ty: ImplOwner) -> Option<DefId> {
+        (ty.1.is_none() && self.array_families.contains(&ty.0)).then_some(ty.0)
     }
 
     /// The array family a type expression's head names, by its declaration.
@@ -604,19 +597,75 @@ impl<'a> Lowering<'a> {
         crate::types::is_signed_word(self.free_fns.resolved(), family)
     }
 
-    /// Whether a lowering type key names an array family.
-    pub(super) fn is_family_key(&self, key: &str) -> bool {
-        self.family_of_key(key).is_some()
+    /// Whether an operand type is an array family.
+    pub(super) fn is_family(&self, ty: ImplOwner) -> bool {
+        self.family_of(ty).is_some()
     }
 
-    /// Whether the family a lowering type key names is two's complement.
-    pub(super) fn family_key_signed(&self, family: &str) -> bool {
-        super::source_processes::integer_word_key_signedness(family, &self.free_fns) == Some(true)
+    /// The element enum of the array family an operand type is: the type of
+    /// one of its bits.
+    pub(super) fn family_element(&self, ty: ImplOwner) -> Option<ImplOwner> {
+        Some((
+            self.free_fns.family_element_enum(self.family_of(ty)?)?,
+            None,
+        ))
     }
 
-    /// [`Self::family_element_enum`] of the family a lowering type key names.
-    pub(super) fn array_element_enum(&self, family: &str) -> Option<String> {
-        self.family_element_enum(self.free_fns.type_key_id(family)?)
+    /// A kernel builtin as an operand type (`integer`, `real`, `Char`).
+    pub(super) fn kernel(&self, name: &str) -> Option<ImplOwner> {
+        Some((self.resolved.builtin(name)?, None))
+    }
+
+    /// Whether an operand type is the kernel builtin `name`, by identity: a
+    /// user type spelled like it is not.
+    pub(super) fn is_kernel(&self, ty: Option<ImplOwner>, name: &str) -> bool {
+        ty.is_some() && ty == self.kernel(name)
+    }
+
+    /// Whether an operand type is one of the kernel builtins.
+    pub(super) fn is_any_kernel(&self, ty: Option<ImplOwner>) -> bool {
+        ty.is_some_and(|(id, _)| {
+            self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Builtin)
+        })
+    }
+
+    /// The struct declaration an operand type names (not through a view).
+    pub(super) fn structure_of(&self, ty: ImplOwner) -> Option<&'a ast::StructDecl> {
+        match ty {
+            (id, None) => self.free_fns.declarations().structure(id),
+            _ => None,
+        }
+    }
+
+    /// The operand type a checked type is: its declaration, or a kernel
+    /// builtin. An anonymous array has none.
+    pub(super) fn checked_type(&self, ty: &crate::types::Ty) -> Option<ImplOwner> {
+        use crate::types::Ty;
+        match ty {
+            Ty::Integer => self.kernel("integer"),
+            Ty::Natural => self.kernel("natural"),
+            Ty::Real => self.kernel("real"),
+            Ty::Char => self.kernel("Char"),
+            Ty::Named(definition, ..) => Some(self.free_fns.impl_owner_of(*definition)),
+            Ty::Array {
+                family: Some(family),
+                ..
+            } => Some((*family, None)),
+            _ => None,
+        }
+    }
+
+    /// Whether an operand type is an enum with known members.
+    pub(super) fn is_enum(&self, ty: ImplOwner) -> bool {
+        ty.1.is_none() && self.free_fns.enum_members(ty.0).is_some()
+    }
+
+    /// An operand type's lowering key: output only (layout and waveform
+    /// names, diagnostics), never read back to select.
+    pub(super) fn type_key(&self, ty: ImplOwner) -> String {
+        self.free_fns
+            .owner_key(ty)
+            .unwrap_or_else(|| "<anonymous>".to_owned())
     }
 
     /// The storage width of a value-range-constrained numeric type
@@ -629,14 +678,16 @@ impl<'a> Lowering<'a> {
         let ast::Type::Path(p) = base.as_ref() else {
             return None;
         };
-        let kind = p.segments.last().map(|s| s.text.as_str())?;
-        if kind != "integer" && kind != "real" {
+        // The kernel the head resolves to, never its spelling.
+        let kernel = self.free_fns.type_path_id(p)?;
+        let real = self.resolved.builtin("real") == Some(kernel);
+        if !real && self.resolved.builtin("integer") != Some(kernel) {
             return None;
         }
         let [ast::GenericArg::Positional(arg)] = args.as_slice() else {
             return None;
         };
-        if kind == "real" {
+        if real {
             return Some((64, true, None)); // range is a constraint, storage is f64
         }
         let EvaluatedIndex::Range(a, b) = self.eval_index(arg, &self.cur_env)? else {
@@ -659,13 +710,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// The bit width of `ty` if it names a known enum or a fieldless nominal
-    /// type whose representation ultimately derives from one.
-    pub(super) fn enum_representation(&self, ty: &ast::Type) -> Option<(u32, String)> {
-        let (width, owner) = self.enum_representation_owner(ty)?;
-        Some((width, self.free_fns.enum_id_key(owner)?))
-    }
-
-    /// [`Self::enum_representation`] with the enum's declaration.
+    /// type whose representation ultimately derives from one, with the enum.
     pub(super) fn enum_representation_owner(&self, ty: &ast::Type) -> Option<(u32, DefId)> {
         let ast::Type::Path(_) = ty else {
             return None;
@@ -741,7 +786,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn struct_fields(&self, ty: &ast::Type) -> Option<Vec<(String, ast::Type)>> {
         // Declaration-layout anchors identify a terminal struct without a reference span.
         let normalized = match ty {
-            ast::Type::Path(path) if self.free_fns.struct_path_key(path).is_some() => {
+            ast::Type::Path(path) if self.free_fns.struct_path_id(path).is_some() => {
                 std::borrow::Cow::Borrowed(ty)
             }
             _ => self.free_fns.normalize_type(ty)?,
@@ -750,8 +795,8 @@ impl<'a> Lowering<'a> {
             // A generic application: substitute the type parameters into the
             // base struct's field types.
             ast::Type::Generic { base, args, .. } => {
-                let sname = self.free_fns.type_head_key(base)?;
-                let s = self.free_fns.structure_by_key(&sname)?;
+                let owner = self.free_fns.struct_type_id(base)?;
+                let s = self.free_fns.declarations().structure(owner)?;
                 let mut subst: HashMap<String, ast::Type> = HashMap::new();
                 // Value parameters (`D: integer`) size fields (`unsigned<D>`):
                 // substitute the argument expression, which the field's layout
@@ -797,7 +842,7 @@ impl<'a> Lowering<'a> {
                         subst.insert(parameter, ty);
                     }
                 }
-                let fields = self.raw_struct_fields(&sname)?;
+                let fields = self.raw_struct_fields_of(owner)?;
                 Some(
                     fields
                         .into_iter()
@@ -814,8 +859,8 @@ impl<'a> Lowering<'a> {
             ast::Type::View { target, .. } => self.struct_fields(target),
             ast::Type::Path(p) => self
                 .free_fns
-                .struct_path_key(p)
-                .and_then(|name| self.raw_struct_fields(&name)),
+                .struct_path_id(p)
+                .and_then(|owner| self.raw_struct_fields_of(owner)),
             _ => None,
         }
     }
@@ -825,28 +870,28 @@ impl<'a> Lowering<'a> {
     /// through fields that are themselves structs. Composition makes a struct
     /// value a tree while the signal table holds only its leaves, so anything
     /// copying a whole struct value has to work in these terms.
-    pub(super) fn struct_leaf_names(&self, name: &str) -> Vec<String> {
-        self.struct_leaf_names_at(name, &mut HashSet::new())
+    pub(super) fn struct_leaf_names(&self, owner: DefId) -> Vec<String> {
+        self.struct_leaf_names_at(owner, &mut HashSet::new())
     }
 
     /// The flattened leaf names of a struct, guarding against a recursive type.
     pub(super) fn struct_leaf_names_at(
         &self,
-        name: &str,
-        seen: &mut HashSet<String>,
+        owner: DefId,
+        seen: &mut HashSet<DefId>,
     ) -> Vec<String> {
-        if !seen.insert(name.to_string()) {
+        if !seen.insert(owner) {
             return Vec::new();
         }
-        let Some(fields) = self.raw_struct_fields(name) else {
+        let Some(fields) = self.raw_struct_fields_of(owner) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for (f, ty) in fields {
             let nested = self
                 .free_fns
-                .type_head_key(&ty)
-                .map(|h| self.struct_leaf_names_at(&h, seen))
+                .struct_type_id(&ty)
+                .map(|nested| self.struct_leaf_names_at(nested, seen))
                 .unwrap_or_default();
             if nested.is_empty() {
                 out.push(f);
@@ -854,14 +899,14 @@ impl<'a> Lowering<'a> {
                 out.extend(nested.into_iter().map(|n| format!("{f}.{n}")));
             }
         }
-        seen.remove(name);
+        seen.remove(&owner);
         out
     }
 
     /// The struct's own declared fields, before derivation bases are merged in.
-    pub(super) fn raw_struct_fields(&self, name: &str) -> Option<Vec<(String, ast::Type)>> {
-        let s = self.free_fns.structure_by_key(name)?;
-        let owner = self.free_fns.resolved().declared(s.name.span)?;
+    /// The base-first field list of a struct declaration.
+    pub(super) fn raw_struct_fields_of(&self, owner: DefId) -> Option<Vec<(String, ast::Type)>> {
+        let s = self.free_fns.declarations().structure(owner)?;
         // Derived struct: inherited base fields come first (spec: derivation).
         // A cyclic derivation is reported by resolve, but lowering still runs
         // (best-effort) — and `struct_fields` calls straight back here, so
@@ -950,6 +995,12 @@ mod tests {
                 let borrowed = lowering.free_fns.structure_by_key(&key).unwrap();
                 assert!(std::ptr::eq(borrowed, declaration), "{key}");
             }
+            // The struct a key names, as its declaration.
+            let id = |key: &str| {
+                resolved
+                    .declared(lowering.free_fns.structure_by_key(key).unwrap().name.span)
+                    .unwrap()
+            };
             for (name, kernel, expected) in [
                 ("left::Measure", "real", true),
                 ("left::Measure", "integer", false),
@@ -961,13 +1012,13 @@ mod tests {
                 ("right::Pair", "real", false),
             ] {
                 assert_eq!(
-                    struct_derives_kernel(name, kernel, &lowering.free_fns),
+                    struct_derives_kernel(id(name), kernel, &lowering.free_fns),
                     expected,
                     "{name}: {kernel}"
                 );
             }
-            assert_eq!(lowering.struct_field_names("left::Derived"), ["count"]);
-            assert_eq!(lowering.struct_field_names("right::Derived"), ["count"]);
+            assert_eq!(lowering.struct_field_names(id("left::Derived")), ["count"]);
+            assert_eq!(lowering.struct_field_names(id("right::Derived")), ["count"]);
         }
     }
 
@@ -986,10 +1037,27 @@ mod tests {
         );
         let mut lowering = Lowering::new(&mut sink, &resolved);
         lowering.collect(&modules);
+        let id = |key: &str| {
+            resolved
+                .declared(lowering.free_fns.structure_by_key(key).unwrap().name.span)
+                .unwrap()
+        };
         for _ in 0..2 {
-            assert!(!struct_derives_kernel("Left", "real", &lowering.free_fns));
-            assert!(!struct_derives_kernel("Right", "real", &lowering.free_fns));
-            assert!(struct_derives_kernel("Healthy", "real", &lowering.free_fns));
+            assert!(!struct_derives_kernel(
+                id("Left"),
+                "real",
+                &lowering.free_fns
+            ));
+            assert!(!struct_derives_kernel(
+                id("Right"),
+                "real",
+                &lowering.free_fns
+            ));
+            assert!(struct_derives_kernel(
+                id("Healthy"),
+                "real",
+                &lowering.free_fns
+            ));
             assert!(lowering.free_fns.structure_by_key("missing").is_none());
         }
     }
@@ -1051,16 +1119,16 @@ mod tests {
                 assert_eq!(lowering.free_fns.enum_width(owner), Some(expected));
                 assert_eq!(
                     lowering
-                        .named_source_layout(&key, declaration.span)
+                        .named_source_layout((owner, None), declaration.span)
                         .unwrap()
                         .packed_width(),
                     Some(expected)
                 );
             }
-            assert!(lowering.enum_ancestor("left::Cell", "Derived"));
-            assert!(!lowering.enum_ancestor("right::Cell", "Derived"));
-            assert!(!lowering.enum_ancestor("Cell", "Derived"));
-            assert!(!lowering.enum_ancestor("left::Cell", "left::Cell"));
+            let id = |key: &str| lowering.free_fns.enum_key_id(key).unwrap();
+            assert!(lowering.enum_ancestor(id("left::Cell"), id("Derived")));
+            assert!(!lowering.enum_ancestor(id("right::Cell"), id("Derived")));
+            assert!(!lowering.enum_ancestor(id("left::Cell"), id("left::Cell")));
             let function = modules
                 .iter()
                 .flat_map(|module| &module.items)
@@ -1070,21 +1138,35 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(
-                lowering.enum_representation(function.params[0].ty.as_ref().unwrap()),
+                lowering
+                    .enum_representation_owner(function.params[0].ty.as_ref().unwrap())
+                    .map(|(width, owner)| (width, lowering.free_fns.enum_id_key(owner).unwrap())),
                 Some((4, "left::Cell".to_string()))
             );
             assert!(lowering
-                .enum_representation(function.params[1].ty.as_ref().unwrap())
+                .enum_representation_owner(function.params[1].ty.as_ref().unwrap())
                 .is_none());
             assert_eq!(
-                lowering.enum_representation(function.params[2].ty.as_ref().unwrap()),
+                lowering
+                    .enum_representation_owner(function.params[2].ty.as_ref().unwrap())
+                    .map(|(width, owner)| (width, lowering.free_fns.enum_id_key(owner).unwrap())),
                 Some((4, "left::Cell".to_string()))
             );
             assert!(lowering
-                .enum_representation(function.params[3].ty.as_ref().unwrap())
+                .enum_representation_owner(function.params[3].ty.as_ref().unwrap())
                 .is_none());
+            let array = resolved
+                .declared(
+                    lowering
+                        .free_fns
+                        .structure_by_key("Array")
+                        .unwrap()
+                        .name
+                        .span,
+                )
+                .unwrap();
             assert_eq!(
-                lowering.array_element_enum("Array").as_deref(),
+                lowering.family_element_enum(array).as_deref(),
                 Some("left::Cell")
             );
             // Semantic queries do not depend on the serialized output cache.
@@ -1128,7 +1210,9 @@ mod tests {
                 let owner = lowering.free_fns.enum_key_id(name).unwrap();
                 assert_eq!(lowering.free_fns.enum_width(owner), None, "{name}");
             }
-            assert!(!lowering.enum_ancestor("Healthy", "Left"));
+            assert!(
+                !lowering.enum_ancestor(healthy, lowering.free_fns.enum_key_id("Left").unwrap())
+            );
             assert!(lowering
                 .free_fns
                 .enum_width(lowering.free_fns.enum_key_id("Left").unwrap())
@@ -1183,14 +1267,13 @@ mod tests {
                 .collect();
             assert_eq!(nodes.len(), 2);
             let active = resolved.declared(nodes[0].name.span).unwrap();
-            let active_key = lowering.free_fns.struct_decl_key(&nodes[0].name);
-            let other_key = lowering.free_fns.struct_decl_key(&nodes[1].name);
-            assert_ne!(active_key, other_key);
+            let other = resolved.declared(nodes[1].name.span).unwrap();
+            assert_ne!(active, other);
             lowering.expanding_structs.borrow_mut().insert(active);
 
-            let active_fields = lowering.raw_struct_fields(&active_key).unwrap();
+            let active_fields = lowering.raw_struct_fields_of(active).unwrap();
             assert!(active_fields.is_empty(), "skip only the active base chain");
-            let other_fields = lowering.raw_struct_fields(&other_key).unwrap();
+            let other_fields = lowering.raw_struct_fields_of(other).unwrap();
             assert_eq!(other_fields.len(), 1, "the other Node keeps its own base");
             let base_name = if reverse {
                 "integer_field"
@@ -1201,7 +1284,7 @@ mod tests {
             assert_eq!(lowering.expanding_structs.borrow().len(), 1);
             assert!(lowering.expanding_structs.borrow_mut().remove(&active));
 
-            let fields = lowering.raw_struct_fields(&active_key).unwrap();
+            let fields = lowering.raw_struct_fields_of(active).unwrap();
             assert_eq!(fields.len(), 1, "a completed expansion is not still active");
             assert_eq!(
                 fields[0].0,
@@ -1235,8 +1318,8 @@ mod tests {
             ast::Item::Struct(declaration) => Some(declaration),
             _ => None,
         }) {
-            let key = lowering.free_fns.struct_decl_key(&declaration.name);
-            let fields = lowering.raw_struct_fields(&key).unwrap();
+            let owner = resolved.declared(declaration.name.span).unwrap();
+            let fields = lowering.raw_struct_fields_of(owner).unwrap();
             if declaration.name.text == "Healthy" {
                 assert_eq!(fields.len(), 1);
                 assert_eq!(fields[0].0, "value");

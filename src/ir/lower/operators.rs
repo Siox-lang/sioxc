@@ -28,11 +28,11 @@ impl<'a> Lowering<'a> {
     /// through the Unicode table (code point); an enum counterpart reads it
     /// as the matching variant. `None` keeps the default logic-literal form.
     pub(super) fn typed_char_literal(&self, c: char, other: &ast::Expr) -> Option<Expr> {
-        let t = self.operand_type_name(other)?;
-        if t == "Char" {
+        let t = self.operand_type(other)?;
+        if self.is_kernel(Some(t), "Char") {
             return Some(Expr::Const(c as u32 as u64));
         }
-        self.char_disc(c, &t).map(Expr::Const)
+        self.char_disc_of(c, t).map(Expr::Const)
     }
 
     /// A char literal's value in enum `en` — its position in that enum's own
@@ -42,6 +42,30 @@ impl<'a> Lowering<'a> {
         self.enum_variant(en, &format!("'{ch}'"))
     }
 
+    /// The enum a signal holds, by the declaration its layout recorded.
+    pub(super) fn signal_enum(&self, signal: SignalId) -> Option<DefId> {
+        self.sig_type
+            .get(&signal.0)
+            .filter(|&&ty| self.is_enum(ty))
+            .map(|&(owner, _)| owner)
+    }
+
+    /// [`Self::char_disc`] in the enum a signal holds.
+    pub(super) fn signal_char_disc(&self, signal: SignalId, ch: char) -> Option<u64> {
+        self.char_disc_of(ch, (self.signal_enum(signal)?, None))
+    }
+
+    /// [`Self::char_disc`] in the enum an operand type is.
+    pub(super) fn char_disc_of(&self, ch: char, ty: ImplOwner) -> Option<u64> {
+        self.enum_variant_of(ty, &format!("'{ch}'"))
+    }
+
+    /// [`Self::enum_variant`] in the enum an operand type is.
+    pub(super) fn enum_variant_of(&self, ty: ImplOwner, variant: &str) -> Option<u64> {
+        self.enum_members_of(ty)?
+            .find_map(|(name, value)| (name == variant).then_some(value))
+    }
+
     /// The discriminant of `variant` in enum `en`, from std's declaration —
     /// the one place enum values come from. `None` if either is unknown.
     pub(super) fn enum_variant(&self, en: &str, variant: &str) -> Option<u64> {
@@ -49,13 +73,21 @@ impl<'a> Lowering<'a> {
             .find_map(|(name, value)| (name == variant).then_some(value))
     }
 
-    /// Only known representable discriminants enter native consumers; unknown
-    /// members remain unknown, rather than acquiring guessed positions.
+    /// [`Self::enum_members_of`] for the enum a layout's enum domain names.
     pub(super) fn enum_members(
         &self,
         en: &str,
     ) -> Option<impl Iterator<Item = (&str, u64)> + Clone> {
-        let owner = self.free_fns.enum_key_id(en)?;
+        self.enum_members_of((self.free_fns.enum_key_id(en)?, None))
+    }
+
+    /// Only known representable discriminants enter native consumers; unknown
+    /// members remain unknown, rather than acquiring guessed positions.
+    pub(super) fn enum_members_of(
+        &self,
+        (owner, view): ImplOwner,
+    ) -> Option<impl Iterator<Item = (&str, u64)> + Clone> {
+        view.is_none().then_some(())?;
         Some(
             self.free_fns
                 .enum_members(owner)?
@@ -267,11 +299,11 @@ impl<'a> Lowering<'a> {
     /// the Unicode table (its code point), and an enum with that character as
     /// a variant takes the variant's position. Anything else is left for the
     /// default logic-literal resolution.
-    pub(super) fn resolve_char_literal(&self, ty: Option<&str>, v: Expr) -> Expr {
+    pub(super) fn resolve_char_literal(&self, ty: Option<ImplOwner>, v: Expr) -> Expr {
         let Expr::Logic(c) = v else { return v };
         match ty {
-            Some("Char") => Expr::Const(c as u32 as u64),
-            Some(en) => self.char_disc(c, en).map_or(Expr::Logic(c), Expr::Const),
+            Some(_) if self.is_kernel(ty, "Char") => Expr::Const(c as u32 as u64),
+            Some(en) => self.char_disc_of(c, en).map_or(Expr::Logic(c), Expr::Const),
             None => Expr::Logic(c),
         }
     }
@@ -282,8 +314,8 @@ impl<'a> Lowering<'a> {
         // position in the enum's *own* declaration (VHDL `T'pos`) — data-driven
         // from shared enum facts, not a hardcoded Logic map, so a user char enum
         // (`enum Color { 'r','g','b' }`) resolves correctly.
-        if let (Some(en), Expr::Logic(c)) = (&sig.enum_type, &expr) {
-            if let Some(d) = self.char_disc(*c, en) {
+        if let (Some(_), Expr::Logic(c)) = (&sig.enum_type, &expr) {
+            if let Some(d) = self.signal_char_disc(target, *c) {
                 return Expr::Const(d);
             }
         }
@@ -331,9 +363,8 @@ impl<'a> Lowering<'a> {
         let span = ast::expr_span(e);
         self.widening.borrow_mut().insert(span);
         let result = (|| {
-            let target = self.free_fns.nominal_type_key(family)?;
-            let source = self.operand_type_name(e)?;
-            let function = self.conversion_impl(&target, &source)?;
+            let source = self.operand_type(e)?;
+            let function = self.conversion_impl((family, None), &self.operand_input(source))?;
             let number = |value: i64| {
                 let literal = ast::Expr::Int {
                     text: value.unsigned_abs().to_string(),
@@ -545,8 +576,8 @@ impl<'a> Lowering<'a> {
             return built;
         }
         let vector = |e: &ast::Expr| {
-            self.operand_type_name(e)
-                .is_some_and(|f| self.out.array_element_of_family.contains_key(&f))
+            self.operand_type(e)
+                .is_some_and(|f| self.family_element(f).is_some())
         };
         if !vector(lhs) && !vector(rhs) {
             return built;
@@ -722,11 +753,7 @@ impl<'a> Lowering<'a> {
     /// already carries for a foreign call: argument representations do not
     /// determine a declared return type. An inlined siox call is no different.
     pub(super) fn declares_kernel_integer(&self, e: &ast::Expr) -> bool {
-        if self
-            .block_local_type(e)
-            .and_then(|ty| self.free_fns.type_head_key(&ty))
-            .is_some_and(|name| name == "integer")
-        {
+        if self.written_is_kernel(self.block_local_type(e).as_ref(), "integer") {
             return true;
         }
         // A parameter of the function being inlined, declared `integer`. The
@@ -746,16 +773,15 @@ impl<'a> Lowering<'a> {
         // interdependent — a signed compare that zero-extends its operand is no
         // better than an unsigned one.)
         if let ast::Expr::Path(p) = callee.as_ref() {
-            if p.segments.len() == 1 && p.segments[0].text == "integer" {
+            if self.is_kernel(self.type_path_owner(p), "integer") {
                 return true;
             }
         }
         // A module function whose declared return type is `integer`.
-        self.free_fns
-            .get(callee)
-            .and_then(|f| f.ret.as_ref())
-            .and_then(type_head_name)
-            == Some("integer")
+        self.written_is_kernel(
+            self.free_fns.get(callee).and_then(|f| f.ret.as_ref()),
+            "integer",
+        )
     }
 
     /// Whether a binary operation uses kernel-`integer` semantics, from both
@@ -813,10 +839,10 @@ impl<'a> Lowering<'a> {
         // `Ord`, and the built-in compared signed `c` as unsigned.
         // Any constant, not just a bare literal (`(0 - 3) == (a >> 1)`).
         if self.eval_const(lhs, &self.cur_env).is_some()
-            && self.operand_type_name(lhs).as_deref() == Some("integer")
+            && self.is_kernel(self.operand_type(lhs), "integer")
             && self
-                .operand_type_name(rhs)
-                .is_some_and(|ty| self.operator_impls(trait_name, &ty).is_some())
+                .operand_type(rhs)
+                .is_some_and(|ty| self.operator_impls(trait_name, ty).is_some())
         {
             let mirrored = match op_str {
                 "<" => ">",
@@ -827,13 +853,13 @@ impl<'a> Lowering<'a> {
             };
             return self.inline_cmp(mirrored, rhs, lhs, env);
         }
-        let ty = self.operand_type_name(lhs)?;
-        self.operator_impls(trait_name, &ty)?;
+        let ty = self.operand_type(lhs)?;
+        self.operator_impls(trait_name, ty)?;
         if self
             .inlining_methods
             .borrow()
             .iter()
-            .any(|(owner, name)| *owner == ty && name == method)
+            .any(|(owner, name)| *owner == Some(ty) && name == method)
         {
             return None;
         }
@@ -859,8 +885,8 @@ impl<'a> Lowering<'a> {
         rhs: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let family = self.operand_type_name(rhs)?;
-        let function = self.source_unary_operator(op, &family)?;
+        let family = self.operand_type(rhs)?;
+        let function = self.source_unary_operator(op, family)?;
         self.inline_source_operator(
             function,
             ast::expr_span(rhs),
@@ -879,23 +905,26 @@ impl<'a> Lowering<'a> {
     ///    — project onto the inherited fields.
     pub(super) fn derived_conversion(
         &self,
-        target: &str,
-        src: Option<&str>,
+        target: ImplOwner,
+        src: Option<ImplOwner>,
         arg: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
         let src = src?;
+        let (to, from) = (target.0, src.0);
         // A newtype over an enum unwrapped (`Mode(im)` of `struct
         // InnerMode(Mode)`) is the enum's own value: the newtype's signal is
         // laid out, and its operand typed, as the enum (#712).
         if src == target
-            || self.free_fns.enum_key_id(target).is_some() && self.struct_derives_from(src, target)
+            || self.resolved.kind_of(to) == Some(crate::resolve::DefKind::Enum)
+                && self.struct_derives_from(from, to)
         {
             return Some(self.lower_val_env(arg, env));
         }
         // Enum case: chain-connected and source variants subset of target.
-        if let (Some(mut sv), Some(tv)) = (self.enum_members(src), self.enum_members(target)) {
-            let connected = self.enum_ancestor(src, target) || self.enum_ancestor(target, src);
+        if let (Some(mut sv), Some(tv)) = (self.enum_members_of(src), self.enum_members_of(target))
+        {
+            let connected = self.enum_ancestor(from, to) || self.enum_ancestor(to, from);
             let total = sv.all(|(name, _)| tv.clone().any(|(other, _)| name == other));
             if connected && total {
                 return Some(self.lower_val_env(arg, env)); // identity
@@ -905,10 +934,10 @@ impl<'a> Lowering<'a> {
         // Struct case: project a derived struct onto its base fields by
         // reading the source's per-field signals (a bare struct path isn't
         // itself a Val::Fields).
-        if self.struct_derives_from(src, target) {
+        if self.struct_derives_from(from, to) {
             let base = expr_path(arg)?;
             let fields = self
-                .struct_field_names(target)
+                .struct_field_names(to)
                 .into_iter()
                 .map(|n| {
                     let expr = self
@@ -925,10 +954,9 @@ impl<'a> Lowering<'a> {
         // `struct Outer(Inner)`): with no fields of its own it is the
         // base's value, as an enum's is. It lowered to nothing and crashed
         // hardware (#604).
-        if self.struct_derives_from(target, src)
+        if self.struct_derives_from(to, from)
             && self
-                .free_fns
-                .structure_by_key(target)
+                .structure_of(target)
                 .is_some_and(|declaration| declaration.fields.is_empty())
         {
             return Some(self.lower_val_env(arg, env));
@@ -936,15 +964,8 @@ impl<'a> Lowering<'a> {
         None
     }
 
-    /// Whether `anc` is a (transitive) enum-derivation ancestor of `name`.
-    pub(super) fn enum_ancestor(&self, anc: &str, name: &str) -> bool {
-        let Some((ancestor, mut current)) = self
-            .free_fns
-            .enum_key_id(anc)
-            .zip(self.free_fns.enum_key_id(name))
-        else {
-            return false;
-        };
+    /// Whether enum `anc` is a (transitive) enum-derivation ancestor of `name`.
+    pub(super) fn enum_ancestor(&self, ancestor: DefId, mut current: DefId) -> bool {
         let mut seen = HashSet::new();
         while seen.insert(current) {
             let Some(base) = self.free_fns.declarations().enum_base(current) else {
@@ -958,57 +979,58 @@ impl<'a> Lowering<'a> {
         false
     }
 
-    /// Whether struct `name` derives (transitively) from struct `base`.
-    pub(super) fn struct_derives_from(&self, name: &str, base: &str) -> bool {
-        let mut cur = name.to_string();
+    /// Whether struct `name` (transitively) derives from `base`, by the
+    /// declarations its written bases resolve to.
+    pub(super) fn struct_derives_from(&self, name: DefId, base: DefId) -> bool {
+        let mut current = name;
         let mut seen = HashSet::new();
-        while let Some(s) = self.free_fns.structure_by_key(&cur) {
-            if !seen.insert(cur.clone()) {
+        while let Some(s) = self.free_fns.declarations().structure(current) {
+            if !seen.insert(current) {
                 break;
             }
             let Some(b) = s
                 .base
                 .as_ref()
-                .and_then(|ty| self.free_fns.type_head_key(ty))
+                .and_then(|ty| self.free_fns.type_head_id(ty))
             else {
                 return false;
             };
             if b == base {
                 return true;
             }
-            cur = b;
+            current = b;
         }
         false
     }
 
     /// A struct type's full (inherited + own) field names, base chain first.
-    pub(super) fn struct_field_names(&self, name: &str) -> Vec<String> {
-        self.struct_field_names_at(name, &mut HashSet::new())
+    pub(super) fn struct_field_names(&self, owner: DefId) -> Vec<String> {
+        self.struct_field_names_at(owner, &mut HashSet::new())
     }
 
     /// Cycle-safe, like [`Self::struct_derives_from`]: a cyclic derivation is
     /// reported by resolve, but lowering still runs best-effort.
     pub(super) fn struct_field_names_at(
         &self,
-        name: &str,
-        seen: &mut HashSet<String>,
+        owner: DefId,
+        seen: &mut HashSet<DefId>,
     ) -> Vec<String> {
-        if !seen.insert(name.to_string()) {
+        if !seen.insert(owner) {
             return Vec::new();
         }
-        let Some(s) = self.free_fns.structure_by_key(name) else {
+        let Some(s) = self.free_fns.declarations().structure(owner) else {
             return Vec::new();
         };
         let mut out = match s
             .base
             .as_ref()
-            .and_then(|ty| self.free_fns.type_head_key(ty))
+            .and_then(|ty| self.free_fns.type_head_id(ty))
         {
-            Some(b) => self.struct_field_names_at(&b, seen),
+            Some(b) => self.struct_field_names_at(b, seen),
             None => Vec::new(),
         };
         out.extend(s.fields.iter().map(|f| f.name.text.clone()));
-        seen.remove(name);
+        seen.remove(&owner);
         out
     }
 }

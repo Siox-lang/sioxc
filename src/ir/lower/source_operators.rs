@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct OperatorOperand {
     pub(super) value: Val,
-    pub(super) family: Option<String>,
+    pub(super) family: Option<ImplOwner>,
     pub(super) width: u32,
     pub(super) range: Option<(i64, i64)>,
     pub(super) layout: Option<SourceLayout>,
@@ -18,7 +18,7 @@ impl Lowering<'_> {
         width: u32,
     ) -> OperatorOperand {
         OperatorOperand {
-            family: self.operand_type_name(expression),
+            family: self.operand_type(expression),
             range: self.operand_range(expression, env),
             layout: self.source_operand_layout(expression, env),
             width,
@@ -35,36 +35,38 @@ impl Lowering<'_> {
     pub(super) fn source_binary_operator(
         &self,
         op: &str,
-        lhs: &str,
-        rhs: Option<&str>,
+        owner: ImplOwner,
+        rhs: Option<ImplOwner>,
         span: crate::diag::Span,
     ) -> Option<&ast::FnDecl> {
-        let owner = self.free_fns.type_key_owner(lhs)?;
         let functions = self.op_impls.get(op, owner)?;
         // A kernel left operand (`2 * x`) with an unknown right one is the
         // built-in operator: `impl Mul<Complex, Complex> for integer` took
         // over every `integer * x` (#530).
-        let rhs_input = rhs.map(|rhs| self.key_input(rhs));
+        let rhs_input = rhs.map(|rhs| self.operand_input(rhs));
         let chosen = self
             .free_fns
             .select_operator_input(functions, owner, rhs_input.as_ref());
         if chosen.is_none()
             && self
-                .free_fns
-                .structure_by_key(lhs)
+                .structure_of(owner)
                 .is_some_and(|st| !st.fields.is_empty())
         {
             self.bad_operators.borrow_mut().push((
                 op.to_owned(),
-                lhs.to_owned(),
-                rhs.map(str::to_owned),
+                self.type_key(owner),
+                rhs.map(|rhs| self.type_key(rhs)),
                 span,
             ));
         }
         chosen.map(|(function, _, _)| *function)
     }
 
-    pub(super) fn source_unary_operator(&self, op: &str, family: &str) -> Option<&ast::FnDecl> {
+    pub(super) fn source_unary_operator(
+        &self,
+        op: &str,
+        family: ImplOwner,
+    ) -> Option<&ast::FnDecl> {
         self.operator_impls(op, family)?
             .iter()
             .find(|(function, _, _)| function.params.iter().all(|parameter| parameter.is_self))
@@ -87,7 +89,7 @@ impl Lowering<'_> {
         let mut shapes = HashMap::new();
         let mut return_shapes = HashMap::new();
         let mut hidden = Vec::new();
-        let receiver_family = lhs.family.clone();
+        let receiver_family = lhs.family;
         let mut bind = |name: &str, operand: OperatorOperand, declared: Option<&ast::Type>| {
             if let Some(layout) = operand.layout.as_ref() {
                 if matches!(layout.kind, LayoutKind::Struct { .. }) {
@@ -98,27 +100,14 @@ impl Lowering<'_> {
             // not a literal's minimum storage width. This map describes
             // inspection, not the operator body's kernel-word environment.
             let family = declared
-                .and_then(|ty| self.free_fns.type_head_key(ty))
-                .and_then(|family| {
-                    if family == "Self" {
-                        receiver_family.clone()
-                    } else {
-                        Some(family)
-                    }
-                })
-                .filter(|family| self.is_family_key(family))
-                .or_else(|| {
-                    operand
-                        .family
-                        .as_ref()
-                        .filter(|family| self.is_family_key(family))
-                        .cloned()
-                });
+                .and_then(|ty| self.written_type(ty, receiver_family))
+                .and_then(|family| self.family_of(family))
+                .or_else(|| operand.family.and_then(|family| self.family_of(family)));
             let layout = family
                 .filter(|_| operand.width != 0)
                 .map(|family| {
                     if let Some(layout) = operand.layout.as_ref().filter(|layout| {
-                        matches!(&layout.kind, LayoutKind::Packed { family: actual, .. } if actual == &family)
+                        matches!(&layout.kind, LayoutKind::Packed { owner: Some(actual), .. } if *actual == family)
                     }) {
                         return layout.clone();
                     }
@@ -127,10 +116,10 @@ impl Lowering<'_> {
                         kind: LayoutKind::Packed {
                             width: operand.width,
                             range: operand.range.map(|(left, right)| LayoutRange { left, right }),
-                            element_enum: self.array_element_enum(&family),
-                            signed: self.family_key_signed(&family),
-                            owner: self.family_of_key(&family),
-                            family,
+                            element_enum: self.family_element_enum(family),
+                            signed: self.family_signed(family),
+                            owner: Some(family),
+                            family: self.type_key((family, None)),
                         },
                     }
                 })
@@ -208,8 +197,8 @@ impl Lowering<'_> {
             || ![lhs, rhs].iter().all(|operand| {
                 operand
                     .family
-                    .as_ref()
-                    .is_some_and(|family| self.out.array_element_of_family.contains_key(family))
+                    .and_then(|family| self.family_of(family))
+                    .is_some_and(|family| self.free_fns.family_element_enum(family).is_some())
             })
         {
             return None;

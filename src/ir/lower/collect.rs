@@ -100,7 +100,7 @@ impl<'a> Lowering<'a> {
             locals: HashMap::new(),
             local_enum: HashMap::new(),
             local_struct: HashMap::new(),
-            local_struct_repr: HashMap::new(),
+            local_struct_repr: HashSet::new(),
             local_char: std::collections::HashSet::new(),
             local_array: HashMap::new(),
             bad_operators: std::cell::RefCell::new(Vec::new()),
@@ -1127,17 +1127,16 @@ impl<'a> Lowering<'a> {
                 ast::Type::Indexed { base, .. } => Some(base.as_ref()),
                 _ => None,
             };
-            let character = element.and_then(type_head_name) == Some("Char");
-            let enumeration = element.and_then(|ty| self.free_fns.type_head_key(ty));
+            let character = element.is_some_and(|ty| self.type_resolves_to(ty, "Char"));
+            let enumeration = element.and_then(|ty| self.free_fns.impl_owner(ty));
             let values: Option<Vec<Expr>> = elems
                 .iter()
                 .map(|e| match e {
                     ast::Expr::CharLit { ch, .. } if character => Some(Expr::Const(*ch as u64)),
                     ast::Expr::CharLit { ch, .. } => enumeration
-                        .as_deref()
                         .and_then(|en| {
-                            self.enum_variant(en, &format!("'{ch}'"))
-                                .or_else(|| self.enum_variant(en, &ch.to_string()))
+                            self.enum_variant_of(en, &format!("'{ch}'"))
+                                .or_else(|| self.enum_variant_of(en, &ch.to_string()))
                         })
                         .map(Expr::Const),
                     ast::Expr::Path(path) => self
@@ -1207,7 +1206,7 @@ impl<'a> Lowering<'a> {
             (&constant.value, &constant.ty)
         {
             // `const S: [Char; 5] = "hello"`: a table of its characters (#243).
-            if type_head_name(base) == Some("Char") {
+            if self.type_resolves_to(base, "Char") {
                 let values = text.chars().map(|ch| Expr::Const(ch as u64)).collect();
                 let table = self.constant_array(constant, values, scope);
                 self.insert_const_array(owner, table);
@@ -1215,8 +1214,8 @@ impl<'a> Lowering<'a> {
             }
         } else if let Some(args) = self
             .free_fns
-            .type_head_key(&constant.ty)
-            .and_then(|head| self.positional_struct_args(&head, &constant.value))
+            .impl_owner(&constant.ty)
+            .and_then(|head| self.positional_struct_args(head, &constant.value))
         {
             // `const P: Pair = { 6, 7 };` — the same constant written without
             // field names. The declared type says these braces are a struct
@@ -1893,10 +1892,6 @@ mod tests {
                     trait_declaration,
                 ));
                 trait_owners.push(trait_id);
-                let key = lowering
-                    .free_fns
-                    .type_head_key(&implementation.target)
-                    .unwrap();
                 let owner = lowering
                     .free_fns
                     .impl_owner(&implementation.target)
@@ -1923,14 +1918,17 @@ mod tests {
                     }
                 };
                 assert!(std::ptr::eq(
-                    lowering.find_method(&key, "measure", None).unwrap(),
+                    lowering.find_method(owner, "measure", None).unwrap(),
                     function("measure")
                 ));
                 assert!(std::ptr::eq(
-                    lowering.free_fns.get_associated(&key, "tag").unwrap(),
+                    lowering
+                        .free_fns
+                        .get_associated_of(Some(owner), "tag")
+                        .unwrap(),
                     function("tag")
                 ));
-                assert!(lowering.find_method(&key, "absent", None).is_none());
+                assert!(lowering.find_method(owner, "absent", None).is_none());
             }
             assert_eq!(trait_owners.into_iter().collect::<HashSet<_>>().len(), 2);
             drop(lowering);

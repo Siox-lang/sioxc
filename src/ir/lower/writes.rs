@@ -1017,9 +1017,9 @@ impl<'a> Lowering<'a> {
         let Some(domains) = positions
             .iter()
             .map(|position| {
-                let ty = self.operand_type_name(position)?;
+                let ty = self.operand_type(position)?;
                 Some(
-                    self.enum_members(&ty)?
+                    self.enum_members_of(ty)?
                         .map(|(name, _)| name.to_owned())
                         .collect::<Vec<_>>(),
                 )

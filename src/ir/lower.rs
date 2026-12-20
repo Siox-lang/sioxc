@@ -132,12 +132,8 @@ pub fn lower_in(
         .filter(|&family| l.family_signed(family))
         .collect();
     for &family in &l.array_families {
-        if let Some((key, element)) = l
-            .free_fns
-            .nominal_type_key(family)
-            .zip(l.family_element_enum(family))
-        {
-            l.out.array_element_of_family.insert(key, element);
+        if let Some(element) = l.family_element_enum(family) {
+            l.out.array_element_of_family.insert(family, element);
         }
     }
     // Retain concrete declaration shapes even when no instance flattens that
@@ -369,7 +365,7 @@ struct Lowering<'a> {
     inline_depth: std::cell::Cell<u32>,
     /// The methods (`(type, "lt")`) being inlined. Inside a comparison
     /// method, the comparison it answers is the built-in one.
-    inlining_methods: std::cell::RefCell<Vec<(String, String)>>,
+    inlining_methods: std::cell::RefCell<Vec<(Option<ImplOwner>, String)>>,
     /// Structs whose fields are currently being expanded, so a cyclic
     /// derivation terminates instead of overflowing the stack.
     expanding_structs: std::cell::RefCell<std::collections::HashSet<DefId>>,
@@ -443,7 +439,7 @@ struct Lowering<'a> {
     /// Type-family of each generic-fn parameter during inlining (param name ->
     /// the concrete argument's family), so operator dispatch in the body uses
     /// the caller's type (e.g. signed's signed `Ord`, not the kernel compare).
-    param_types: std::cell::RefCell<HashMap<String, String>>,
+    param_types: std::cell::RefCell<HashMap<String, ImplOwner>>,
     /// Parameters of the function currently being inlined whose *declared*
     /// type is the kernel `integer`.
     ///
@@ -518,16 +514,16 @@ struct Lowering<'a> {
     hardware: HardwareDraft,
     /// Signal name -> id, valid while lowering a single entity.
     locals: HashMap<String, SignalId>,
-    /// Local name -> its enum type name (operator-impl operands).
-    local_enum: HashMap<String, String>,
-    /// Local name -> its struct type name (multi-signal operands/targets).
-    /// Applied views store the view name here so method dispatch uses the
+    /// Local name -> its enum type (operator-impl operands).
+    local_enum: HashMap<String, ImplOwner>,
+    /// Local name -> its struct type (multi-signal operands/targets).
+    /// Applied views store the view here so method dispatch uses the
     /// view's nominal interface rather than the backing struct.
-    local_struct: HashMap<String, String>,
+    local_struct: HashMap<String, ImplOwner>,
     /// Local name -> its backing struct representation. This differs from
     /// `local_struct` for an applied view (`Controller Bus`): methods dispatch
     /// on `Controller`, while reads of the aggregate bind all fields of `Bus`.
-    local_struct_repr: HashMap<String, String>,
+    local_struct_repr: HashSet<String>,
     /// Locals of the symbol base type `Char`.
     local_char: std::collections::HashSet<String>,
     /// Array-typed locals -> their ordered element indices (whole-array
@@ -569,20 +565,20 @@ struct Lowering<'a> {
     /// value expression). Lets the conflicting-driver error point at each
     /// contributing connection instead of naming only the signal.
     ctx_span: HashMap<u32, crate::diag::Span>,
-    /// Signal -> declared type name (enum / unsigned / signed), for Resolve lookup.
-    sig_type: HashMap<u32, String>,
+    /// Signal -> declared type (enum / unsigned / signed), for Resolve lookup.
+    sig_type: HashMap<u32, ImplOwner>,
     /// Nominal array families (`struct F([Logic])`), by declaration. Unsigned
     /// and signed are just the first two; the family set is read from
     /// declarations, and a namesake is a different family.
     array_families: std::collections::HashSet<DefId>,
-    /// Numeric-vector locals -> the family name, for operator-impl dispatch
+    /// Numeric-vector locals -> the family, for operator-impl dispatch
     /// (kernel `integer`/`real` keep builtin operators; unsigned/signed live in std).
-    local_numeric: HashMap<String, String>,
+    local_numeric: HashMap<String, ImplOwner>,
 }
 
 /// One local's earlier entries in the parameter type tables: its name, family,
 /// width and kernel-integer flag before its `let` replaced them.
-type LocalTypeSave = (String, Option<String>, Option<u32>, bool);
+type LocalTypeSave = (String, Option<ImplOwner>, Option<u32>, bool);
 
 /// A lowered value: a scalar expression, or one expression per struct field
 /// (a struct-typed value has no single-signal representation).

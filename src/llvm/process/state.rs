@@ -1032,6 +1032,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             | ProcessValueKind::Signal { .. }
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
+            | ProcessValueKind::Associated { .. }
             | ProcessValueKind::Default
             | ProcessValueKind::Attribute { .. }
             | ProcessValueKind::Invalid => false,
