@@ -285,23 +285,29 @@ fn process_functions<'a>(
 /// Indexed/generic substitution remains the type checker's job; this fallback
 /// exists so an inlined result retains an explicit `integer`, `real`, `Char`,
 /// enum, or struct identity in backend-independent Process IR.
+/// Whether a written type is the kernel `Char`, through aliases: a user type
+/// spelled `Char` is not text.
+fn is_kernel_char(ty: &ast::Type, context: &LoweringContext<'_>) -> bool {
+    let kernel = context.resolved.builtin("Char");
+    kernel.is_some() && context.functions.declarations().scalar_type_id(ty) == kernel
+}
+
 fn declared_process_type(ty: &ast::Type, resolved: &Resolved) -> Option<crate::types::Ty> {
     let ast::Type::Path(path) = ty else {
         return None;
     };
-    match path.segments.last()?.text.as_str() {
-        "integer" => Some(crate::types::Ty::Integer),
-        "natural" => Some(crate::types::Ty::Natural),
-        "real" => Some(crate::types::Ty::Real),
-        "Char" => Some(crate::types::Ty::Char),
-        _ => {
-            let definition = resolved.resolved(path.span)?;
-            matches!(
-                resolved.def(definition)?.kind,
-                crate::resolve::DefKind::Struct | crate::resolve::DefKind::Enum
-            )
-            .then_some(crate::types::Ty::named(definition))
-        }
+    // The kernel the path resolves to, never a user type spelled like one.
+    let definition = resolved.resolved(path.span)?;
+    match resolved.builtin_name(definition) {
+        Some("integer") => Some(crate::types::Ty::Integer),
+        Some("natural") => Some(crate::types::Ty::Natural),
+        Some("real") => Some(crate::types::Ty::Real),
+        Some("Char") => Some(crate::types::Ty::Char),
+        _ => matches!(
+            resolved.def(definition)?.kind,
+            crate::resolve::DefKind::Struct | crate::resolve::DefKind::Enum
+        )
+        .then_some(crate::types::Ty::named(definition)),
     }
 }
 
@@ -5398,8 +5404,10 @@ fn display_function<'a>(
         .iter()
         .find(|parameter| !parameter.is_self)
         .and_then(|parameter| parameter.ty.as_ref());
-    let takes_formatter = matches!(formatter, Some(ast::Type::Path(path))
-        if path.segments.last().is_some_and(|segment| segment.text == "Formatter"));
+    let takes_formatter = formatter.is_some_and(|ty| {
+        let declared = context.functions.declarations().scalar_type_id(ty);
+        declared.is_some() && declared == context.resolved.lang("formatter")
+    });
     (takes_formatter && function.body.is_some() && function.ret.is_none()).then_some(function)
 }
 
@@ -8872,8 +8880,8 @@ fn apply_process_declared_ranges(
         // `integer<0..9>`: the checked type is `integer`, the range a
         // constraint the local keeps for its runtime check (#165).
         ast::Type::Generic { base, args, .. }
-            if matches!(base.as_ref(), ast::Type::Path(path)
-                if path.segments.last().is_some_and(|segment| segment.text == "integer")) =>
+            if context.functions.declarations().scalar_type_id(base)
+                == context.resolved.builtin("integer") =>
         {
             if let (
                 [ast::GenericArg::Positional(ast::Expr::Range { lo, hi, .. })],
@@ -8917,8 +8925,7 @@ fn sized_by_value(
         span,
     }) = declaration.ty.as_ref()
     {
-        let text = matches!(base.as_ref(), ast::Type::Path(path)
-            if path.segments.last().is_some_and(|segment| segment.text == "Char"));
+        let text = is_kernel_char(base, context);
         let value = declaration.value.as_ref()?;
         if text {
             return None;
@@ -13615,8 +13622,7 @@ fn expand_process_function(
     // no layout and the call could not be stored or printed (#778). (A
     // `-> String` is runtime text and keeps its context.)
     let unsized_text = matches!(&function.ret, Some(ast::Type::Indexed { base, index: None, .. })
-        if matches!(base.as_ref(), ast::Type::Path(path)
-            if path.segments.last().is_some_and(|segment| segment.text == "Char")));
+        if is_kernel_char(base, context));
     let return_type = match declared {
         _ if unsized_text => None,
         Some(

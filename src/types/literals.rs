@@ -447,21 +447,7 @@ impl<'a> Checker<'a> {
     /// Check a value against a ranged numeric's declared domain, so an
     /// out-of-range constant is rejected at compile time.
     pub(super) fn check_value_range(&mut self, decl_ty: &Type, value: &Expr) {
-        let Some(resolved) = self.declarations.normalize_type(decl_ty) else {
-            return;
-        };
-        let t = resolved.as_ref();
-        let Type::Generic { base, args, .. } = t else {
-            return;
-        };
-        let Type::Path(p) = base.as_ref() else { return };
-        if p.segments.last().map(|s| s.text.as_str()) != Some("integer") {
-            return;
-        }
-        let [GenericArg::Positional(Expr::Range { lo, hi, .. })] = args.as_slice() else {
-            return;
-        };
-        let (Some(a), Some(b)) = (signed_lit(lo), signed_lit(hi)) else {
+        let Some((a, b)) = self.declared_range(decl_ty) else {
             return;
         };
         let (min, max) = (a.min(b), a.max(b));

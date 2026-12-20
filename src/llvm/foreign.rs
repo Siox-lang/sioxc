@@ -190,13 +190,14 @@ fn aggregate_type<'c>(
         Some(LeafKind::Int { bytes, signed })
     };
     let kind = match &layout.kind {
-        // `c_float` is a `real` by type; its name says it is a C `float`.
+        // `c_float` is a `real` by type; lowering marks the lang item's
+        // layout (a user type spelled `c_float` keeps its own key).
         LayoutKind::Scalar {
             width: 64,
             domain: ScalarDomain::Real,
             nominal: Some(name),
             ..
-        } if name.rsplit("::").next() == Some("c_float") => Some(LeafKind::Float),
+        } if name == crate::ir::C_FLOAT_NOMINAL => Some(LeafKind::Float),
         LayoutKind::Scalar {
             width,
             domain: ScalarDomain::Real,

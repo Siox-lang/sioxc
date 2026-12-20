@@ -473,7 +473,7 @@ impl<'a> Lowering<'a> {
                     domain,
                     owner: nominal.then(|| self.free_fns.type_head_id(&ty)).flatten(),
                     nominal: if c_float {
-                        Some("std::ffi::c_float".to_string())
+                        Some(crate::ir::C_FLOAT_NOMINAL.to_string())
                     } else {
                         head.filter(|_| nominal)
                     },

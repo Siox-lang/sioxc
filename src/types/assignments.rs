@@ -880,11 +880,9 @@ impl<'a> Checker<'a> {
         let mut bindings = HashMap::new();
         let mut key = Some(Vec::new());
         for gp in generics {
-            let value_parameter = gp
-                .bound
-                .as_ref()
-                .and_then(type_head_name)
-                .is_some_and(|head| head == "integer");
+            let value_parameter = gp.bound.as_ref().is_some_and(|bound| {
+                self.declarations.scalar_type_id(bound) == self.resolved.builtin("integer")
+            });
             if value_parameter {
                 continue;
             }
