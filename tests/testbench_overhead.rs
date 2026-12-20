@@ -521,7 +521,6 @@ fn only_a_local_an_await_crosses_stays_a_global() {
 
 /// A loop whose bounds are constants steps one way: LLVM counts it and
 /// unrolls it. Its cursor stepped up or down by a compare made each time.
-/// Too long to unroll before LLVM, it stays a loop.
 #[test]
 fn a_constant_range_loop_steps_one_way() {
     let ir = process_ir(
@@ -529,8 +528,8 @@ fn a_constant_range_loop_steps_one_way() {
         &testbench(
             "steps",
             "let t: integer = 0;\n\
-             for i in 0..4999 { t = t + i; }\n\
-             assert!(t == 12497500, \"t\");",
+             for i in 0..3 { t = t + i; }\n\
+             assert!(t == 6, \"t\");",
         ),
         "check",
     );

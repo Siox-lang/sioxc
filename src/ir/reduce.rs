@@ -1,18 +1,23 @@
-//! The reduction: a process's control flow, simplified by what its source
-//! fixes before it runs. Step 1 of `docs/proposals/one-pipeline.md`.
+//! The reduction: a testbench process's control flow, simplified by what its
+//! source fixes before it runs, so the IR LLVM is given is in proportion to
+//! the work. Step 1 of `docs/proposals/one-pipeline.md`.
 //!
-//! A local is read as the value last written to it, where that value cannot
-//! have changed since: a constant, or a computation of constants, signals and
-//! storage with no call and nothing that can fail. A branch or `match` on a
-//! constant takes its arm. A `for` over a constant range with no `await` in
-//! it is unrolled within a budget, its variable a constant in each copy. An
-//! index the pass knows is in range loses its check. What can no longer run,
-//! and a write nothing reads, are dropped, and a branch left with nothing to
-//! do joins its two arms.
+//! The simulation compiles a process as the code it is written as, as GHDL
+//! and NVC do: loops stay loops, for LLVM to unroll where that pays. What
+//! this pass removes is what the source already decides:
 //!
-//! Std's bit helpers (`count_ones`, `leading_zeros`) loop over a vector's
-//! length and test `k < x::length` at each step. Hardware decides all of that
-//! as it compiles; a testbench ran it, loop by loop, every time.
+//! - a local is read as the value last written to it, where that value cannot
+//!   have changed since: a constant, or a computation of constants, signals
+//!   and storage with no call and nothing that can fail;
+//! - arithmetic on constants is a constant, and a branch or `match` on one
+//!   takes its arm;
+//! - an index whose range is known to fit loses its check. A loop's variable
+//!   lies in the loop's range, a branch bounds what it compares, and a check
+//!   that passed holds until what it checked may change. A ranged local's
+//!   declared range is not one a read may count on: a write out of it
+//!   latches a failure and the process goes on;
+//! - what can no longer run, and a write nothing reads, are dropped, and a
+//!   branch left with nothing to do joins its arms.
 //!
 //! Only procedural processes are reduced: the evaluator reduces hardware as
 //! it lowers it. A debugger build keeps a testbench as written.
@@ -34,12 +39,8 @@ use crate::types::Ty;
 use ProcessBinaryOp as Op;
 use ProcessValueKind as Kind;
 
-/// What one loop's copies may hold, counted in instructions and blocks.
-const LOOP_BUDGET: usize = 4096;
-/// What unrolling may add to one process, in the same count.
-const PROCESS_BUDGET: usize = 65536;
-/// Rounds of propagation and unrolling: a loop nested in another is
-/// unrolled the round after the loop around it fixes its bounds.
+/// Rounds of propagation and cleanup: each makes longer blocks, in which
+/// more is read as written.
 const ROUNDS: usize = 16;
 
 /// What a value reads and does, as bits of [`Reducer::flags`].
@@ -110,10 +111,6 @@ struct Reducer<'a> {
     ranged: Vec<bool>,
     /// [`flag`]s of each value, by value id.
     flags: Vec<u8>,
-    /// What unrolling has added so far.
-    grown: usize,
-    /// A read of each local of this process, once one is asked for.
-    places: Option<HashMap<ProcessLocalId, ProcessValueId>>,
 }
 
 impl<'a> Reducer<'a> {
@@ -157,44 +154,10 @@ impl<'a> Reducer<'a> {
             scalar,
             ranged,
             flags: Vec::new(),
-            grown: 0,
-            places: None,
         }
     }
 
     fn run(&mut self) {
-        for _ in 0..ROUNDS {
-            let facts = self.facts();
-            let loops = self.rewrite(&facts);
-            let numbers = self.compact();
-            // Inner loops first: a loop around them then copies them unrolled.
-            let mut loops: Vec<_> = loops
-                .into_iter()
-                .filter_map(|(header, values)| {
-                    let header = numbers.get(header.0 as usize).copied().unwrap_or(header);
-                    (header.0 != u32::MAX).then_some((header, values))
-                })
-                .filter_map(|(header, values)| {
-                    let ProcessTerminator::For { body, .. } =
-                        self.process.blocks[header.0 as usize].terminator
-                    else {
-                        return None;
-                    };
-                    let region = self.loop_region(header, body)?;
-                    Some((region.len(), header, values))
-                })
-                .collect();
-            loops.sort_by_key(|(size, header, _)| (*size, header.0));
-            let mut unrolled = false;
-            for (_, header, values) in loops {
-                unrolled |= self.unroll(header, &values);
-            }
-            if !unrolled {
-                break;
-            }
-            self.compact();
-        }
-        // Each pass makes longer blocks, in which more is read as written.
         for _ in 0..ROUNDS {
             let before = self.size();
             let facts = self.facts();
@@ -1235,10 +1198,8 @@ impl<'a> Reducer<'a> {
     // ----- rewriting ---------------------------------------------------------------
 
     /// Read each local as what it is known to hold, and take the arm of each
-    /// branch and `match` that is decided. Returns the loops whose ranges are
-    /// constant, with the values their variables take.
-    fn rewrite(&mut self, facts: &[Option<Env>]) -> Vec<(ProcessBlockId, Vec<i128>)> {
-        let mut loops = Vec::new();
+    /// branch and `match` that is decided.
+    fn rewrite(&mut self, facts: &[Option<Env>]) {
         for (block, known) in facts.iter().enumerate() {
             let Some(mut env) = known.clone() else {
                 continue;
@@ -1297,24 +1258,6 @@ impl<'a> Reducer<'a> {
                         },
                     }
                 }
-                ProcessTerminator::For {
-                    local,
-                    iterable,
-                    body,
-                    exit,
-                    span,
-                } => {
-                    if let Some(values) = self.range_values(iterable, &env) {
-                        loops.push((ProcessBlockId(block as u32), values));
-                    }
-                    ProcessTerminator::For {
-                        local,
-                        iterable,
-                        body,
-                        exit,
-                        span,
-                    }
-                }
                 ProcessTerminator::Suspend {
                     operation,
                     arguments,
@@ -1347,7 +1290,6 @@ impl<'a> Reducer<'a> {
             };
             self.process.blocks[block].terminator = terminator;
         }
-        loops
     }
 
     /// `instruction` reading what `env` knows. One that calls something
@@ -1437,8 +1379,8 @@ impl<'a> Reducer<'a> {
         }
     }
 
-    /// The values a `for` over `iterable` gives its variable, when its
-    /// bounds are known: inclusive, stepping toward the right bound.
+    /// The least and greatest number a `for` over `iterable` gives its
+    /// variable, when its bounds are known.
     fn loop_range(&self, iterable: ProcessValueId, env: &Env) -> Option<(i128, i128)> {
         let Kind::Range {
             left: Some(left),
@@ -1452,203 +1394,6 @@ impl<'a> Reducer<'a> {
         // Bounds are taken as signed 64-bit numbers.
         let signed = (i128::from(i64::MIN), i128::from(i64::MAX));
         (intersect(range, signed)? == range).then_some(range)
-    }
-
-    fn range_values(&self, iterable: ProcessValueId, env: &Env) -> Option<Vec<i128>> {
-        let Kind::Range {
-            left: Some(left),
-            right: Some(right),
-        } = self.ir.values.get(iterable.0 as usize)?.kind
-        else {
-            return None;
-        };
-        let (left, right) = (self.eval(left, env)?, self.eval(right, env)?);
-        let count = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
-        if count > LOOP_BUDGET {
-            return None;
-        }
-        Some(if left <= right {
-            (left..=right).collect()
-        } else {
-            (right..=left).rev().collect()
-        })
-    }
-
-    // ----- unrolling ---------------------------------------------------------------
-
-    /// Unroll the loop `header` heads into one copy of its body per value of
-    /// its variable. A loop that suspends, that is entered other than through
-    /// its header, or whose copies would exceed the budget stays a loop.
-    fn unroll(&mut self, header: ProcessBlockId, values: &[i128]) -> bool {
-        let ProcessTerminator::For {
-            local,
-            body,
-            exit,
-            span,
-            ..
-        } = self.process.blocks[header.0 as usize].terminator
-        else {
-            return false;
-        };
-        // The header's own statements would run once per iteration.
-        if !self.process.blocks[header.0 as usize]
-            .instructions
-            .is_empty()
-        {
-            return false;
-        }
-        let Some(region) = self.loop_region(header, body) else {
-            return false;
-        };
-        // A copy of the body would share its calls' values with the others,
-        // and the emitter builds a value once where one block leads to the
-        // next: a call with an effect would run only in the first copy.
-        let read: Vec<ProcessValueId> = region
-            .iter()
-            .flat_map(|block| {
-                let block = &self.process.blocks[block.0 as usize];
-                block
-                    .instructions
-                    .iter()
-                    .flat_map(process_instruction_values)
-                    .chain(process_terminator_values(&block.terminator))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        if read.into_iter().any(|value| self.has(value, flag::EFFECT)) {
-            return false;
-        }
-        let cost: usize = region
-            .iter()
-            .map(|block| self.process.blocks[block.0 as usize].instructions.len() + 1)
-            .sum();
-        let added = cost.saturating_mul(values.len());
-        if added > LOOP_BUDGET || self.grown + added > PROCESS_BUDGET {
-            return false;
-        }
-        // The variable, as the body reads it: none, when it reads it nowhere.
-        let place = self.place(local);
-        if place.is_some() && !self.numeric[local.0 as usize] {
-            return false;
-        }
-        self.grown += added;
-        let copies: Vec<(ProcessBlockId, HashMap<ProcessBlockId, ProcessBlockId>)> = values
-            .iter()
-            .map(|_| {
-                let entry = self.process.push_block();
-                let blocks = region
-                    .iter()
-                    .map(|block| (*block, self.process.push_block()))
-                    .collect();
-                (entry, blocks)
-            })
-            .collect();
-        for (index, (entry, blocks)) in copies.iter().enumerate() {
-            let next = copies.get(index + 1).map_or(exit, |(entry, _)| *entry);
-            let mut instructions = Vec::new();
-            if let Some(place) = place {
-                let value = self.constant_like(place, values[index]);
-                instructions.push(ProcessInstruction::Assign {
-                    semantics: ProcessAssignment::ImmediateLocal,
-                    driver_context: None,
-                    target: place,
-                    value,
-                    span,
-                });
-            }
-            let entry_block = &mut self.process.blocks[entry.0 as usize];
-            entry_block.instructions = instructions;
-            entry_block.terminator = ProcessTerminator::Goto(blocks[&body]);
-            for (original, copy) in blocks {
-                let mut block = self.process.blocks[original.0 as usize].clone();
-                block.id = *copy;
-                retarget(&mut block.terminator, |target| {
-                    if target == header {
-                        next
-                    } else {
-                        blocks.get(&target).copied().unwrap_or(target)
-                    }
-                });
-                self.process.blocks[copy.0 as usize] = block;
-            }
-        }
-        self.process.blocks[header.0 as usize].terminator =
-            ProcessTerminator::Goto(copies.first().map_or(exit, |(entry, _)| *entry));
-        true
-    }
-
-    /// The blocks of the loop `header` heads: those that `body` reaches and
-    /// that come back to the header, none of them reached from outside but
-    /// through the header, and none suspending.
-    fn loop_region(
-        &self,
-        header: ProcessBlockId,
-        body: ProcessBlockId,
-    ) -> Option<Vec<ProcessBlockId>> {
-        let predecessors = self.predecessors();
-        let mut reached = HashSet::new();
-        let mut stack = vec![body];
-        while let Some(block) = stack.pop() {
-            if block == header || !reached.insert(block) {
-                continue;
-            }
-            stack.extend(successors(
-                &self.process.blocks[block.0 as usize].terminator,
-            ));
-        }
-        let mut region = HashSet::new();
-        let mut stack: Vec<_> = predecessors[header.0 as usize]
-            .iter()
-            .copied()
-            .filter(|block| reached.contains(block))
-            .collect();
-        while let Some(block) = stack.pop() {
-            if !reached.contains(&block) || !region.insert(block) {
-                continue;
-            }
-            stack.extend(
-                predecessors[block.0 as usize]
-                    .iter()
-                    .copied()
-                    .filter(|block| *block != header),
-            );
-        }
-        if !region.contains(&body) {
-            return None;
-        }
-        for block in &region {
-            if matches!(
-                self.process.blocks[block.0 as usize].terminator,
-                ProcessTerminator::Suspend { .. }
-            ) {
-                return None;
-            }
-            let entered_from_outside = predecessors[block.0 as usize]
-                .iter()
-                .any(|from| !(region.contains(from) || *from == header && *block == body));
-            if entered_from_outside {
-                return None;
-            }
-        }
-        let mut region: Vec<_> = region.into_iter().collect();
-        region.sort_unstable_by_key(|block| block.0);
-        Some(region)
-    }
-
-    /// A read of `local` already in the arena, to write it through.
-    fn place(&mut self, local: ProcessLocalId) -> Option<ProcessValueId> {
-        if self.places.is_none() {
-            let mut places = HashMap::new();
-            for (index, value) in self.ir.values.iter().enumerate() {
-                if let Kind::Local { process, local } = value.kind {
-                    if process == self.process.id {
-                        places.entry(local).or_insert(ProcessValueId(index as u32));
-                    }
-                }
-            }
-            self.places = Some(places);
-        }
-        self.places.as_ref()?.get(&local).copied()
     }
 
     fn predecessors(&self) -> Vec<Vec<ProcessBlockId>> {

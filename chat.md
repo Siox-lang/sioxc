@@ -974,3 +974,12 @@ forwarded into an operand's place the emitter cannot build it in ("direct
 Process IR lowering is incomplete"), so only scalar locals forward now; and
 an unrolled loop's copies shared an effectful call's value, which the
 emitter built once, so a loop with an effect stays a loop.
+
+Step 2 on the same branch (owner's direction, 2026-12-20: simulate as GHDL
+and NVC do, and leave turning a design into a circuit to a later RTL
+conversion): the unroller leaves the simulation pass, which keeps loops
+for LLVM. It stays in the history of `afc9e644` for the RTL side. Over the
+corpus, IR before LLVM's passes falls from 177,686 to 173,457 and grows in
+no file; machine code falls from 87,678 to 87,192. LLVM does not unroll
+std's bit loops: `count_ones` on an `unsigned<8>` is 191 machine
+instructions, as before the pass (46 with the unroller).

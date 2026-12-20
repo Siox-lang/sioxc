@@ -1,12 +1,12 @@
 //! The reduction (`docs/proposals/one-pipeline.md`, step 1): a testbench's
 //! control flow, simplified by what its source fixes before it runs.
 //!
-//! Std's bit helpers loop over a vector's length and test `k < x::length` at
-//! each step. Hardware decided all of that as it compiled; a testbench ran
-//! the loops: `x.count_ones()` on an `unsigned<8>` took 18 machine
-//! instructions in hardware and over 200 in a testbench. A loop over a
-//! constant range with no `await` in it is now unrolled and its guards
-//! decided, and a local is read as the value last written to it.
+//! The simulation runs a process as the code it is, as GHDL and NVC do, and
+//! leaves loops to LLVM. What the source decides goes: a local is read as
+//! the value last written to it, decided branches become jumps, and an index
+//! whose range is known to fit is not checked again at each read: a loop's
+//! variable lies in its range, a ranged local in its own, and a check that
+//! passed holds until its index changes.
 //!
 //! What a testbench prints, fails on and waits for stays the same; a
 //! debugger build keeps the testbench as written.
@@ -29,15 +29,24 @@ fn sioxc(arguments: &[&str], name: &str, source: &str) -> (String, bool) {
     (text, output.status.success())
 }
 
-/// The Process IR a test executable of `source` is built from.
-fn test_ir(name: &str, source: &str, debug: bool) -> String {
-    let mut arguments = vec!["--test", "--emit", "ir"];
+/// The index checks the LLVM IR of `source`'s test executable makes in
+/// process `process`.
+#[cfg(feature = "llvm")]
+fn index_checks(name: &str, source: &str, process: u32, debug: bool) -> usize {
+    let mut arguments = vec!["--test", "--emit", "llvm-ir"];
     if debug {
         arguments.push("--debug");
     }
     let (text, built) = sioxc(&arguments, name, source);
     assert!(built, "{text}");
-    text
+    let body = text
+        .split(&format!("define internal i8 @sx.process.{process}("))
+        .nth(1)
+        .and_then(|body| body.split("\n}\n").next())
+        .expect("the process");
+    body.lines()
+        .filter(|line| line.contains("store") && line.contains("@index_error"))
+        .count()
 }
 
 /// Compile `source` as a test, run it, and return what both printed.
@@ -84,20 +93,7 @@ impl T {
 "#;
 
 #[test]
-fn a_loop_over_a_constant_range_is_unrolled() {
-    let ir = test_ir("bits_ir", BITS, false);
-    assert!(ir.contains("[T::check]"), "{ir}");
-    assert!(!ir.contains("For {"), "a loop is left:\n{ir}");
-}
-
-#[test]
-fn a_debug_build_keeps_the_loops() {
-    let ir = test_ir("bits_debug_ir", BITS, true);
-    assert!(ir.contains("For {"), "{ir}");
-}
-
-#[test]
-fn unrolled_bit_methods_give_the_same_counts() {
+fn bit_methods_give_the_same_counts() {
     if !have_clang() {
         return;
     }
@@ -107,7 +103,8 @@ fn unrolled_bit_methods_give_the_same_counts() {
     assert!(text.contains("1 passed"), "{text}");
 }
 
-/// A loop that waits stays a loop; what it computes stays the same.
+/// Loops, nested, reversed, of one step, around an `await`, and through
+/// functions; what they compute stays the same.
 const LOOPS: &str = r#"module loops;
 
 fn first_set(x: unsigned) -> integer {
@@ -172,12 +169,6 @@ impl T {
     }
 }
 "#;
-
-#[test]
-fn a_loop_that_waits_stays_a_loop() {
-    let ir = test_ir("loops_ir", LOOPS, false);
-    assert_eq!(ir.matches("For {").count(), 1, "{ir}");
-}
 
 #[test]
 fn reduced_loops_compute_what_they_did() {
@@ -413,21 +404,16 @@ impl T {{
 #[cfg(feature = "llvm")]
 #[test]
 fn an_index_whose_range_is_known_is_not_checked() {
-    let (text, built) = sioxc(&["--test", "--emit", "llvm-ir"], "ranges_ll", &ranges(3));
-    assert!(built, "{text}");
-    let check = text
-        .split("define internal i8 @sx.process.1(")
-        .nth(1)
-        .and_then(|body| body.split("\n}\n").next())
-        .expect("the check process");
     // Left: `x[j]`, since nothing before it bounds `n` (`y[j]` then needs
     // none), and `x[r]` and `y[r]`. `r`'s declared range is not one a read
     // may count on: a write out of it is reported later, and goes on.
-    let checks = check
-        .lines()
-        .filter(|line| line.contains("store") && line.contains("@index_error"))
-        .count();
-    assert_eq!(checks, 3, "{check}");
+    assert_eq!(index_checks("ranges_ll", &ranges(3), 1, false), 3);
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_debug_build_keeps_every_check() {
+    assert_eq!(index_checks("ranges_debug_ll", &ranges(3), 1, true), 6);
 }
 
 #[test]
