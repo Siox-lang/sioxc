@@ -827,7 +827,7 @@ fn inline_call_once(
             (
                 match selected {
                     Some(id) => context.functions.impl_method(id),
-                    None => context.functions.get_associated(&owner, &field),
+                    None => context.functions.get_associated_of(owner, &field),
                 }?,
                 Some(base),
             )

@@ -155,3 +155,43 @@ impl T {{
         );
     }
 }
+
+/// A struct `a::Foo` and a view `v::Foo` share a lowering key spelling; a
+/// testbench selects the struct's operator and method by the value's own
+/// declaration, not by that spelling (which named both and so neither).
+#[test]
+fn a_view_namesake_of_a_struct_leaves_its_impls_selectable() {
+    let struct_module = "module a;
+use std::ops::Add;
+pub struct Foo { pub value: integer }
+impl Add<Foo, integer> for Foo {
+    fn add(rhs: Foo) -> integer { return self.value + rhs.value + 100; }
+}
+impl Foo {
+    pub fn get() -> integer { return self.value * 3; }
+}
+";
+    let view_module = "module v;
+pub struct Wire { pub data: integer }
+pub view Foo for Wire { data out }
+";
+    let report = run(
+        "view",
+        &[("a.siox", struct_module), ("v.siox", view_module)],
+        "module probe;
+use a::Foo;
+use V = v::Foo;
+use v::Wire;
+#[test] entity T {}
+impl T {
+    process {
+        let x: Foo = { .value = 5 };
+        let w: Wire V;
+        let s: integer = x + x;
+        let g: integer = x.get();
+        print!(\"|TB {} {}|\", s, g);
+    }
+}",
+    );
+    assert!(report.contains("|TB 110 15|"), "{report}");
+}

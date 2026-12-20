@@ -289,8 +289,11 @@ impl<'a> Lowering<'a> {
                     let value = args
                         .get(1)
                         .and_then(|argument| self.operand_type_name(argument));
-                    self.free_fns
-                        .get_index_assignment(&family, input.as_deref(), value.as_deref())
+                    self.free_fns.get_index_assignment(
+                        self.free_fns.type_key_owner(&family),
+                        input.as_deref(),
+                        value.as_deref(),
+                    )
                 } else {
                     self.find_method(&family, method, input.as_deref())
                 }

@@ -4009,11 +4009,13 @@ fn ufcs_method(
     // Typed as the method call types its receiver: by its lowered value.
     let value = value_ref(receiver, process, context);
     let ty = process_value_type(value, context)?;
-    let ty_key = process_type_key(&ty, context)?;
-    let by_name = context.functions.get_associated(&ty_key, &method.text)?;
+    let owner = process_impl_owner(&ty, context)?;
+    let by_name = context
+        .functions
+        .get_associated_of(Some(owner), &method.text)?;
     let qualified = context
         .functions
-        .get_trait_associated(&ty_key, trait_, &method.text);
+        .get_trait_associated(owner, trait_, &method.text);
     if qualified.is_some_and(|qualified| !std::ptr::eq(qualified, by_name)) {
         return None;
     }
@@ -4357,12 +4359,12 @@ fn inline_process_procedure_call(
                         .and_then(|ty| process_type_key(ty, context))
                 };
                 context.functions.get_index_assignment(
-                    &owner,
+                    owner,
                     argument_key(0).as_deref(),
                     argument_key(1).as_deref(),
                 )?
             } else {
-                context.functions.get_associated(&owner, &field.text)?
+                context.functions.get_associated_of(owner, &field.text)?
             };
             (function, Some(receiver))
         }
@@ -5376,8 +5378,8 @@ fn display_function<'a>(
     context: &LoweringContext<'a>,
 ) -> Option<&'a ast::FnDecl> {
     let ty = process_value_type(value, context)?;
-    let owner = process_type_key(&ty, context)?;
-    let function = context.functions.get_associated(&owner, "fmt")?;
+    let owner = process_impl_owner(&ty, context)?;
+    let function = context.functions.get_associated_of(Some(owner), "fmt")?;
     let formatter = function
         .params
         .iter()
@@ -7264,10 +7266,10 @@ fn match_needs_guards(
     }
     let matches = scrutinee_type
         .and_then(|ty| match ty {
-            crate::types::Ty::Array { elem, .. } => process_type_key(elem, context),
+            crate::types::Ty::Array { elem, .. } => process_impl_owner(elem, context),
             _ => None,
         })
-        .and_then(|owner| context.functions.get_associated(&owner, "matches"))
+        .and_then(|owner| context.functions.get_associated_of(Some(owner), "matches"))
         .is_some();
     matches!(scrutinee_type, Some(crate::types::Ty::Tuple(_)))
         || arms.iter().any(|arm| guarded(&arm.pattern, matches))
@@ -7410,8 +7412,10 @@ fn element_match<'a>(
         return None;
     };
     let element_type = layout_key_type(element, context.functions)?;
-    let owner = process_type_key(&element_type, context)?;
-    let function = context.functions.get_associated(&owner, "matches")?;
+    let owner = process_impl_owner(&element_type, context)?;
+    let function = context
+        .functions
+        .get_associated_of(Some(owner), "matches")?;
     // An element read is the element type's whole value (a `Logic`
     // discriminant), not the vector's one value bit.
     let element_layout = process_layout_for_type(&element_type, layout.span, context)?;
@@ -7467,14 +7471,14 @@ fn compare_values(
     let symbol = crate::syntax::pretty::bin_op(&operator);
     if let Some(owner) = left_type
         .as_ref()
-        .and_then(|ty| process_type_key(ty, context))
+        .and_then(|ty| process_impl_owner(ty, context))
     {
         let input = right_type
             .as_ref()
             .and_then(|ty| process_type_key(ty, context));
         if let Some(selected) = context
             .functions
-            .select_binary_operator(symbol, &owner, input.as_deref())
+            .select_binary_operator(symbol, owner, input.as_deref())
             .filter(|selected| {
                 !context.active_function(FunctionInstance::operator(*selected).key())
             })
@@ -7856,8 +7860,10 @@ fn match_metavalue_warning(
         return None;
     };
     let element_type = layout_key_type(element, context.functions)?;
-    let owner = process_type_key(&element_type, context)?;
-    let check = context.functions.get_associated(&owner, "unknown")?;
+    let owner = process_impl_owner(&element_type, context)?;
+    let check = context
+        .functions
+        .get_associated_of(Some(owner), "unknown")?;
     // An element read is the element type's whole value (a `Logic`
     // discriminant), not the vector's one value bit.
     let element_layout = process_layout_for_type(&element_type, layout.span, context)?;
@@ -9390,6 +9396,18 @@ fn process_type_owner(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> O
     }
 }
 
+/// [`process_type_owner`] as the owner implementations are registered under.
+fn process_impl_owner(
+    ty: &crate::types::Ty,
+    context: &LoweringContext<'_>,
+) -> Option<crate::ir::ImplOwner> {
+    Some(
+        context
+            .functions
+            .impl_owner_of(process_type_owner(ty, context)?),
+    )
+}
+
 /// Method dispatch retains the applied view while value lowering retains the
 /// backing struct's storage type. Borrow the layout rather than cloning it.
 fn process_view_method_owner<'a>(
@@ -9417,30 +9435,29 @@ fn process_method_owner(
     receiver: ProcessValueId,
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
-) -> String {
-    process_view_method_owner(receiver, process, context.process_ir)
-        .map(str::to_owned)
-        .or_else(|| {
-            let span = context.process_ir.values.get(receiver.0 as usize)?.span;
-            let Some(crate::types::Ty::Named(owner, _)) = context.typed.expr_type(span) else {
-                return None;
-            };
-            (context.resolved.kind_of(*owner) == Some(crate::resolve::DefKind::View))
-                .then(|| context.functions.nominal_type_key(*owner))
-                .flatten()
-        })
-        .or_else(|| process_type_key(&process_value_type(receiver, context)?, context))
+) -> Option<crate::ir::ImplOwner> {
+    // The applied view a layout records is its lowering key.
+    if let Some(view) = process_view_method_owner(receiver, process, context.process_ir) {
+        return context.functions.type_key_owner(view);
+    }
+    let span = context.process_ir.values.get(receiver.0 as usize)?.span;
+    if let Some(crate::types::Ty::Named(owner, _)) = context.typed.expr_type(span) {
+        if context.resolved.kind_of(*owner) == Some(crate::resolve::DefKind::View) {
+            return Some(context.functions.impl_owner_of(*owner));
+        }
+    }
+    process_value_type(receiver, context)
+        .and_then(|ty| process_impl_owner(&ty, context))
         .or_else(|| {
             // A runtime store in a generic body can still have an open
             // element type in the checker. Its storage supplies that shape.
             let layout = store_field_layout(receiver, process, context.process_ir)?;
-            process_type_key(
+            process_impl_owner(
                 &process_type_from_layout(layout, context.functions)?,
                 context,
             )
         })
-        // A fixed array has the blanket impls' methods only.
-        .unwrap_or_else(|| "*".to_string())
+    // None: a fixed array has the blanket impls' methods only.
 }
 
 fn inline_signal_state(
@@ -10632,7 +10649,7 @@ fn custom_index_value(
     if context.resolved.kind_of(definition) != Some(crate::resolve::DefKind::Struct) {
         return None;
     }
-    let owner = process_type_key(&ty, context)?;
+    let owner = process_impl_owner(&ty, context)?;
     let input = context
         .typed
         .expr_type(ast::expr_span(index))
@@ -10640,7 +10657,7 @@ fn custom_index_value(
         .or_else(|| (!matches!(index, ast::Expr::Range { .. })).then(|| "integer".to_string()))?;
     let selected = context
         .functions
-        .select_binary_operator("[]", &owner, Some(&input))?;
+        .select_binary_operator("[]", owner, Some(&input))?;
     let span = ast::expr_span(expression);
     let receiver = value_ref(base, process, context);
     // Integer literals fill the parameter's ABI width; ranges fill the
@@ -12646,7 +12663,7 @@ fn inline_process_call(
             (
                 match selected {
                     Some(id) => context.functions.impl_method(*id),
-                    None => context.functions.get_associated(&owner, &field.text),
+                    None => context.functions.get_associated_of(owner, &field.text),
                 }?,
                 Some(receiver),
             )
@@ -12669,15 +12686,15 @@ fn inline_process_call(
                 .values
                 .get(receiver.0 as usize)
                 .and_then(|value| value.ty.as_ref())
-                .and_then(|ty| process_type_key(ty, context))?;
+                .and_then(|ty| process_impl_owner(ty, context))?;
             let method = &path.segments[path.segments.len() - 1].text;
             args = &args[1..];
             let qualified = context
                 .resolved
                 .resolved(path.segments[path.segments.len() - 2].span)
-                .and_then(|id| context.functions.get_trait_associated(&owner, id, method));
+                .and_then(|id| context.functions.get_trait_associated(owner, id, method));
             (
-                qualified.or_else(|| context.functions.get_associated(&owner, method))?,
+                qualified.or_else(|| context.functions.get_associated_of(Some(owner), method))?,
                 Some(receiver),
             )
         }
@@ -14154,11 +14171,11 @@ fn inline_process_array_binary_operator(
     if left_len != right_len {
         return None;
     }
-    let owner = process_type_key(left_element, context)?;
+    let owner = process_impl_owner(left_element, context)?;
     let input = process_type_key(right_element, context)?;
     let selected = context
         .functions
-        .select_binary_operator(symbol, &owner, Some(&input))?;
+        .select_binary_operator(symbol, owner, Some(&input))?;
     if !context
         .functions
         .blanket_operator_accepts(symbol, 1, selected.implementation)
@@ -14210,8 +14227,8 @@ fn inline_process_array_unary_operator(
     else {
         return None;
     };
-    let owner = process_type_key(elem, context)?;
-    let selected = context.functions.select_unary_operator(symbol, &owner)?;
+    let owner = process_impl_owner(elem, context)?;
+    let selected = context.functions.select_unary_operator(symbol, owner)?;
     if !context
         .functions
         .blanket_operator_accepts(symbol, 0, selected.implementation)
@@ -14321,13 +14338,13 @@ fn inline_process_binary_operator(
             unsupported_process_value(ast::expr_span(lhs), return_type, context)
         }));
     }
-    let owner = process_type_key(&left_type, context)?;
+    let owner = process_impl_owner(&left_type, context)?;
     let input = right_type
         .as_ref()
         .and_then(|ty| process_type_key(ty, context));
     let selected = context
         .functions
-        .select_binary_operator(symbol, &owner, input.as_deref())?;
+        .select_binary_operator(symbol, owner, input.as_deref())?;
     let function = selected.function;
 
     let first_value = context.process_ir.values.len();
@@ -14752,11 +14769,11 @@ fn inline_process_comparison(
         }
         return Some(eq);
     }
-    let owner = process_type_key(left_type, context)?;
+    let owner = process_impl_owner(left_type, context)?;
     let input = right_type.and_then(|ty| process_type_key(ty, context));
     let selected = context
         .functions
-        .select_binary_operator(symbol, &owner, input.as_deref())?;
+        .select_binary_operator(symbol, owner, input.as_deref())?;
     if context.active_function(FunctionInstance::operator(selected).key()) {
         return None;
     }
@@ -15097,8 +15114,8 @@ fn inline_process_unary_operator(
             unsupported_process_value(ast::expr_span(rhs), return_type, context)
         }));
     }
-    let owner = process_type_key(&operand_type, context)?;
-    let selected = context.functions.select_unary_operator(symbol, &owner)?;
+    let owner = process_impl_owner(&operand_type, context)?;
+    let selected = context.functions.select_unary_operator(symbol, owner)?;
 
     let first_value = context.process_ir.values.len();
     let operand = value_ref_with_type(rhs, process, context, Some(&operand_type));
@@ -19373,12 +19390,12 @@ mod tests {
             }
             let mut keys = Vec::new();
             for implementation in implementations {
-                let owner = functions.type_head_key(&implementation.target).unwrap();
+                let owner = functions.impl_owner(&implementation.target).unwrap();
                 let input = functions
                     .trait_arg_key(&implementation.trait_args[0].as_type().unwrap())
                     .unwrap();
                 let selected = functions
-                    .select_binary_operator("!=", &owner, Some(&input))
+                    .select_binary_operator("!=", owner, Some(&input))
                     .unwrap();
                 assert!(std::ptr::eq(selected.function, default));
                 assert!(std::ptr::eq(selected.implementation, implementation));

@@ -1394,7 +1394,11 @@ impl<'a> Lowering<'a> {
             let input = self.operand_type_name(&self.index_argument(index)?);
             let function = self
                 .free_fns
-                .select_binary_operator("[]", &owner, input.as_deref())?
+                .select_binary_operator(
+                    "[]",
+                    self.free_fns.type_key_owner(&owner)?,
+                    input.as_deref(),
+                )?
                 .function;
             let parameter = function
                 .params
