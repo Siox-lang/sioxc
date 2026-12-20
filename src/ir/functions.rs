@@ -1326,8 +1326,10 @@ impl<'a> FunctionIndex<'a> {
         self.layout_nominal_key(id)
     }
 
-    /// Structs and enums share output default keys, so a collision across
-    /// their kinds needs the same qualification as a collision within one.
+    /// Structs, enums and views share the lowering type-key space
+    /// ([`Self::type_key_id`]), so a collision across their kinds needs the
+    /// same qualification as a collision within one: a struct `a::Foo`
+    /// and a view `v::Foo` must not both be keyed `Foo`.
     fn layout_nominal_key(&self, id: DefId) -> Option<String> {
         use crate::resolve::DefKind;
         let definition = self.resolved.def(id)?;
@@ -1336,7 +1338,7 @@ impl<'a> FunctionIndex<'a> {
             .as_deref()
             .is_some_and(crate::resolve::is_library_module);
         let collides = self.resolved.defs().iter().any(|other| {
-            matches!(other.kind, DefKind::Struct | DefKind::Enum)
+            matches!(other.kind, DefKind::Struct | DefKind::Enum | DefKind::View)
                 && other.name == definition.name
                 && other.module != definition.module
                 && (!is_std
@@ -1355,9 +1357,10 @@ impl<'a> FunctionIndex<'a> {
     /// View counterpart of [`Self::struct_id_key`]. The common case remains
     /// readable; equal leaves in separate modules qualify both identities.
     fn view_id_key(&self, id: DefId) -> Option<String> {
+        use crate::resolve::DefKind;
         let definition = self.resolved.def(id)?;
         let collides = self.resolved.defs().iter().any(|other| {
-            other.kind == crate::resolve::DefKind::View
+            matches!(other.kind, DefKind::Struct | DefKind::Enum | DefKind::View)
                 && other.name == definition.name
                 && other.module != definition.module
         });
