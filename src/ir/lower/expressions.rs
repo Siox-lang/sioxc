@@ -955,6 +955,12 @@ impl<'a> Lowering<'a> {
             ast::expr_span(lhs).to(ast::expr_span(rhs)),
         )?;
         let instance = self.hardware_impl_instance(function, lhs, std::slice::from_ref(rhs));
+        let written = self.inline_written_parameters(
+            function,
+            instance.as_ref(),
+            lhs,
+            std::slice::from_ref(rhs),
+        );
         let function = instance.as_ref().unwrap_or(function);
         let width = if matches!(lhs, ast::Expr::Int { .. }) {
             self.ast_width(rhs)
@@ -966,6 +972,7 @@ impl<'a> Lowering<'a> {
             ast::expr_span(lhs).to(ast::expr_span(rhs)),
             self.source_operator_operand(lhs, env, width),
             Some(self.source_operator_operand(rhs, env, self.literal_aware_width(rhs, width))),
+            written,
         )?;
         // An operator returning its own type returns it at the operand's
         // width, as a call returns its declared type in the testbench. A raw

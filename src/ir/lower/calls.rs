@@ -1201,6 +1201,7 @@ impl<'a> Lowering<'a> {
             .flat_map(|(_, _, fns)| fns.iter())
             .any(|(op_fn, _, _)| std::ptr::eq(*op_fn, f));
         let instance = self.hardware_impl_instance(f, base, args);
+        let written = self.inline_written_parameters(f, instance.as_ref(), base, args);
         let f = instance.as_ref().unwrap_or(f);
         let max_depth = if is_op_method { 20 } else { 16 };
         if self.inline_depth.get() > max_depth {
@@ -1383,6 +1384,7 @@ impl<'a> Lowering<'a> {
         // not (`fn into(self) -> [Logic]` stored into a `[Logic; 8]`).
         let return_layout = result.or_else(|| self.source_function_return_layout(f, &shapes));
         let _shapes = self.source_shape_scope(shapes, return_layout);
+        self.bind_written_parameters(written);
         // Marked only now: the receiver and arguments above are the caller's
         // expressions, and a comparison inside them (`(if d > c { d } else
         // { c }) < c`) is not this body recursing. Marked before them, it
@@ -1728,6 +1730,26 @@ impl<'a> Lowering<'a> {
             }
             ast::Expr::Binary { op, lhs, rhs, .. } if op.keeps_operand_family() => {
                 let l = self.operand_type_name(lhs);
+                // A struct's operator is its impl's result, which need not be
+                // the struct: `Pair * Pair` is the `T` of `Mul<Pair<T>, T>`,
+                // and read as a `Pair` it chose the wrong `Mul` in a
+                // `scale(a * b)` body.
+                if let Some(result) = l
+                    .as_ref()
+                    .filter(|l| {
+                        !self.array_families.contains(*l)
+                            && self.free_fns.structure_by_key(l).is_some()
+                    })
+                    .and_then(|_| self.argument_written_type(e))
+                    .and_then(|ty| self.free_fns.type_head_key(&ty))
+                    .filter(|result| {
+                        self.array_families.contains(result)
+                            || self.enum_members(result).is_some()
+                            || self.free_fns.structure_by_key(result).is_some()
+                    })
+                {
+                    return Some(result);
+                }
                 let r = self.operand_type_name(rhs);
                 // An integer literal takes the family of the other side, so
                 // `0 - q` reads as `q`'s family rather than plain `integer`.

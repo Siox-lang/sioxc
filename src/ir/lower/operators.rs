@@ -861,6 +861,7 @@ impl<'a> Lowering<'a> {
             ast::expr_span(rhs),
             self.source_operator_operand(rhs, env, self.ast_width(rhs)),
             None,
+            HashMap::new(),
         )
     }
 

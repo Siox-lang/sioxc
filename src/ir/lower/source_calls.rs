@@ -341,6 +341,7 @@ impl<'a> Lowering<'a> {
                 function: true,
                 source: None,
                 extent: None,
+                written: HashMap::new(),
             });
         self.source_calls.push(SourceCallFrame {
             arguments,

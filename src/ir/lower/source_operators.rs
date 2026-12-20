@@ -114,6 +114,7 @@ impl Lowering<'_> {
         call: crate::diag::Span,
         lhs: OperatorOperand,
         rhs: Option<OperatorOperand>,
+        written: HashMap<DefId, ast::Type>,
     ) -> Option<Val> {
         function.body.as_ref()?;
         let mut env = HashMap::new();
@@ -210,6 +211,7 @@ impl Lowering<'_> {
             shapes,
             self.source_function_return_layout(function, &return_shapes),
         );
+        self.bind_written_parameters(written);
         let inspection = super::source_bindings::SourceCallInspection {
             parameters: return_shapes,
             result: None,
