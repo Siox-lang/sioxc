@@ -792,8 +792,8 @@ fn resolve_names(
     r.resolve_entity_ports(modules);
     r.check_declaration_cycles(modules);
     r.check_constant_cycles();
-    let vector_families = families::collect(&r.out, modules);
-    r.check_generic_arity(&vector_families);
+    let (vector_families, plain_arrays) = families::collect(&r.out, modules);
+    r.check_generic_arity(&vector_families, &plain_arrays);
     r.check_trait_impls(modules);
     r.check_public_interfaces(modules);
     // The std library is not linted (its imports serve the whole library, not
@@ -1051,6 +1051,9 @@ struct Resolver<'a> {
     /// Each `G<..>` as (head span, argument count, application span), checked
     /// once every declaration is known. Evaluated widths belong to `types`.
     generic_uses: Vec<(Span, usize, Span)>,
+    /// `(callee path span, explicit argument count, call span)` of a call with
+    /// generic arguments, `Word<8>(x)`; checked only for family syntax.
+    generic_calls: Vec<(Span, usize, Span)>,
     /// The constant whose value is being resolved, and the constants each
     /// such value reads, for the cycle check.
     resolving_const: Option<DefId>,
@@ -1204,6 +1207,7 @@ impl<'a> Resolver<'a> {
             decl_params: HashMap::new(),
             decl_param_order: HashMap::new(),
             generic_uses: Vec::new(),
+            generic_calls: Vec::new(),
             resolving_const: None,
             const_edges: Vec::new(),
             current_impl_renames: HashMap::new(),
@@ -1982,13 +1986,54 @@ impl<'a> Resolver<'a> {
     /// `G<integer>` for `struct G<A, B>`, or `G<integer, integer>` for
     /// `struct G<A>`: an argument count that does not match the declaration
     /// passed silently, then failed in code generation (#151).
-    fn check_generic_arity(&mut self, vector_families: &HashSet<DefId>) {
-        for (head, args, span) in std::mem::take(&mut self.generic_uses) {
+    fn check_generic_arity(
+        &mut self,
+        vector_families: &HashSet<DefId>,
+        plain_arrays: &HashMap<DefId, Span>,
+    ) {
+        let calls = std::mem::take(&mut self.generic_calls);
+        let uses = std::mem::take(&mut self.generic_uses);
+        let types = uses.len();
+        for (index, (head, args, span)) in uses.into_iter().chain(calls).enumerate() {
             let Some(owner) = self.out.resolved(head) else {
                 continue;
             };
             // `Word<8>` supplies bounds, not a generic application.
             if vector_families.contains(&owner) && args == 1 {
+                continue;
+            }
+            // `Word<8>` for `struct Word([Logic]);`: family syntax on an
+            // ordinary struct over an array.
+            if let (Some(declaration), 1) = (plain_arrays.get(&owner), args) {
+                let name = self
+                    .out
+                    .def(owner)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or("<type>");
+                self.sink.emit(
+                    Diagnostic::error(format!(
+                        "`{name}` is not a vector family: sizing it as `{name}<..>` needs `#[vector]`"
+                    ))
+                    .with_code(codes::VECTOR_FAMILY)
+                    .at(span)
+                    .label(*declaration, "declared without `#[vector]` here")
+                    .help(format!(
+                        "declare it `#[vector] struct {name}(..);`; without the directive a struct \
+                         over an array is an ordinary struct, holding the array as `.0`"
+                    ))
+                    .suggest(
+                        Span {
+                            end: declaration.start,
+                            ..*declaration
+                        },
+                        "#[vector] ",
+                        crate::diag::Applicability::MachineApplicable,
+                    ),
+                );
+                continue;
+            }
+            // Explicit arguments on a call are checked by the call's callee.
+            if index >= types {
                 continue;
             }
             let declared = match self.decl_param_order.get(&owner) {
@@ -3179,11 +3224,15 @@ impl<'a> Resolver<'a> {
                 type_args,
                 qualifier,
                 args,
+                span,
                 ..
             } => {
                 if let Expr::Path(path) = callee.as_ref() {
                     // Parentheses select a function, not an attribute read.
                     self.resolve_value_path(path);
+                    if !type_args.is_empty() {
+                        self.generic_calls.push((path.span, type_args.len(), *span));
+                    }
                 } else {
                     self.resolve_expr(callee);
                 }
@@ -5582,7 +5631,7 @@ mod tests {
     fn counter_resolves_clean() {
         let (_, errors) = resolve_src(
             "module m;\n\
-             struct unsigned([Logic]);\n\
+             #[vector] struct unsigned([Logic]);\n\
              entity Counter<W: integer> {\n\
                clk: Bit in,\n\
                rst: Logic in,\n\
@@ -5610,7 +5659,8 @@ mod tests {
     /// The obsolete `Vector` marker is not a compiler trait: array families are
     /// recognized structurally instead.
     fn obsolete_vector_marker_is_not_a_compiler_trait() {
-        let (_, errors) = resolve_src("module m;\nstruct Word([Bit]);\nimpl Vector for Word {}\n");
+        let (_, errors) =
+            resolve_src("module m;\n#[vector] struct Word([Bit]);\nimpl Vector for Word {}\n");
         assert_eq!(errors, 1, "array representation follows the base type");
     }
 

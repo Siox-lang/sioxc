@@ -14,7 +14,9 @@ use std::logic::Logic;
 // dispatches to whichever impls a type declares. Only the lang roles below
 // tell it how to resize, promote and export the words; a user type named
 // `signed` gets none of that.
+#[vector]
 pub struct unsigned([Logic]);
+#[vector]
 pub struct signed([Logic]);
 // Select the default packed storage; the operator implementations still define its behavior.
 // The two roles also place the words on the numeric promotion ladder, and

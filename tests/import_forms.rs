@@ -207,7 +207,7 @@ fn receiver_attributes_do_not_become_module_paths() {
         const width: integer = 2;
         fn helper() -> integer { return 1; }
         fn relative() -> integer { return self::LIMIT + self::width; }
-        struct Samples([Bit; 4]);
+        #[vector] struct Samples([Bit; 4]);
         impl Samples {
             pub attr width: integer = self::length;
             pub fn size() -> integer { return self::length + self::width + main::LIMIT + self::helper(); }
@@ -368,7 +368,7 @@ fn explicit_names_conflict_and_locals_beat_globs() {
 /// through an alias; the range written by hand is an error naming the
 /// parameter form.
 fn a_format_struct_is_its_family_over_the_range() {
-    let format = "struct F<W: integer, R: integer>([Logic; W - R - 1 .. 0 - R]);\n";
+    let format = "#[vector] struct F<W: integer, R: integer>([Logic; W - R - 1 .. 0 - R]);\n";
     let (rendered, ok) = compile(
         "format_struct",
         &format!(

@@ -59,7 +59,7 @@ const IMPORTED: &str = r#"module test_derive_hw;
 use std::numeric::Overflow;
 
 #[derive(Eq)]
-struct Flags([Overflow; 4]);
+#[vector] struct Flags([Overflow; 4]);
 
 entity Top {
     a: Flags in,
@@ -82,7 +82,7 @@ impl Ord<Level> for Level {
 }
 
 #[derive(Eq, Ord)]
-struct Ranks([Level; 70]);
+#[vector] struct Ranks([Level; 70]);
 
 #[test]
 entity TB {}
@@ -101,10 +101,10 @@ impl TB {
 const LONG: &str = r#"module p635;
 
 #[derive(Eq)]
-struct Big([Bit; 257]);
+#[vector] struct Big([Bit; 257]);
 
 #[derive(Eq)]
-struct Wide([Logic; 40]);
+#[vector] struct Wide([Logic; 40]);
 
 #[test]
 entity TB {}

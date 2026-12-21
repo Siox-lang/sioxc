@@ -68,9 +68,9 @@ fn a_bit_family_literal_initializes_hardware() {
 
 const ISSUE: &str = r#"module i774b;
 enum State { Idle, Run, Done }
-struct StatesNeg([State; -2..-1]);
+#[vector] struct StatesNeg([State; -2..-1]);
 #[derive(Eq)]
-struct States([State; 3]);
+#[vector] struct States([State; 3]);
 entity Hw { o_init: State out, o_assign: State out }
 impl Hw {
     let s1: States = States([State::Idle, State::Run, State::Done]);
@@ -96,9 +96,9 @@ impl Tb {
 
 const STATEMENTS: &str = r#"module i774d;
 enum State { Idle, Run, Done }
-struct StatesNeg([State; -2..-1]);
-struct States([State; 3]);
-struct Loose([State]);
+#[vector] struct StatesNeg([State; -2..-1]);
+#[vector] struct States([State; 3]);
+#[vector] struct Loose([State]);
 entity Hw { o_init: State out, o_assign: State out, n_assign: State out }
 impl Hw {
     let s1: States = States([State::Idle, State::Run, State::Done]);
@@ -127,8 +127,8 @@ impl Tb {
 const EXPRESSIONS: &str = r#"module i774e;
 enum State { Idle, Run, Done }
 #[derive(Eq)]
-struct States([State; 3]);
-struct Bits([Bit; 3]);
+#[vector] struct States([State; 3]);
+#[vector] struct Bits([Bit; 3]);
 struct Holder { pub s: States }
 fn mid(s: States) -> State { return s[1]; }
 fn make() -> States { return States([State::Run, State::Run, State::Done]); }
@@ -149,7 +149,7 @@ impl Tb {
 "#;
 
 const BITS: &str = r#"module i774a;
-struct Bits([Bit; 3]);
+#[vector] struct Bits([Bit; 3]);
 entity Hw { o_init: Bit out, o_assign: Bit out }
 impl Hw {
     let s1: Bits = Bits(['1', '0', '1']);

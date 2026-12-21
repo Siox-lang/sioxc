@@ -4307,7 +4307,7 @@ fn formal_result(value: integer<-8..7>) -> integer {
     let converted: Count = Count(value);
     return converted.value + bounded(generic(value)) + integer(2ticks) + integer(real(1.5scale));
 }
-struct Word([Logic]);
+#[vector] struct Word([Logic]);
 impl Add<Word, Word> for Word {
     fn add(rhs: Self) -> Self {
         let sum: integer = self + rhs;

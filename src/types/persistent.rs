@@ -442,7 +442,7 @@ mod tests {
     fn checked_application(reversed: bool) -> (Typed, Resolved, Ty) {
         let api = "module api;
             enum Digit { Low, High }
-            struct Word([Digit]);
+            #[vector] struct Word([Digit]);
             struct Packet<T, N: natural, W: integer> { pub data: T }
             fn probe(x: Packet<W = -2, T = Word<6>, N = 18446744073709551615>) {}";
         let spare = "module spare; pub struct Packet { pub data: real }";

@@ -212,7 +212,7 @@ fn logic_newtypes_print_and_construct() {
     let report = run(
         "newtypes",
         "module m;\nuse std::logic::{Logic, Bit};\nuse std::fixed::sfixed;\n\
-         struct B([Bit; 4]);\n\
+         #[vector] struct B([Bit; 4]);\n\
          #[test] entity T {}\nimpl T { check: process {\n\
              let s: sfixed<8, 4> = sfixed<8, 4>(0.0 - 1.5);\n\
              let b: B = B(\"0110\");\n\

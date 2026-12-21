@@ -974,7 +974,10 @@ fn custom_logic_encoding_trait_cannot_create_backend_metadata() {
 fn nominal_array_shape_selects_array_family_not_a_trait_name() {
     let sources = [
         ("module scalar; pub struct Word(integer);", FileId(0)),
-        ("module arrays; pub struct Word([integer]);", FileId(1)),
+        (
+            "module arrays; #[vector] pub struct Word([integer]);",
+            FileId(1),
+        ),
     ];
     let mut sink = DiagnosticSink::new();
     let mut modules: Vec<Module> = sources
@@ -1003,9 +1006,9 @@ fn nominal_array_families_share_alias_and_applied_declaration_contracts() {
         "module left;
          pub enum Digit { '0' = 5, '1' = 17 }
          pub type Storage = [Digit; 9..7];
-         pub struct Words(Storage);
+         #[vector] pub struct Words(Storage);
          pub struct Chained(Words);
-         pub struct Array<N: integer>([Digit; N]);
+         #[vector] pub struct Array<N: integer>([Digit; N]);
          pub struct Applied(Array<3>);",
         "module right;
          pub struct Words { pub payload: real }
@@ -1056,9 +1059,9 @@ fn nominal_array_layouts_keep_scalar_elements_and_packed_enum_metadata() {
          type NumberStorage = [integer; 6..4];
          type RateStorage = [real; 12..10];
          type DigitStorage = [Digit; 7..5];
-         struct Digits(DigitStorage);
+         #[vector] struct Digits(DigitStorage);
          struct DigitChain(Digits);
-         struct Store<N: integer>([Digit; N]);
+         #[vector] struct Store<N: integer>([Digit; N]);
          struct Applied(Store<3>);
          entity Top { text: TextStorage in, numbers: NumberStorage in,
                       rates: RateStorage in, digits: DigitChain in, applied: Applied in }",

@@ -743,28 +743,23 @@ impl<'a> Checker<'a> {
         self.declarations.structure(owner).map(|_| owner)
     }
 
-    /// Whether `owner` is a nominal newtype over an array, directly or through
-    /// another nominal array family. Signedness is no part of a family: it
+    /// Whether `owner` is a vector family: declared `#[vector]`, or a newtype
+    /// over another family. Signedness is no part of a family: it
     /// lives in its operator impls and, for std's words, a lang role.
     pub(super) fn is_array_family(&self, owner: DefId) -> bool {
         self.array_families.contains(&owner)
     }
 
-    /// Fieldless nominal bases borrow their array representation, independent
-    /// of collection order and without a marker trait.
+    /// `#[vector]` structs and newtypes over them borrow their array
+    /// representation, independent of collection order.
     pub(super) fn resolve_array_families(&mut self) {
-        for (owner, structure) in self.declarations.structures() {
-            if !structure.fields.is_empty()
-                || structure
-                    .base
-                    .as_ref()
-                    .and_then(|base| self.declarations.array_representation(base))
-                    .is_none()
-            {
-                continue;
-            }
-            self.array_families.insert(owner);
-        }
+        let families: Vec<DefId> = self
+            .declarations
+            .structures()
+            .filter(|&(owner, _)| self.declarations.vector_family(owner))
+            .map(|(owner, _)| owner)
+            .collect();
+        self.array_families.extend(families);
     }
 
     /// Resolve each array family's element type, following newtype chains to the

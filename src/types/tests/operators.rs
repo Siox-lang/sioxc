@@ -228,7 +228,7 @@ fn nominal_array_newtype_forwards_matching_blanket_array_operator() {
              impl<T: And<T, T>> And<T, T> for [T] {\n\
                fn and(rhs: [T]) -> [T] { return self and rhs; }\n\
              }\n\
-             struct Flags([Bit]);\n\
+             #[vector] struct Flags([Bit]);\n\
              entity E { a: Flags<4> in, b: Flags<4> in, y: Flags<4> out }\n\
              impl E { y = a and b; }\n",
     );
@@ -244,7 +244,7 @@ fn nominal_array_newtype_does_not_forward_unsatisfied_array_operator() {
              impl<T: And<T, T>> And<T, T> for [T] {\n\
                fn and(rhs: [T]) -> [T] { return self and rhs; }\n\
              }\n\
-             struct Cells([Cell]);\n\
+             #[vector] struct Cells([Cell]);\n\
              entity E { a: Cells<4> in, b: Cells<4> in, y: Cells<4> out }\n\
              impl E { y = a and b; }\n",
     );

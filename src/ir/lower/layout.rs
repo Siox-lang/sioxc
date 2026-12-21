@@ -953,7 +953,7 @@ mod tests {
              pub struct Measure(Kernel);
              pub struct Count(integer);
              pub struct Label(Char);
-             pub struct Samples([real; 2]);
+             #[vector] pub struct Samples([real; 2]);
              pub struct Pair { pub count: integer }
              pub struct Derived(Pair);",
             "module right;
@@ -1074,7 +1074,7 @@ mod tests {
              pub enum Derived(Alias);
              pub enum Wide { Low = 1, High = 0x8000000000000000 }
              pub struct Scalar(Alias);
-             pub struct Array([Cell; 8]);
+             #[vector] pub struct Array([Cell; 8]);
              pub struct Identity<T>(T);
              pub struct Repeated<T>([T]);
              type Applied = Identity<Alias>;

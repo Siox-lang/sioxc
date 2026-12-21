@@ -339,7 +339,7 @@ pub struct Parser<'a> {
     /// tuple `let (q: A, r: B) = e;`, waiting for the loop collecting items
     /// or statements to take them.
     grouped_lets: Vec<Stmt>,
-    /// This file's vector families, `struct Word([Logic]);`: their width goes
+    /// This file's vector families, `#[vector] struct Word([Logic]);`: their width goes
     /// in angle brackets (`Word<8>`) as `unsigned`'s does.
     /// ponytail: by name and per file; a family declared in another file (or
     /// used in a macro body) needs this after name resolution instead.
@@ -400,25 +400,33 @@ impl<'a> Parser<'a> {
         parser
     }
 
-    /// Record the file's vector families (see [`Parser::families`]).
+    /// Record the file's vector families (see [`Parser::families`]): each
+    /// `#[vector] [pub] struct Name(`.
     fn scan_families(&mut self) {
         let kinds: Vec<&TokenKind> = self.tokens.iter().map(|token| &token.kind).collect();
+        let text = |at: usize| {
+            let span = self.tokens[at].span;
+            self.src.get(span.start as usize..span.end as usize)
+        };
         let mut names = Vec::new();
-        for at in 0..kinds.len().saturating_sub(4) {
-            if matches!(kinds[at], TokenKind::Struct)
-                && matches!(kinds[at + 1], TokenKind::Ident)
-                && matches!(kinds[at + 2], TokenKind::LParen)
-                && matches!(kinds[at + 3], TokenKind::LBracket)
+        for at in 0..kinds.len().saturating_sub(5) {
+            if !(matches!(kinds[at], TokenKind::Pound)
+                && matches!(kinds[at + 1], TokenKind::LBracket)
+                && text(at + 2) == Some("vector")
+                && matches!(kinds[at + 3], TokenKind::RBracket))
             {
-                let close = (at + 4..kinds.len())
-                    .take_while(|&i| !matches!(kinds[i], TokenKind::Semi | TokenKind::LBracket))
-                    .find(|&i| matches!(kinds[i], TokenKind::RBracket));
-                if close
-                    .is_some_and(|close| matches!(kinds.get(close + 1), Some(TokenKind::RParen)))
-                {
-                    let span = self.tokens[at + 1].span;
-                    names.extend(self.src.get(span.start as usize..span.end as usize));
-                }
+                continue;
+            }
+            let mut next = at + 4;
+            if matches!(kinds.get(next), Some(TokenKind::Pub)) {
+                next += 1;
+            }
+            // A generic family (`ufixed<W, F>`) is sized by its parameters.
+            if matches!(kinds.get(next), Some(TokenKind::Struct))
+                && matches!(kinds.get(next + 1), Some(TokenKind::Ident))
+                && matches!(kinds.get(next + 2), Some(TokenKind::LParen))
+            {
+                names.extend(text(next + 1));
             }
         }
         self.families = names.into_iter().map(str::to_string).collect();
@@ -787,6 +795,7 @@ impl<'a> Parser<'a> {
     /// reported and resynchronized.
     fn parse_item(&mut self) -> Option<Item> {
         let attrs = self.parse_attrs();
+        let item_start = self.span();
         let is_pub = self.eat(TokenKind::Pub);
         let is_extern = self.eat(TokenKind::Extern);
 
@@ -847,8 +856,14 @@ impl<'a> Parser<'a> {
         // `#[derive(Eq, Ord)]` belongs to the struct that follows (derive
         // proposal); every other directive stays on entities and impls.
         let mut derives = Vec::new();
+        let mut vector = false;
         let mut kept = Vec::new();
         for attr in attrs {
+            if attr.directive && path_text(&attr.name) == "vector" {
+                self.take_vector(&attr);
+                vector = true;
+                continue;
+            }
             if path_text(&attr.name) != "derive" {
                 kept.push(attr);
                 continue;
@@ -896,7 +911,7 @@ impl<'a> Parser<'a> {
                 Item::Fn(function)
             }
             TokenKind::Struct => {
-                let mut declaration = self.parse_struct(is_pub);
+                let mut declaration = self.parse_struct(is_pub, item_start, vector);
                 declaration.derives = derives;
                 Item::Struct(declaration)
             }
@@ -1474,8 +1489,7 @@ impl<'a> Parser<'a> {
     // --- struct / enum ------------------------------------------------------
 
     /// Parse a `struct`, including the newtype form `struct B(A);`.
-    fn parse_struct(&mut self, is_pub: bool) -> StructDecl {
-        let start = self.span();
+    fn parse_struct(&mut self, is_pub: bool, start: Span, vector: bool) -> StructDecl {
         self.bump(); // `struct`
         let name = self.parse_ident();
         let params = self.parse_params_opt();
@@ -1486,19 +1500,11 @@ impl<'a> Parser<'a> {
             let base = self.parse_type();
             self.expect(TokenKind::RParen, "to close a newtype base");
             self.expect(TokenKind::Semi, "after a newtype declaration");
-            // An array of the struct's own type parameter (`struct
-            // Vector<T, N: integer>([T; N])`) is no packed vector: it holds the
-            // array as its position `.0`, as a tuple struct does.
-            let mut element = &base;
-            while let Type::Indexed { base, .. } = element {
-                element = base;
-            }
-            let over_parameter = !std::ptr::eq(element, &base)
-                && matches!(element, Type::Path(path) if matches!(
-                    path.segments.as_slice(),
-                    [only] if params.params.iter().any(|p| p.name.text == only.text && !p.is_value())
-                ));
-            let (base, fields) = if over_parameter {
+            // An array (`struct Pair([unsigned<8>; 2])`) is no packed vector
+            // unless the struct says `#[vector]`: it holds the array as its
+            // position `.0`, as a tuple struct does.
+            let array = matches!(base, Type::Indexed { vector: false, .. });
+            let (base, fields) = if array && !vector {
                 let span = crate::syntax::ast::type_span(&base);
                 let field = Field {
                     is_pub,
@@ -1520,6 +1526,7 @@ impl<'a> Parser<'a> {
                 base,
                 fields,
                 derives: Vec::new(),
+                vector,
                 span: self.cover_span(start, self.prev_span()),
             };
         } else {
@@ -1554,6 +1561,7 @@ impl<'a> Parser<'a> {
             base,
             fields,
             derives: Vec::new(),
+            vector,
             span: self.cover_span(start, self.prev_span()),
         }
     }
@@ -2588,6 +2596,26 @@ impl<'a> Parser<'a> {
                 Diagnostic::error("`#[inline]` applies to functions")
                     .at(attr.span)
                     .help("put it on the `fn`, or remove it"),
+            );
+        }
+    }
+
+    /// `#[vector]` marks the struct that follows as a vector family; it
+    /// takes no arguments.
+    fn take_vector(&mut self, attr: &Attr) {
+        if !self.at(TokenKind::Struct) {
+            self.sink.emit(
+                Diagnostic::error("`#[vector]` applies to a struct")
+                    .with_code(crate::diag::codes::VECTOR_FAMILY)
+                    .at(attr.span)
+                    .help("declare a vector family as `#[vector] struct Word([Logic]);`"),
+            );
+        }
+        if let Some(value) = &attr.value {
+            self.sink.emit(
+                Diagnostic::error("`#[vector]` takes no arguments")
+                    .with_code(crate::diag::codes::VECTOR_FAMILY)
+                    .at(expr_span(value)),
             );
         }
     }

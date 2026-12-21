@@ -23,6 +23,7 @@ use core::intrinsics;
 // Everything below is ordinary siox over the packed word, so it synthesizes.
 // The helpers are unrolled `let` chains rather than loops. Inside the impls
 // the operands read as kernel words.
+#[vector]
 pub struct float<W: integer, M: integer>([Logic; W - M - 1 .. 0 - M]);
 // The top rung below `real` of the numeric promotion ladder (spec 3.17).
 attr lang for float = "floating_point";

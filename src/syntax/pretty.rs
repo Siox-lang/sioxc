@@ -19,8 +19,21 @@ pub fn print_module(module: &Module) -> String {
         pending: Vec::new(),
     };
     MACRO_ARGS.with(|args| args.borrow_mut().clone_from(&module.macro_args));
+    FAMILIES.with(|families| {
+        *families.borrow_mut() = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(s) if s.vector && s.params.params.is_empty() => {
+                    Some(s.name.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
     p.module(module);
     MACRO_ARGS.with(|args| args.borrow_mut().clear());
+    FAMILIES.with(|families| families.borrow_mut().clear());
     p.out
 }
 
@@ -77,6 +90,10 @@ thread_local! {
     /// arguments are not expressions. Expression printing is a free function
     /// tree, so this is how it reaches them.
     static MACRO_ARGS: std::cell::RefCell<MacroArgTable> =
+        std::cell::RefCell::default();
+    /// The printed module's own `#[vector]` families, whose bounds print in
+    /// angle brackets as the parser reads them (`Word<8>(x)`).
+    static FAMILIES: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::default();
 }
 
@@ -314,9 +331,17 @@ impl Printer {
             let traits: Vec<&str> = s.derives.iter().map(|t| t.text.as_str()).collect();
             self.line(&format!("#[derive({})]", traits.join(", ")));
         }
+        if s.vector {
+            self.line("#[vector]");
+        }
         let kw = pub_kw(s.is_pub);
-        // Newtype: `struct B(A);` — it never carries a body.
-        if let Some(t) = &s.base {
+        // Newtype: `struct B(A);` — it never carries a body; nor does a
+        // struct over an array, holding it as `.0`.
+        let tuple = match s.fields.as_slice() {
+            [field] if field.name.text == "0" => Some(&field.ty),
+            _ => None,
+        };
+        if let Some(t) = s.base.as_ref().or(tuple) {
             self.line(&format!(
                 "{kw}struct {}{}({});",
                 s.name.text,
@@ -1480,11 +1505,15 @@ fn expr_inner(e: &Expr) -> (String, u8) {
     }
 }
 
-/// `unsigned` or `signed`, whose bounds are written in angle brackets.
+/// A vector family whose bounds are written in angle brackets: std's
+/// `unsigned`/`signed`, or the module's own `#[vector]` struct, the set the
+/// parser knows before resolution.
 fn is_vector_family_path(p: &Path) -> bool {
-    p.segments
-        .last()
-        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
+    p.segments.last().is_some_and(|last| {
+        last.text == "unsigned"
+            || last.text == "signed"
+            || p.segments.len() == 1 && FAMILIES.with(|f| f.borrow().contains(&last.text))
+    })
 }
 
 #[cfg(test)]
@@ -1610,7 +1639,7 @@ mod tests {
              enum State { Idle = 0, Run = 1 }\n\
              struct Header { valid: Bit }\n\
              struct Packet { header: Header, data: unsigned<8> }\n\
-             struct Word([Bit]);\n",
+             #[vector] struct Word([Bit]);\n",
         );
     }
 

@@ -325,7 +325,7 @@ fn imported_nominal_type_projection_is_consumer_independent_and_version_specific
                 "module app; use vendor::Word; fn take(value: Word<16>) -> Word<16> { return value; }"), Emit::Metadata)
                 .with_crate_identity(CrateIdentity::new(consumer, "consumer-version"))
                 .with_module_sources([ModuleSource::new("vendor", SourceInput::memory(path,
-                    "module vendor; pub enum Element { Low, High } pub struct Word([Element]);"))
+                    "module vendor; pub enum Element { Low, High } #[vector] pub struct Word([Element]);"))
                     .with_crate_identity(CrateIdentity::new("vendor", version))]))
     };
     let first = compile("first", "v1", "/one/vendor.siox");
@@ -767,8 +767,8 @@ fn checked_trait_contracts_retain_distinct_method_identities_and_defaults() {
 fn checked_array_families_keep_defining_identity_through_imports_and_derivation() {
     let (resolved, typed) = checked(
         &[
-            ("a.siox", "module a; pub enum Element { Low, High } pub struct Word([Element]);"),
-            ("b.siox", "module b; pub enum Element { Low, High } pub struct Word([Element]);"),
+            ("a.siox", "module a; pub enum Element { Low, High } #[vector] pub struct Word([Element]);"),
+            ("b.siox", "module b; pub enum Element { Low, High } #[vector] pub struct Word([Element]);"),
             ("app.siox", "module app; use Imported = a::Word; struct Derived(Imported); fn first(value: Imported<16>) -> Imported<16> { return value; } fn second(value: b::Word<16>) -> b::Word<16> { return value; } fn third(value: Derived<16>) -> Derived<16> { return value; }"),
         ],
         &CrateIdentity::new("library", "v1"),
@@ -796,7 +796,7 @@ fn checked_array_families_keep_defining_identity_through_imports_and_derivation(
 
 #[test]
 fn persistent_checked_types_survive_relocation_and_distinguish_crate_versions() {
-    let source = "module m; pub enum Element { Low, High } pub struct Word([Element]); fn take(value: Word<16>) -> Word<16> { return value; }";
+    let source = "module m; pub enum Element { Low, High } #[vector] pub struct Word([Element]); fn take(value: Word<16>) -> Word<16> { return value; }";
     let identity = CrateIdentity::new("library", "v1");
     let (first, first_typed) = checked(&[("original.siox", source)], &identity);
     let (second, second_typed) = checked(
@@ -831,7 +831,7 @@ fn persistent_types_preserve_nested_shapes_bounds_and_primitives() {
     let (resolved, typed) = checked(
         &[(
             "m.siox",
-            "module m; pub enum Element { Low, High } pub struct Word([Element]);",
+            "module m; pub enum Element { Low, High } #[vector] pub struct Word([Element]);",
         )],
         &CrateIdentity::new("library", ""),
     );
@@ -897,7 +897,7 @@ fn persistent_types_reject_unchecked_types_and_never_guess_family_leaf_names() {
     let (resolved, typed) = checked(
         &[(
             "m.siox",
-            "module m; enum Element { Low, High } struct Word([Element]);",
+            "module m; enum Element { Low, High } #[vector] struct Word([Element]);",
         )],
         &CrateIdentity::new("library", ""),
     );
@@ -940,7 +940,7 @@ fn persistent_types_reject_unchecked_types_and_never_guess_family_leaf_names() {
 #[test]
 fn portable_types_restore_consumer_allocations_and_canonical_family_keys() {
     let identity = CrateIdentity::new("library", "version-1");
-    let source = "module m; pub enum Element { Low, High } pub struct Word([Element]); pub struct Value { pub bits: integer }";
+    let source = "module m; pub enum Element { Low, High } #[vector] pub struct Word([Element]); pub struct Value { pub bits: integer }";
     let (producer, producer_types) = checked(&[("/producer/lib.siox", source)], &identity);
     let (consumer, consumer_types) = checked(
         &[
@@ -1020,7 +1020,7 @@ fn imported_type_restoration_requires_the_library_version_not_consumer_identity(
                 "vendor",
                 SourceInput::memory(
                     "/vendor.siox",
-                    "module vendor; pub enum Element { Low, High } pub struct Word([Element]);",
+                    "module vendor; pub enum Element { Low, High } #[vector] pub struct Word([Element]);",
                 ),
             )
             .with_crate_identity(CrateIdentity::new("vendor", version))]),
@@ -1106,7 +1106,7 @@ fn portable_type_restoration_requires_checked_nominal_family_registration() {
     let (resolved, typed) = checked(
         &[(
             "m.siox",
-            "module m; enum Element { Low, High } struct Word([Element]); struct Plain {}",
+            "module m; enum Element { Low, High } #[vector] struct Word([Element]); struct Plain {}",
         )],
         &CrateIdentity::new("library", "v1"),
     );
@@ -1132,7 +1132,7 @@ fn portable_type_restoration_requires_checked_nominal_family_registration() {
 #[test]
 fn type_import_context_rejects_a_registry_from_a_different_resolution() {
     let identity = CrateIdentity::new("library", "v1");
-    let source = "module m; enum Element { Low, High } struct Word([Element]);";
+    let source = "module m; enum Element { Low, High } #[vector] struct Word([Element]);";
     let (_, typed) = checked(&[("m.siox", source)], &identity);
     let (other, _) = checked(
         &[

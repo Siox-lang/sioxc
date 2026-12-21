@@ -272,9 +272,9 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
         "module left;
          pub enum Level { Low = 9, High = 21 }
          pub type Storage = [Level; 9..7];
-         pub struct Words(Storage);
+         #[vector] pub struct Words(Storage);
          pub struct Chained(Words);
-         pub struct Generic<N: integer>([Level; N]);
+         #[vector] pub struct Generic<N: integer>([Level; N]);
          pub struct Applied(Generic<3>);
          pub struct Packet { pub payload: integer }
          pub struct Scalar(integer);
@@ -284,7 +284,7 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
                   packet: Packet, scalar: Scalar, empty: EmptyAlias) {}",
         "module right;
          pub enum Level { Low = 4, High = 13 }
-         pub struct Words([Level; 4..2]);
+         #[vector] pub struct Words([Level; 4..2]);
          pub struct Chained(Words);
          pub struct Packet { pub payload: real }
          pub struct Scalar(real);
@@ -478,7 +478,7 @@ fn borrowed_struct_fields_stop_at_array_storage_instead_of_its_element() {
     let (modules, resolved) = parse(&["module model;
         struct Record { pub value: integer }
         type Storage = [Record];
-        struct Family(Storage);
+        #[vector] struct Family(Storage);
         struct Chained(Family);"]);
     let mut sink = DiagnosticSink::default();
     let mut checker = Checker::new(&mut sink, &resolved, &modules);
@@ -1451,7 +1451,7 @@ fn layout_contracts_borrow_struct_bases_fields_ports_and_alias_targets() {
     let (modules, resolved) = parse(&["module model;
         enum Wire { Low, High }
         struct Packet<N: integer> { data: [integer; N] }
-        struct Derived<N: integer>([Wire; N]);
+        #[vector] struct Derived<N: integer>([Wire; N]);
         entity Bus<N: integer> { data: [integer; N] in }
         type Alias<N: integer> = Packet<N>;"]);
     let index = DeclarationIndex::collect(&resolved, &modules);

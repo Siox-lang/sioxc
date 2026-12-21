@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// whose kernel `<` compares words that carry no sign.
 const USER_WORDS: &str = "module words;
 use std::logic::Logic;
-pub struct signed([Logic]);
+#[vector] pub struct signed([Logic]);
 impl Ord<signed> for signed {
     fn lt(rhs: signed) -> Bool { return self < rhs; }
     fn le(rhs: signed) -> Bool { return self <= rhs; }

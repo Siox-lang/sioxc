@@ -434,6 +434,7 @@ impl Hoist<'_> {
             },
             params: self.params.clone(),
             base: None,
+            vector: false,
             fields: members
                 .into_iter()
                 .map(|member| Field {

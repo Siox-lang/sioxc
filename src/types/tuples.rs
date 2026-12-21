@@ -101,6 +101,7 @@ pub fn lower_tuples(
             name,
             params: Params { params },
             base: None,
+            vector: false,
             fields,
             span,
         }));
