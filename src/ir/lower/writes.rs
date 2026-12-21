@@ -463,9 +463,6 @@ impl<'a> Lowering<'a> {
         &mut self,
         target: &ast::Expr,
         value: &ast::Expr,
-        cond: &Option<Expr>,
-        sequential: bool,
-        pending: &[NextUpdate],
     ) -> Option<Vec<NextUpdate>> {
         let (root, steps) = access_steps(target)?;
         if !steps
@@ -486,7 +483,7 @@ impl<'a> Lowering<'a> {
                 DynamicWriteTarget::Whole { signal, hit } => updates.push(NextUpdate {
                     span: self.cur_span,
                     target: signal,
-                    cond: self.source_write_guard(cond, hit, target_span),
+                    cond: self.source_write_guard(&None, hit, target_span),
                     expr: self.coerce_to_target(
                         signal,
                         lowered.get_or_init(|| self.lower_expr(value)).clone(),
@@ -507,7 +504,7 @@ impl<'a> Lowering<'a> {
                         .iter()
                         .map(|leaf| leaf.bits())
                         .sum();
-                    let base = self.slice_write_base(signal, sequential, pending);
+                    let base = self.slice_write_base(signal);
                     let written = self.element_written(value, &lowered, &layout);
                     let stored = self.element_stored(&written, &layout, target_span);
                     let (expr, part) = match position {
@@ -542,7 +539,7 @@ impl<'a> Lowering<'a> {
                     updates.push(NextUpdate {
                         span: self.cur_span,
                         target: signal,
-                        cond: self.source_write_guard(cond, hit.clone(), target_span),
+                        cond: self.source_write_guard(&None, hit.clone(), target_span),
                         expr,
                         part,
                     });
@@ -555,7 +552,7 @@ impl<'a> Lowering<'a> {
                 } => {
                     let width = self.out.signals[signal.0 as usize].width;
                     let field = self.signal_field(signal);
-                    let base = self.slice_write_base(signal, sequential, pending);
+                    let base = self.slice_write_base(signal);
                     let fixed = match position {
                         Expr::Const(position) => u32::try_from(position).ok(),
                         _ => None,
@@ -584,7 +581,7 @@ impl<'a> Lowering<'a> {
                     updates.push(NextUpdate {
                         span: self.cur_span,
                         target: signal,
-                        cond: self.source_write_guard(cond, hit.clone(), target_span),
+                        cond: self.source_write_guard(&None, hit.clone(), target_span),
                         expr,
                         part: fixed.map(ElementSpan::bits).into_iter().collect(),
                     });
@@ -635,7 +632,6 @@ impl<'a> Lowering<'a> {
         &self,
         target: &ast::Expr,
         value: &ast::Expr,
-        cond: &Option<Expr>,
     ) -> Option<Vec<NextUpdate>> {
         let ast::Expr::Index { base, index, .. } = target else {
             return None;
@@ -684,7 +680,7 @@ impl<'a> Lowering<'a> {
                 updates.push(NextUpdate {
                     span: self.cur_span,
                     target: signal,
-                    cond: Some(self.source_and(cond.clone(), hit.clone(), ast::expr_span(target))),
+                    cond: Some(self.source_and(None, hit.clone(), ast::expr_span(target))),
                     expr: self.coerce_to_target(signal, expr.clone()),
                     part: Vec::new(),
                 });
@@ -698,77 +694,20 @@ impl<'a> Lowering<'a> {
     ///
     /// It is not enough to start from the signal's *prior* value. Each write
     /// produces a whole new value for the signal, and lowering keeps only
-    /// the last one that fires: event-block updates are all staged from the
-    /// pre-commit state and committed in order, and combinational drivers fold
-    /// as `val = cond ? expr : val`. So a second partial write that merged over
-    /// `Current(sig)` (or over nothing) silently threw the first one away —
-    /// `word[1] = '1'; word[3] = '1';` set bit 3 alone. Folding the writes
-    /// already lowered in this context gives each one the value its
-    /// predecessors left behind, which is what the source says.
-    pub(super) fn slice_write_base(
-        &self,
-        signal: SignalId,
-        sequential: bool,
-        pending: &[NextUpdate],
-    ) -> Expr {
+    /// the last one that fires: drivers fold as `val = cond ? expr : val`. So
+    /// a second partial write that merged over `Current(sig)` (or over
+    /// nothing) silently threw the first one away. Folding the writes already
+    /// lowered in this context gives each one the value its predecessors left
+    /// behind.
+    pub(super) fn slice_write_base(&self, signal: SignalId) -> Expr {
         let span = self
             .cur_span
             .unwrap_or(self.out.signals[signal.0 as usize].declaration_span);
-        if sequential {
-            // A clocked block reads the pre-commit value, so an unwritten
-            // signal keeps `Current`. Earlier *blocks* of the same driver
-            // context count too: an impl may write one signal from several
-            // events, and each of those blocks contributes only when its own
-            // event fires. Their updates are staged from the same pre-commit
-            // state, so folding them symbolically is exactly what the backend
-            // computes.
-            let seed = self
-                .hardware
-                .event_blocks
-                .iter()
-                .filter(|block| block.ctx == self.cur_ctx)
-                .flat_map(|block| {
-                    block
-                        .updates
-                        .iter()
-                        .filter(|update| update.target == signal)
-                        .map(move |update| {
-                            let guard = match &update.cond {
-                                Some(cond) => {
-                                    let span = update.span.unwrap_or(span);
-                                    let arena = &mut *self.source_values.borrow_mut();
-                                    let kind = ProcessValueKind::Binary {
-                                        operation: ProcessBinaryOp::And,
-                                        left: arena.append(&block.condition, span, None),
-                                        right: arena.append(cond, span, None),
-                                    };
-                                    arena.link(kind, span)
-                                }
-                                None => block.condition.clone(),
-                            };
-                            (guard, update.expr.clone())
-                        })
-                })
-                .fold(self.write_seed(signal, true), |acc, (guard, expr)| {
-                    self.write_link(&guard, &expr, &acc, span)
-                });
-            // Then this block's own updates: each expression is a complete
-            // next value, so a later one supersedes exactly when it fires.
-            return pending
-                .iter()
-                .filter(|update| update.target == signal)
-                .fold(seed, |acc, update| match &update.cond {
-                    Some(cond) => {
-                        self.write_link(cond, &update.expr, &acc, update.span.unwrap_or(span))
-                    }
-                    None => update.expr.clone(),
-                });
-        }
         // A partial driver of a resolved packed signal contributes `Z` on the
         // elements it does not name. That is what lets independent concurrent
         // slice assignments compose instead of forcing zero against one
         // another. One of an unresolved signal leaves them as they are.
-        let seed = self.write_seed(signal, false);
+        let seed = self.write_seed(signal);
         self.hardware
             .drivers
             .iter()
@@ -799,23 +738,17 @@ impl<'a> Lowering<'a> {
         arena.link(kind, span)
     }
 
-    /// What `signal` holds before its first write in a clocked block
-    /// (`sequential`) or a continuous one, as one node.
-    fn write_seed(&self, signal: SignalId, sequential: bool) -> Expr {
-        let key = (signal, sequential);
-        if let Some(seed) = self.source_values.borrow().seeds.get(&key) {
+    /// What `signal` holds before its first write, as one node.
+    fn write_seed(&self, signal: SignalId) -> Expr {
+        if let Some(seed) = self.source_values.borrow().seeds.get(&signal) {
             return seed.clone();
         }
-        let seed = if sequential {
-            Expr::Current(signal)
-        } else {
-            self.unwritten(signal)
-        };
+        let seed = self.unwritten(signal);
         let span = self.out.signals[signal.0 as usize].declaration_span;
         let arena = &mut *self.source_values.borrow_mut();
         let seed = arena.append(&seed, span, None);
         let seed = arena.reference(seed);
-        arena.seeds.insert(key, seed.clone());
+        arena.seeds.insert(signal, seed.clone());
         seed
     }
 
@@ -1043,8 +976,6 @@ impl<'a> Lowering<'a> {
         &self,
         target: &ast::Expr,
         value: &ast::Expr,
-        sequential: bool,
-        pending: &[NextUpdate],
         span: crate::diag::Span,
     ) -> Option<(SignalId, Expr, (u32, u32))> {
         let (signal, part) = self.slice_target(target)?;
@@ -1053,7 +984,7 @@ impl<'a> Lowering<'a> {
         };
         let value = self.lower_packed_part(value, signal, index);
         let width = self.out.signals[signal.0 as usize].width;
-        let base = self.slice_write_base(signal, sequential, pending);
+        let base = self.slice_write_base(signal);
         let merged = self.merge_elements(base, part, value, width, span);
         Some((signal, merged, part.bits()))
     }

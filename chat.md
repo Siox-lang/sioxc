@@ -1250,3 +1250,10 @@ helpers of the old latch lint, and `Hierarchy::covered_matches` with
 and the inliner stay, for wiring and Resolve folds. If a branch of yours
 changes one of the deleted functions, the change belongs in
 `src/ir/lower/source_processes.rs`.
+`lower_stmt` takes the assignment only now: its guard was `None` at every
+call, and `dynamic_write`, `dynamic_aggregate_write`, `slice_write` and
+`slice_write_base` lost their guard, `sequential` and `pending` parameters
+with it. Open, for the owner: no design fills `Design::event_blocks` from
+the lowering any more (`derive_scheduler_forms` projects none), so its
+readers in `src/ir/query.rs` and `src/llvm/emit.rs` are the next cut, or
+stay as the view the RTL conversion starts from.

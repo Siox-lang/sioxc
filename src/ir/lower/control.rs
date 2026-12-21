@@ -8,14 +8,15 @@ impl<'a> Lowering<'a> {
     /// Lower the assignment a connection to a place is, with `cur_span`
     /// pinned to it for the duration so the drivers it pushes carry their
     /// source line.
-    pub(super) fn lower_stmt(&mut self, stmt: &ast::Stmt, cond: Option<Expr>) {
+    pub(super) fn lower_stmt(&mut self, stmt: &ast::Stmt) {
         let outer = self.cur_span.replace(ast::stmt_span(stmt));
-        self.lower_stmt_at(stmt, cond);
+        self.lower_stmt_at(stmt);
         self.cur_span = outer;
     }
 
-    /// Lower one assignment under an optional guard.
-    pub(super) fn lower_stmt_at(&mut self, stmt: &ast::Stmt, cond: Option<Expr>) {
+    /// Lower one assignment. A connection holds always: its drivers have no
+    /// guard but the one a run-time index of its place makes.
+    pub(super) fn lower_stmt_at(&mut self, stmt: &ast::Stmt) {
         // `dout[i][0..1] = v`: a slice of a row a runtime index selects is
         // written row by row, each a constant-row slice write (#320).
         if let ast::Stmt::Assign {
@@ -27,7 +28,7 @@ impl<'a> Lowering<'a> {
         } = stmt
         {
             if let Some(chain) = self.runtime_row_slice_write(target, value, *span) {
-                return self.lower_stmt_at(&chain, cond);
+                return self.lower_stmt_at(&chain);
             }
         }
         // `sub = arr[2..]` is `sub = arr[2..3]` (#296).
@@ -47,16 +48,13 @@ impl<'a> Lowering<'a> {
                     after: after.clone(),
                     span: *span,
                 };
-                return self.lower_stmt_at(&full, cond);
+                return self.lower_stmt_at(&full);
             }
         }
-        // A constant index outside its range is reported once, where the
-        // assignment arrives whole and not as a part of itself.
-        if cond.is_none() {
-            let mut bad = Vec::new();
-            self.collect_stmt_bad_indices(stmt, &mut bad);
-            self.report_bad_indices(bad);
-        }
+        // A constant index outside its range.
+        let mut bad = Vec::new();
+        self.collect_stmt_bad_indices(stmt, &mut bad);
+        self.report_bad_indices(bad);
         match stmt {
             ast::Stmt::Assign {
                 target,
@@ -69,7 +67,7 @@ impl<'a> Lowering<'a> {
                     .array_slice_statements(target, value, *span)
                     .unwrap_or_default()
                 {
-                    self.lower_stmt_at(&element, cond.clone());
+                    self.lower_stmt_at(&element);
                 }
             }
             ast::Stmt::Assign {
@@ -139,7 +137,7 @@ impl<'a> Lowering<'a> {
                         self.hardware.drivers.push(Driver {
                             span: self.cur_span,
                             target,
-                            cond: cond.clone(),
+                            cond: None,
                             expr: expression,
                             ctx: self.cur_ctx,
                             part: Vec::new(),
@@ -173,12 +171,12 @@ impl<'a> Lowering<'a> {
                     self.hardware.drivers.push(Driver {
                         span: self.cur_span,
                         target,
-                        cond,
+                        cond: None,
                         expr,
                         ctx: self.cur_ctx,
                         part: Vec::new(),
                     });
-                } else if let Some(ups) = self.dynamic_write(target, value, &cond, false, &[]) {
+                } else if let Some(ups) = self.dynamic_write(target, value) {
                     for u in ups {
                         self.hardware.drivers.push(Driver {
                             span: self.cur_span,
@@ -189,7 +187,7 @@ impl<'a> Lowering<'a> {
                             part: u.part,
                         });
                     }
-                } else if let Some(ups) = self.dynamic_aggregate_write(target, value, &cond) {
+                } else if let Some(ups) = self.dynamic_aggregate_write(target, value) {
                     for u in ups {
                         self.hardware.drivers.push(Driver {
                             span: self.cur_span,
@@ -200,24 +198,22 @@ impl<'a> Lowering<'a> {
                             part: u.part,
                         });
                     }
-                } else if let Some((sig, merged, bits)) =
-                    self.slice_write(target, value, false, &[], *span)
-                {
+                } else if let Some((sig, merged, bits)) = self.slice_write(target, value, *span) {
                     // Partial write: merged over what this context has already
                     // driven (`y = base; y[3..0] = a;`). A resolved signal's
                     // first write starts from `Z` on the unnamed elements.
                     // `merged` already folds in every driver this context has
                     // for `sig`, so it may *replace* the last one — but only
-                    // when that one is unconditional and this write is too.
-                    // Otherwise it has to be a new driver, or a guarded write
-                    // would be applied unconditionally.
+                    // when that one is unconditional. Otherwise it has to be a
+                    // new driver, or a guarded write would be applied
+                    // unconditionally.
                     let last = self
                         .hardware
                         .drivers
                         .iter()
                         .rposition(|d| d.target == sig && d.ctx == self.cur_ctx);
                     match last {
-                        Some(i) if cond.is_none() && self.hardware.drivers[i].cond.is_none() => {
+                        Some(i) if self.hardware.drivers[i].cond.is_none() => {
                             let last = &mut self.hardware.drivers[i];
                             last.expr = merged;
                             if !last.part.is_empty() {
@@ -227,7 +223,7 @@ impl<'a> Lowering<'a> {
                         _ => self.hardware.drivers.push(Driver {
                             span: self.cur_span,
                             target: sig,
-                            cond,
+                            cond: None,
                             expr: merged,
                             ctx: self.cur_ctx,
                             part: vec![bits],
@@ -235,7 +231,7 @@ impl<'a> Lowering<'a> {
                     }
                 } else if let Some(elements) = self.concat_from_array(target, value) {
                     for element in elements {
-                        self.lower_stmt_at(&element, cond.clone());
+                        self.lower_stmt_at(&element);
                     }
                 } else if let ast::Expr::Concat { parts, span: cspan } = target {
                     // `{hi, lo} = w;` unpacks the value MSB-first: each part
@@ -260,7 +256,7 @@ impl<'a> Lowering<'a> {
                         self.hardware.drivers.push(Driver {
                             span: self.cur_span,
                             target: t,
-                            cond: cond.clone(),
+                            cond: None,
                             expr,
                             ctx: self.cur_ctx,
                             part: Vec::new(),

@@ -186,7 +186,7 @@ impl Lowering<'_> {
             after: None,
             span,
         };
-        self.lower_stmt(&statement, None);
+        self.lower_stmt(&statement);
         self.cur_ctx = saved;
     }
 

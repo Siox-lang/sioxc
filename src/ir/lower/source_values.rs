@@ -153,9 +153,9 @@ pub(super) struct SourceValues {
     /// `integer` field): values with no companion, whatever the bits they
     /// are read from would be given as one.
     leaf_plain: HashSet<ProcessValueId>,
-    /// What the elements of a signal are before its first write, by whether
-    /// a clocked block writes it. See [`Self::link`].
-    pub(super) seeds: HashMap<(SignalId, bool), Expr>,
+    /// What the elements of a signal are before its first write. See
+    /// [`Self::link`].
+    pub(super) seeds: HashMap<SignalId, Expr>,
     /// The nodes of write chains, by their operands.
     links: HashMap<(Vec<ProcessValueId>, crate::diag::Span), ProcessValueId>,
     meta_epoch: usize,
