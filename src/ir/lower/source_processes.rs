@@ -132,10 +132,10 @@ struct LoweringContext<'a> {
     /// function's shared copy, evaluated where its selection reaches it, so
     /// CFG normalization leaves it alone.
     self_calls: &'a std::cell::RefCell<std::collections::HashSet<ProcessValueId>>,
-    /// The spans of the two bounds of each loop over a written range, by the
-    /// loop's own: where a bound is not a constant, the warning names it
-    /// ([`Procedures::loop_bound`]).
-    loop_bounds: &'a std::cell::RefCell<LoopBounds>,
+    /// The bounds of each loop over a written range and the function of
+    /// each recursive call, for what is reported from the processes
+    /// ([`Procedures::loop_bound`], [`Procedures::frame_call`]).
+    notes: &'a std::cell::RefCell<SourceNotes>,
     /// Recursive functions being expanded with a frame stack, innermost last.
     frames: Vec<cfg_calls::FrameState>,
     /// Functions to expand with a frame stack: a plain expansion found them
@@ -143,9 +143,17 @@ struct LoweringContext<'a> {
     frame_functions: std::collections::HashSet<crate::diag::Span>,
 }
 
-/// The spans of a range loop's two bounds, by the `for` statement's.
-type LoopBounds =
-    std::collections::HashMap<crate::diag::Span, (crate::diag::Span, crate::diag::Span)>;
+/// What lowering notes of the source for a report made from a process: a
+/// process names a loop by its `for` statement and a recursive call by its
+/// span alone.
+#[derive(Default)]
+struct SourceNotes {
+    /// The spans of a range loop's two bounds, by the `for` statement's.
+    loop_bounds:
+        std::collections::HashMap<crate::diag::Span, (crate::diag::Span, crate::diag::Span)>,
+    /// The function each recursive call that keeps a frame calls.
+    frame_calls: std::collections::HashMap<crate::diag::Span, String>,
+}
 
 /// A shared value-function body per signature; `None` marks a signature whose
 /// body cannot be shared (it reads state, has effects or uses caller values).
@@ -2123,7 +2131,7 @@ pub(crate) struct Procedures<'a> {
     recursive_calls: std::cell::RefCell<Vec<(String, crate::diag::Span, crate::diag::Span, bool)>>,
     rejected: std::cell::RefCell<Vec<crate::diag::Diagnostic>>,
     self_calls: std::cell::RefCell<std::collections::HashSet<ProcessValueId>>,
-    loop_bounds: std::cell::RefCell<LoopBounds>,
+    notes: std::cell::RefCell<SourceNotes>,
 }
 
 /// Where the hardware's processes wait, by id, while the testbench's are
@@ -2155,14 +2163,20 @@ impl<'a> Procedures<'a> {
             recursive_calls: Default::default(),
             rejected: Default::default(),
             self_calls: Default::default(),
-            loop_bounds: Default::default(),
+            notes: Default::default(),
         }
+    }
+
+    /// The function the recursive call at `call` calls, where it keeps a
+    /// frame.
+    pub(crate) fn frame_call(&self, call: crate::diag::Span) -> Option<String> {
+        self.notes.borrow().frame_calls.get(&call).cloned()
     }
 
     /// Where the range of the loop at `span` writes its first bound, or its
     /// second: the loop itself where it is over no written range.
     pub(crate) fn loop_bound(&self, span: crate::diag::Span, first: bool) -> crate::diag::Span {
-        match self.loop_bounds.borrow().get(&span) {
+        match self.notes.borrow().loop_bounds.get(&span) {
             Some(&(left, right)) => match first {
                 true => left,
                 false => right,
@@ -2189,7 +2203,7 @@ impl<'a> Procedures<'a> {
         let (functions, constant_integers) = (&self.functions, &self.constant_integers);
         let (shared_functions, recursive_calls) = (&self.shared_functions, &self.recursive_calls);
         let (rejected, self_calls) = (&self.rejected, &self.self_calls);
-        let loop_bounds = &self.loop_bounds;
+        let notes = &self.notes;
         let mut lowered = Vec::new();
         for (index, item) in design.procedural_items.iter().enumerate() {
             let Some((root, owner)) = instance_at(hierarchy, &item.path) else {
@@ -2346,7 +2360,7 @@ impl<'a> Procedures<'a> {
                     recursive_calls,
                     rejected,
                     self_calls,
-                    loop_bounds,
+                    notes,
                     frames: Vec::new(),
                     frame_functions: Default::default(),
                 };
@@ -2403,7 +2417,7 @@ impl<'a> Procedures<'a> {
         let (functions, constant_integers) = (&self.functions, &self.constant_integers);
         let (shared_functions, recursive_calls) = (&self.shared_functions, &self.recursive_calls);
         let (rejected, self_calls) = (&self.rejected, &self.self_calls);
-        let loop_bounds = &self.loop_bounds;
+        let notes = &self.notes;
         // Hardware CFGs already exist from source hardware lowering. Retain their
         // arena and ownership; lowering stimulus must never reconstruct hardware
         // from a scheduler view. Procedural entries stay before hardware entries
@@ -2542,7 +2556,7 @@ impl<'a> Procedures<'a> {
                     recursive_calls,
                     rejected,
                     self_calls,
-                    loop_bounds,
+                    notes,
                     frames: Vec::new(),
                     frame_functions: Default::default(),
                 };
@@ -2622,7 +2636,7 @@ impl<'a> Procedures<'a> {
                                 recursive_calls,
                                 rejected,
                                 self_calls,
-                                loop_bounds,
+                                notes,
                                 frames: Vec::new(),
                                 frame_functions: Default::default(),
                             };
@@ -2697,7 +2711,7 @@ impl<'a> Procedures<'a> {
                                 recursive_calls,
                                 rejected,
                                 self_calls,
-                                loop_bounds,
+                                notes,
                                 frames: Vec::new(),
                                 frame_functions: Default::default(),
                             };
@@ -2791,7 +2805,7 @@ impl<'a> Procedures<'a> {
                         recursive_calls,
                         rejected,
                         self_calls,
-                        loop_bounds,
+                        notes,
                         frames: Vec::new(),
                         frame_functions: Default::default(),
                     };
@@ -2837,8 +2851,12 @@ impl<'a> Procedures<'a> {
             }
         }
 
+        // A value lowered twice (once to find its shape) is rejected twice.
+        let mut said = std::collections::HashSet::new();
         for diagnostic in self.rejected.take() {
-            sink.emit(diagnostic);
+            if said.insert((diagnostic.message.clone(), diagnostic.primary)) {
+                sink.emit(diagnostic);
+            }
         }
         let mut reported = std::collections::HashSet::new();
         for (name, call, function, polymorphic) in self.recursive_calls.take() {
@@ -3499,7 +3517,7 @@ fn split_group_index_writes(process: &mut ProcessCfg, context: &mut LoweringCont
             instructions: rest,
             terminator,
         });
-        let checked = checked_process_index(index, span, range, context);
+        let checked = checked_process_index(index, span, range, false, context);
         let mut from = block;
         let mut label = range.left;
         let count = elements.len();
@@ -7628,10 +7646,39 @@ fn packed_slice_layout(
 /// holds for negative labels, unsigned index values and either range
 /// direction. It was one equality per label, so an index into an array of a
 /// thousand elements was checked with three thousand instructions.
+/// A constant index or slice bound outside the labels of what it selects
+/// from: `(left, right)` of an array's elements, or of a vector's bits.
+/// Worded as the checker words it for a literal, so the two routes to the
+/// same mistake read the same.
+pub(in crate::ir) fn index_outside(
+    value: i128,
+    (left, right): (i64, i64),
+    bit: bool,
+    span: crate::diag::Span,
+) -> crate::diag::Diagnostic {
+    let (low, high) = (left.min(right), left.max(right));
+    let length = i128::from(high) - i128::from(low) + 1;
+    crate::diag::Diagnostic::error(match bit {
+        true => format!("bit {value} is outside `{low}..{high}` of this {length}-bit vector"),
+        false => {
+            format!("index {value} is outside `{low}..{high}` of this {length}-element array")
+        }
+    })
+    .with_code(crate::diag::codes::TYPE_MISMATCH)
+    .at(span)
+    .help(
+        "the index is constant after elaboration — check the generate range or the \
+         parameter it came from against the declared size",
+    )
+}
+
+/// `bit`: whether `range` labels the bits of a vector, not an array's
+/// elements.
 fn checked_process_index(
     index: ProcessValueId,
     span: crate::diag::Span,
     range: crate::ir::LayoutRange,
+    bit: bool,
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     // `s.arr[5]` and `matrix[0][5]`: a constant index past the declared
@@ -7640,14 +7687,12 @@ fn checked_process_index(
     if let Some(value) = arena_constant_integer(index, &context.process_ir.values) {
         let (low, high) = (range.left.min(range.right), range.left.max(range.right));
         if value < i128::from(low) || value > i128::from(high) {
-            context.rejected.borrow_mut().push(
-                crate::diag::Diagnostic::error(format!(
-                    "index {value} is outside `{}..{}` of this array",
-                    range.left, range.right
-                ))
-                .with_code(crate::diag::codes::TYPE_MISMATCH)
-                .at(span),
-            );
+            (context.rejected.borrow_mut()).push(index_outside(
+                value,
+                (range.left, range.right),
+                bit,
+                span,
+            ));
         }
     }
     if arena_constant_integer(index, &context.process_ir.values).is_some()
@@ -10522,7 +10567,7 @@ fn lower_for(
     }
     if let ast::Expr::Range { lo, hi, .. } = iterable {
         let bounds = (ast::expr_span(lo), ast::expr_span(hi));
-        context.loop_bounds.borrow_mut().insert(span, bounds);
+        (context.notes.borrow_mut().loop_bounds).insert(span, bounds);
     }
 
     let iterable = value_ref(iterable, process, context);
@@ -19714,6 +19759,25 @@ fn value_ref_with_type_inner(
                     (bounds, _) => bounds,
                 };
                 if let Some((left, right)) = bounds {
+                    // `x[i + 8..i]` of an 8-bit `x`, its bounds folded: the
+                    // bits that are not there read as 0.
+                    if let Some(LayoutKind::Packed {
+                        range: Some(range), ..
+                    }) = base_layout.as_ref().map(|layout| &layout.kind)
+                    {
+                        let (low, high) =
+                            (range.left.min(range.right), range.left.max(range.right));
+                        for bound in [left, right] {
+                            if bound < low || bound > high {
+                                (context.rejected.borrow_mut()).push(index_outside(
+                                    i128::from(bound),
+                                    (range.left, range.right),
+                                    true,
+                                    span,
+                                ));
+                            }
+                        }
+                    }
                     let kind = ProcessValueKind::PackedSlice { base, left, right };
                     let layout = base_layout
                         .as_ref()
@@ -19754,8 +19818,13 @@ fn value_ref_with_type_inner(
                 let range = base_layout
                     .as_ref()
                     .and_then(crate::ir::SourceLayout::index_range);
+                // An array of vectors or structs kept in one signal has
+                // elements, not bits.
+                let bit = packed
+                    && (base_layout.as_ref())
+                        .is_some_and(|layout| layout.composite_element().is_none());
                 let index = range.map_or(index, |range| {
-                    checked_process_index(index, index_span, range, context)
+                    checked_process_index(index, index_span, range, bit, context)
                 });
                 let kind = ProcessValueKind::Index { base, index };
                 let recovered = process_index_type(base, context);
@@ -22356,7 +22425,7 @@ mod tests {
             recursive_calls: &std::cell::RefCell::new(Vec::new()),
             rejected: &std::cell::RefCell::new(Vec::new()),
             self_calls: &std::cell::RefCell::new(std::collections::HashSet::new()),
-            loop_bounds: &std::cell::RefCell::new(LoopBounds::new()),
+            notes: &std::cell::RefCell::new(SourceNotes::default()),
             frames: Vec::new(),
             frame_functions: Default::default(),
         };

@@ -1208,3 +1208,20 @@ and UI designs are the same, text and position. Changed, in probes only:
 what a loop of a run-time bound writes is seen (it drew "never driven",
 and no E-P014 beside a second writer), and a chain through a constant
 loop's elements (`o[k] = o[k - 1]`) is no W-P010.
+
+Stage 2 done (2026-12-21). The evaluator no longer walks a process or a
+concurrent statement: `lower_impl_item` gives it a driver context and hands
+it to the process lowering, and only a generate that builds instances still
+goes through `lower_stmt`. If you add a check on what an entity's
+statements say, it does not belong in `src/ir/lower/control.rs` any more.
+Where the evaluator's checks went: a non-place assignment target, `after`
+outside a testbench and a hardware `for` over an array are the checker's
+(`src/types/assignments.rs`, `statements.rs`); a constant index or slice
+bound outside its labels is the process lowering's (`index_outside` in
+`source_processes.rs`, one wording with the checker's: "index N is outside
+.." for an array, "bit N" for a vector); an index a loop makes constant,
+assignment widths and recursion with no end (E-P015) are read from the
+item's process (`src/ir/item_facts.rs`, reported in
+`src/ir/lower/item_writes.rs`). `LoweringContext::loop_bounds` is
+`notes` (`SourceNotes`), which also names the function of a recursive call
+that keeps a frame.

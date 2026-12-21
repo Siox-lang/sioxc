@@ -428,6 +428,8 @@ struct Lowering<'a> {
     port_aliases: HashMap<String, Vec<(SignalId, SignalId)>>,
     /// Loop bounds already warned about (one W-P019 per bound).
     procedural_bounds: HashSet<crate::diag::Span>,
+    /// Recursive calls already reported to have no end (one E-P015 a call).
+    endless_calls: HashSet<crate::diag::Span>,
     /// Arena-owned values bound by source functions and lexical locals.
     source_values: std::cell::RefCell<source_values::SourceValues>,
     /// Operands hoisted out of a per-element metavalue unroll by a helper that

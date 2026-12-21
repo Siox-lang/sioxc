@@ -837,6 +837,8 @@ fn inline_call_once(
             if let Some(result) =
                 recursive_frame_call(frame, call, arguments, block, process, context, memo)
             {
+                let span = context.process_ir.values[call.0 as usize].span;
+                (context.notes.borrow_mut().frame_calls).insert(span, function.name.text.clone());
                 return Some(result);
             }
         }

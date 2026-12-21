@@ -482,6 +482,7 @@ impl<'a> Checker<'a> {
                 target: target @ Expr::Tuple { .. },
                 value,
                 after,
+                span,
                 ..
             } => {
                 for leaf in tuple_target_leaves(target) {
@@ -493,12 +494,14 @@ impl<'a> Checker<'a> {
                 self.check_expr(value, sym);
                 if let Some(delay) = after {
                     self.check_expr(delay, sym);
+                    self.check_delay_context(*span);
                 }
             }
             Stmt::Assign {
                 target,
                 value,
                 after,
+                span,
                 ..
             } => {
                 self.check_write_target(target, dirs);
@@ -526,6 +529,7 @@ impl<'a> Checker<'a> {
                 if let Some(delay) = after {
                     self.check_expr(delay, sym);
                     self.check_delayed_target(target);
+                    self.check_delay_context(*span);
                 }
             }
             Stmt::If(i) => self.check_if(i, dirs, sym, ranged, expected_return),
@@ -550,6 +554,23 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 self.check_expr(range, sym);
+                // `for v in ARR` in an entity's body: a hardware loop is
+                // generated over a constant range (#207).
+                if !matches!(range, Expr::Range { .. } | Expr::PartialRange { .. })
+                    && !self.in_testbench.get()
+                    && !self.in_fn_body.get()
+                {
+                    self.error_with_help(
+                        codes::UNSUPPORTED_EXPR,
+                        expr_span(range),
+                        format!(
+                            "a hardware `for` runs over a constant range, not `{}`",
+                            crate::syntax::pretty::expr_string(range)
+                        ),
+                        "loop over its indices and index it: `for k in 0..N - 1 { .. ARR[k] .. }`"
+                            .to_string(),
+                    );
+                }
                 let loop_ty = match range {
                     Expr::Range { lo, hi, .. } => {
                         self.check_index_value(lo, sym, "range bound");
@@ -893,6 +914,27 @@ impl<'a> Checker<'a> {
                     .to_string(),
             );
         }
+    }
+
+    /// `after` schedules stimulus: hardware has no delayed assignment, so
+    /// only a testbench, or a function it calls, writes one.
+    fn check_delay_context(&mut self, span: Span) {
+        if self.in_testbench.get() {
+            return;
+        }
+        if self.in_fn_body.get() {
+            if let Some(current) = self.current_fn.get() {
+                self.testbench_only_fns
+                    .borrow_mut()
+                    .insert(current, "after".to_string());
+            }
+            return;
+        }
+        self.error(
+            codes::TYPE_MISMATCH,
+            span,
+            "`after` delays are only allowed in #[test] testbenches (Phase 1)".to_string(),
+        );
     }
 
     pub(super) fn check_stimulus_context(&mut self, e: &Expr) {

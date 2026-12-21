@@ -808,9 +808,15 @@ fn storage_follows_the_number_of_values() {
             .any(|line| line.starts_with("@cur = internal global [") && line.contains(" x i64]")),
     };
     assert!(words, "{module}");
-    // The numbers in the order of their codes, read by the index.
+    // The numbers in the order of their codes, in one constant the process
+    // reads by the index.
+    use siox::ir::{ProcessNumber, ProcessValueKind};
+    let numbers = [(-5i64) as u64, 1, 100];
     assert!(
-        module.contains("constant [3 x i64] [i64 -5, i64 1, i64 100]"),
+        design.process_ir.values.iter().any(|value| matches!(
+            &value.kind,
+            ProcessValueKind::Number(ProcessNumber::Integer(words)) if words.as_slice() == numbers
+        )),
         "{module}"
     );
 }

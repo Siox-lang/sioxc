@@ -87,6 +87,7 @@ impl<'a> Lowering<'a> {
             combined_contexts: HashSet::new(),
             port_aliases: HashMap::new(),
             procedural_bounds: HashSet::new(),
+            endless_calls: HashSet::new(),
             source_values: std::cell::RefCell::new(source_values::SourceValues::default()),
             unresolved_names: std::cell::RefCell::new(Vec::new()),
             unfolded_constants: std::collections::HashSet::new(),

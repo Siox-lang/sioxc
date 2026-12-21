@@ -55,7 +55,7 @@ fn a_generate_loop_that_runs_past_the_end_is_reported() {
         &design("    let v: [unsigned<16>; 4];\n    for k in 0..4 { v[k] = 1; }\n    y = v[0];"),
     );
     assert!(
-        out.contains("element 4 is outside `0..3` of this 4-element array"),
+        out.contains("index 4 is outside `0..3` of this 4-element array"),
         "expected an out-of-range report, got:\n{out}"
     );
     assert!(
@@ -79,7 +79,7 @@ fn a_read_past_the_end_is_reported_not_clamped() {
         ),
     );
     assert!(
-        out.contains("element 4 is outside `0..3` of this 4-element array"),
+        out.contains("index 4 is outside `0..3` of this 4-element array"),
         "a read past the end should be reported, got:\n{out}"
     );
 }
@@ -100,7 +100,7 @@ fn a_parameter_substituted_index_is_reported() {
                impl Top { let e: E<N = 9> = {}; y = e.y; }\n";
     let out = diagnostics("param", src);
     assert!(
-        out.contains("element 9 is outside `0..3` of this 4-element array"),
+        out.contains("index 9 is outside `0..3` of this 4-element array"),
         "a parameter index should be checked, got:\n{out}"
     );
 }
@@ -123,7 +123,7 @@ fn a_descending_range_into_a_negative_index_is_reported() {
                impl Top { let e: E<N = 0> = {}; y = e.y; }\n";
     let out = diagnostics("negative", src);
     assert!(
-        out.contains("element -1 is outside `0..3` of this 4-element array"),
+        out.contains("index -1 is outside `0..3` of this 4-element array"),
         "a negative unrolled index should be reported, got:\n{out}"
     );
 }
@@ -168,7 +168,7 @@ fn a_clocked_block_inside_a_generate_loop_is_checked_too() {
                }\n";
     let out = diagnostics("clocked", src);
     assert!(
-        out.contains("element 4 is outside `0..3` of this 4-element array"),
+        out.contains("index 4 is outside `0..3` of this 4-element array"),
         "the clocked unroll path needs its own check, got:\n{out}"
     );
 }

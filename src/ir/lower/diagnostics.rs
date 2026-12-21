@@ -643,11 +643,13 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             // Worded exactly as the `types` check words it, so the two routes
-            // to the same mistake read the same.
+            // to the same mistake read the same: an array's element is named
+            // by its index.
             let unit = if noun == "bit" { "vector" } else { "array" };
+            let named = if noun == "element" { "index" } else { noun };
             self.sink.emit(
                 crate::diag::Diagnostic::error(format!(
-                    "{noun} {value} is outside `{lo}..{hi}` of this {len}-{noun} {unit}"
+                    "{named} {value} is outside `{lo}..{hi}` of this {len}-{noun} {unit}"
                 ))
                 .with_code(crate::diag::codes::TYPE_MISMATCH)
                 .at(span)

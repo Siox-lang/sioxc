@@ -1120,11 +1120,6 @@ impl<'a> Lowering<'a> {
         env: &HashMap<String, i64>,
         bindings: Vec<(String, i64)>,
     ) {
-        let drivers = self.hardware.drivers.len();
-        let event_blocks = self.hardware.event_blocks.len();
-        let unresolved = self.unresolved_names.borrow().len();
-        let depth_exceeded = self.depth_exceeded.borrow().len();
-        self.procedural_loop.set(None);
         match item {
             ast::ImplItem::Process(process) => {
                 self.lint_generated_dead_assignments(process.body.stmts.iter());
@@ -1137,7 +1132,6 @@ impl<'a> Lowering<'a> {
                         format!("{}::{}", self.cur_instance_path, label.text),
                     );
                 }
-                self.lower_combinational_block(&process.body, None);
             }
             ast::ImplItem::Stmt(statement) => {
                 self.next_ctx();
@@ -1155,53 +1149,30 @@ impl<'a> Lowering<'a> {
                         format!("{}::{}", self.cur_instance_path, label.text),
                     );
                 }
-                self.lower_stmt(statement, None);
-            }
-            _ => {}
-        }
-        // Every item is simulated as a procedural process. A loop that
-        // does not unroll has no RTL form (W-P019).
-        let bound = self.procedural_loop.take();
-        let procedural = bound.is_some()
-            || match item {
-                ast::ImplItem::Process(_) => true,
                 // A generate that builds instances is structure:
-                // elaboration unrolls it, and its wiring stays.
-                ast::ImplItem::Stmt(statement) => {
-                    let mut built = Vec::new();
-                    gather_generate(
-                        statement,
-                        env,
-                        &crate::elab::GenPath::default(),
-                        &self.entities,
-                        self.resolved,
-                        &self.free_fns,
-                        &mut built,
-                    );
-                    built.is_empty()
+                // elaboration unrolls it, and its wiring is lowered here.
+                let mut built = Vec::new();
+                gather_generate(
+                    statement,
+                    env,
+                    &crate::elab::GenPath::default(),
+                    &self.entities,
+                    self.resolved,
+                    &self.free_fns,
+                    &mut built,
+                );
+                if !built.is_empty() {
+                    self.lower_stmt(statement, None);
+                    return;
                 }
-                _ => false,
-            };
-        if procedural {
-            // The design runs the item as a process, and what it writes is
-            // found from that process (`read_item_facts`): what it lowered
-            // to here is no driver of the design.
-            self.hardware.drivers.truncate(drivers);
-            self.hardware.event_blocks.truncate(event_blocks);
-            // What failed to lower as a driver graph is the CFG's to
-            // judge: it reports its own errors. A call that recursed past
-            // the inline limit has no hardware form either way, but in an
-            // item whose loop did not unroll, where the limit may be the
-            // loop's.
-            self.unresolved_names.borrow_mut().truncate(unresolved);
-            if bound.is_some() {
-                self.depth_exceeded.borrow_mut().truncate(depth_exceeded);
             }
-            // A bound on an unbound generic parameter is constant
-            // once instantiated: nothing to simulate or warn about.
-            if !self.has_unbound_parameters() {
-                self.defer_procedural_item(item, bindings);
-            }
+            _ => return,
+        }
+        // A process or a statement is simulated as a process, and what it
+        // writes is found from that process (`read_item_facts`). One of an
+        // unbound generic parameter is analysed once it is instantiated.
+        if !self.has_unbound_parameters() {
+            self.defer_procedural_item(item, bindings);
         }
     }
 

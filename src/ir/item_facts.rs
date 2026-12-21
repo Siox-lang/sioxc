@@ -61,6 +61,23 @@ pub(crate) struct ItemFacts {
     /// The first loop over a range with a bound that is not constant: the
     /// `for` statement, and whether it is the first bound that is not.
     pub unbounded: Option<(crate::diag::Span, bool)>,
+    /// Each index that a loop's value makes constant and that is outside
+    /// the labels of what it selects from.
+    pub outside: Vec<Outside>,
+    /// A call that recurses with no end that folding what is constant
+    /// finds: the call, and the function where the process names it.
+    pub recursion: Option<(crate::diag::Span, Option<String>)>,
+}
+
+/// An index known where it is taken, outside the labels `left..right` of
+/// the array it selects an element of, or of the vector it selects a `bit`
+/// of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Outside {
+    pub span: crate::diag::Span,
+    pub value: i64,
+    pub labels: (i64, i64),
+    pub bit: bool,
 }
 
 impl ItemFacts {
@@ -161,6 +178,9 @@ struct State {
     locals: HashMap<u32, Known>,
     always: BTreeMap<u32, Bits>,
     reached: BTreeMap<u32, Bits>,
+    /// What a recursive call has saved of its caller's activation, the
+    /// last saved last.
+    frames: Vec<Known>,
 }
 
 /// The bits of each signal in both.
@@ -188,6 +208,16 @@ impl State {
         });
         self.always = common(&self.always, &other.always);
         self.reached = common(&self.reached, &other.reached);
+        // Paths of other depths: what is saved is not known.
+        if self.frames.len() != other.frames.len() {
+            self.frames.clear();
+        }
+        for (known, theirs) in self.frames.iter_mut().zip(&other.frames) {
+            if known.value != theirs.value {
+                known.value = None;
+            }
+            known.reads = union(&known.reads, &theirs.reads);
+        }
         self
     }
 }
@@ -336,6 +366,15 @@ struct Walk<'a> {
     /// what it has reached.
     ends: Vec<(BTreeMap<u32, Bits>, BTreeMap<u32, Bits>)>,
     unbounded: Option<(crate::diag::Span, bool)>,
+    outside: Vec<Outside>,
+    /// The shared function each value is a call of, as an index of
+    /// `ir.calls`.
+    calls: &'a HashMap<u32, usize>,
+    /// The branches the walk is in an arm of.
+    open: Vec<u32>,
+    /// The recursive call that saved a frame last.
+    saved: Option<crate::diag::Span>,
+    recursion: Option<(crate::diag::Span, Option<String>)>,
     steps: u32,
     /// Take nothing as constant: every branch both ways, every loop once.
     coarse: bool,
@@ -344,9 +383,25 @@ struct Walk<'a> {
 /// The blocks a walk may visit before it takes nothing as constant.
 const STEPS: u32 = 200_000;
 
+/// How deep a shared function's calls may nest before its recursion is
+/// taken to have no end, and the values one call's folding may visit.
+const DEPTH: u32 = 256;
+const CALL_STEPS: u32 = 100_000;
+
+/// The value each call of a shared function is, as an index of `ir.calls`.
+pub(crate) fn shared_calls(ir: &ProcessIr) -> HashMap<u32, usize> {
+    let calls = ir.calls.iter().enumerate();
+    calls.map(|(index, call)| (call.value.0, index)).collect()
+}
+
 /// The facts of `process`, a hardware item of `design` whose values are in
-/// `ir`.
-pub(crate) fn item_facts(process: &ProcessCfg, ir: &ProcessIr, design: &Design) -> ItemFacts {
+/// `ir`, with `calls` its [`shared_calls`].
+pub(crate) fn item_facts(
+    process: &ProcessCfg,
+    ir: &ProcessIr,
+    design: &Design,
+    calls: &HashMap<u32, usize>,
+) -> ItemFacts {
     let walk = |coarse: bool| {
         let mut walk = Walk {
             process,
@@ -359,6 +414,11 @@ pub(crate) fn item_facts(process: &ProcessCfg, ir: &ProcessIr, design: &Design) 
             writes: Vec::new(),
             ends: Vec::new(),
             unbounded: None,
+            outside: Vec::new(),
+            calls,
+            open: Vec::new(),
+            saved: None,
+            recursion: None,
             steps: 0,
             coarse,
         };
@@ -460,6 +520,8 @@ pub(crate) fn item_facts(process: &ProcessCfg, ir: &ProcessIr, design: &Design) 
         reached,
         reads,
         unbounded: walked.unbounded,
+        outside: walked.outside,
+        recursion: walked.recursion,
     }
 }
 
@@ -520,10 +582,15 @@ impl<'a> Walk<'a> {
                         };
                         continue;
                     }
+                    if !self.enter(block) {
+                        return reached;
+                    }
                     let join = self.joins[block as usize];
                     let clocked = self.edge(*condition);
                     let arms = [then_block.0, else_block.0];
-                    match self.arms(&arms, join, known.reads, clocked, state, stops, guards) {
+                    let joined = self.arms(&arms, join, known.reads, clocked, state, stops, guards);
+                    self.open.pop();
+                    match joined {
                         (Some(next), left) => {
                             for (at, state) in left {
                                 reach(&mut reached, at, state);
@@ -546,12 +613,17 @@ impl<'a> Walk<'a> {
                     covered,
                 } => {
                     let known = self.known(*scrutinee, &state);
+                    if !self.enter(block) {
+                        return reached;
+                    }
                     let join = self.joins[block as usize];
                     // Arms that name every value leave none for the fallback.
                     let arms: Vec<u32> = (arms.iter().map(|arm| arm.block.0))
                         .chain(fallback.filter(|_| !covered).map(|block| block.0))
                         .collect();
-                    match self.arms(&arms, join, known.reads, false, state, stops, guards) {
+                    let joined = self.arms(&arms, join, known.reads, false, state, stops, guards);
+                    self.open.pop();
+                    match joined {
                         (Some(next), left) => {
                             for (at, state) in left {
                                 reach(&mut reached, at, state);
@@ -595,6 +667,20 @@ impl<'a> Walk<'a> {
                 _ => return reached,
             }
         }
+    }
+
+    /// Take the arms of the branch at `block`, unless the walk is in one of
+    /// them already: a way round that no constant ends. Only a recursive
+    /// call's frames make one in a hardware item, whose loops are `for`s.
+    fn enter(&mut self, block: u32) -> bool {
+        if self.open.contains(&block) {
+            if let Some(call) = self.saved {
+                self.recursion.get_or_insert((call, None));
+            }
+            return false;
+        }
+        self.open.push(block);
+        true
     }
 
     /// Walk each of `arms` to `join` under a condition that reads `reads`.
@@ -849,7 +935,10 @@ impl<'a> Walk<'a> {
                 local, initializer, ..
             } => {
                 let known = match initializer {
-                    Some(value) => self.known(*value, state),
+                    Some(value) => match self.frame(*value, state) {
+                        Some(known) => known,
+                        None => self.known(*value, state),
+                    },
                     None => Known::default(),
                 };
                 state.locals.insert(local.0, known);
@@ -869,6 +958,40 @@ impl<'a> Walk<'a> {
                 ..
             } => self.assign(*target, &[*value, *delay], *span, state, guards),
             ProcessInstruction::Runtime { .. } => {}
+        }
+    }
+
+    /// Run `value` where it saves or restores a recursive call's frame, and
+    /// give what it is. Each is run by the one instruction that declares a
+    /// local of it.
+    fn frame(&mut self, value: ProcessValueId, state: &mut State) -> Option<Known> {
+        let ProcessValueKind::HostCall {
+            operation,
+            arguments,
+        } = &self.ir.values[value.0 as usize].kind
+        else {
+            return None;
+        };
+        let moved = |mut known: Known| {
+            known.fixed = false;
+            known
+        };
+        match (operation, arguments.as_slice()) {
+            (ProcessHostValueOp::FramePush, [saved]) => {
+                let known = self.known(*saved, state);
+                state.frames.push(moved(known));
+                self.saved = Some(self.ir.values[saved.0 as usize].span);
+                Some(Known::default())
+            }
+            (ProcessHostValueOp::FramePop, []) => Some(state.frames.pop().unwrap_or_default()),
+            (ProcessHostValueOp::FrameRestore, [place]) => {
+                let known = state.frames.pop().unwrap_or_default();
+                if let Some(local) = self.local_root(*place) {
+                    state.locals.insert(local, known.clone());
+                }
+                Some(known)
+            }
+            _ => None,
         }
     }
 
@@ -1012,6 +1135,36 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// `base[index]` where the walk knows the index its lowering did not:
+    /// a loop's value in a clocked block, say. One outside the labels fails
+    /// its check on every run that reaches it, so it is reported here.
+    fn check_index(&mut self, base: ProcessValueId, index: ProcessValueId, state: &State) {
+        let Some(ProcessValueKind::CheckedIndex {
+            left, right, span, ..
+        }) = (self.ir.values.get(index.0 as usize)).map(|value| &value.kind)
+        else {
+            return;
+        };
+        let Some(value) = self.known(index, state).value else {
+            return;
+        };
+        if (*left.min(right)..=*left.max(right)).contains(&value) {
+            return;
+        }
+        let bit = self.layout(base).is_some_and(|layout| {
+            matches!(layout.kind, LayoutKind::Packed { .. }) && layout.composite_element().is_none()
+        });
+        let outside = Outside {
+            span: *span,
+            value,
+            labels: (*left, *right),
+            bit,
+        };
+        if !self.outside.contains(&outside) {
+            self.outside.push(outside);
+        }
+    }
+
     /// The signals a place names with the present value of, narrowed as far
     /// as its indices fold.
     fn place(&mut self, place: ProcessValueId, state: &State) -> Option<Place<'a>> {
@@ -1030,6 +1183,7 @@ impl<'a> Walk<'a> {
                 each: 0,
             }),
             ProcessValueKind::Index { base, index } => {
+                self.check_index(*base, *index, state);
                 let mut found = self.place(*base, state)?;
                 let index = self.known(*index, state).value;
                 // Any element of what is named so far.
@@ -1312,6 +1466,15 @@ impl<'a> Walk<'a> {
         state: &State,
     ) -> Known {
         let value = &self.ir.values[id.0 as usize];
+        // A call of a shared function: whether its recursion ends.
+        let ir = self.ir;
+        if let Some(call) = self.calls.get(&id.0).map(|call| &ir.calls[*call]) {
+            let arguments: Vec<Option<i64>> = (call.arguments.iter())
+                .map(|argument| self.known(*argument, state).value)
+                .collect();
+            let result = ir.functions[call.function.0 as usize].result;
+            self.folded(result, &arguments, 1, &mut 0);
+        }
         let fixed = operands.iter().all(|operand| self.get(*operand).fixed);
         let all = |walk: &Self| {
             let mut reads = Reads::default();
@@ -1320,15 +1483,7 @@ impl<'a> Walk<'a> {
             }
             reads
         };
-        // A result that does not fit its value is not the integer it folds to.
-        let fits = |result: Option<i64>| {
-            result.filter(|result| match value.bit_width {
-                Some(width) if width < 64 => {
-                    *result < (1i64 << width) && *result >= -(1i64 << (width - 1).min(62))
-                }
-                _ => true,
-            })
-        };
+        let fits = |result: Option<i64>| fits(result, value.bit_width);
         match &value.kind {
             ProcessValueKind::Number(ProcessNumber::Integer(words)) => Known {
                 value: match words.as_slice() {
@@ -1461,6 +1616,105 @@ impl<'a> Walk<'a> {
             },
         }
     }
+
+    /// What `id`, a value of a shared function called with `arguments`, is
+    /// where what is constant folds: a selection on a constant takes its
+    /// side, and a call is followed into the function it calls. One nested
+    /// `DEPTH` deep recurses with no end that folding finds, which hardware
+    /// has no form for; the testbench's recursion is not walked.
+    fn folded(
+        &mut self,
+        id: ProcessValueId,
+        arguments: &[Option<i64>],
+        depth: u32,
+        steps: &mut u32,
+    ) -> Option<i64> {
+        *steps += 1;
+        if *steps > CALL_STEPS || self.recursion.is_some() {
+            return None;
+        }
+        let ir = self.ir;
+        let value = ir.values.get(id.0 as usize)?;
+        if let Some(call) = self.calls.get(&id.0).map(|call| &ir.calls[*call]) {
+            let inner: Vec<Option<i64>> = (call.arguments.iter())
+                .map(|argument| self.folded(*argument, arguments, depth, steps))
+                .collect();
+            let function = &ir.functions[call.function.0 as usize];
+            if depth >= DEPTH {
+                let name = function.name.clone();
+                self.recursion.get_or_insert((value.span, Some(name)));
+                return None;
+            }
+            return self.folded(function.result, &inner, depth + 1, steps);
+        }
+        let mut next =
+            |id: &ProcessValueId, walk: &mut Self| walk.folded(*id, arguments, depth, steps);
+        let result = match &value.kind {
+            ProcessValueKind::Number(ProcessNumber::Integer(words)) => match words.as_slice() {
+                [word] => return Some(*word as i64),
+                _ => return None,
+            },
+            ProcessValueKind::Parameter { index, .. } => {
+                return arguments.get(*index as usize).copied().flatten();
+            }
+            ProcessValueKind::InlineCall { operand, .. } => return next(operand, self),
+            ProcessValueKind::CheckedIndex { index, .. } => return next(index, self),
+            ProcessValueKind::RawResize { operand } => next(operand, self),
+            ProcessValueKind::Unary { operation, operand } => {
+                let operand = next(operand, self);
+                match operation {
+                    ProcessUnaryOp::Neg => operand.and_then(i64::checked_neg),
+                    ProcessUnaryOp::Not if value.bit_width == Some(1) => {
+                        operand.map(|value| i64::from(value == 0))
+                    }
+                    ProcessUnaryOp::IntegerToNatural | ProcessUnaryOp::NaturalToInteger => operand,
+                    _ => None,
+                }
+            }
+            ProcessValueKind::Binary {
+                operation,
+                left,
+                right,
+            } => match (next(left, self), next(right, self)) {
+                (Some(a), Some(b)) => fold(operation, a, b),
+                _ => None,
+            },
+            ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => match next(condition, self) {
+                Some(chosen) => {
+                    return next(if chosen != 0 { then_value } else { else_value }, self);
+                }
+                None => {
+                    let (then_value, else_value) = (next(then_value, self), next(else_value, self));
+                    return then_value.filter(|_| then_value == else_value);
+                }
+            },
+            // Whatever else it is, a call among its operands is one made.
+            kind => {
+                let mut operands = Vec::new();
+                for_each_process_value_dependency(kind, |operand| operands.push(operand));
+                for operand in &operands {
+                    next(operand, self);
+                }
+                return None;
+            }
+        };
+        fits(result, value.bit_width)
+    }
+}
+
+/// `result` where it fits a value `width` bits wide: one that does not is not
+/// the integer it folds to.
+fn fits(result: Option<i64>, width: Option<u32>) -> Option<i64> {
+    result.filter(|result| match width {
+        Some(width) if width < 64 => {
+            *result < (1i64 << width) && *result >= -(1i64 << (width - 1).min(62))
+        }
+        _ => true,
+    })
 }
 
 /// `a operation b` of integers, where it folds.
