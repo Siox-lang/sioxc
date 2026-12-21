@@ -12,9 +12,6 @@ impl Lowering<'_> {
         env: &HashMap<String, Val>,
         layout: &SourceLayout,
     ) -> Val {
-        if let Some(slice) = self.block_local_slice(expression) {
-            return slice;
-        }
         if let LayoutKind::Array {
             range: Some(range), ..
         } = &layout.kind
@@ -504,10 +501,9 @@ impl Lowering<'_> {
                 if matches!(
                     index.as_ref(),
                     ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                ) && (expr_path(base)
+                ) && expr_path(base)
                     .and_then(|path| self.persisted_layout(&path))
-                    .is_some_and(|layout| matches!(layout.kind, LayoutKind::Array { .. }))
-                    || self.call_array(base)) =>
+                    .is_some_and(|layout| matches!(layout.kind, LayoutKind::Array { .. })) =>
             {
                 Some(single)
             }
@@ -968,14 +964,6 @@ impl Lowering<'_> {
         Some(loop_range(range.left, range.right))
     }
 
-    /// Whether `expression` is a call returning an unpacked array.
-    fn call_array(&self, expression: &ast::Expr) -> bool {
-        matches!(expression, ast::Expr::Call { .. })
-            && self
-                .source_call_layout(expression)
-                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Array { .. }))
-    }
-
     fn concat_part_elements(&self, part: &ast::Expr) -> Option<Vec<Expr>> {
         let element = |path: &str, label: i64| {
             self.locals
@@ -991,23 +979,6 @@ impl Lowering<'_> {
                 index.as_ref(),
                 ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
             ) {
-                // A slice of an array a call returns (`get_arr()[0..1]`):
-                // the elements of its value (#289).
-                if self.call_array(base) {
-                    let ast::Expr::Range { lo, hi, .. } = index.as_ref() else {
-                        return None;
-                    };
-                    let left = self.eval_const(lo, &self.cur_env)?;
-                    let right = self.eval_const(hi, &self.cur_env)?;
-                    let Val::Fields(fields) = self.lower_val_env(base, &HashMap::new()) else {
-                        return None;
-                    };
-                    let fields = fields.into_iter().collect::<HashMap<_, _>>();
-                    return loop_range(left, right)
-                        .into_iter()
-                        .map(|label| fields.get(&format!("[{label}]")).cloned())
-                        .collect();
-                }
                 let path = array_path(base)?;
                 let (left, right) = self.slice_bounds(base, index)?;
                 return loop_range(left, right)
@@ -1024,184 +995,6 @@ impl Lowering<'_> {
                 .collect();
         }
         Some(vec![self.lower_expr(part)])
-    }
-
-    /// `(q, r) = e;`: each named position of the target takes its part of the
-    /// value, leaf by leaf; `_` takes nothing. A position that is a block
-    /// local is stored at once (under `cond`); the signal leaves are returned
-    /// for the caller to drive. `None` when a position is no place or the
-    /// value has no tuple shape here.
-    pub(super) fn tuple_assign_leaves(
-        &self,
-        target: &ast::Expr,
-        value: &ast::Expr,
-        cond: &Option<Expr>,
-    ) -> Option<Vec<(SignalId, Expr)>> {
-        let env = HashMap::new();
-        // A generic's result with a parameter left open (`(B, A)` of
-        // `swap<A, B>`) is the target's, as for a whole-value store (#330).
-        let source_layout = self
-            .source_operand_layout(value, &env)
-            .filter(|layout| !has_open_parameter(layout))
-            .or_else(|| self.tuple_target_layout(target))?;
-        let Val::Fields(fields) = self.lower_shaped_source(value, &env, &source_layout) else {
-            return None;
-        };
-        let mut leaves = Vec::new();
-        self.tuple_target_leaves(target, &source_layout, "", &fields, cond, &mut leaves)?;
-        Some(leaves)
-    }
-
-    /// The layout a tuple target stands for, built from its positions; the
-    /// shape a tuple literal on the right is read through.
-    fn tuple_target_layout(&self, target: &ast::Expr) -> Option<SourceLayout> {
-        let ast::Expr::Tuple { elems, span } = target else {
-            if let Some((scope_index, name, suffix)) = self.block_local_path(target) {
-                if suffix.is_empty() {
-                    let ty = self
-                        .block_scopes
-                        .borrow()
-                        .get(scope_index)?
-                        .get(&name)?
-                        .ty
-                        .clone();
-                    return Some(self.source_layout(&ty, &self.cur_env));
-                }
-            }
-            let path = self
-                .folded_elem_path(target)
-                .or_else(|| expr_path(target))?;
-            return self.persisted_layout(&path).cloned();
-        };
-        Some(SourceLayout {
-            span: *span,
-            kind: LayoutKind::Struct {
-                name: crate::types::tuple_struct_name(elems.len()),
-                view: None,
-                fields: elems
-                    .iter()
-                    .enumerate()
-                    .map(|(index, elem)| {
-                        Some(crate::ir::LayoutField {
-                            name: index.to_string(),
-                            direction: None,
-                            layout: self.tuple_target_layout(elem)?,
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()?,
-            },
-        })
-    }
-
-    /// Pair each leaf of a tuple target with its value, `source` being the
-    /// layout of the part of the value at `prefix`.
-    fn tuple_target_leaves(
-        &self,
-        target: &ast::Expr,
-        source: &SourceLayout,
-        prefix: &str,
-        values: &[(String, Expr)],
-        cond: &Option<Expr>,
-        out: &mut Vec<(SignalId, Expr)>,
-    ) -> Option<()> {
-        match target {
-            ast::Expr::Tuple { elems, .. } => {
-                let LayoutKind::Struct { fields, .. } = &source.kind else {
-                    return None;
-                };
-                for (index, elem) in elems.iter().enumerate() {
-                    let name = index.to_string();
-                    let field = fields.iter().find(|field| field.name == name)?;
-                    self.tuple_target_leaves(
-                        elem,
-                        &field.layout,
-                        &join_leaf(prefix, &name),
-                        values,
-                        cond,
-                        out,
-                    )?;
-                }
-            }
-            ast::Expr::Path(path) if matches!(path.segments.as_slice(), [only] if only.text == "_") =>
-                {}
-            place => {
-                if let Some((scope_index, name, suffix)) = self.block_local_path(place) {
-                    if suffix.is_empty() {
-                        return self.store_tuple_part(
-                            scope_index,
-                            name,
-                            place,
-                            prefix,
-                            values,
-                            cond,
-                        );
-                    }
-                }
-                let path = self.folded_elem_path(place).or_else(|| expr_path(place))?;
-                let layout = self.persisted_layout(&path)?;
-                let values = values.iter().cloned().collect::<HashMap<_, _>>();
-                for (from, to) in aggregate_leaf_pairs(source, layout)? {
-                    let signal = *self.locals.get(&join_leaf(&path, &to))?;
-                    let value = values.get(&join_leaf(prefix, &from))?.clone();
-                    out.push((signal, self.coerce_to_target(signal, value)));
-                }
-            }
-        }
-        Some(())
-    }
-
-    /// Store the part of a tuple value at `prefix` into a block local.
-    fn store_tuple_part(
-        &self,
-        scope_index: usize,
-        name: String,
-        place: &ast::Expr,
-        prefix: &str,
-        values: &[(String, Expr)],
-        cond: &Option<Expr>,
-    ) -> Option<()> {
-        let previous = self
-            .block_scopes
-            .borrow()
-            .get(scope_index)?
-            .get(&name)?
-            .clone();
-        let part = match values.iter().find(|(path, _)| path == prefix) {
-            Some((_, value)) => Val::Scalar(value.clone()),
-            None => Val::Fields(
-                values
-                    .iter()
-                    .filter_map(|(path, value)| {
-                        let rest = path.strip_prefix(prefix)?;
-                        let rest = match rest.strip_prefix('.') {
-                            Some(field) => field,
-                            None if rest.starts_with('[') => rest,
-                            None => return None,
-                        };
-                        Some((rest.to_string(), value.clone()))
-                    })
-                    .collect(),
-            ),
-        };
-        let span = ast::expr_span(place);
-        let next = match cond {
-            Some(condition) => {
-                self.source_select_value(condition.clone(), part, previous.value, span)
-            }
-            None => part,
-        };
-        self.store_block_local(scope_index, name, next, previous.ty, span);
-        Some(())
-    }
-}
-
-/// `prefix` and `rest` as one leaf path: `0.a`, `0[1]`.
-fn join_leaf(prefix: &str, rest: &str) -> String {
-    match (prefix.is_empty(), rest.is_empty()) {
-        (true, _) => rest.to_string(),
-        (false, true) => prefix.to_string(),
-        (false, false) if rest.starts_with('[') => format!("{prefix}{rest}"),
-        (false, false) => format!("{prefix}.{rest}"),
     }
 }
 

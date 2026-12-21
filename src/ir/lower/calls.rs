@@ -1535,27 +1535,6 @@ impl<'a> Lowering<'a> {
         out
     }
 
-    /// Borrow a procedure body and bind its receiver/arguments explicitly.
-    pub(super) fn lower_method_stmt(
-        &mut self,
-        recv: &ast::Expr,
-        method: &str,
-        args: &[ast::Expr],
-        cond: Option<Expr>,
-    ) -> bool {
-        self.lower_source_procedure(Some((recv, method)), recv, args, cond, None)
-    }
-
-    /// Borrow a free procedure body without caller-expression substitution.
-    pub(super) fn lower_free_stmt(
-        &mut self,
-        callee: &ast::Expr,
-        args: &[ast::Expr],
-        cond: Option<Expr>,
-    ) -> bool {
-        self.lower_source_procedure(None, callee, args, cond, None)
-    }
-
     /// Lower a conversion expression (spec 3.17): `unsigned<16>(x)` resizes,
     /// `signed<8>(x)` truncates, `integer(x)` crosses to the kernel word, and
     /// `resize(x, n)` is the family-preserving spelling (n const-evaluable —
@@ -1804,9 +1783,6 @@ impl<'a> Lowering<'a> {
         {
             return Some(self.free_fns.canonical_type_key(family));
         }
-        if let Some(family) = self.source_call_family(e) {
-            return Some(family);
-        }
         if matches!(e, ast::Expr::Field { .. } | ast::Expr::Index { .. }) {
             if let Some(family) = self
                 .source_operand_layout(e, &HashMap::new())
@@ -1823,9 +1799,6 @@ impl<'a> Lowering<'a> {
             Some(crate::types::Ty::Integer) => return Some("integer".into()),
             Some(crate::types::Ty::Real) => return Some("real".into()),
             _ => {}
-        }
-        if let Some(ty) = self.block_local_type(e) {
-            return self.free_fns.type_head_key(&ty);
         }
         match e {
             // A struct literal names its type: `Rect { .w = w }.width()` and
@@ -2761,17 +2734,10 @@ impl<'a> Lowering<'a> {
                     body,
                     ..
                 } => {
-                    let bound = |e: &ast::Expr| {
-                        let value = self.constant_expr(&self.lower_scalar_env(e, env));
-                        if value.is_none() {
-                            self.procedural_loop.set(Some(ast::expr_span(e)));
-                        }
-                        value
-                    };
+                    let bound = |e: &ast::Expr| self.constant_expr(&self.lower_scalar_env(e, env));
                     let first = bound(lo)?;
                     let last = bound(hi)?;
                     if first.abs_diff(last) >= MAX_ITERATIONS {
-                        self.procedural_loop.set(Some(ast::expr_span(hi)));
                         return None;
                     }
                     let step = if first <= last { 1 } else { -1 };

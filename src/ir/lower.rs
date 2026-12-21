@@ -25,7 +25,6 @@ mod resolution;
 mod source_aggregates;
 mod source_array_ops;
 mod source_bindings;
-mod source_calls;
 mod source_operators;
 mod source_places;
 mod source_processes;
@@ -93,7 +92,6 @@ fn lower_hardware(
     l.literal_elements = hier.literal_elements.clone();
     l.promotions = hier.promotions.clone();
     l.conversions = hier.conversions.clone();
-    l.covered_matches = hier.covered_matches.clone();
     l.base_dir = base_dir.to_path_buf();
     l.out.base_dir = base_dir.to_path_buf();
     // Enum discriminants first: `collect` folds constants, and a constant may
@@ -321,15 +319,10 @@ struct Lowering<'a> {
     promotions: HashMap<crate::diag::Span, crate::types::Ty>,
     /// Values an `impl Into` converts where stored.
     conversions: HashMap<crate::diag::Span, crate::types::Conversion>,
-    /// Matches the checker proved complete without a `_` arm.
-    covered_matches: std::collections::HashSet<crate::diag::Span>,
     /// Operands being widened now: their source value is lowered as written.
     widening: std::cell::RefCell<HashSet<crate::diag::Span>>,
     /// Root for relative compile-time file reads (the source directory).
     base_dir: std::path::PathBuf,
-    /// Signals given a default by a match wildcard arm — excluded from the
-    /// possible-latch lint even though their lowered drivers are conditional.
-    lint_defaulted: std::collections::HashSet<u32>,
     /// Entity declarations by definition identity.
     entities: HashMap<DefId, &'a ast::EntityDecl>,
     /// Entity identity to its impl bodies, for recursive hierarchy
@@ -398,9 +391,6 @@ struct Lowering<'a> {
     /// `&self`, so the diagnostic is recorded here and flushed by `lower`
     /// instead of silently leaving an `Unknown` in the driver.
     depth_exceeded: std::cell::RefCell<Vec<(String, crate::diag::Span)>>,
-    /// The bound of a loop the item being lowered cannot unroll: the item is
-    /// then simulated as a procedural process (`Design::procedural_items`).
-    procedural_loop: std::cell::Cell<Option<crate::diag::Span>>,
     /// Set when an unbound generic parameter left a value `Unknown`: a
     /// generic root analysed on its own, whose projection is then incomplete
     /// by construction rather than wrong.
@@ -467,16 +457,6 @@ struct Lowering<'a> {
     /// Constants already reported as not folding (E-P021): a read of one is
     /// not reported again as an unknown name (#636).
     unfolded_constants: std::collections::HashSet<String>,
-    /// The event-controlled `if` being lowered without an `else`: its edge
-    /// (with every enclosing condition) and the block-scope depth it opens
-    /// at. A block local from outside it, written in it by any statement,
-    /// holds only with that guard ([`Self::store_block_local`]).
-    edge_guard: std::cell::RefCell<Option<(Expr, usize)>>,
-    /// Lexical, storage-free values declared by `let` inside a hardware block.
-    /// Each assignment replaces the binding with an expression (a conditional
-    /// assignment becomes a `Select`), so event blocks retain next-state
-    /// semantics for signals while their local values update immediately.
-    block_scopes: std::cell::RefCell<Vec<HashMap<String, BlockLocal>>>,
     /// Field/index expressions with no hardware form. Recorded here with the
     /// source spelling, which the IR no longer has by the time validation sees
     /// an `Unknown`.
@@ -527,9 +507,6 @@ struct Lowering<'a> {
     /// Lexical aggregate shapes beside canonical leaf bindings. These are
     /// source normalization context, not a second executable representation.
     source_shapes: std::cell::RefCell<Vec<source_bindings::SourceShapeFrame>>,
-    /// Statement-call arguments own values or captured writable locations,
-    /// never caller ASTs. Pure call shape scopes isolate these bindings.
-    source_calls: Vec<source_calls::SourceCallFrame>,
     /// Module-level integer constants (`const N: integer = 4`).
     consts: HashMap<String, i64>,
     /// Exact literal values for module constants, including values wider than
@@ -707,16 +684,6 @@ enum DynamicWriteTarget {
         /// `None` for the whole element.
         within: Option<Box<(SourceLayout, u32)>>,
     },
-}
-
-/// One block-local binding. The declared type is retained because substituting
-/// the value expression alone would lose its operator family and width.
-#[derive(Clone, Debug)]
-struct BlockLocal {
-    /// The bound value.
-    value: Val,
-    /// Its declared type.
-    ty: ast::Type,
 }
 
 /// A use of an instance slot that elaboration never populated. Kept

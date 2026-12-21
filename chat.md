@@ -1236,3 +1236,17 @@ into the item's statements before they are lowered
 instance. `Lowering::lower_stmt` is called from one place only, an
 output port connected to a place (`connect_output_place`); do not add
 callers, the rest of it is about to be deleted.
+
+Stage 3 done (2026-12-21). The evaluator's statement lowering is deleted.
+`src/ir/lower/control.rs` lowers one statement, the assignment an output
+port connected to a place is (`connect_output_place`), and the match of a
+value. Gone with it: block locals (`block_scopes`, `declare_block_local`,
+every `block_local_*`), statement calls (`src/ir/lower/source_calls.rs`,
+`lower_method_stmt`, `lower_free_stmt`, `lower_source_procedure`), the
+event and combinational block lowering, tuple-target leaves, the coverage
+helpers of the old latch lint, and `Hierarchy::covered_matches` with
+`Typed::covered_matches` (ask `Typed::covers_match`).
+`source_layout_family` is in `source_bindings.rs`. The expression lowering
+and the inliner stay, for wiring and Resolve folds. If a branch of yours
+changes one of the deleted functions, the change belongs in
+`src/ir/lower/source_processes.rs`.

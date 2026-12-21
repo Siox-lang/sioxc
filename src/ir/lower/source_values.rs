@@ -983,17 +983,6 @@ impl Lowering<'_> {
         expression
     }
 
-    /// Match flattened value paths against the same recursive layout used for
-    /// signals. Do not infer a leaf's representation from its expression.
-    pub(super) fn bind_block_value(
-        &self,
-        value: Val,
-        ty: &ast::Type,
-        span: crate::diag::Span,
-    ) -> Val {
-        self.bind_value_layout(value, self.source_layout(ty, &self.cur_env), span)
-    }
-
     pub(super) fn bind_value_layout(
         &self,
         value: Val,

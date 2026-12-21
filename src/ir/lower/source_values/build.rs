@@ -153,16 +153,6 @@ impl Lowering<'_> {
         }
     }
 
-    pub(in crate::ir::lower) fn source_not(
-        &self,
-        condition: &Expr,
-        span: crate::diag::Span,
-    ) -> Expr {
-        self.source_values
-            .borrow_mut()
-            .unary(ProcessUnaryOp::Not, condition, span)
-    }
-
     /// Select aggregate leaves by name, sharing the condition's single value.
     pub(in crate::ir::lower) fn source_select_value(
         &self,
@@ -274,7 +264,11 @@ mod tests {
                 id(&condition),
             );
         }
-        let negative = lowering.source_not(&condition, span);
+        let negative =
+            lowering
+                .source_values
+                .borrow_mut()
+                .unary(ProcessUnaryOp::Not, &condition, span);
         let guard = lowering
             .source_write_guard(&Some(condition.clone()), negative.clone(), span)
             .unwrap();

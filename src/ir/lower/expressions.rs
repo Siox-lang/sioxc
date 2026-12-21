@@ -25,9 +25,6 @@ impl<'a> Lowering<'a> {
         if let Some(value) = self.promoted_operand(e, &HashMap::new()) {
             return value;
         }
-        if let Some(Val::Scalar(value)) = self.source_call_value(e, &HashMap::new()) {
-            return value;
-        }
         match e {
             ast::Expr::Call {
                 callee,
@@ -120,9 +117,6 @@ impl<'a> Lowering<'a> {
                     .map(|name| name.text.as_str())
                     .unwrap_or("");
                 if path.segments.len() == 1 {
-                    if let Some(Val::Scalar(value)) = self.block_local_value(e) {
-                        return value;
-                    }
                     if let Some(id) = self.locals.get(leaf) {
                         return Expr::Current(*id);
                     }
@@ -258,9 +252,6 @@ impl<'a> Lowering<'a> {
             // resolves to its flattened signal; a *dynamic* array index
             // (`mem[addr]`) becomes a mux tree over the element signals.
             ast::Expr::Field { .. } | ast::Expr::Index { .. } => {
-                if let Some(Val::Scalar(value)) = self.block_local_value(e) {
-                    return value;
-                }
                 if let Some(Val::Scalar(value)) = self.source_composite_access(e, &HashMap::new()) {
                     return value;
                 }
@@ -313,9 +304,6 @@ impl<'a> Lowering<'a> {
                             return self.lower_expr(element);
                         }
                     }
-                }
-                if let Some(v) = self.lower_block_dynamic_access(e) {
-                    return v;
                 }
                 if let Some(v) = self.lower_dynamic_access(e) {
                     return v;
@@ -535,9 +523,6 @@ impl<'a> Lowering<'a> {
 
     /// The width of the value an expression refers to, when it names storage.
     pub(super) fn ref_width(&self, e: &ast::Expr) -> Option<u32> {
-        if let Some(ty) = self.block_local_type(e) {
-            return Some(self.block_local_width(&ty));
-        }
         // Indexing is precisely where syntax-only lowering cannot distinguish
         // a nominal array family from its scalar element. Literal and match types are
         // intentionally contextual, so their best-effort Stage-4 default
@@ -633,16 +618,6 @@ impl<'a> Lowering<'a> {
     pub(super) fn ast_width(&self, e: &ast::Expr) -> u32 {
         if let Some(crate::types::Ty::Array { len, .. }) = self.promotion_of(e) {
             return *len;
-        }
-        if let Some(width) = self
-            .source_call_layout(e)
-            .and_then(|layout| layout.bit_width())
-            .and_then(|width| u32::try_from(width).ok())
-        {
-            return width;
-        }
-        if let Some(ty) = self.block_local_type(e) {
-            return self.block_local_width(&ty);
         }
         // A bound parameter carries the caller's width, recorded at the
         // inline; without it a nested inline sees no width at all.
@@ -1015,9 +990,7 @@ impl<'a> Lowering<'a> {
                 if let (Some(left), Some(right)) = (bound("left"), bound("right")) {
                     return Some((left, right));
                 }
-                self.block_local_binding(e)
-                    .and_then(|binding| self.declared_range(&binding.ty, &self.cur_env))
-                    .or_else(|| self.persisted_range(&path))
+                self.persisted_range(&path)
             }
             // A custom operator's impl that writes its result's range gives
             // that range: `(a clip b)::right` of an `-> unsigned<3>` is 2, not
@@ -1116,11 +1089,7 @@ impl<'a> Lowering<'a> {
     /// expression with const-evaluable bounds, or a named range constant.
     pub(super) fn slice_bounds(&self, base: &ast::Expr, index: &ast::Expr) -> Option<(i64, i64)> {
         let path = expr_path(base)?;
-        let local = || matches!(self.block_local_value(base), Some(Val::Scalar(_)));
-        let declared = self
-            .block_local_type(base)
-            .and_then(|ty| self.declared_range(&ty, &self.cur_env))
-            .or_else(|| self.persisted_range(&path))?;
+        let declared = self.persisted_range(&path)?;
         match index {
             ast::Expr::Range { lo, hi, .. } => Some((
                 self.eval_const(lo, &self.cur_env)?,
@@ -1146,7 +1115,7 @@ impl<'a> Lowering<'a> {
                     .and_then(|key| self.const_ranges.get(&key).copied())
                 {
                     Some(bounds)
-                } else if self.locals.contains_key(&path) || local() {
+                } else if self.locals.contains_key(&path) {
                     let n = self.eval_const(index, &self.cur_env)?;
                     Some((n, n))
                 } else {
@@ -1157,7 +1126,7 @@ impl<'a> Lowering<'a> {
             // on a packed vector — which is one signal. An array's elements are
             // signals of their own and `a[2]` resolves through those, so the
             // base having its own entry in `locals` is what tells them apart.
-            _ if self.locals.contains_key(&path) || local() => {
+            _ if self.locals.contains_key(&path) => {
                 let n = self.eval_const(index, &self.cur_env)?;
                 Some((n, n))
             }
@@ -1181,26 +1150,6 @@ impl<'a> Lowering<'a> {
         let high = left.max(right);
         let signal = *self.locals.get(path)?;
         let count = self.out.signals[signal.0 as usize].width / self.signal_field(signal);
-        let span = i128::from(high) - i128::from(low) + 1;
-        if span != i128::from(count) {
-            return None;
-        }
-        let range = crate::ir::LayoutRange { left, right };
-        (low..=high)
-            .map(|logical| {
-                range
-                    .bit_position(logical)
-                    .map(|physical| (logical, physical))
-            })
-            .collect()
-    }
-
-    /// The `(index, offset)` positions of a packed type's elements.
-    pub(super) fn block_packed_positions(&self, ty: &ast::Type) -> Option<Vec<(i64, u32)>> {
-        let (left, right) = self.declared_range(ty, &self.cur_env)?;
-        let low = left.min(right);
-        let high = left.max(right);
-        let count = self.block_local_width(ty) / self.source_layout(ty, &self.cur_env).field();
         let span = i128::from(high) - i128::from(low) + 1;
         if span != i128::from(count) {
             return None;
@@ -1295,9 +1244,7 @@ impl<'a> Lowering<'a> {
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
                 )
             };
-            let local = self.block_local_type(base);
-            let layout = local.map(|ty| self.source_layout(&ty, &self.cur_env));
-            let layout = layout.as_ref().or_else(|| self.persisted_layout(&path));
+            let layout = self.persisted_layout(&path);
             if layout.is_some_and(unpacked) {
                 return None;
             }

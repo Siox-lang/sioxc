@@ -23,40 +23,6 @@ pub fn call_fn_key(callee: &ast::Expr) -> Option<String> {
     })
 }
 
-/// The enum-variant names a pattern tree names directly (`State::Idle`, `'0'`),
-/// flattening or-patterns. A wildcard names none — the caller treats it
-/// separately.
-pub(super) fn collect_named_variants(
-    p: &ast::Pattern,
-    out: &mut std::collections::HashSet<String>,
-) {
-    match p {
-        ast::Pattern::Path(path) if path.segments.len() >= 2 => {
-            out.insert(path.segments.last().expect("variant path").text.clone());
-        }
-        ast::Pattern::CharLit { ch, .. } => {
-            out.insert(format!("'{ch}'"));
-        }
-        ast::Pattern::Or { alts, .. } => {
-            for a in alts {
-                collect_named_variants(a, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Whether a pattern matches every value: `_`, a tuple of them, or an
-/// or-pattern with one among its alternatives.
-pub(super) fn catches_all(p: &ast::Pattern) -> bool {
-    match p {
-        ast::Pattern::Wildcard => true,
-        ast::Pattern::Tuple { elems, .. } => elems.iter().all(catches_all),
-        ast::Pattern::Or { alts, .. } => alts.iter().any(catches_all),
-        _ => false,
-    }
-}
-
 /// Pack std's binary table without constructing an expression representation.
 pub(super) fn packed_logic_binary_table(table: &HashMap<(u64, u64), u64>) -> (Vec<u64>, u64) {
     let side = table

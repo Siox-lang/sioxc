@@ -21,13 +21,10 @@ impl<'a> Lowering<'a> {
                 true
             }
             ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. } => {
-                self.block_local_type(rhs)
-                    .and_then(|ty| self.free_fns.type_head_key(&ty))
-                    .is_some_and(|family| self.array_families.contains(&family))
-                    || expr_path(rhs)
-                        .and_then(|p| self.locals.get(&p))
-                        .map(|&id| self.out.signals[id.0 as usize].enum_type.is_none())
-                        .unwrap_or(false)
+                expr_path(rhs)
+                    .and_then(|p| self.locals.get(&p))
+                    .map(|&id| self.out.signals[id.0 as usize].enum_type.is_none())
+                    .unwrap_or(false)
             }
             _ => false,
         };
@@ -163,17 +160,8 @@ impl<'a> Lowering<'a> {
         if let Some(value) = self.generic_qualified_call(e, env) {
             return Val::Scalar(value);
         }
-        if let Some(value) = self.source_call_value(e, env) {
-            return value;
-        }
         if matches!(e, ast::Expr::Field { .. } | ast::Expr::Index { .. }) {
-            if let Some(value) = self.block_local_slice(e) {
-                return value;
-            }
             if let Some(value) = self.source_env_access(e, env) {
-                return value;
-            }
-            if let Some(value) = self.source_block_aggregate_access(e, env) {
                 return value;
             }
             if let Some(value) = self.source_composite_access(e, env) {
@@ -319,9 +307,6 @@ impl<'a> Lowering<'a> {
                 if let Some(v) = env.get(name) {
                     return v.clone();
                 }
-                if let Some(value) = self.block_local_value(e) {
-                    return value;
-                }
                 if let Some(v) = self.aggregate_signal_val(name) {
                     return v;
                 }
@@ -341,9 +326,6 @@ impl<'a> Lowering<'a> {
             }
             // `self.re` where `self` is an env-bound struct value.
             ast::Expr::Field { base, field, .. } => {
-                if let Some(value) = self.block_local_value(e) {
-                    return value;
-                }
                 if let Some(value) = self.computed_field(e, env) {
                     return value;
                 }
@@ -798,15 +780,6 @@ impl<'a> Lowering<'a> {
                 _ => return None,
             }
         }
-        // An element of a packed result (`id(u)[2]`) is a bit read, not a
-        // leaf: leave it to the element path rather than lower the call twice.
-        if (runtime.is_some() || segments.iter().any(|segment| segment.starts_with('[')))
-            && self
-                .source_call_layout(base)
-                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
-        {
-            return None;
-        }
         segments.reverse();
         let joined = segments.concat();
         let path = joined.strip_prefix('.').unwrap_or(&joined).to_string();
@@ -918,41 +891,10 @@ impl<'a> Lowering<'a> {
 
     /// Lower a system attribute (`'event`, `'old`, `'length`) into its IR form.
     pub(super) fn lower_sysattr(&self, base: &ast::Expr, attr: &str) -> Expr {
-        if let Some(layout) = self.source_call_layout(base) {
-            let range = layout.index_range();
-            let value = match attr {
-                "length" => match &layout.kind {
-                    LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
-                    _ => layout.bit_width(),
-                }
-                .and_then(|length| i64::try_from(length).ok()),
-                "left" => range.map(|range| range.left),
-                "right" => range.map(|range| range.right),
-                "low" => range.map(|range| range.left.min(range.right)),
-                "high" => range.map(|range| range.left.max(range.right)),
-                "ascending" => range.map(|range| i64::from(range.ascending())),
-                _ => None,
-            };
-            if let Some(value) = value {
-                return self.source_index_label(value, ast::expr_span(base));
-            }
-        }
         // `::length` is elaboration-time metadata: an array's element count,
         // else a signal's bit width (they coincide for a flat vector, so one
         // attribute serves both — VHDL's `'length`).
         if attr == "length" {
-            if let Some(ty) = self.block_local_type(base) {
-                if let Some((_, indices)) = array_of(
-                    &ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                ) {
-                    return Expr::Const(indices.len() as u64);
-                }
-                return Expr::Const(self.block_local_width(&ty) as u64);
-            }
             if let Some(layout) = expr_path(base).and_then(|path| self.persisted_layout(&path)) {
                 let length = match &layout.kind {
                     LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
@@ -983,9 +925,6 @@ impl<'a> Lowering<'a> {
         // `'high`/`'low`/`'ascending`): `left`/`right` in written order,
         // `high`/`low` numeric, `ascending` the direction (`to` vs `downto`).
         if matches!(attr, "left" | "right" | "high" | "low" | "ascending") {
-            let local_declared = self
-                .block_local_type(base)
-                .and_then(|ty| self.declared_range(&ty, &self.cur_env));
             // An operand inlined into an operator body (`self::low`) is known
             // only as the signal it reads, as for `'length` above; its range
             // is recorded under that signal's name.
@@ -998,8 +937,8 @@ impl<'a> Lowering<'a> {
                     .and_then(SourceLayout::index_range)
                     .map(|range| (range.left, range.right))
             };
-            if let Some((l, r)) = local_declared
-                .or_else(|| expr_path(base).and_then(|path| self.persisted_range(&path)))
+            if let Some((l, r)) = expr_path(base)
+                .and_then(|path| self.persisted_range(&path))
                 .or_else(signal_range)
                 // A computed one has its operator's range: `(a clip b)::left`
                 // reads the impl's declared result, `(a + b)::left` `a`'s.
@@ -1098,11 +1037,7 @@ impl<'a> Lowering<'a> {
         if expr_path(base).as_deref() == Some("self") {
             return self.self_part.get();
         }
-        let root = access_steps(base).and_then(|(root, _)| self.call_argument(&root));
-        match root {
-            Some(_) => self.source_call_part(base),
-            None => self.slice_target(base),
-        }
+        self.slice_target(base)
     }
 
     /// Whether elements of a packed signal changed: the signal did, and one of
@@ -1131,9 +1066,6 @@ impl<'a> Lowering<'a> {
         // A widened operand is a computed value, not the signal it names.
         if self.promotion_of(base).is_some() {
             return None;
-        }
-        if let Some(signal) = self.source_call_signal(base) {
-            return signal;
         }
         if let ast::Expr::Path(p) = base {
             if p.segments.len() == 1 {

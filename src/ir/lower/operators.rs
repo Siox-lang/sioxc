@@ -742,13 +742,6 @@ impl<'a> Lowering<'a> {
     /// already carries for a foreign call: argument representations do not
     /// determine a declared return type. An inlined siox call is no different.
     pub(super) fn declares_kernel_integer(&self, e: &ast::Expr) -> bool {
-        if self
-            .block_local_type(e)
-            .and_then(|ty| self.free_fns.type_head_key(&ty))
-            .is_some_and(|name| name == "integer")
-        {
-            return true;
-        }
         // A parameter of the function being inlined, declared `integer`. The
         // value bound to it may read a `signed<N>` signal (`abs(sext(x))`),
         // and that must not decide the body's signedness either.

@@ -45,10 +45,8 @@ impl<'a> Lowering<'a> {
             literal_elements: HashMap::new(),
             promotions: HashMap::new(),
             conversions: HashMap::new(),
-            covered_matches: std::collections::HashSet::new(),
             widening: std::cell::RefCell::new(HashSet::new()),
             base_dir: std::path::PathBuf::new(),
-            lint_defaulted: std::collections::HashSet::new(),
             entities: HashMap::new(),
             impls: HashMap::new(),
             inherent_impls: HashMap::new(),
@@ -77,7 +75,6 @@ impl<'a> Lowering<'a> {
             compare_companions: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
             depth_exceeded: std::cell::RefCell::new(Vec::new()),
-            procedural_loop: std::cell::Cell::new(None),
             parametric_unknown: std::cell::Cell::new(false),
             procedural_driven: HashSet::new(),
             item_contexts: Vec::new(),
@@ -91,8 +88,6 @@ impl<'a> Lowering<'a> {
             source_values: std::cell::RefCell::new(source_values::SourceValues::default()),
             unresolved_names: std::cell::RefCell::new(Vec::new()),
             unfolded_constants: std::collections::HashSet::new(),
-            edge_guard: std::cell::RefCell::new(None),
-            block_scopes: std::cell::RefCell::new(Vec::new()),
             unsupported_exprs: std::cell::RefCell::new(Vec::new()),
             instance_array_facts: HashMap::new(),
             built_children: HashMap::new(),
@@ -105,7 +100,6 @@ impl<'a> Lowering<'a> {
             param_widths: std::cell::RefCell::new(HashMap::new()),
             local_type_saves: std::cell::RefCell::new(Vec::new()),
             source_shapes: std::cell::RefCell::new(Vec::new()),
-            source_calls: Vec::new(),
             consts: HashMap::new(),
             const_values: HashMap::new(),
             const_arrays: HashMap::new(),
@@ -1540,9 +1534,6 @@ impl<'a> Lowering<'a> {
         expression: &ast::Expr,
         env: &HashMap<String, i64>,
     ) -> Option<i64> {
-        if let Some(env) = self.source_call_constants(env) {
-            return eval_const_fns(expression, &env, &self.free_fns, 0);
-        }
         eval_const_fns(expression, env, &self.free_fns, 0)
     }
 
@@ -1552,8 +1543,7 @@ impl<'a> Lowering<'a> {
         expression: &ast::Expr,
         env: &HashMap<String, i64>,
     ) -> Option<i64> {
-        let call = self.source_call_constants(env);
-        eval_const_exact(expression, call.as_ref().unwrap_or(env), &self.free_fns)
+        eval_const_exact(expression, env, &self.free_fns)
     }
 }
 

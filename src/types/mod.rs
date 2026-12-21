@@ -246,11 +246,6 @@ impl Typed {
         &self.conversions
     }
 
-    /// The matches [`Self::covers_match`] answers for.
-    pub fn covered_matches(&self) -> &HashSet<Span> {
-        &self.covered_tuple_matches
-    }
-
     /// Every operand promotion, keyed by the operand's span.
     pub fn promotions(&self) -> &HashMap<Span, Ty> {
         &self.promotions

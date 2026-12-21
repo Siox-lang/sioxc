@@ -426,12 +426,6 @@ impl Lowering<'_> {
                 },
             });
         }
-        if let Some(layout) = self.source_call_layout(expression) {
-            let root = access_steps(expression).map(|(root, _)| root);
-            if root.as_ref().is_none_or(|root| !env.contains_key(root)) {
-                return Some(layout);
-            }
-        }
         if let Some((root, steps)) = access_steps(expression) {
             if env.contains_key(&root) {
                 let mut layout = self.source_bound_layout(&root)?;
@@ -453,9 +447,6 @@ impl Lowering<'_> {
                 }
                 return Some(layout);
             }
-        }
-        if let Some(ty) = self.block_local_type(expression) {
-            return Some(self.source_layout(&ty, &self.cur_env));
         }
         if let Some(layout) = self.persisted_operand_layout(expression) {
             return Some(layout);
@@ -1035,7 +1026,7 @@ impl Lowering<'_> {
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
         let (root, _) = access_steps(expression)?;
-        if env.contains_key(&root) || self.block_local_named(&root).is_some() {
+        if env.contains_key(&root) {
             return None;
         }
         let selected_layout = self.persisted_operand_layout(expression)?;
@@ -1048,29 +1039,6 @@ impl Lowering<'_> {
         let layout = self.persisted_layout(&root)?.clone();
         let value = self.aggregate_signal_val(&root)?;
         self.source_access_value(expression, env, value, Some(layout))
-    }
-
-    /// A selected local aggregate has no signal root. Use the same shape-aware
-    /// projection as parameters instead of forcing it through scalar access.
-    pub(super) fn source_block_aggregate_access(
-        &self,
-        expression: &ast::Expr,
-        env: &HashMap<String, Val>,
-    ) -> Option<Val> {
-        let (root, steps) = access_steps(expression)?;
-        if steps.is_empty() || env.contains_key(&root) {
-            return None;
-        }
-        let (_, binding) = self.block_local_named(&root)?;
-        let layout = self.source_operand_layout(expression, env)?;
-        if !matches!(
-            layout.kind,
-            LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-        ) {
-            return None;
-        }
-        let layout = self.source_layout(&binding.ty, &self.cur_env);
-        self.source_access_value(expression, env, binding.value, Some(layout))
     }
 
     pub(super) fn source_access_value(
@@ -1106,17 +1074,6 @@ impl Lowering<'_> {
         let (root, steps) = access_steps(expression)?;
         if env.contains_key(&root) {
             return None;
-        }
-        // A block local holds its value whole.
-        if let Some((_, binding)) = self.block_local_named(&root) {
-            let layout = self.source_layout(&binding.ty, &self.cur_env);
-            if old || steps.is_empty() || layout.composite_element().is_none() {
-                return None;
-            }
-            let value @ Val::Scalar(_) = binding.value else {
-                return None;
-            };
-            return self.source_access_steps(&steps, env, value, Some(layout));
         }
         let (signal, path, at) = self.composite_root(expression)?;
         let layout = self.persisted_layout(&path)?.clone();
@@ -1370,5 +1327,32 @@ fn substitute_opaque(
     SourceLayout {
         span: layout.span,
         kind,
+    }
+}
+
+impl Lowering<'_> {
+    /// The family a layout's value is of, for operator and method lookup.
+    pub(super) fn source_layout_family(layout: &SourceLayout) -> Option<String> {
+        match &layout.kind {
+            LayoutKind::Packed { family, .. } => Some(family.clone()),
+            LayoutKind::Struct { name, view, .. } => Some(view.as_ref().unwrap_or(name).clone()),
+            LayoutKind::Scalar {
+                nominal: Some(name),
+                ..
+            } => Some(name.clone()),
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Integer,
+                ..
+            } => Some("integer".to_owned()),
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Real,
+                ..
+            } => Some("real".to_owned()),
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Character,
+                ..
+            } => Some("Char".to_owned()),
+            _ => None,
+        }
     }
 }
