@@ -844,15 +844,16 @@ impl<'i, 'a> Source<'i, 'a> {
                 if self.vector_family_index(&constant.ty).is_none() || !active.insert(owner) {
                     return false;
                 }
-                let closed = self.bits_literal(&constant.value, active);
+                let closed = self.written_bits_in(&constant.ty, &constant.value, active);
                 active.remove(&owner);
                 closed
             }
-            // An element or slice of a constant whose patterns are all
-            // written: `T[1]` of a table, `W[2..1]`, `T[1][2..1]`.
-            Expr::Index { base, .. } => {
-                let mut root = base.as_ref();
-                while let Expr::Index { base, .. } = root {
+            // A part of a constant whose patterns are all written: `T[1]`
+            // of a table, `W[2..1]`, `T[1][2..1]`, a struct's field at any
+            // depth (`P.a`, `P.a[2..1]`, `T[1].inner.a[0]`).
+            Expr::Index { .. } | Expr::Field { .. } => {
+                let mut root = expression;
+                while let Expr::Index { base, .. } | Expr::Field { base, .. } = root {
                     root = base;
                 }
                 let Expr::Path(path) = root else {
@@ -888,16 +889,23 @@ impl<'i, 'a> Source<'i, 'a> {
 
     /// Whether every vector family value an initializer of type `ty` holds
     /// is a written bit pattern (`bits_literal`), at any depth of struct
-    /// and array literals and the constants they name: `Pair { .a = "10XZ" }`
-    /// and `["1010", "X01Z"]`. A builtin or enum leaf holds none; any other
+    /// and array literals, `if` branches and the constants they name:
+    /// `Pair { .a = "10XZ" }` and `["1010", "X01Z"]`. A builtin or enum leaf holds none; any other
     /// leaf (a call building a struct) may hold a converted one (#706).
     pub(crate) fn written_bits(&self, ty: &Type, expression: &Expr) -> bool {
         self.written_bits_in(ty, expression, &mut HashSet::new())
     }
 
     fn written_bits_in(&self, ty: &Type, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+        // Either branch is the value: `if K > 0 { W } else { V }`.
+        if let Expr::IfExpr { then, els, .. } = expression {
+            return self.written_bits_in(ty, then, active) && self.written_bits_in(ty, els, active);
+        }
         if self.vector_family_index(ty).is_some() {
-            return self.bits_literal(expression, active);
+            // A packed word's exact number stays its number, no pattern.
+            return self.bits_literal(expression, active)
+                || (self.packed_word_index(ty).is_some()
+                    && self.closed_word(expression, true, active));
         }
         if let Expr::Path(path) = expression {
             let constant = self.resolved().resolved(path.span).and_then(|owner| {

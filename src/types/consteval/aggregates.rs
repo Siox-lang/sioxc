@@ -308,9 +308,10 @@ impl<'a> Interpreter<'a> {
         let Some((family, index)) = source.vector_family_index(ty) else {
             return Ok(None);
         };
-        // An element range of another constant's pattern (`M[3..2]`); a
-        // packed word's number keeps its number.
-        if let Expr::Index { .. } = expression {
+        // An element range of another constant's pattern (`M[3..2]`) or a
+        // struct constant's field (`P.a`); a packed word's number keeps its
+        // number.
+        if let Expr::Index { .. } | Expr::Field { .. } = expression {
             let value = self.expression(expression, None, depth + 1)?;
             return match value {
                 Value::Record { owner, .. } if owner == family => self
