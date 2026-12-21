@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// A power-on value's planes: value words and element discriminants, low
+/// word first (the second empty when no element is a metavalue).
+type Planes = (Vec<u64>, Vec<u64>);
+
 impl<'a> Lowering<'a> {
     /// A `read<T>("path")` initializer's requested type and literal path.
     pub(super) fn fs_read_call(e: &ast::Expr) -> Option<(&ast::Type, &str)> {
@@ -153,19 +157,13 @@ impl<'a> Lowering<'a> {
                 // arrays or structs still seeds nothing below the top.
                 // A canonical element (`ARR_FN = make_arr()`) is a constant
                 // too, and was skipped, powering on at 0 (#701).
-                let (Some(word), Some(&id)) = (
-                    self.constant_expr(&folded).map(|value| value as u64),
+                let (Some((words, discs)), Some(&id)) = (
+                    self.leaf_planes(&folded),
                     self.locals.get(&format!("{prefix}[{index}]")),
                 ) else {
                     continue;
                 };
-                let width = self.out.signals[id.0 as usize].width;
-                let masked = if width > 0 && width < 64 {
-                    word & ((1u64 << width) - 1)
-                } else {
-                    word
-                };
-                self.out.signals[id.0 as usize].init = vec![masked];
+                self.seed_planes(id, words, discs);
             }
             return;
         }
@@ -209,35 +207,25 @@ impl<'a> Lowering<'a> {
                     .filter(|rest| rest.starts_with('['))
                     .map(str::to_string)
             };
-            let mut leaves: Vec<(String, u64)> = self
+            let mut leaves: Vec<(String, Planes)> = self
                 .const_values
                 .iter()
-                .filter_map(|(key, value)| {
-                    let word = match value {
-                        Expr::Const(word) => *word,
-                        other => self.constant_expr(other)? as u64,
-                    };
-                    Some((leaf(key)?, word))
-                })
+                .filter_map(|(key, value)| Some((leaf(key)?, self.leaf_planes(value)?)))
                 .collect();
             leaves.extend(
                 self.free_fns
                     .constant_words
                     .iter()
-                    .filter_map(|(key, value)| Some((leaf(key)?, *value as u64))),
+                    .filter_map(|(key, value)| {
+                        Some((leaf(key)?, (vec![*value as u64], Vec::new())))
+                    }),
             );
             let mut seeded = false;
-            for (rest, word) in leaves {
+            for (rest, (words, discs)) in leaves {
                 let Some(&id) = self.locals.get(&format!("{prefix}{rest}")) else {
                     continue;
                 };
-                let width = self.out.signals[id.0 as usize].width;
-                let masked = if width > 0 && width < 64 {
-                    word & ((1u64 << width) - 1)
-                } else {
-                    word
-                };
-                self.out.signals[id.0 as usize].init = vec![masked];
+                self.seed_planes(id, words, discs);
                 seeded = true;
             }
             if seeded {
@@ -518,28 +506,48 @@ impl<'a> Lowering<'a> {
         ty: Option<&ast::Type>,
     ) -> bool {
         let signal = &self.out.signals[id.0 as usize];
-        let Some(mut words) =
+        let Some((words, discs)) =
             self.const_init_words(expression, ty, self.signal_enum(id), signal.char)
         else {
             return false;
         };
-        let width = signal.width;
-        if width > 0 {
-            words.truncate(width.div_ceil(64) as usize);
-            if !width.is_multiple_of(64) && words.len() == width.div_ceil(64) as usize {
-                if let Some(last) = words.last_mut() {
-                    *last &= (1u64 << (width % 64)) - 1;
+        self.seed_planes(id, words, discs);
+        true
+    }
+
+    /// Seed a leaf's power-on value: the value plane cut to its width, and
+    /// its discriminants in its companion where any is a metavalue, so it
+    /// reads `"10XZ"` before anything drives it.
+    pub(super) fn seed_planes(&mut self, id: SignalId, mut words: Vec<u64>, mut discs: Vec<u64>) {
+        fn cut(words: &mut Vec<u64>, width: u32) {
+            if width > 0 {
+                words.truncate(width.div_ceil(64) as usize);
+                if !width.is_multiple_of(64) && words.len() == width.div_ceil(64) as usize {
+                    if let Some(last) = words.last_mut() {
+                        *last &= (1u64 << (width % 64)) - 1;
+                    }
                 }
             }
         }
+        let width = self.out.signals[id.0 as usize].width;
+        cut(&mut words, width);
         self.out.signals[id.0 as usize].init = words;
-        if let Some((base, digits)) = Self::bit_string_parts(expression) {
-            let (_, discs) = self.decode_bit_string_words(base, digits);
-            if self.has_metavalue(&discs) {
-                self.ensure_meta_companion(id, discs);
-            }
+        cut(&mut discs, width * 4);
+        if self.has_metavalue(&discs) {
+            self.ensure_meta_companion(id, discs);
         }
-        true
+    }
+
+    /// A folded constant leaf's power-on planes: a bit pattern's with its
+    /// discriminants, else its one word.
+    fn leaf_planes(&self, value: &Expr) -> Option<Planes> {
+        self.pattern_planes(value).or_else(|| {
+            let word = match value {
+                Expr::Const(word) => *word,
+                other => self.constant_expr(other)? as u64,
+            };
+            Some((vec![word], Vec::new()))
+        })
     }
 
     /// An initializer is a power-on value, folded at elaboration (spec 3.29).
@@ -563,27 +571,18 @@ impl<'a> Lowering<'a> {
         // (`.inner = K_INNER`) is a source value, folded to its word here
         // (#627); a constant computed by a call is folded only as a value
         // (ponytail: no Expr evaluator yet).
-        let words: Option<Vec<(String, u64)>> = fields
+        let planes: Option<Vec<(String, Planes)>> = fields
             .into_iter()
-            .map(|(field, value)| match value {
-                Expr::Const(word) => Some((field, word)),
-                other => self.constant_expr(&other).map(|word| (field, word as u64)),
-            })
+            .map(|(field, value)| Some((field, self.leaf_planes(&value)?)))
             .collect();
-        let Some(words) = words else {
+        let Some(planes) = planes else {
             return false;
         };
-        for (field, word) in words {
+        for (field, (words, discs)) in planes {
             let Some(&id) = self.locals.get(&format!("{prefix}.{field}")) else {
                 continue;
             };
-            let width = self.out.signals[id.0 as usize].width;
-            let masked = if width > 0 && width < 64 {
-                word & ((1u64 << width) - 1)
-            } else {
-                word
-            };
-            self.out.signals[id.0 as usize].init = vec![masked];
+            self.seed_planes(id, words, discs);
         }
         true
     }
@@ -749,31 +748,35 @@ impl<'a> Lowering<'a> {
         ty: Option<&ast::Type>,
         target: Option<DefId>,
         is_char: bool,
-    ) -> Option<Vec<u64>> {
+    ) -> Option<Planes> {
         if let Some((base, digits)) = Self::bit_string_parts(expression) {
-            return Some(self.decode_bit_string_words(base, digits).0);
+            return Some(self.decode_bit_string_words(base, digits));
         }
         // Arithmetic on literals alone is exact, as in a testbench local:
         // `0 - 17262465143367426459` wrapped in the 64-bit kernel. A negative
         // value is sign-extended; the caller truncates to the signal's width.
         if !matches!(expression, ast::Expr::Int { .. }) {
             if let Some(value) = super::source_processes::literal_arithmetic(expression) {
-                return Some(value.words(64 * 64));
+                return Some((value.words(64 * 64), Vec::new()));
             }
         }
         // An element of a constant table (`= TABLE[1]`, #357).
         if let Some(Err(element)) = self.const_table_index(expression, &self.cur_env) {
             match element {
-                Expr::Const(value) => return Some(vec![value]),
-                Expr::WideConst(words) => return Some(words),
-                _ => {}
+                Expr::Const(value) => return Some((vec![value], Vec::new())),
+                Expr::WideConst(words) => return Some((words, Vec::new())),
+                pattern => {
+                    if let Some(planes) = self.pattern_planes(&pattern) {
+                        return Some(planes);
+                    }
+                }
             }
         }
         // Any other constant is the shared evaluator's, at the declared type
         // (a `real` initializes with its IEEE bits, #716).
         self.evaluated_init_words(expression, ty).or_else(|| {
             self.const_init_value(expression, target, is_char)
-                .map(|value| vec![value])
+                .map(|value| (vec![value], Vec::new()))
         })
     }
 
