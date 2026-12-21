@@ -479,6 +479,14 @@ impl SourceValues {
         }
         let id = self.bind_scalar(operand, None, span);
         self.ir.values[id.0 as usize].bit_width = layout.packed_width();
+        // A same-width boundary keeps a literal's companion on the node an
+        // element read slices (`W[0]` of a constant `"1Z0X"`).
+        if self.ir.values[operand.0 as usize].bit_width == layout.packed_width() {
+            if let Some(meta) = self.explicit_meta.get(&operand).cloned() {
+                self.explicit_meta.insert(id, meta);
+                self.meta_presence.clear();
+            }
+        }
         self.ir.value_layouts.resize(self.ir.values.len(), None);
         self.ir.value_layouts[id.0 as usize] = Some(layout);
         id

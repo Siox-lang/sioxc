@@ -835,11 +835,90 @@ impl<'i, 'a> Source<'i, 'a> {
         }
     }
 
-    /// Whether a constant is a vector family's written bit pattern, whose
-    /// evaluated value its consumers read as such.
+    /// Whether a constant's vector family values are all written bit
+    /// patterns, whose evaluated values its consumers read as such.
     pub(crate) fn bits_constant(&self, constant: &ConstDecl) -> bool {
-        self.vector_family_index(&constant.ty).is_some()
-            && self.bits_literal(&constant.value, &mut HashSet::new())
+        self.written_bits(&constant.ty, &constant.value)
+    }
+
+    /// Whether every vector family value an initializer of type `ty` holds
+    /// is a written bit pattern (`bits_literal`), at any depth of struct
+    /// and array literals and the constants they name: `Pair { .a = "10XZ" }`
+    /// and `["1010", "X01Z"]`. A builtin or enum leaf holds none; any other
+    /// leaf (a call building a struct) may hold a converted one (#706).
+    pub(crate) fn written_bits(&self, ty: &Type, expression: &Expr) -> bool {
+        self.written_bits_in(ty, expression, &mut HashSet::new())
+    }
+
+    fn written_bits_in(&self, ty: &Type, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+        if self.vector_family_index(ty).is_some() {
+            return self.bits_literal(expression, active);
+        }
+        if let Expr::Path(path) = expression {
+            let constant = self.resolved().resolved(path.span).and_then(|owner| {
+                let constant = self
+                    .declarations
+                    .constant(owner)
+                    .or_else(|| self.functions?.constant(owner))?;
+                Some((owner, constant))
+            });
+            if let Some((owner, constant)) = constant {
+                if !active.insert(owner) {
+                    return false;
+                }
+                let written = self.written_bits_in(&constant.ty, &constant.value, active);
+                active.remove(&owner);
+                return written;
+            }
+        }
+        let Some(normalized) = self.declarations.normalize_type(ty) else {
+            return false;
+        };
+        match (normalized.as_ref(), expression) {
+            (
+                Type::Indexed {
+                    base,
+                    vector: false,
+                    ..
+                },
+                Expr::Array { elems, .. },
+            ) => elems
+                .iter()
+                .all(|element| self.written_bits_in(base, element, active)),
+            (
+                _,
+                Expr::Construct {
+                    args, spread: None, ..
+                },
+            ) => {
+                let Some(structure) = self
+                    .declarations
+                    .scalar_type_id(&normalized)
+                    .and_then(|owner| self.structure(owner))
+                else {
+                    return false;
+                };
+                args.iter().enumerate().all(|(position, argument)| {
+                    let field = match &argument.field {
+                        Some(name) => structure.fields.iter().find(|f| f.name.text == name.text),
+                        None => structure.fields.get(position),
+                    };
+                    match (field, &argument.value) {
+                        (Some(field), Some(value)) => {
+                            self.written_bits_in(&field.ty, value, active)
+                        }
+                        _ => false,
+                    }
+                })
+            }
+            (Type::Path(path), _) => matches!(
+                self.resolved()
+                    .resolved(path.span)
+                    .and_then(|owner| self.resolved().kind_of(owner)),
+                Some(DefKind::Builtin | DefKind::Enum)
+            ),
+            _ => false,
+        }
     }
 
     /// Whether a packed word's initializer folds to its number.

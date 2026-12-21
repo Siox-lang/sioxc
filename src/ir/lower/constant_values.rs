@@ -89,7 +89,8 @@ impl Lowering<'_> {
             let value =
                 eval_applied_constant(expression, Some(ty), &self.cur_env, &self.free_fns, &[])?;
             let mut layout = self.source_layout(ty, &self.cur_env);
-            match self.materialize_constant(&value, &mut layout, false)? {
+            let bits = self.free_fns.constant_source().written_bits(ty, expression);
+            match self.materialize_constant(&value, &mut layout, bits)? {
                 Val::Scalar(Expr::Const(word)) => Some(vec![word]),
                 Val::Scalar(Expr::WideConst(words)) => Some(words),
                 Val::Scalar(Expr::Real(value)) => Some(vec![value.to_bits()]),

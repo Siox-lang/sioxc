@@ -794,7 +794,12 @@ impl<'a> Interpreter<'a> {
                 // `unsigned<8>` holds eight of `unsigned`'s `Logic`.
                 let family = source
                     .packed_word_index(&normalized)
-                    .and_then(|_| source.type_id(base, receiver));
+                    .and_then(|_| source.type_id(base, receiver))
+                    .or_else(|| {
+                        source
+                            .vector_family_index(&normalized)
+                            .map(|(family, _)| family)
+                    });
                 let element = match family
                     .and_then(|family| source.structure(family)?.base.as_ref())
                     .and_then(|base| source.normalized_type(base))
@@ -937,6 +942,20 @@ impl<'a> Interpreter<'a> {
             reason: Reason::Unsupported,
         };
         let source = self.environment.source().unwrap();
+        // A family's bit pattern (`family_bits`) at its own family and
+        // width, a struct field or table element of one, is already bound.
+        if let (Some((family, index)), Value::Record { owner, fields }) =
+            (source.vector_family_index(ty), &value)
+        {
+            if let ([Value::Array { values, .. }], true) = (fields.as_ref(), *owner == family) {
+                let (width, _, _) = self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+                return if values.len() == width as usize {
+                    Ok(value)
+                } else {
+                    Err(fail())
+                };
+            }
+        }
         // A packed word's number, already wrapped at its width by
         // `packed_word`: a table element or a struct field of one.
         if let Some((Some(index), signed)) = source.packed_word_index(ty) {
@@ -1249,12 +1268,14 @@ impl<'a> Interpreter<'a> {
                     Some(ty) => self.contract(ty, receiver, depth + 1)?,
                     None => Value::ty(values.first().ok_or_else(fail)?).ok_or_else(fail)?,
                 };
-                // A packed word's value is its number, typed by the table.
+                // A packed word's value is its number and a family's its
+                // bit pattern, typed by the table.
                 let packed = base.is_some_and(|ty| {
                     source.is_some_and(|source| {
                         source
                             .packed_word_index(ty)
                             .is_some_and(|(index, _)| index.is_some())
+                            || source.vector_family_index(ty).is_some()
                     })
                 });
                 if !packed

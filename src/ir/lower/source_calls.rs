@@ -209,7 +209,13 @@ impl<'a> Lowering<'a> {
         let Binding::Value(value) = &argument.binding else {
             unreachable!();
         };
-        self.source_access_value(expression, env, value.clone(), argument.layout.clone())
+        self.source_access_value(
+            expression,
+            env,
+            value.clone(),
+            argument.layout.clone(),
+            false,
+        )
     }
 
     fn call_argument_binding(&self, expression: &ast::Expr, ty: Option<&ast::Type>) -> Argument {
