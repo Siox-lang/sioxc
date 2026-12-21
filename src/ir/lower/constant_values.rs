@@ -16,7 +16,11 @@ impl Lowering<'_> {
             return false;
         };
         let mut layout = self.source_layout(&declaration.ty, scope);
-        let Some(materialized) = self.materialize_constant(&value, &mut layout) else {
+        // A bit pattern only from a written one (`"10XZ"`, `Word<4>(10)`): a
+        // family value a conversion body built (`ufixed(3)`) is not the
+        // declared format's (#706).
+        let bits = self.free_fns.constant_source().bits_constant(declaration);
+        let Some(materialized) = self.materialize_constant(&value, &mut layout, bits) else {
             return false;
         };
         let mut words = Vec::new();
@@ -44,7 +48,8 @@ impl Lowering<'_> {
                         words.push((String::new(), word));
                     }
                 }
-                Expr::Real(_) | Expr::WideConst(_) => {}
+                // A bit pattern carrying metavalues has no word.
+                Expr::Real(_) | Expr::WideConst(_) | Expr::Canonical { .. } => {}
                 _ => return false,
             },
             Val::Fields(fields) => {
@@ -84,7 +89,7 @@ impl Lowering<'_> {
             let value =
                 eval_applied_constant(expression, Some(ty), &self.cur_env, &self.free_fns, &[])?;
             let mut layout = self.source_layout(ty, &self.cur_env);
-            match self.materialize_constant(&value, &mut layout)? {
+            match self.materialize_constant(&value, &mut layout, false)? {
                 Val::Scalar(Expr::Const(word)) => Some(vec![word]),
                 Val::Scalar(Expr::WideConst(words)) => Some(words),
                 Val::Scalar(Expr::Real(value)) => Some(vec![value.to_bits()]),
@@ -103,8 +108,18 @@ impl Lowering<'_> {
         }
     }
 
-    fn materialize_constant(&self, value: &Value, layout: &mut SourceLayout) -> Option<Val> {
-        materialize_value(value, layout, &self.free_fns, &mut FlatConstant)
+    fn materialize_constant(
+        &self,
+        value: &Value,
+        layout: &mut SourceLayout,
+        bits: bool,
+    ) -> Option<Val> {
+        materialize_value(
+            value,
+            layout,
+            &self.free_fns,
+            &mut LoweredConstant(self, bits),
+        )
     }
 }
 
@@ -125,6 +140,17 @@ pub(super) trait ConstantTarget {
         layout: &SourceLayout,
         fields: Vec<Self::Output>,
     ) -> Option<Self::Output>;
+
+    /// A vector family's bit pattern by its element characters, MSB first
+    /// (`"10XZ"`): metavalues keep their discriminants.
+    fn bits(
+        &mut self,
+        _value: &Value,
+        _layout: &SourceLayout,
+        _text: &str,
+    ) -> Option<Self::Output> {
+        None
+    }
 }
 
 pub(super) fn materialize_value<T: ConstantTarget>(
@@ -269,6 +295,19 @@ pub(super) fn materialize_value<T: ConstantTarget>(
                 .collect::<Option<Vec<_>>>()?;
             return target.aggregate(original, layout, values);
         }
+        // A vector family's bit pattern (`Word<4> = "10XZ"`): one element
+        // per bit, by its character.
+        (Value::Array { values, .. }, LayoutKind::Packed { width, .. }) => {
+            if u32::try_from(values.len()).ok()? != *width {
+                return None;
+            }
+            let source = functions.constant_source();
+            let text = values
+                .iter()
+                .map(|element| source.element_character(element))
+                .collect::<Option<String>>()?;
+            return target.bits(original, layout, &text);
+        }
         // Packed/open/generic representations retain their existing consumers.
         _ => return None,
     };
@@ -316,6 +355,39 @@ impl ConstantTarget for FlatConstant {
             _ => return None,
         }
         Some(Val::Fields(leaves))
+    }
+}
+
+/// Hardware constants: a bit pattern's value plane, its metavalues as the
+/// value's explicit companion, as a literal's (`literal_with_metavalues`).
+struct LoweredConstant<'l, 'a>(&'l Lowering<'a>, bool);
+
+impl ConstantTarget for LoweredConstant<'_, '_> {
+    type Output = Val;
+
+    fn scalar(
+        &mut self,
+        value: &Value,
+        layout: &SourceLayout,
+        number: ProcessNumber,
+    ) -> Option<Val> {
+        FlatConstant.scalar(value, layout, number)
+    }
+
+    fn aggregate(&mut self, value: &Value, layout: &SourceLayout, values: Vec<Val>) -> Option<Val> {
+        FlatConstant.aggregate(value, layout, values)
+    }
+
+    fn bits(&mut self, _value: &Value, layout: &SourceLayout, text: &str) -> Option<Val> {
+        if !self.1 {
+            return None;
+        }
+        let (value, discriminants) = self.0.decode_bit_string_words('b', text);
+        Some(Val::Scalar(self.0.with_metavalues(
+            words_const(value),
+            &discriminants,
+            layout.span,
+        )))
     }
 }
 

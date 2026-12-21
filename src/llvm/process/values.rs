@@ -838,6 +838,24 @@ pub(super) fn process_value<'ctx>(
         | ProcessValueKind::BitString { words, .. } => ty.const_int_arbitrary_precision(words),
         ProcessValueKind::Number(ProcessNumber::Real(bits)) => ty.const_int(*bits, false),
         ProcessValueKind::Char(character) => ty.const_int(u64::from(u32::from(*character)), false),
+        // A packed logic string (a constant's bit pattern) is its vector.
+        ProcessValueKind::String(_)
+            if process_value_layout(design, id)
+                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. })) =>
+        {
+            let layout = process_value_layout(design, id)?;
+            process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )?
+        }
         ProcessValueKind::String(text) => {
             let characters = text.chars().collect::<Vec<_>>();
             let expected = u32::try_from(characters.len()).ok()?.checked_mul(32)?;

@@ -204,14 +204,29 @@ impl<'a> Lowering<'a> {
     /// companion, wherever it is read: an `if` branch (`if oe { d } else {
     /// "ZZZZ" }`) lost them, and a disabled tristate driver read `0000`.
     pub(super) fn literal_with_metavalues(&self, e: &ast::Expr, value: Expr) -> Expr {
-        let Some(meta) = self.bit_string_meta(e) else {
+        let Some((base, digits)) = Self::bit_string_parts(e) else {
             return value;
         };
+        let (_, discriminants) = self.decode_bit_string_words(base, digits);
+        self.with_metavalues(value, &discriminants, ast::expr_span(e))
+    }
+
+    /// A value carrying these element discriminants as its explicit
+    /// companion, when any is a metavalue.
+    pub(super) fn with_metavalues(
+        &self,
+        value: Expr,
+        discriminants: &[u64],
+        span: crate::diag::Span,
+    ) -> Expr {
+        if !self.has_metavalue(discriminants) {
+            return value;
+        }
         // Its own arena node, which the companion is recorded on: a bound
         // constant stays a bare constant.
         let mut arena = self.source_values.borrow_mut();
-        let id = arena.append(&value, ast::expr_span(e), None);
-        arena.set_explicit_meta(id, meta);
+        let id = arena.append(&value, span, None);
+        arena.set_explicit_meta(id, words_const(discriminants.to_vec()));
         arena.reference(id)
     }
 

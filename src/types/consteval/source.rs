@@ -674,9 +674,12 @@ impl<'i, 'a> Source<'i, 'a> {
         }) {
             // A packed word (`MASK: unsigned<64> = 1 << 63`) is evaluated at
             // its declared width by the interpreter, like any typed constant.
+            // So is a vector family's bit pattern (`Word<4> = "10XZ"`).
             if !self.supported_constant(&constant.ty)
                 && (self.packed_word_index(&constant.ty).is_none()
                     || !self.closed_word(&constant.value, true, &mut HashSet::new()))
+                && (self.vector_family_index(&constant.ty).is_none()
+                    || !self.bits_literal(&constant.value, &mut HashSet::new()))
             {
                 return None;
             }
@@ -731,9 +734,126 @@ impl<'i, 'a> Source<'i, 'a> {
         (rung == 1).then(|| (index.as_deref().cloned(), signed))
     }
 
-    /// The sized packed word a family constructor builds: `unsigned<8>(x)`
-    /// (the parser's `unsigned[8]` callee) or `T<8>(x)` with type arguments.
-    pub(super) fn word_constructor(&self, callee: &Expr, type_args: &[GenericArg]) -> Option<Type> {
+    /// A sized vector family type, any `DeclarationIndex::vector_family`
+    /// (`Word<4>` of `#[vector] struct Word([Logic])`, `unsigned<8>`): the
+    /// family and its width index. Its value is a bit pattern of the
+    /// family's element enum (`Interpreter::family_bits`).
+    pub(super) fn vector_family_index(&self, ty: &Type) -> Option<(DefId, Expr)> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let Type::Indexed {
+            base,
+            index: Some(index),
+            vector: true,
+            ..
+        } = normalized.as_ref()
+        else {
+            return None;
+        };
+        let family = self.declarations.scalar_type_id(base)?;
+        self.declarations
+            .vector_family(family)
+            .then(|| (family, index.as_ref().clone()))
+    }
+
+    /// The element enum of a vector family: `Logic` of `struct Word([Logic])`.
+    pub(super) fn family_element(&self, family: DefId) -> Option<DefId> {
+        let base = self.structure(family)?.base.as_ref()?;
+        let representation = self.declarations.array_representation(base)?;
+        let Type::Indexed { base: element, .. } = representation.as_ref() else {
+            return None;
+        };
+        self.enum_type(element, None)
+    }
+
+    /// Whether `family` is a vector family, whose `==` without an `Eq` impl
+    /// is the kernel's element-wise equality.
+    pub(super) fn is_vector_family(&self, family: DefId) -> bool {
+        self.declarations.vector_family(family)
+    }
+
+    /// An element of a bit pattern as its character: `'X'` of `Logic`.
+    pub(crate) fn element_character(&self, value: &Value) -> Option<char> {
+        let Value::Variant { variant, .. } = value else {
+            return None;
+        };
+        let name = &self.resolved().def(*variant)?.name;
+        let mut characters = name.strip_prefix('\'')?.strip_suffix('\'')?.chars();
+        let character = characters.next()?;
+        characters.next().is_none().then_some(character)
+    }
+
+    /// Whether a vector family's initializer is a bit pattern the
+    /// interpreter builds: a string or bit-string literal, a family
+    /// constructor on a literal (`Word<4>(10)`, `Word<8>("10XZ")`), or
+    /// another such constant.
+    pub(super) fn bits_literal(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+        match expression {
+            Expr::StrLit { .. } | Expr::BitStrLit { .. } => true,
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } => {
+                let Some(family) = self
+                    .family_constructor(callee, type_args)
+                    .and_then(|ty| self.vector_family_index(&ty))
+                    .map(|(family, _)| family)
+                else {
+                    return false;
+                };
+                // A number is the family's raw bits only without a `From`
+                // impl for it: `ufixed<8, 4>(3)` is 3.0, not 3 steps (#706).
+                matches!(args.as_slice(), [argument] if bits_argument(argument))
+                    && (matches!(
+                        args.as_slice(),
+                        [Expr::StrLit { .. } | Expr::BitStrLit { .. }]
+                    ) || matches!(
+                        self.conversion_function(family, &Value::Integer(0)),
+                        Ok(None)
+                    ))
+            }
+            Expr::Path(path) => {
+                let Some(owner) = self.resolved().resolved(path.span) else {
+                    return false;
+                };
+                let Some(constant) = self
+                    .declarations
+                    .constant(owner)
+                    .or_else(|| self.functions?.constant(owner))
+                else {
+                    return false;
+                };
+                if self.vector_family_index(&constant.ty).is_none() || !active.insert(owner) {
+                    return false;
+                }
+                let closed = self.bits_literal(&constant.value, active);
+                active.remove(&owner);
+                closed
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a constant is a vector family's written bit pattern, whose
+    /// evaluated value its consumers read as such.
+    pub(crate) fn bits_constant(&self, constant: &ConstDecl) -> bool {
+        self.vector_family_index(&constant.ty).is_some()
+            && self.bits_literal(&constant.value, &mut HashSet::new())
+    }
+
+    /// Whether a packed word's initializer folds to its number.
+    pub(super) fn exact_word(&self, expression: &Expr) -> bool {
+        self.closed_word(expression, true, &mut HashSet::new())
+    }
+
+    /// The sized vector family a constructor builds: `Word<4>(x)` (the
+    /// parser's `Word[4]` callee) or `T<4>(x)` with type arguments.
+    pub(super) fn family_constructor(
+        &self,
+        callee: &Expr,
+        type_args: &[GenericArg],
+    ) -> Option<Type> {
         let ty = match callee {
             Expr::Index { .. } if type_args.is_empty() => {
                 crate::syntax::ast::type_from_expr(callee)?
@@ -745,6 +865,13 @@ impl<'i, 'a> Source<'i, 'a> {
             },
             _ => return None,
         };
+        self.vector_family_index(&ty).map(|_| ty)
+    }
+
+    /// The sized packed word a family constructor builds: `unsigned<8>(x)`
+    /// (the parser's `unsigned[8]` callee) or `T<8>(x)` with type arguments.
+    pub(super) fn word_constructor(&self, callee: &Expr, type_args: &[GenericArg]) -> Option<Type> {
+        let ty = self.family_constructor(callee, type_args)?;
         self.packed_word_index(&ty)?.0.is_some().then_some(ty)
     }
 
@@ -1374,6 +1501,11 @@ impl<'i, 'a> Source<'i, 'a> {
                 right = b;
             }
         }
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            if let Some(same) = self.kernel_equal(left, right) {
+                return self.boolean(same == matches!(op, BinOp::Eq));
+            }
+        }
         let order = match (left, right) {
             (Value::Integer(left), Value::Integer(right)) => match op {
                 BinOp::And => return Some(Value::Integer(left & right)),
@@ -1448,6 +1580,63 @@ impl<'i, 'a> Source<'i, 'a> {
     }
 }
 
+impl Source<'_, '_> {
+    /// Whether `owner` implements the trait with this lang role.
+    fn implements_role(&self, owner: DefId, role: &str) -> bool {
+        self.declarations
+            .implementations_for(owner)
+            .chain(
+                self.functions
+                    .into_iter()
+                    .flat_map(|functions| functions.implementations_for(owner)),
+            )
+            .any(|implementation| {
+                implementation
+                    .trait_
+                    .as_ref()
+                    .and_then(|path| self.resolved().resolved(path.span))
+                    .and_then(|id| self.resolved().lang_of(id))
+                    == Some(role)
+            })
+    }
+
+    /// The kernel's equality of two vector family bit patterns: equal
+    /// element by element, `'1'` is not `'H'`. `None` for anything else,
+    /// and for a family with its own `Eq` impl, which means that impl: the
+    /// interpreter runs it where it can (selected before this), and
+    /// otherwise the comparison is not constant.
+    fn kernel_equal(&self, left: &Value, right: &Value) -> Option<bool> {
+        let (
+            Value::Record {
+                owner: a,
+                fields: af,
+            },
+            Value::Record {
+                owner: b,
+                fields: bf,
+            },
+        ) = (left, right)
+        else {
+            return None;
+        };
+        let ([Value::Array { values: av, .. }], [Value::Array { values: bv, .. }]) =
+            (af.as_ref(), bf.as_ref())
+        else {
+            return None;
+        };
+        if a != b
+            || !self.is_vector_family(*a)
+            || av.len() != bv.len()
+            || self.implements_role(*a, "eq")
+        {
+            return None;
+        }
+        av.iter()
+            .zip(bv.iter())
+            .try_fold(true, |same, (x, y)| Some(same && self.equivalent(x, y)?))
+    }
+}
+
 impl Environment for Source<'_, '_> {
     fn source(&self) -> Option<Source<'_, '_>> {
         Some(*self)
@@ -1455,6 +1644,19 @@ impl Environment for Source<'_, '_> {
 
     fn local_name<'p>(&self, path: &'p Path) -> Option<&'p str> {
         self.declarations.local_name(path)
+    }
+}
+
+/// A literal a family constructor reads as a bit pattern: a whole number
+/// (negated too), or a string or bit-string literal, metavalues included.
+fn bits_argument(expression: &Expr) -> bool {
+    match expression {
+        Expr::Int { text, .. } => !text.contains('.'),
+        Expr::Unary {
+            op: UnOp::Neg, rhs, ..
+        } => matches!(rhs.as_ref(), Expr::Int { text, .. } if !text.contains('.')),
+        Expr::BitStrLit { .. } | Expr::StrLit { .. } => true,
+        _ => false,
     }
 }
 
