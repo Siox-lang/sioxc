@@ -1302,41 +1302,6 @@ fn eval_suffix_block(block: &ast::Block, suffix: &ConstantSuffix<'_>, input: u64
     None
 }
 
-/// A `real` suffix literal (`2.0scale10`) folded through its impl's body,
-/// the evaluator a testbench folds it with, so a hardware constant reads
-/// the same value (#716). `None` for a body it cannot fold.
-pub(super) fn fold_real_suffix<'a>(
-    function: &'a ast::FnDecl,
-    implementation: &'a ast::ImplDecl,
-    declarations: &'a crate::resolve::declarations::DeclarationIndex<'a>,
-    text: &str,
-) -> Option<f64> {
-    let parameter = function
-        .params
-        .iter()
-        .find(|parameter| !parameter.is_self)?;
-    let real = declarations.resolved().builtin("real");
-    if real.is_none()
-        || parameter
-            .ty
-            .as_ref()
-            .and_then(|ty| declarations.scalar_type_id(ty))
-            != real
-    {
-        return None;
-    }
-    let suffix = ConstantSuffix {
-        target: declarations.scalar_type_id(&implementation.target)?,
-        declarations,
-        parameter: &parameter.name.as_ref()?.text,
-        domain: SuffixDomain::Real,
-        body: function.body.as_ref()?,
-        function,
-        implementation,
-    };
-    shared_real_suffix(&suffix, real_literal(text)?)
-}
-
 fn real_literal(text: &str) -> Option<f64> {
     text.replace('_', "").parse().ok()
 }

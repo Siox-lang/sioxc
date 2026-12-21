@@ -335,15 +335,6 @@ impl<'l, 'a> EnumConstants<'l, 'a> {
         Some(owner)
     }
 
-    pub(super) fn constant(&self, declaration: &ast::ConstDecl) -> Option<Value> {
-        let owner = self.enum_type(&declaration.ty, None);
-        if owner.is_none() && !self.primitive_type(&declaration.ty, "Char") {
-            return None;
-        }
-        let value = consteval::evaluate_value(&declaration.value, self, owner, 0);
-        self.stored(value.ok()?)
-    }
-
     pub(super) fn predicate(
         &self,
         function: &ast::FnDecl,
