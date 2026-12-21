@@ -1279,10 +1279,25 @@ pub(super) fn stage_signal_masked<'ctx>(
     }
 }
 
+thread_local! {
+    /// How many index, arithmetic and immediate range latches this thread
+    /// has emitted.
+    static LATCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// How many index, arithmetic and immediate range latches have been
-/// emitted: an instruction that emitted one checks them before anything
-/// after it runs (#903).
-pub(super) static LATCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// emitted here: an instruction that emitted one checks them before
+/// anything after it runs (#903). Counted by thread, as an instruction is
+/// emitted on one: another design compiled beside this one, or another
+/// codegen unit of it, emits its own.
+pub(super) fn latches_emitted() -> u32 {
+    LATCHES.with(std::cell::Cell::get)
+}
+
+/// Count one more latch emitted ([`latches_emitted`]).
+pub(super) fn latch_emitted() {
+    LATCHES.with(|latches| latches.set(latches.get().wrapping_add(1)));
+}
 
 /// Set by a write to a ranged local or testbench storage that left the
 /// range: it takes effect at once, so its process stops after it.
@@ -1346,7 +1361,7 @@ pub(super) fn latch_index_failure<'ctx>(
     if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
         return Some(());
     }
-    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    latch_emitted();
     let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
     let invalid = match active {
         Some(active) => builder.build_and(active, invalid, "pv.index.active").ok()?,
@@ -1424,7 +1439,7 @@ pub(super) fn latch_arithmetic_failure<'ctx>(
     let Some(site) = design.arithmetic_site(span) else {
         return Some(());
     };
-    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    latch_emitted();
     let failed = match active {
         Some(active) => builder.build_and(active, failed, "pv.arith.active").ok()?,
         None => failed,

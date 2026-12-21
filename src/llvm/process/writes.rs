@@ -1233,7 +1233,7 @@ pub(super) fn latch_place_range_failure<'ctx>(
         return Some(());
     };
     let (_, left, right) = ranged[position];
-    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    latch_emitted();
     let i32 = context.i32_type();
     let i64 = context.i64_type();
     let value = fit_signed(builder, value, 64)?;
