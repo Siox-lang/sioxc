@@ -331,8 +331,31 @@ impl<'a> Lowering<'a> {
         constant: &ast::ConstDecl,
         scope: &HashMap<String, i64>,
     ) {
-        if self.has_const_leaves(owner)
-            || !self.calls_a_function(&constant.value)
+        if self.has_const_leaves(owner) {
+            return;
+        }
+        // `const FAR: integer = 1 << 64`: a kernel number errors on
+        // overflow (language.md, "mathematical numbers"), never wraps.
+        if declared_const_overflows(constant, scope, &self.free_fns) {
+            if self.unfolded_constants.insert(constant.name.span) {
+                self.sink.emit(
+                    crate::diag::Diagnostic::error(format!(
+                        "the value of `{}` overflows its type `{}`",
+                        constant.name.text,
+                        crate::syntax::pretty::type_str(&constant.ty)
+                    ))
+                    .with_code(crate::diag::codes::NON_CONSTANT_INITIALIZER)
+                    .at(ast::expr_span(&constant.value))
+                    .help(
+                        "an `integer` or `natural` is an exact number: a value past \
+                         its range, or a shift by its width or more, is an error. A \
+                         packed word wraps at its width",
+                    ),
+                );
+            }
+            return;
+        }
+        if !self.calls_a_function(&constant.value)
             || eval_declared_const(constant, scope, &self.free_fns).is_some_and(|value| {
                 self.free_fns
                     .constant_source()
@@ -896,9 +919,11 @@ impl<'a> Lowering<'a> {
     /// drivers. Returns each port's (signal, direction) so a parent can wire to
     /// it. Runs in a fresh name scope, restoring the caller's on return.
     /// Fold one constant declaration into the constant tables, returning
-    /// whether it produced a value. `scope` is what integer expressions
-    /// evaluate against: module constants see the constant table, an
-    /// implementation's own constants also see the entity's parameters.
+    /// whether it produced a value. The shared evaluator folds it, as it does
+    /// for the checker and elaboration: IR keeps no folder of its own.
+    /// `scope` is what integer expressions evaluate against: module constants
+    /// see the constant table, an implementation's own constants also see the
+    /// entity's parameters.
     ///
     /// Shared so the two callers cannot diverge by *kind* — the first version
     /// of implementation constants folded integers only, so a `const` holding
@@ -913,23 +938,7 @@ impl<'a> Lowering<'a> {
         if self.has_const_leaves(owner) {
             return false;
         }
-        if self.fold_typed_constant(owner, constant, scope) {
-            return true;
-        }
-        // A packed word the shared evaluator owns folds there or not at all,
-        // never to a second value here.
-        if self.free_fns.constant_source().owns_word(constant) {
-            return false;
-        }
-        let declared = self.resolve_alias(&constant.ty);
-        // A written extent that has not folded yet is not an inferred extent.
-        if matches!(declared, ast::Type::Indexed { index: Some(_), .. })
-            && self.declared_range(declared, scope).is_none()
-        {
-            return false;
-        }
-        self.fold_const_literal(owner, constant, scope)
-            || (!self.has_const_leaves(owner) && self.fold_aggregate_const(owner, constant, scope))
+        self.fold_typed_constant(owner, constant, scope)
     }
 
     /// Whether a constant is already folded, whole or as leaves (`K.a`,
@@ -961,53 +970,6 @@ impl<'a> Lowering<'a> {
                 .insert((owner, member.clone()), word);
         }
         self.const_values.insert((owner, member), value);
-    }
-
-    /// Any other constant of an aggregate type: an alias (`P2 = P1`), a call
-    /// that returns one, a nested table or a table of structs (#284, #286,
-    /// #287). It is lowered as a value and kept when no leaf reads a signal.
-    /// Each leaf goes where a read looks it up: `K.a` and `M[0][1]` in the
-    /// value table, and every run of scalar elements (`A`, `M[0]`) also as a
-    /// table, which a runtime index selects from.
-    fn fold_aggregate_const(
-        &mut self,
-        owner: DefId,
-        constant: &ast::ConstDecl,
-        scope: &HashMap<String, i64>,
-    ) -> bool {
-        let layout = self.source_layout(&constant.ty, scope);
-        if !matches!(
-            layout.kind,
-            LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-        ) {
-            return false;
-        }
-        // An operand not folded yet defers to the next fixed-point round, so
-        // what this attempt reports about it is dropped.
-        let reported = (
-            self.unresolved_names.borrow().len(),
-            self.unsupported_exprs.borrow().len(),
-            self.depth_exceeded.borrow().len(),
-            self.bad_operators.borrow().len(),
-            self.bad_conversions.borrow().len(),
-        );
-        let value = self.lower_shaped_source(&constant.value, &HashMap::new(), &layout);
-        let leaves = match value {
-            Val::Fields(leaves)
-                if !leaves.is_empty() && leaves.iter().all(|(_, v)| is_constant_value(v)) =>
-            {
-                leaves
-            }
-            _ => {
-                self.unresolved_names.borrow_mut().truncate(reported.0);
-                self.unsupported_exprs.borrow_mut().truncate(reported.1);
-                self.depth_exceeded.borrow_mut().truncate(reported.2);
-                self.bad_operators.borrow_mut().truncate(reported.3);
-                self.bad_conversions.borrow_mut().truncate(reported.4);
-                return false;
-            }
-        };
-        self.insert_const_leaves(owner, leaves)
     }
 
     pub(super) fn insert_const_leaves(
@@ -1054,299 +1016,6 @@ impl<'a> Lowering<'a> {
             }
         }
         true
-    }
-
-    /// A struct literal's fields, each a scalar constant, or nothing: a field
-    /// that is itself an aggregate (`.payload = [7, 8, 9]`) leaves the whole
-    /// constant to the aggregate fold (#293).
-    fn insert_const_fields(
-        &mut self,
-        owner: DefId,
-        fields: Vec<(String, ast::Expr)>,
-        scope: &HashMap<String, i64>,
-    ) -> bool {
-        let mut folded = Vec::new();
-        for (field, value) in fields {
-            let Some(lowered) = self.lower_const_value(&value, scope) else {
-                return false;
-            };
-            folded.push((format!(".{field}"), self.eval_const(&value, scope), lowered));
-        }
-        self.insert_folded(owner, folded);
-        true
-    }
-
-    /// Members folded as an exact value and, separately, a narrow word.
-    fn insert_folded(&mut self, owner: DefId, folded: Vec<(String, Option<i64>, Expr)>) {
-        for (member, narrow, lowered) in folded {
-            if let Some(narrow) = narrow {
-                self.free_fns
-                    .constant_words
-                    .insert((owner, member.clone()), narrow);
-            }
-            self.const_values.insert((owner, member), lowered);
-        }
-    }
-
-    /// The constant forms written out in source: literals, tables, struct
-    /// literals, aliases and table slices.
-    fn fold_const_literal(
-        &mut self,
-        owner: DefId,
-        constant: &ast::ConstDecl,
-        scope: &HashMap<String, i64>,
-    ) -> bool {
-        let whole = (owner, String::new());
-        if self.free_fns.constant_words.contains_key(&whole)
-            || self.const_values.contains_key(&whole)
-            || self
-                .const_arrays
-                .get(&owner)
-                .is_some_and(|tables| tables.contains_key(""))
-        {
-            return false;
-        }
-        // Keep aliases, helper return types and enum literals in their own
-        // declaration context, as the metadata evaluator does.
-        let scalar = super::constant_values::EnumConstants::new(self).constant(constant);
-        let scalar = match scalar {
-            Some(crate::types::consteval::Value::Enum { discriminant, .. }) => Some(discriminant),
-            Some(crate::types::consteval::Value::Character(ch)) => Some(ch as u64),
-            _ => None,
-        };
-        if let Some(value) = scalar {
-            if let Ok(narrow) = i64::try_from(value) {
-                self.free_fns.constant_words.insert(whole.clone(), narrow);
-            }
-            self.const_values.insert(whole, Expr::Const(value));
-            return true;
-        }
-        if let ast::Expr::Array { elems, .. } = &constant.value {
-            // A constant lookup table. Every element has to fold, or the table
-            // is left for a later round of the fixed point (an element may
-            // name a constant not yet resolved).
-            // Each element by the declared element type: a `Char` literal is
-            // its code point, an enum's (`Logic`'s `'1'`, `Color::Red`,
-            // `true`) its discriminant. Only numbers folded, and a table of
-            // characters or enums had no hardware form (#243).
-            let element = match &constant.ty {
-                ast::Type::Indexed { base, .. } => Some(base.as_ref()),
-                _ => None,
-            };
-            let character = element.is_some_and(|ty| self.type_resolves_to(ty, "Char"));
-            let enumeration = element.and_then(|ty| self.free_fns.impl_owner(ty));
-            let values: Option<Vec<Expr>> = elems
-                .iter()
-                .map(|e| match e {
-                    ast::Expr::CharLit { ch, .. } if character => Some(Expr::Const(*ch as u64)),
-                    ast::Expr::CharLit { ch, .. } => enumeration
-                        .and_then(|en| {
-                            self.enum_variant_of(en, &format!("'{ch}'"))
-                                .or_else(|| self.enum_variant_of(en, &ch.to_string()))
-                        })
-                        .map(Expr::Const),
-                    ast::Expr::Path(path) => self
-                        .enum_variant_path(path)
-                        .map(Expr::Const)
-                        .or_else(|| self.lower_const_value(e, scope)),
-                    _ => self.lower_const_value(e, scope),
-                })
-                .collect();
-            if let Some(values) = values {
-                // Each element by its label too, `WIDTHS[0]`, so a width or
-                // bound written as one is a constant (#459).
-                // The values run from `'left`: `[3..0]` holds 3 first, and
-                // read as `0..3` its elements were reversed (#619).
-                let table = self.constant_array(constant, values, scope);
-                self.insert_const_array(owner, table);
-                return true;
-            }
-            // A table of structs (`const SA: [S; 2] = [S { .a = 1 }, ..]`):
-            // one value per element field, keyed as `SA[0].a` reads it.
-            // Nothing folded it, and the read had no hardware form (#229).
-            // All or nothing: leaves kept from a table that then failed
-            // marked it folded, and the general path never ran for the rest
-            // (#700). A spread (`..BASE`) is the general path's (#699).
-            if let ast::Type::Indexed { base: element, .. } = &constant.ty {
-                let range = self
-                    .declared_range(&constant.ty, scope)
-                    .map(|(left, right)| LayoutRange { left, right });
-                if range.is_some_and(|range| range.len() != u64::try_from(elems.len()).ok()) {
-                    return false;
-                }
-                let mut folded = Vec::new();
-                for (position, elem) in elems.iter().enumerate() {
-                    let label = match range {
-                        Some(range) => range.label_at(position),
-                        None => i64::try_from(position).ok(),
-                    };
-                    let Some(label) = label else {
-                        return false;
-                    };
-                    let ast::Expr::Construct {
-                        args, spread: None, ..
-                    } = elem
-                    else {
-                        return false;
-                    };
-                    let Some(fields) = self.const_struct_fields(element, args) else {
-                        return false;
-                    };
-                    for (field, value) in fields {
-                        let Some(lowered) = self.lower_const_value(&value, scope) else {
-                            return false;
-                        };
-                        folded.push((
-                            format!("[{label}].{field}"),
-                            self.eval_const(&value, scope),
-                            lowered,
-                        ));
-                    }
-                }
-                if !folded.is_empty() {
-                    self.insert_folded(owner, folded);
-                    return true;
-                }
-            }
-        } else if let (ast::Expr::StrLit { text, .. }, ast::Type::Indexed { base, .. }) =
-            (&constant.value, &constant.ty)
-        {
-            // `const S: [Char; 5] = "hello"`: a table of its characters (#243).
-            if self.type_resolves_to(base, "Char") {
-                let values = text.chars().map(|ch| Expr::Const(ch as u64)).collect();
-                let table = self.constant_array(constant, values, scope);
-                self.insert_const_array(owner, table);
-                return true;
-            }
-        } else if let Some(args) = self
-            .free_fns
-            .impl_owner(&constant.ty)
-            .and_then(|head| self.positional_struct_args(head, &constant.value))
-        {
-            // `const P: Pair = { 6, 7 };` — the same constant written without
-            // field names. The declared type says these braces are a struct
-            // literal, so they bind by declaration order.
-            let Some(fields) = self.const_struct_fields(&constant.ty, &args) else {
-                return false;
-            };
-            return self.insert_const_fields(owner, fields, scope);
-        } else if let ast::Expr::Construct {
-            args, spread: None, ..
-        } = &constant.value
-        {
-            // `const K: Pair = { .a = 4, .b = 5 };` — a struct constant is one
-            // folded value per field, keyed by the dotted path a read spells.
-            // Nothing folded it before, so the constant never entered any
-            // table: `K.a` reported "has no hardware form" (a message about
-            // runtime indices, on a source with no index) and `p = K` reported
-            // `K` as an unknown name — both after stage 4 had accepted the
-            // declaration with no diagnostic at all.
-            let Some(fields) = self.const_struct_fields(&constant.ty, args) else {
-                return false;
-            };
-            return self.insert_const_fields(owner, fields, scope);
-        } else if let ast::Expr::Int { text, .. } = &constant.value {
-            if text.contains('.') {
-                if let Ok(value) = text.replace('_', "").parse::<f64>() {
-                    self.const_values.insert(whole, Expr::Real(value));
-                    return true;
-                }
-            } else if let Some(value) = integer_const(text) {
-                if let Expr::Const(word) = value {
-                    if let Ok(narrow) = i64::try_from(word) {
-                        self.free_fns.constant_words.insert(whole.clone(), narrow);
-                    }
-                }
-                self.const_values.insert(whole, value);
-                return true;
-            }
-        } else if let ast::Expr::Path(path) = &constant.value {
-            // `const M: Mode = Mode::Fast;` — an enum variant is a value like
-            // any other. Only a single-segment path was folded, so the
-            // constant never entered the tables and every read of it reported
-            // the name as unknown; binding it to a signal first happened to
-            // work, which is what made it look supported.
-            if path.segments.len() >= 2 {
-                if let Some(disc) = self.enum_variant_path(path) {
-                    self.free_fns
-                        .constant_words
-                        .insert(whole.clone(), disc as i64);
-                    self.const_values.insert(whole, Expr::Const(disc));
-                    return true;
-                }
-            }
-            if let Some(source) = self.free_fns.constant_owner(path) {
-                let source = (source, String::new());
-                // `const COPY: [T; 4] = TABLE`: the same table (#261).
-                if let Some(table) = self.const_array_for(&constant.value) {
-                    let table = self.constant_array(constant, table.values.clone(), scope);
-                    self.insert_const_array(owner, table);
-                    return true;
-                }
-                if let Some(value) = self.const_values.get(&source).cloned() {
-                    self.const_values.insert(whole, value);
-                    return true;
-                } else if let Some(&value) = self.free_fns.constant_words.get(&source) {
-                    self.free_fns.constant_words.insert(whole, value);
-                    return true;
-                }
-            }
-        } else if let Some(folded) = self.const_table_index(&constant.value, scope) {
-            // `const SUB: [T; 2] = TABLE[1..2]` / `const X: T = TABLE[1]`: part
-            // of a table, which was no constant at all (#261).
-            match folded {
-                Ok(values) => {
-                    let table = self.constant_array(constant, values, scope);
-                    self.insert_const_array(owner, table);
-                }
-                Err(value) => {
-                    if let Expr::Const(word) = &value {
-                        if let Ok(narrow) = i64::try_from(*word) {
-                            self.free_fns.constant_words.insert(whole.clone(), narrow);
-                        }
-                    }
-                    self.const_values.insert(whole, value);
-                }
-            }
-            return true;
-        } else if let Some(value) = self.lower_const_value(&constant.value, scope) {
-            if let Some(narrow) = self.eval_const(&constant.value, scope) {
-                self.free_fns.constant_words.insert(whole.clone(), narrow);
-            }
-            self.const_values.insert(whole, value);
-            return true;
-        } else if let Some(value) = self.eval_const(&constant.value, scope) {
-            self.free_fns.constant_words.insert(whole, value);
-            return true;
-        }
-        false
-    }
-
-    fn constant_array(
-        &self,
-        declaration: &ast::ConstDecl,
-        values: Vec<Expr>,
-        scope: &HashMap<String, i64>,
-    ) -> ConstArray {
-        let bounds = self.declared_range(self.resolve_alias(&declaration.ty), scope);
-        ConstArray::new(values, bounds)
-    }
-
-    /// Width evaluation can read a labelled element regardless of how its table folded.
-    fn insert_const_array(&mut self, owner: DefId, table: ConstArray) {
-        for (label, value) in table.labelled() {
-            if let Expr::Const(word) = value {
-                if let Ok(narrow) = i64::try_from(*word) {
-                    self.free_fns
-                        .constant_words
-                        .insert((owner, format!("[{label}]")), narrow);
-                }
-            }
-        }
-        self.const_arrays
-            .entry(owner)
-            .or_default()
-            .insert(String::new(), table);
     }
 
     /// Resolve the table's source owner once; field names and labels are
@@ -1537,22 +1206,6 @@ fn connection_value_is_static(expression: &ast::Expr, resolved: &Resolved) -> bo
     }
 }
 
-/// Whether a lowered value needs no signal: built from literals, and from
-/// canonical values that read none.
-fn is_constant_value(value: &Expr) -> bool {
-    match value {
-        Expr::Const(_) | Expr::WideConst(_) | Expr::Real(_) | Expr::Logic(_) => true,
-        Expr::Canonical { reads, .. } => reads.is_empty(),
-        Expr::Unary { rhs, .. } => is_constant_value(rhs),
-        Expr::Binary { lhs, rhs, .. } => is_constant_value(lhs) && is_constant_value(rhs),
-        Expr::Slice { base, .. } => is_constant_value(base),
-        Expr::Select { cond, then, els } => {
-            is_constant_value(cond) && is_constant_value(then) && is_constant_value(els)
-        }
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1613,9 +1266,12 @@ mod tests {
         };
         let owner = resolved.declared(widths.name.span).unwrap();
         let mut lowering = Lowering::new(&mut sink, &resolved);
-        lowering.insert_const_array(
+        lowering.insert_const_leaves(
             owner,
-            ConstArray::new(vec![Expr::Const(12), Expr::Const(6)], Some((8, 7))),
+            vec![
+                ("[8]".into(), Expr::Const(12)),
+                ("[7]".into(), Expr::Const(6)),
+            ],
         );
         assert_eq!(lowering.free_fns.constant_word(owner, "[8]"), Some(12));
         assert_eq!(lowering.free_fns.constant_word(owner, "[7]"), Some(6));
@@ -1638,8 +1294,7 @@ mod tests {
         let mut lowering = Lowering::new(&mut sink, &resolved);
         let constants = lowering.collect(&modules);
         for (key, declaration) in constants {
-            // Deliberately enter the compatibility path, not the typed interpreter.
-            assert!(lowering.fold_const_literal(key, declaration, &HashMap::new()));
+            assert!(lowering.fold_const(key, declaration, &HashMap::new()));
             let expected = if declaration.name.text == "Desc" {
                 [(5, 19), (4, 23)]
             } else {
@@ -1784,11 +1439,7 @@ mod tests {
                             );
                             if constant.name.text == "VALUE" {
                                 lowering.const_values.remove(&key);
-                                assert!(lowering.fold_const_literal(
-                                    owner,
-                                    constant,
-                                    &HashMap::new()
-                                ));
+                                assert!(lowering.fold_const(owner, constant, &HashMap::new()));
                                 assert_eq!(
                                     real_value(&lowering, &lowering.const_values[&key]),
                                     Some(expected)

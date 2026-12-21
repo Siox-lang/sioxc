@@ -649,19 +649,24 @@ fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
     );
 }
 
-/// Constant evaluation is best-effort and must never let host integer
-/// overflow abort the compiler. The exact expression remains available to
-/// arbitrary-width lowering even when it does not fit the narrow
-/// elaboration evaluator.
+/// Constant evaluation must never let host integer overflow abort the
+/// compiler. An `integer` is a 64-bit mathematical number whose overflow is
+/// an error (only `unsigned`/`signed` wrap): `1 << 64` is reported at the
+/// constant, not folded.
 #[test]
 fn overflowing_narrow_constant_evaluation_does_not_panic() {
-    let design = lower_src(
+    let diags = lower_diags(
         "module m;\n\
              const FAR: integer = 1 << 64;\n\
              entity E { y: unsigned<128> out, }\n\
              impl E { y = FAR; }\n",
     );
-    assert_eq!(design.drivers.len(), 1);
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.contains("E-P021") && d.contains("`FAR` overflows its type `integer`")),
+        "{diags:?}"
+    );
 }
 
 #[test]

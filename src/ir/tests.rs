@@ -158,7 +158,8 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
 
 /// Lower `src` with the minimal library types the tests need.
 /// Resolve a [`CLK_PRELUDE`] fixture: its `ULogic` is the default logic
-/// type, the role std binds with `attr lang` (reserved to `core`/`std`).
+/// type and its `unsigned`/`signed` the integer words, the roles std binds
+/// with `attr lang` (reserved to `core`/`std`).
 fn resolve_fixture(
     modules: &mut [crate::syntax::ast::Module],
     sink: &mut DiagnosticSink,
@@ -170,6 +171,15 @@ fn resolve_fixture(
         .position(|d| d.name == "ULogic" && d.kind == crate::resolve::DefKind::Enum);
     if let Some(index) = ulogic {
         resolved.bind_lang("default_logic", crate::resolve::DefId(index as u32));
+    }
+    for (name, role) in [("unsigned", "packed_word"), ("signed", "signed_word")] {
+        let word = resolved
+            .defs()
+            .iter()
+            .position(|d| d.name == name && d.kind == crate::resolve::DefKind::Struct);
+        if let Some(index) = word {
+            resolved.bind_lang(role, crate::resolve::DefId(index as u32));
+        }
     }
     resolved
 }

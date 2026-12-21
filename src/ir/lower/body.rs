@@ -473,7 +473,7 @@ impl<'a> Lowering<'a> {
                     // an aggregate element through the struct path.
                     if let Some(ast::Expr::Array { elems, .. }) = &l.value {
                         let name = l.name.text.clone();
-                        self.seed_elements(&name, elems.iter().collect(), l.span);
+                        self.seed_elements(&name, elems.iter().collect(), l.ty.as_ref(), l.span);
                     } else if let Some(value) = l.value.as_ref().filter(|value| {
                         self.local_array.contains_key(&l.name.text)
                             && !self.local_struct.contains_key(&l.name.text)
@@ -643,7 +643,7 @@ impl<'a> Lowering<'a> {
                     if let (Some(v), Some(&id)) = (&l.value, self.locals.get(&l.name.text)) {
                         let seeded = match self.family_literal(v).map(<[ast::Expr]>::to_vec) {
                             Some(elements) => self.seed_family_literal(id, &l.name.text, &elements),
-                            None => self.seed_constant_leaf(id, v),
+                            None => self.seed_constant_leaf(id, v, l.ty.as_ref()),
                         };
                         if !seeded {
                             self.report_non_constant_init(&l.name.text, l.span);

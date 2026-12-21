@@ -72,6 +72,37 @@ impl Lowering<'_> {
         }
     }
 
+    /// A hardware `let` initializer's power-on words, low word first, from
+    /// the shared evaluator: at the signal's declared type when it has one,
+    /// else the bare value (a number sign-extended; the caller truncates).
+    pub(super) fn evaluated_init_words(
+        &self,
+        expression: &ast::Expr,
+        ty: Option<&ast::Type>,
+    ) -> Option<Vec<u64>> {
+        let typed = ty.and_then(|ty| {
+            let value =
+                eval_applied_constant(expression, Some(ty), &self.cur_env, &self.free_fns, &[])?;
+            let mut layout = self.source_layout(ty, &self.cur_env);
+            match self.materialize_constant(&value, &mut layout)? {
+                Val::Scalar(Expr::Const(word)) => Some(vec![word]),
+                Val::Scalar(Expr::WideConst(words)) => Some(words),
+                Val::Scalar(Expr::Real(value)) => Some(vec![value.to_bits()]),
+                _ => None,
+            }
+        });
+        if typed.is_some() {
+            return typed;
+        }
+        let value = eval_applied_constant(expression, None, &self.cur_env, &self.free_fns, &[])?;
+        match value {
+            Value::Integer(_) | Value::Wide(_) => Some(value.exact()?.words(64 * 64)),
+            Value::Natural(value) => Some(vec![value]),
+            Value::Real(value) => Some(vec![value.to_bits()]),
+            _ => Some(vec![self.free_fns.constant_source().word(value)? as u64]),
+        }
+    }
+
     fn materialize_constant(&self, value: &Value, layout: &mut SourceLayout) -> Option<Val> {
         materialize_value(value, layout, &self.free_fns, &mut FlatConstant)
     }
@@ -302,15 +333,6 @@ impl<'l, 'a> EnumConstants<'l, 'a> {
         let owner = self.lowering.free_fns.enum_key_id(key)?;
         self.lowering.free_fns.enum_members(owner)?;
         Some(owner)
-    }
-
-    pub(super) fn constant(&self, declaration: &ast::ConstDecl) -> Option<Value> {
-        let owner = self.enum_type(&declaration.ty, None);
-        if owner.is_none() && !self.primitive_type(&declaration.ty, "Char") {
-            return None;
-        }
-        let value = consteval::evaluate_value(&declaration.value, self, owner, 0);
-        self.stored(value.ok()?)
     }
 
     pub(super) fn predicate(

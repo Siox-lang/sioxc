@@ -343,6 +343,24 @@ pub(in crate::ir) fn eval_declared_const(
     consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).ok()
 }
 
+/// Whether a constant's value overflows its declared type (`1 << 64` shifts
+/// out of an `integer`): a kernel number is exact, and past its range is an
+/// error, never a wrapped word.
+pub(in crate::ir) fn declared_const_overflows(
+    declaration: &ast::ConstDecl,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+) -> bool {
+    consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).is_err_and(
+        |error| {
+            matches!(
+                error.reason,
+                consteval::Reason::Overflow | consteval::Reason::InvalidShift
+            )
+        },
+    )
+}
+
 /// Type arguments keep semantic literal rules, not native-word wrapping.
 pub(in crate::ir) fn eval_type_argument(
     expression: &ast::Expr,
