@@ -471,6 +471,16 @@ impl Lowering<'_> {
         if let Some(ty) = self.block_local_type(expression) {
             return Some(self.source_layout(&ty, &self.cur_env));
         }
+        // A constant has its declared type's shape: `self[3]` of an operator
+        // body bound to one indexes it as it would a signal.
+        if let Some(constant) = match expression {
+            ast::Expr::Path(path) => self.free_fns.constant_owner(path),
+            _ => None,
+        }
+        .and_then(|owner| self.free_fns.declarations().constant(owner))
+        {
+            return Some(self.source_layout(&constant.ty, &self.cur_env));
+        }
         if let Some(layout) = self.persisted_operand_layout(expression) {
             return Some(layout);
         }
@@ -1006,7 +1016,13 @@ impl Lowering<'_> {
     ) -> Option<Val> {
         let (root, _) = access_steps(expression)?;
         let value = env.get(&root)?.clone();
-        self.source_access_value(expression, env, value, self.source_bound_layout(&root))
+        self.source_access_value(
+            expression,
+            env,
+            value,
+            self.source_bound_layout(&root),
+            false,
+        )
     }
 
     /// Constants have the same field/index domains as other shaped values.
@@ -1021,9 +1037,14 @@ impl Lowering<'_> {
         }
         let declaration = self.free_fns.declarations().constant_path(path)?;
         let owner = self.free_fns.constant_decl_owner(declaration)?;
-        let value = Val::Fields(self.const_struct_value(&(owner, String::new()))?);
+        // A packed constant (`U[1]`, `W[2..1]` of a bit pattern) is one
+        // scalar, indexed and sliced as a packed signal's value is.
+        let value = match self.const_struct_value(&(owner, String::new())) {
+            Some(fields) => Val::Fields(fields),
+            None => Val::Scalar(self.const_values.get(&(owner, String::new()))?.clone()),
+        };
         let layout = self.source_layout(&declaration.ty, &self.cur_env);
-        self.source_access_value(expression, env, value, Some(layout))
+        self.source_access_value(expression, env, value, Some(layout), true)
     }
 
     /// Runtime-selected signal aggregates have no scalar root. Project their
@@ -1047,7 +1068,7 @@ impl Lowering<'_> {
         }
         let layout = self.persisted_layout(&root)?.clone();
         let value = self.aggregate_signal_val(&root)?;
-        self.source_access_value(expression, env, value, Some(layout))
+        self.source_access_value(expression, env, value, Some(layout), false)
     }
 
     /// A selected local aggregate has no signal root. Use the same shape-aware
@@ -1070,7 +1091,7 @@ impl Lowering<'_> {
             return None;
         }
         let layout = self.source_layout(&binding.ty, &self.cur_env);
-        self.source_access_value(expression, env, binding.value, Some(layout))
+        self.source_access_value(expression, env, binding.value, Some(layout), false)
     }
 
     pub(super) fn source_access_value(
@@ -1079,6 +1100,7 @@ impl Lowering<'_> {
         env: &HashMap<String, Val>,
         mut value: Val,
         mut layout: Option<SourceLayout>,
+        constant: bool,
     ) -> Option<Val> {
         fn project(value: &Val, prefix: &str) -> Option<Val> {
             let Val::Fields(fields) = value else {
@@ -1171,6 +1193,19 @@ impl Lowering<'_> {
                     };
                     let index_value = self.lower_scalar_env(index, env);
                     let indices = loop_range(range.left, range.right);
+                    // A constant's element at a constant label is that
+                    // element, which an element read of it slices directly
+                    // (`T[0][2]`): no mux. A runtime value keeps its checked
+                    // selection's demand boundary.
+                    if let Some(label) = constant
+                        .then(|| self.constant_expr(&index_value))
+                        .flatten()
+                        .filter(|label| indices.contains(label))
+                    {
+                        value = project(&value, &format!("[{label}]"))?;
+                        layout = Some((**element).clone());
+                        continue;
+                    }
                     let nonnegative_word = self
                         .constant_expr(&index_value)
                         .is_some_and(|value| value >= 0)

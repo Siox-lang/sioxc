@@ -1707,6 +1707,19 @@ impl<'a> Lowering<'a> {
         if let Some(ty) = self.block_local_type(e) {
             return self.free_fns.impl_owner(&ty);
         }
+        // A constant is its declared type, as a signal is: `A == B` on two
+        // `Odd<4>` constants calls `Odd`'s `Eq`, as elaboration and the
+        // testbench do, not the kernel's element-wise comparison.
+        if let Some(ty) = match e {
+            ast::Expr::Path(path) => self.free_fns.constant_owner(path),
+            _ => None,
+        }
+        .and_then(|owner| self.free_fns.declarations().constant(owner))
+        .and_then(|constant| self.free_fns.impl_owner(&constant.ty))
+        .filter(|ty| self.is_value_type(*ty))
+        {
+            return Some(ty);
+        }
         match e {
             // A struct literal names its type: `Rect { .w = w }.width()` and
             // `Complex { .. } + Complex { .. }` found no impl (#253).
