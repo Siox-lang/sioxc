@@ -11285,7 +11285,7 @@ fn lower_process_default(
         context.parameters,
         context.functions,
     ) {
-        if let Some(value) = constants::materialize(&value, &target, *span, context) {
+        if let Some(value) = constants::materialize(&value, &target, None, *span, context) {
             return Some(value);
         }
     }
@@ -16323,7 +16323,7 @@ fn value_ref_with_type_inner(
                         {
                             return None;
                         }
-                        constants::materialize(&value, target, span, context)
+                        constants::materialize(&value, target, Some(&declaration.ty), span, context)
                     }) {
                         context.constant_stack.remove(&definition);
                         return value;

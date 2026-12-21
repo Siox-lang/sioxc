@@ -82,13 +82,24 @@ impl ConstantTarget for ProcessConstant<'_, '_> {
     }
 }
 
+/// `declared`, when given, restores the written ranges a checked type
+/// drops (`Word<0..3>` ascends), as a local's layout does.
 pub(super) fn materialize(
     value: &Value,
     target: &crate::types::Ty,
+    declared: Option<&ast::Type>,
     span: crate::diag::Span,
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
     let mut layout = process_layout_for_type(target, span, context)?;
+    if let Some(declared) = declared {
+        super::apply_process_declared_ranges(
+            &mut layout,
+            declared,
+            context,
+            &mut Default::default(),
+        )?;
+    }
     let first = context.process_ir.values.len();
     let functions = context.functions;
     let mut builder = ProcessConstant { span, context };

@@ -308,6 +308,17 @@ impl<'a> Interpreter<'a> {
         let Some((family, index)) = source.vector_family_index(ty) else {
             return Ok(None);
         };
+        // An element range of another constant's pattern (`M[3..2]`); a
+        // packed word's number keeps its number.
+        if let Expr::Index { .. } = expression {
+            let value = self.expression(expression, None, depth + 1)?;
+            return match value {
+                Value::Record { owner, .. } if owner == family => self
+                    .bind_concrete(ty, value, None, depth + 1, expr_span(expression))
+                    .map(Some),
+                _ => Ok(None),
+            };
+        }
         if !source.bits_literal(expression, &mut std::collections::HashSet::new())
             || (source.packed_word_index(ty).is_some() && source.exact_word(expression))
         {
@@ -368,6 +379,97 @@ impl<'a> Interpreter<'a> {
                 descending,
             }]),
         })
+    }
+
+    /// A value's elements as an array to index or slice: an array as is, a
+    /// vector family's bit pattern its array, and a packed word's exact
+    /// number its bits at the word's labels, the left one the MSB (#853).
+    pub(super) fn elements(
+        &mut self,
+        base: &Expr,
+        value: Value,
+        depth: u32,
+    ) -> Result<(Value, Elements), NotConstant> {
+        let span = expr_span(base);
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let environment = self.environment;
+        let source = environment.source();
+        match value {
+            Value::Array { .. } => Ok((value, Elements::Array)),
+            Value::Record { owner, fields }
+                if source.is_some_and(|source| source.is_vector_family(owner)) =>
+            {
+                match fields.as_ref() {
+                    [array @ Value::Array { .. }] => Ok((array.clone(), Elements::Pattern(owner))),
+                    _ => Err(fail()),
+                }
+            }
+            Value::Integer(_) | Value::Wide(_) => {
+                let number = value.exact().ok_or_else(fail)?;
+                let source = source.ok_or_else(fail)?;
+                let ty = self.declared_type(base).ok_or_else(fail)?;
+                let ty = self.instantiated_type(&ty).ok_or_else(fail)?.into_owned();
+                let (family, index) = source.vector_family_index(&ty).ok_or_else(fail)?;
+                let element = source.family_element(family).ok_or_else(fail)?;
+                let (width, left, descending) =
+                    self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+                let words = number.words(width);
+                let values = (0..width)
+                    .rev()
+                    .map(|bit| {
+                        let set = words[(bit / 64) as usize] >> (bit % 64) & 1 == 1;
+                        environment.enum_literal(if set { '1' } else { '0' }, element)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(fail)?;
+                let array = Value::Array {
+                    element: Arc::new(Ty::named(element)),
+                    values: values.into(),
+                    left,
+                    descending,
+                };
+                Ok((array, Elements::Number))
+            }
+            _ => Err(fail()),
+        }
+    }
+
+    /// A slice of `elements` in its base's form: a family's slice a pattern
+    /// of the family, a packed word's slice the number of its bits.
+    pub(super) fn rejoin_elements(
+        &self,
+        elements: Elements,
+        slice: Value,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        match elements {
+            Elements::Array => Ok(slice),
+            Elements::Pattern(owner) => Ok(Value::Record {
+                owner,
+                fields: Arc::from([slice]),
+            }),
+            Elements::Number => {
+                let Value::Array { values, .. } = &slice else {
+                    return Err(fail());
+                };
+                let source = self.environment.source().ok_or_else(fail)?;
+                // Unsigned: a clear top word above the bits.
+                let mut words = vec![0u64; values.len() / 64 + 1];
+                for (bit, value) in values.iter().rev().enumerate() {
+                    if source.element_character(value).ok_or_else(fail)? == '1' {
+                        words[bit / 64] |= 1 << (bit % 64);
+                    }
+                }
+                Ok(Value::from_exact(Wide::from_words(&words)))
+            }
+        }
     }
 
     /// A literal compared with a family's bit pattern is a pattern of the
@@ -947,13 +1049,29 @@ impl<'a> Interpreter<'a> {
         if let (Some((family, index)), Value::Record { owner, fields }) =
             (source.vector_family_index(ty), &value)
         {
-            if let ([Value::Array { values, .. }], true) = (fields.as_ref(), *owner == family) {
-                let (width, _, _) = self.array_bounds(Some(&index), None, true, depth + 1, span)?;
-                return if values.len() == width as usize {
-                    Ok(value)
-                } else {
-                    Err(fail())
-                };
+            if let (
+                [Value::Array {
+                    element, values, ..
+                }],
+                true,
+            ) = (fields.as_ref(), *owner == family)
+            {
+                let (width, left, descending) =
+                    self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+                if values.len() != width as usize {
+                    return Err(fail());
+                }
+                // At the declared labels: a slice `W[2..1]` bound to a
+                // `Word<2>` is labelled `1..0`.
+                return Ok(Value::Record {
+                    owner: *owner,
+                    fields: Arc::from([Value::Array {
+                        element: element.clone(),
+                        values: values.clone(),
+                        left,
+                        descending,
+                    }]),
+                });
             }
         }
         // A packed word's number, already wrapped at its width by
@@ -1520,6 +1638,15 @@ fn bits_text(expression: &Expr, width: u32) -> Option<String> {
             })
             .collect(),
     )
+}
+
+/// What an indexed value's elements came from (`Interpreter::elements`).
+pub(super) enum Elements {
+    Array,
+    /// A vector family's bit pattern.
+    Pattern(DefId),
+    /// A packed word's exact number.
+    Number,
 }
 
 /// A packed word's format: its width and whether it is two's complement.
