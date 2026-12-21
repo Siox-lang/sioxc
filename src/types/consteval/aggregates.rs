@@ -431,6 +431,26 @@ impl<'a> Interpreter<'a> {
                     .ok_or_else(|| fail(Reason::Unsupported))?;
                 return Ok((value, word));
             }
+            // A family constructor on a literal is the literal's number at
+            // the word's format, its raw resize: `unsigned<8>("1010")` is 10,
+            // `signed<4>("1010")` is -6.
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
+                && self.word_constructor(callee, type_args).is_some() =>
+            {
+                let ty = self
+                    .word_constructor(callee, type_args)
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                let (value, _) = self.packed_operand(&args[0], depth + 1)?;
+                let word = self
+                    .word_of(&ty, depth + 1, expr_span(expression))?
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((wrap_word(&value, word), Some(word)));
+            }
             // A call's value is already its return type's: a packed
             // return keeps its word.
             Expr::Call { callee, .. } => {
@@ -531,6 +551,13 @@ impl<'a> Interpreter<'a> {
         })
     }
 
+    /// The word a family constructor builds (`unsigned<8>(x)`).
+    fn word_constructor(&self, callee: &Expr, type_args: &[GenericArg]) -> Option<Type> {
+        self.environment
+            .source()?
+            .word_constructor(callee, type_args)
+    }
+
     /// The declared packed return type of a plain function call's callee.
     fn call_word_type(&self, callee: &Expr) -> Option<&'a Type> {
         let environment = self.environment;
@@ -563,7 +590,16 @@ impl<'a> Interpreter<'a> {
                 ) && (self.has_word(lhs) || self.has_word(rhs))
             }
             Expr::IfExpr { then, els, .. } => self.has_word(then) || self.has_word(els),
-            Expr::Call { callee, .. } => self.call_word_type(callee).is_some(),
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } => {
+                self.call_word_type(callee).is_some()
+                    || (matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
+                        && self.word_constructor(callee, type_args).is_some())
+            }
             _ => false,
         }
     }

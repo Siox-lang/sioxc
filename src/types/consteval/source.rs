@@ -731,6 +731,23 @@ impl<'i, 'a> Source<'i, 'a> {
         (rung == 1).then(|| (index.as_deref().cloned(), signed))
     }
 
+    /// The sized packed word a family constructor builds: `unsigned<8>(x)`
+    /// (the parser's `unsigned[8]` callee) or `T<8>(x)` with type arguments.
+    pub(super) fn word_constructor(&self, callee: &Expr, type_args: &[GenericArg]) -> Option<Type> {
+        let ty = match callee {
+            Expr::Index { .. } if type_args.is_empty() => {
+                crate::syntax::ast::type_from_expr(callee)?
+            }
+            Expr::Path(path) if !type_args.is_empty() => Type::Generic {
+                base: Box::new(Type::Path(path.clone())),
+                args: type_args.to_vec(),
+                span: path.span,
+            },
+            _ => return None,
+        };
+        self.packed_word_index(&ty)?.0.is_some().then_some(ty)
+    }
+
     /// Whether the interpreter alone folds this constant: a sized packed
     /// word whose initializer is closed. No stage may fold it another way.
     pub(crate) fn owns_word(&self, constant: &ConstDecl) -> bool {
@@ -795,6 +812,16 @@ impl<'i, 'a> Source<'i, 'a> {
             } => [cond, then, els]
                 .into_iter()
                 .all(|part| self.closed_word(part, calls, active)),
+            // A family constructor on a literal: the literal's number at the
+            // word's format (`unsigned<8>("1010")`, `signed<4>(x"A")`).
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if self.word_constructor(callee, type_args).is_some() => {
+                matches!(args.as_slice(), [argument] if word_literal(argument))
+            }
             Expr::Call { callee, args, .. } if calls && self.function(callee).is_some() => args
                 .iter()
                 .all(|argument| self.closed_word(argument, calls, active)),
@@ -1428,5 +1455,21 @@ impl Environment for Source<'_, '_> {
 
     fn local_name<'p>(&self, path: &'p Path) -> Option<&'p str> {
         self.declarations.local_name(path)
+    }
+}
+
+/// A literal a family constructor reads as its number: a whole number
+/// (negated too) or a binary bit string. A packed operand would convert
+/// through its family's `From` impl, which the evaluator does not run here.
+pub(super) fn word_literal(expression: &Expr) -> bool {
+    match expression {
+        Expr::Int { text, .. } => !text.contains('.'),
+        Expr::Unary {
+            op: UnOp::Neg, rhs, ..
+        } => matches!(rhs.as_ref(), Expr::Int { text, .. } if !text.contains('.')),
+        Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
+            super::aggregates::bit_string_number(expression).is_some()
+        }
+        _ => false,
     }
 }

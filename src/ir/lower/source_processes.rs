@@ -10385,18 +10385,31 @@ fn lower_process_raw_resize(
     ) {
         return None;
     }
+    // A string literal is the family's own vector at its own length, its
+    // first character the MSB (#853), as `let v: unsigned<4> = "1010";`
+    // reads it; the constructor then resizes it like any operand
+    // (`unsigned<8>("1010")` zero-extends). Read as a plain array, its first
+    // character landed in bit 0: `unsigned<4>("1010")` was 1.
+    let literal_length = match argument {
+        ast::Expr::StrLit { text, .. } => u32::try_from(text.chars().count()).ok(),
+        _ => None,
+    };
     // A string literal reads through the newtype's field: `B("0110")` with
     // `struct B(Bit[4])` lowered "0110" as text, which no raw resize can
     // carry.
     let field_type = match (argument, &target) {
-        (ast::Expr::StrLit { .. }, crate::types::Ty::Array { elem, len, low, .. }) => {
-            Some(crate::types::Ty::Array {
-                elem: elem.clone(),
-                len: *len,
-                family: None,
-                low: *low,
-            })
-        }
+        (
+            ast::Expr::StrLit { .. },
+            crate::types::Ty::Array {
+                elem, len, family, ..
+            },
+        ) if literal_length != Some(*len) => Some(crate::types::Ty::Array {
+            elem: elem.clone(),
+            len: literal_length?,
+            family: *family,
+            low: 0,
+        }),
+        (ast::Expr::StrLit { .. }, crate::types::Ty::Array { .. }) => Some(target.clone()),
         (ast::Expr::StrLit { .. }, _) => {
             process_layout_for_type(&target, *span, context).and_then(|layout| match layout.kind {
                 LayoutKind::Struct { fields, .. } if fields.len() == 1 => {
@@ -10447,6 +10460,21 @@ fn lower_process_raw_resize(
                 .cloned()
         });
     let operand = value_ref_with_type(argument, process, context, operand_type.as_ref());
+    // A literal as wide as the family already is its value: a raw resize
+    // would turn its metavalue companion back into text.
+    if let (Some(length), crate::types::Ty::Array { len, .. }) = (literal_length, &target) {
+        if length == *len {
+            context.process_ir.values[operand.0 as usize].span = *span;
+            return Some(operand);
+        }
+        // Resized, it carries its companion as a vector of its own length does.
+        if let Some(layout) = operand_type
+            .as_ref()
+            .and_then(|ty| process_layout_for_type(ty, *span, context))
+        {
+            context.process_ir.value_layouts[operand.0 as usize] = Some(layout);
+        }
+    }
     // `Wrapper(Inner { .x = 42 })`, `Pair((1, 2))`: a newtype derives its
     // base's fields, so a constructed base is the newtype built from the same
     // fields. A raw resize of an aggregate construct did not lower (#176).
