@@ -674,6 +674,10 @@ pub enum ProcessTerminator {
         /// A non-exhaustive statement match continues through this block when
         /// no arm matches. Exhaustive matches have no fallback edge.
         fallback: Option<ProcessBlockId>,
+        /// Whether the arms name every value of the scrutinee's type with no
+        /// wildcard among them: only a value outside the type, as a
+        /// metavalue is, takes the fallback then.
+        covered: bool,
     },
     /// Iterate a range/array value. Entry chooses the first element or `exit`;
     /// a body back-edge to this block advances the iterator before choosing
@@ -2700,6 +2704,111 @@ pub(crate) fn remap_process_value_bindings(
                 *value = value.and_then(&mut map);
             }
         }
+    }
+}
+
+/// Read `map(v)` in place of each value `v` that a process's instructions
+/// and terminators name.
+pub(crate) fn remap_process_values(
+    process: &mut ProcessCfg,
+    mut map: impl FnMut(ProcessValueId) -> ProcessValueId,
+) {
+    let mut remap = |value: &mut ProcessValueId| *value = map(*value);
+    for block in &mut process.blocks {
+        for instruction in &mut block.instructions {
+            match instruction {
+                ProcessInstruction::Declare { initializer, .. } => {
+                    initializer.iter_mut().for_each(&mut remap);
+                }
+                ProcessInstruction::Assign { target, value, .. } => {
+                    remap(target);
+                    remap(value);
+                }
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => [target, value, delay].into_iter().for_each(&mut remap),
+                ProcessInstruction::Runtime {
+                    arguments, format, ..
+                } => {
+                    arguments.iter_mut().for_each(&mut remap);
+                    for part in format.iter_mut().flatten() {
+                        if let ProcessFormatPart::Value { value, .. } = part {
+                            remap(value);
+                        }
+                    }
+                }
+            }
+        }
+        match &mut block.terminator {
+            ProcessTerminator::Return { value, .. } => value.iter_mut().for_each(&mut remap),
+            ProcessTerminator::Branch { condition, .. } => remap(condition),
+            ProcessTerminator::Match { scrutinee, .. } => remap(scrutinee),
+            ProcessTerminator::For { iterable, .. } => remap(iterable),
+            ProcessTerminator::Suspend { arguments, .. } => {
+                arguments.iter_mut().for_each(&mut remap)
+            }
+            ProcessTerminator::Goto(_)
+            | ProcessTerminator::Stop { .. }
+            | ProcessTerminator::Finish { .. } => {}
+        }
+    }
+}
+
+impl ProcessIr {
+    /// Take in `other`'s values, functions, calls and processes after this
+    /// arena's own, renumbered to follow them. Gives how far its value ids,
+    /// function ids and process ids moved. Neither may hold a test or a
+    /// storage yet: those are numbered when the testbench is lowered.
+    pub(crate) fn append(&mut self, other: ProcessIr) -> (u32, u32, u32) {
+        debug_assert!(other.tests.is_empty() && other.storages.is_empty());
+        let values = self.values.len() as u32;
+        let functions = self.functions.len() as u32;
+        let processes = self.processes.len() as u32;
+        let moved = |value: ProcessValueId| ProcessValueId(value.0 + values);
+        self.value_layouts.resize(values as usize, None);
+        self.value_layouts.extend(other.value_layouts);
+        for mut value in other.values {
+            remap_process_value_dependencies(&mut value.kind, moved);
+            remap_process_value_bindings(&mut value.kind, |value| Some(moved(value)));
+            match &mut value.kind {
+                ProcessValueKind::Local { process, .. } => process.0 += processes,
+                ProcessValueKind::Parameter { function, .. } => function.0 += functions,
+                _ => {}
+            }
+            self.values.push(value);
+        }
+        for mut function in other.functions {
+            function.id.0 += functions;
+            function
+                .parameters
+                .iter_mut()
+                .for_each(|value| *value = moved(*value));
+            function.result = moved(function.result);
+            self.functions.push(function);
+        }
+        for mut call in other.calls {
+            call.value = moved(call.value);
+            call.function.0 += functions;
+            call.arguments
+                .iter_mut()
+                .for_each(|value| *value = moved(*value));
+            self.calls.push(call);
+        }
+        for mut process in other.processes {
+            process.id.0 += processes;
+            remap_process_values(&mut process, moved);
+            for call in &mut process.inline_calls {
+                call.result = call.result.map(moved);
+                for parameter in &mut call.parameters {
+                    parameter.value = moved(parameter.value);
+                }
+            }
+            self.processes.push(process);
+        }
+        (values, functions, processes)
     }
 }
 

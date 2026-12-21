@@ -1176,6 +1176,7 @@ pub(super) fn process_entry<'ctx>(
                 scrutinee,
                 arms,
                 fallback,
+                ..
             } => {
                 if emit_process_match(
                     context,

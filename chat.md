@@ -1188,3 +1188,23 @@ under a selection is expanded as a CFG now (`selects_bound_call` in
 `source_processes.rs`), so the call runs where it stands, once; the
 debugger then shows the caller's local whole. The other three debugger
 gaps above stand.
+
+Stage 2 notes (2026-12-21). `ir::lower_in` is the one lowering entry: it
+takes the typed program and the test plan and returns the design with the
+result of the scheduler view; `ir::lower_processes` is gone, so call
+`lower_in` (or `lower`, without tests) where you called both. The items
+are lowered to processes right after the entities are walked, before the
+lints and the resolution, in an arena `ProcessIr::append` renumbers behind
+the wiring's. What an item writes and reads is found from its process
+(`src/ir/item_facts.rs`, read by the lints through
+`src/ir/lower/item_writes.rs`); `Lowering::deferred`, `with_deferred` and
+`unrolled_partly` are gone. `ProcessTerminator::Match` has a new field,
+`covered`: the arms name every value of the scrutinee's type, so the
+fallback is no path a lint counts, though a metavalue still takes it.
+`Typed::covers_tuple_match` is `covers_match` and answers for enums too.
+The evaluator still walks each item, for its own errors only: its drivers
+of an item are dropped where they are made. Diagnostics of all 326 corpus
+and UI designs are the same, text and position. Changed, in probes only:
+what a loop of a run-time bound writes is seen (it drew "never driven",
+and no E-P014 beside a second writer), and a chain through a constant
+loop's elements (`o[k] = o[k - 1]`) is no W-P010.

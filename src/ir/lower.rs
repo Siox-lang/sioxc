@@ -17,6 +17,7 @@ mod element_writers;
 mod expressions;
 mod hardware;
 mod initializers;
+mod item_writes;
 mod layout;
 mod metavalue;
 mod operators;
@@ -32,31 +33,58 @@ mod source_values;
 mod values;
 mod writes;
 
-pub(crate) use source_processes::lower as lower_processes;
-
 /// A design ready to simulate: signals, combinational drivers, and event blocks.
 /// `(operator, left type, right type, span)` for an unmatched operator.
 type BadOperator = (String, String, Option<String>, crate::diag::Span);
 
-/// Lower the elaborated design into simulation IR. Relative file-read paths
-/// resolve against the current working directory (see [`lower_in`] to set a
-/// source-relative base directory).
+/// Lower the elaborated design into simulation IR, with no testbench.
+/// Relative file-read paths resolve against the current working directory
+/// (see [`lower_in`] to set a source-relative base directory and to lower a
+/// test plan).
 pub fn lower(
     modules: &[Module],
     resolved: &Resolved,
+    typed: &crate::types::Typed,
     hier: &Hierarchy,
     sink: &mut DiagnosticSink,
 ) -> Design {
-    lower_in(modules, resolved, hier, sink, std::path::Path::new(""))
+    let base = std::path::Path::new("");
+    lower_in(modules, resolved, typed, hier, None, sink, base, false).0
 }
 
-/// Lower with `base_dir` as the root that relative `read<T>`
-/// paths resolve against (the design's source directory), so a program that
-/// bakes in a data file works regardless of the working directory.
+/// Lower the design, its hardware and then the tests of `plan`, with
+/// `base_dir` as the root that relative `read<T>` paths resolve against (the
+/// design's source directory), so a program that bakes in a data file works
+/// regardless of the working directory. With `keep_calls`, for a debug
+/// build, each source call stays a call a debugger stops in.
+///
+/// Every process is lowered one way, to a CFG: the hardware's items first,
+/// since what each writes decides how its signals resolve, then the
+/// testbench's. The second result is why the scheduler's view of the
+/// processes could not be built, if it could not.
+#[allow(clippy::too_many_arguments)]
 pub fn lower_in(
     modules: &[Module],
     resolved: &Resolved,
+    typed: &crate::types::Typed,
     hier: &Hierarchy,
+    plan: Option<&crate::testbench::TestPlan>,
+    sink: &mut DiagnosticSink,
+    base_dir: &std::path::Path,
+    keep_calls: bool,
+) -> (Design, Result<(), String>) {
+    let procedures = source_processes::Procedures::new(modules, resolved, typed, hier, keep_calls);
+    let mut design = lower_hardware(modules, resolved, hier, &procedures, sink, base_dir);
+    let tests = procedures.lower_tests(plan, &mut design, sink);
+    (design, tests)
+}
+
+/// The hardware of the design: its signals, its wiring and its items.
+fn lower_hardware(
+    modules: &[Module],
+    resolved: &Resolved,
+    hier: &Hierarchy,
+    procedures: &source_processes::Procedures<'_>,
     sink: &mut DiagnosticSink,
     base_dir: &std::path::Path,
 ) -> Design {
@@ -188,34 +216,37 @@ pub fn lower_in(
     for (entity, path) in &roots {
         l.lower_entity(*entity, path);
     }
+    // The items as processes, in an arena of their own until the wiring
+    // they are resolved with is lowered.
+    let mut item_ir = ProcessIr::default();
+    let items = procedures.lower_items(&l.out, &mut item_ir);
+    l.read_item_facts(&item_ir, &items, procedures);
     l.report_depth_exceeded();
     l.report_bad_operators();
     l.report_bad_conversions();
     l.report_unresolved_names();
     l.report_unelaborated_instance_uses();
     l.report_unsupported_exprs();
-    l.with_deferred(Lowering::lint_possible_latches);
+    l.lint_possible_latches();
     l.split_procedural_contributions();
     l.prepare_test_input_metavalues(modules, hier);
     l.combine_element_writers();
-    l.with_deferred(Lowering::report_clocked_conflicts);
-    l.report_deferred_conflicts();
+    l.report_clocked_conflicts();
+    l.report_item_conflicts();
     l.resolve_driver_contexts();
     l.propagate_metavalues();
     // Finalized write/guard roots join their operands before representation
     // passes. Reconstruction, literal resolution and lookup recognition all
     // operate on the same dependency-ordered canonical arena.
     hardware::canonicalize_draft(hier, &l.out, &mut l.hardware, l.source_values.get_mut());
-    hardware::canonicalize_draft(hier, &l.out, &mut l.deferred, l.source_values.get_mut());
     hardware::canonicalize_draft(hier, &l.out, &mut l.combined, l.source_values.get_mut());
     l.reconstruct_reads();
     l.separate_fed_elements();
     l.lint_combinational_loops();
     l.lint_procedural_loops();
     l.lint_undriven_outputs();
-    l.with_deferred(Lowering::lint_unused_signals);
-    // What the lints read of the procedural items is read.
-    l.deferred = HardwareDraft::default();
+    l.lint_unused_signals();
+    // What the lints read of the elements apart is read.
     l.combined = HardwareDraft::default();
     // Resolve any logic literal that no typed context claimed to its position
     // in std's default logic type, so the IR the backends consume carries only
@@ -224,13 +255,17 @@ pub fn lower_in(
     l.start_ranges_in_range();
     l.compact_source_lookups();
     l.source_values.get_mut().retain_reachable(&mut l.hardware);
-    l.out.process_ir = hardware::lower(
+    let mut process_ir = hardware::lower(
         hier,
         &l.out,
         &l.hardware,
         l.source_values.into_inner().ir,
         l.sink,
     );
+    // The items' processes follow the wiring's.
+    let (_, _, first) = process_ir.append(item_ir);
+    source_processes::finish_items(&l.out, &mut process_ir, first as usize, &items);
+    l.out.process_ir = process_ir;
     // Values and CFGs now own every normalized write. Release source trees
     // before allocating the derived compatibility view, rather than holding
     // three complete behavior representations at the projection peak.
@@ -372,20 +407,19 @@ struct Lowering<'a> {
     parametric_unknown: std::cell::Cell<bool>,
     /// Signals a procedural item writes, for the undriven-output lint.
     procedural_driven: HashSet<u32>,
-    /// What items whose loops do not unroll write: their drivers here are
-    /// not all they write, so the lints judge no element of these apart.
-    unrolled_partly: HashSet<u32>,
-    /// What the items simulated as procedural processes lowered to as
-    /// drivers and event blocks, moved aside: the design does not run them,
-    /// but the lints read them beside the rest ([`Lowering::with_deferred`]).
-    deferred: HardwareDraft,
+    /// The driver context of each procedural item, as
+    /// `Design::procedural_items` has them.
+    item_contexts: Vec<u32>,
+    /// What each procedural item writes and reads, found from its process
+    /// (`read_item_facts`): the lints read it beside the drivers.
+    item_facts: Vec<crate::ir::item_facts::ItemFacts>,
     /// The contexts of the drivers that stand for a procedural item's
-    /// contribution to a resolved signal: with `deferred` read, the item's
-    /// own writes are there.
+    /// contribution to a resolved signal: the lints read the item's own
+    /// writes.
     standin_contexts: HashSet<u32>,
-    /// With procedural items deferred, the drivers of elements that were
-    /// combined into one driver of their signal, moved aside, and the
-    /// contexts of the combinations: the loop lint reads elements apart.
+    /// The drivers of elements that were combined into one driver of their
+    /// signal, moved aside, and the contexts of the combinations: the loop
+    /// lint reads elements apart.
     combined: HardwareDraft,
     combined_contexts: HashSet<u32>,
     /// Each instance's `inout` ports that share a parent net, as the port's

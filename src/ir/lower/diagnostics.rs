@@ -2,14 +2,6 @@
 
 use super::*;
 
-/// What a deferred item writes: the signals it drives, those its clocked
-/// part updates, and the bits it drives of those it drives only part of.
-pub(super) type ProceduralWrites = (
-    Vec<SignalId>,
-    Vec<SignalId>,
-    Vec<(SignalId, Vec<(u32, u32)>)>,
-);
-
 impl<'a> Lowering<'a> {
     /// Combinational-loop lint (W-P010): a combinational signal whose value
     /// depends on itself through only combinational drivers is a zero-delay
@@ -74,36 +66,38 @@ impl<'a> Lowering<'a> {
     }
 
     /// The combinational-loop lint (W-P010) for loops through what the
-    /// procedural items lowered to, which the design does not run as
-    /// drivers. They are judged element by element: a write depends on the
-    /// writes of the bits it reads, so `x[i] = x[i - 1] xor a[i]` is a
-    /// chain, not a loop, as the drivers' separated elements are.
+    /// procedural items write, which the design does not run as drivers.
+    /// They are judged element by element: a write depends on the writes of
+    /// the bits it reads, so `x[i] = x[i - 1] xor a[i]` is a chain, not a
+    /// loop, as the drivers' separated elements are.
     pub(super) fn lint_procedural_loops(&mut self) {
         use std::collections::{BTreeSet, HashSet};
-        if self.deferred.drivers.is_empty() {
+        // A clocked write holds: no loop runs through it.
+        let items: Vec<item_writes::Written> = (self.item_written().into_iter())
+            .filter(|write| !write.clocked)
+            .collect();
+        if items.is_empty() {
             return;
         }
         // The design's drivers, with combined elements apart and without
-        // the stand-ins for procedural items, then the items' own.
+        // the stand-ins for procedural items, then the items' own writes.
         let standing = |driver: &&Driver| {
             !self.standin_contexts.contains(&driver.ctx)
                 && !self.combined_contexts.contains(&driver.ctx)
         };
-        let mut drivers: Vec<&Driver> = (self.hardware.drivers.iter())
+        let drivers: Vec<&Driver> = (self.hardware.drivers.iter())
             .chain(&self.combined.drivers)
             .filter(standing)
             .collect();
         let live = drivers.len();
-        drivers.extend(&self.deferred.drivers);
         let width = |signal: u32| self.out.signals[signal as usize].width.max(1);
+        let whole = |target: SignalId, part: &[(u32, u32)]| match part {
+            [] => vec![(width(target.0) - 1, 0)],
+            part => part.to_vec(),
+        };
         let writes: Vec<(u32, Vec<(u32, u32)>)> = (drivers.iter())
-            .map(|driver| {
-                let bits = match driver.part.as_slice() {
-                    [] => vec![(width(driver.target.0) - 1, 0)],
-                    part => part.to_vec(),
-                };
-                (driver.target.0, bits)
-            })
+            .map(|driver| (driver.target.0, whole(driver.target, &driver.part)))
+            .chain((items.iter()).map(|write| (write.target.0, whole(write.target, &write.part))))
             .collect();
         let mut writers: HashMap<u32, Vec<usize>> = HashMap::new();
         for (index, (target, _)) in writes.iter().enumerate() {
@@ -139,10 +133,20 @@ impl<'a> Lowering<'a> {
             }
             parts
         };
-        let edges: Vec<Vec<usize>> = (drivers.iter())
-            .map(|driver| {
+        // An item's writes, in the order of `items`: each with what its
+        // process found it to read.
+        let item_reads = (self.item_facts.iter())
+            .flat_map(|facts| facts.writes.iter())
+            .filter(|write| !write.clocked)
+            .map(|write| write.reads.clone());
+        let read: Vec<Vec<(u32, u32, u32)>> = (drivers.iter())
+            .map(|driver| reads(driver))
+            .chain(item_reads)
+            .collect();
+        let edges: Vec<Vec<usize>> = (read.iter())
+            .map(|read| {
                 let mut next = BTreeSet::new();
-                for (signal, hi, lo) in reads(driver) {
+                for &(signal, hi, lo) in read {
                     for &writer in writers.get(&signal).into_iter().flatten() {
                         if (writes[writer].1.iter()).any(|&(h, l)| l <= hi && lo <= h) {
                             next.insert(writer);
@@ -251,18 +255,12 @@ impl<'a> Lowering<'a> {
                 read_set(&write.expr, &mut reads);
             }
         }
-        let read: std::collections::HashSet<u32> = reads.into_iter().map(|id| id.0).collect();
-        let driven: std::collections::HashSet<u32> = self
-            .hardware
-            .drivers
-            .iter()
-            .map(|driver| driver.target.0)
-            .chain(
-                self.hardware
-                    .event_blocks
-                    .iter()
-                    .flat_map(|block| block.updates.iter().map(|update| update.target.0)),
-            )
+        // What a procedural item reads and writes is found from its process.
+        let read: std::collections::HashSet<u32> = (reads.into_iter().map(|id| id.0))
+            .chain((self.item_facts.iter()).flat_map(|facts| facts.reads.iter().copied()))
+            .collect();
+        let driven: std::collections::HashSet<u32> = (self.written().iter())
+            .map(|write| write.target.0)
             .collect();
         let mut seen = std::collections::HashSet::new();
         for signal in std::mem::take(&mut self.unused_lets) {
@@ -288,29 +286,22 @@ impl<'a> Lowering<'a> {
     /// so both are excluded to avoid false positives.
     pub(super) fn lint_possible_latches(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
-        let elementwise = self.lint_elements();
+        let written = self.written();
+        let elementwise = self.lint_elements(&written);
         // Sequential state: any signal a clocked block updates.
-        let mut sequential: BTreeSet<u32> = BTreeSet::new();
-        for eb in &self.hardware.event_blocks {
-            for u in &eb.updates {
-                sequential.insert(u.target.0);
-            }
-        }
+        let sequential: BTreeSet<u32> = (written.iter())
+            .filter(|write| write.clocked)
+            .map(|write| write.target.0)
+            .collect();
         // Per signal: its driver contexts, and whether any driver is a default.
         let mut ctxs: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
         let mut has_default: BTreeMap<u32, bool> = BTreeMap::new();
-        for d in &self.hardware.drivers {
-            ctxs.entry(d.target.0).or_default().insert(d.ctx);
-            let e = has_default.entry(d.target.0).or_insert(false);
-            *e |= d.cond.is_none();
+        for write in written.iter().filter(|write| !write.clocked) {
+            ctxs.entry(write.target.0).or_default().insert(write.ctx);
+            *has_default.entry(write.target.0).or_insert(false) |= write.always;
         }
         for (t, default) in &has_default {
-            if *default
-                || sequential.contains(t)
-                || ctxs[t].len() > 1
-                || self.lint_defaulted.contains(t)
-                || elementwise.contains(t)
-            {
+            if *default || sequential.contains(t) || ctxs[t].len() > 1 || elementwise.contains(t) {
                 continue;
             }
             let path = self.out.signals[*t as usize].path.clone();
@@ -321,7 +312,10 @@ impl<'a> Lowering<'a> {
     /// Both lints above for arrays written in parts: each element that is
     /// never driven, or only under a condition, as if it were a signal of its
     /// own. Returns the arrays.
-    fn lint_elements(&mut self) -> std::collections::BTreeSet<u32> {
+    fn lint_elements(
+        &mut self,
+        written: &[item_writes::Written],
+    ) -> std::collections::BTreeSet<u32> {
         use std::collections::BTreeMap;
         #[derive(Clone, Default)]
         struct Writers {
@@ -330,14 +324,8 @@ impl<'a> Lowering<'a> {
             defaulted: bool,
             clocked: bool,
         }
-        let drivers = self.hardware.drivers.iter();
-        let blocks = self.hardware.event_blocks.iter();
-        let writes: Vec<_> = drivers
-            .map(|d| (d.target, d.ctx, d.cond.is_none(), false, &d.part))
-            .chain(blocks.flat_map(|block| {
-                let updates = block.updates.iter();
-                updates.map(move |u| (u.target, block.ctx, false, true, &u.part))
-            }))
+        let writes: Vec<_> = (written.iter())
+            .map(|w| (w.target, w.ctx, w.always, w.clocked, &w.part))
             .collect();
         let mut arrays: BTreeMap<u32, Vec<Writers>> = BTreeMap::new();
         for (target, .., part) in &writes {
@@ -384,18 +372,13 @@ impl<'a> Lowering<'a> {
             let latches =
                 runs(&|e| e.context.is_some() && !e.several && !e.defaulted && !e.clocked);
             let undriven = runs(&|e| e.context.is_none());
-            if !self.lint_defaulted.contains(&target) {
-                for (hi, lo) in latches {
-                    let name = self.element_name(signal, hi, lo);
-                    self.warn_latch(signal, &name);
-                }
+            for (hi, lo) in latches {
+                let name = self.element_name(signal, hi, lo);
+                self.warn_latch(signal, &name);
             }
             let port = self.plain_out_ports.contains(&signal);
             let expected = port || self.undriven_lets.contains(&signal);
-            if expected
-                && !self.unrolled_partly.contains(&target)
-                && !self.unbuilt.contains(&target)
-            {
+            if expected && !self.unbuilt.contains(&target) {
                 for (hi, lo) in undriven {
                     let name = self.element_name(signal, hi, lo);
                     self.warn_undriven(signal, &name, port);
@@ -1031,13 +1014,11 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Hand an item with a loop that does not unroll to Process lowering,
-    /// which simulates it as a CFG, and warn that it has no RTL form (W-P019).
+    /// Hand an item to Process lowering, which simulates it as a CFG, in the
+    /// driver context it was lowered in.
     pub(super) fn defer_procedural_item(
         &mut self,
         item: &ast::ImplItem,
-        bound: Option<crate::diag::Span>,
-        (writes, registers, parts): ProceduralWrites,
         bindings: Vec<(String, i64)>,
     ) {
         let (span, label) = match item {
@@ -1067,29 +1048,14 @@ impl<'a> Lowering<'a> {
             span,
             label,
             bindings,
-            writes,
-            parts,
-            registers,
+            // Found from its process, once that is lowered.
+            writes: Vec::new(),
+            parts: Vec::new(),
+            registers: Vec::new(),
             contributions: Vec::new(),
             aliases,
             neutral: Vec::new(),
         });
-        let Some(bound) = bound else {
-            return;
-        };
-        if !self.procedural_bounds.insert(bound) {
-            return;
-        }
-        self.sink.emit(
-            crate::diag::Diagnostic::warning(
-                "this loop bound is not a constant: the loop simulates, but has no RTL form",
-            )
-            .with_code(crate::diag::codes::NON_CONSTANT_LOOP_BOUND)
-            .at(bound)
-            .help(
-                "an RTL loop unrolls at elaboration: bound it by a constant, a generic \
-                 parameter or an argument's shape (`x::length`)",
-            ),
-        );
+        self.item_contexts.push(self.cur_ctx);
     }
 }

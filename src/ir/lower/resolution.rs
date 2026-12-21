@@ -124,18 +124,17 @@ impl<'a> Lowering<'a> {
             [] => vec![(u32::MAX, 0)],
             part => part.to_vec(),
         };
-        for block in &self.hardware.event_blocks {
-            for update in &block.updates {
-                let site = update
-                    .span
-                    .unwrap_or(self.out.signals[update.target.0 as usize].declaration_span);
-                let writes = clocked
-                    .entry(update.target.0)
-                    .or_default()
-                    .entry(block.ctx)
-                    .or_insert((site, Vec::new()));
-                (all(&update.part).into_iter()).for_each(|bits| add_bits(&mut writes.1, bits));
-            }
+        let written = self.written();
+        for update in written.iter().filter(|write| write.clocked) {
+            let site = update
+                .span
+                .unwrap_or(self.out.signals[update.target.0 as usize].declaration_span);
+            let writes = clocked
+                .entry(update.target.0)
+                .or_default()
+                .entry(update.ctx)
+                .or_insert((site, Vec::new()));
+            (all(&update.part).into_iter()).for_each(|bits| add_bits(&mut writes.1, bits));
         }
         let companions: BTreeSet<u32> = self.out.meta_of.values().copied().collect();
         for (target, mut contexts) in clocked {
@@ -146,7 +145,7 @@ impl<'a> Lowering<'a> {
             let declared = self.out.signals[target as usize].declaration_span;
             // The continuous writers count as one more.
             let mut continuous = None;
-            for driver in &self.hardware.drivers {
+            for driver in written.iter().filter(|write| !write.clocked) {
                 // A contribution's stand-in: the item's own writes are read.
                 if self.standin_contexts.contains(&driver.ctx) {
                     continue;
@@ -196,42 +195,29 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Run `lint` over the design's drivers and event blocks with those the
-    /// procedural items lowered to among them, as if they still drove: the
-    /// lints judge the source, whichever way it is simulated.
-    pub(super) fn with_deferred(&mut self, lint: fn(&mut Self)) {
-        let (drivers, blocks) = (
-            self.hardware.drivers.len(),
-            self.hardware.event_blocks.len(),
-        );
-        self.hardware.drivers.append(&mut self.deferred.drivers);
-        self.hardware
-            .event_blocks
-            .append(&mut self.deferred.event_blocks);
-        lint(self);
-        self.deferred.drivers = self.hardware.drivers.split_off(drivers);
-        self.deferred.event_blocks = self.hardware.event_blocks.split_off(blocks);
-    }
-
     /// Several sources driving a signal with no `Resolve` where one of them
     /// is a procedural item: reported as resolution reports the others,
     /// which never sees the item's own writes.
-    pub(super) fn report_deferred_conflicts(&mut self) {
+    pub(super) fn report_item_conflicts(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
-        if self.deferred.drivers.is_empty() {
+        let items: Vec<item_writes::Written> = (self.item_written().into_iter())
+            .filter(|write| !write.clocked)
+            .collect();
+        if items.is_empty() {
             return;
         }
-        let deferred: BTreeSet<u32> = (self.deferred.drivers.iter()).map(|d| d.ctx).collect();
+        let procedural: BTreeSet<u32> = items.iter().map(|write| write.ctx).collect();
         let companions: BTreeSet<u32> = self.out.meta_of.values().copied().collect();
         let mut by_target: BTreeMap<u32, BTreeMap<u32, Vec<(u32, u32)>>> = BTreeMap::new();
         let drivers = (self.hardware.drivers.iter())
             .filter(|driver| !self.standin_contexts.contains(&driver.ctx))
-            .chain(&self.deferred.drivers);
-        for driver in drivers {
-            let bits = (by_target.entry(driver.target.0).or_default())
-                .entry(driver.ctx)
+            .map(|driver| (driver.target, driver.ctx, &driver.part))
+            .chain((items.iter()).map(|write| (write.target, write.ctx, &write.part)));
+        for (target, ctx, part) in drivers {
+            let bits = (by_target.entry(target.0).or_default())
+                .entry(ctx)
                 .or_default();
-            match driver.part.as_slice() {
+            match part.as_slice() {
                 [] => add_bits(bits, (u32::MAX, 0)),
                 part => part.iter().for_each(|&part| add_bits(bits, part)),
             }
@@ -241,12 +227,12 @@ impl<'a> Lowering<'a> {
                 || companions.contains(&target)
                 || self.resolves(target)
                 || self.composite_elements.contains_key(&target)
-                || contexts.keys().all(|ctx| !deferred.contains(ctx))
+                || contexts.keys().all(|ctx| !procedural.contains(ctx))
             {
                 continue;
             }
             for (path, writers) in self.contested_elements(SignalId(target), &contexts) {
-                if writers.iter().any(|ctx| deferred.contains(ctx)) {
+                if writers.iter().any(|ctx| procedural.contains(ctx)) {
                     self.report_conflicting_sources(SignalId(target), &path, &writers);
                 }
             }

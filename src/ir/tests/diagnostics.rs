@@ -303,7 +303,7 @@ fn conflicting_drivers_name_the_conflict_and_its_sites() {
     let resolved = crate::resolve::resolve(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let _ = lower(modules, &resolved, &hier, &mut sink);
+    let _ = lower(modules, &resolved, &typed, &hier, &mut sink);
 
     let conflicts: Vec<_> = sink
         .diagnostics()
@@ -790,6 +790,52 @@ fn combinational_loop_lint() {
         !ok.iter().any(|d| d.contains("W-P010")),
         "no false positive: {ok:?}"
     );
+}
+
+#[test]
+/// A loop over a constant range is judged an element at a time, as its
+/// process runs it: each element reading the one before is a chain, and
+/// elements reading each other are a loop.
+fn a_chain_through_a_loops_elements_is_no_combinational_loop() {
+    let diags = lower_diags(
+        "module m;\n\
+             entity L { v: Logic in, o: [Logic; 4] out, r: [Logic; 4] out }\n\
+             impl L {\n\
+               chain: process { for k in 1..3 { o[k] = o[k - 1]; } o[0] = v; }\n\
+               ring: process { for k in 0..3 { r[k] = r[3 - k]; } }\n\
+             }\n\
+             entity Top {}\n\
+             impl Top { let v: Logic; let o: [Logic; 4]; let r: [Logic; 4];\n\
+               let d: L = { .v = v, .o = o, .r = r }; }\n",
+    );
+    let loops: Vec<&String> = diags.iter().filter(|d| d.contains("W-P010")).collect();
+    assert_eq!(loops.len(), 1, "only the ring: {diags:?}");
+    assert!(loops[0].contains("Top.d.r"), "{loops:?}");
+}
+
+#[test]
+/// What a loop writes through its variable is written, though its bound is
+/// not a constant: any element the bound lets it reach. It is not undriven,
+/// and another process writing one of them is a second driver.
+fn what_a_loop_of_a_run_time_bound_writes_is_driven() {
+    let diags = lower_diags(
+        "module m;\n\
+             entity L { n: integer in, v: Bit in, u: [Bit; 4] out, w: [Bit; 4] out }\n\
+             impl L {\n\
+               a: process { for k in 0..n { u[k] = v; } }\n\
+               b: process { for k in 0..n { w[k] = v; } }\n\
+               c: process { w[3] = v; }\n\
+             }\n\
+             entity Top {}\n\
+             impl Top { let n: integer; let v: Bit; let u: [Bit; 4]; let w: [Bit; 4];\n\
+               let d: L = { .n = n, .v = v, .u = u, .w = w }; }\n",
+    );
+    let of = |code: &str| -> Vec<&String> { diags.iter().filter(|d| d.contains(code)).collect() };
+    assert_eq!(of("W-P019").len(), 2, "each bound once: {diags:?}");
+    assert!(of("W-P011").is_empty(), "nothing is undriven: {diags:?}");
+    let conflicts = of("E-P014");
+    assert_eq!(conflicts.len(), 1, "{diags:?}");
+    assert!(conflicts[0].contains("Top.d.w[3]"), "{conflicts:?}");
 }
 
 #[test]

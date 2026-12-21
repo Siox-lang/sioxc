@@ -1111,8 +1111,9 @@ impl<'a> Lowering<'a> {
     }
 
     /// Lower one item of an implementation, a generate's elaborated
-    /// statement among them (`bindings`, its loop values): as drivers and
-    /// event blocks, or, simulated as a procedural process, deferred.
+    /// statement among them (`bindings`, its loop values). A process or a
+    /// statement is handed to Process lowering, which simulates it; a
+    /// generate that builds instances is wiring, lowered here.
     fn lower_impl_item(
         &mut self,
         item: &ast::ImplItem,
@@ -1182,64 +1183,11 @@ impl<'a> Lowering<'a> {
                 _ => false,
             };
         if procedural {
-            let mut registers: Vec<SignalId> = (self.hardware.event_blocks[event_blocks..])
-                .iter()
-                .flat_map(|block| block.updates.iter().map(|update| update.target))
-                .collect();
-            registers.sort_by_key(|signal| signal.0);
-            registers.dedup();
-            let mut writes: Vec<SignalId> = (self.hardware.drivers[drivers..].iter())
-                .map(|driver| driver.target)
-                .chain(match item {
-                    ast::ImplItem::Process(process) => {
-                        (self.block_covered_targets(&process.body).into_iter())
-                            .map(SignalId)
-                            .collect()
-                    }
-                    _ => Vec::new(),
-                })
-                .filter(|signal| !registers.contains(signal))
-                .collect();
-            writes.sort_by_key(|signal| signal.0);
-            writes.dedup();
-            // The bits it writes of a signal, where it writes only part of
-            // it: in its drivers and its clocked updates.
-            let mut parts: Vec<(SignalId, Vec<(u32, u32)>)> = Vec::new();
-            let mut whole = std::collections::HashSet::new();
-            let written = (self.hardware.drivers[drivers..].iter())
-                .map(|driver| (driver.target, &driver.part))
-                .chain(
-                    (self.hardware.event_blocks[event_blocks..].iter())
-                        .flat_map(|block| &block.updates)
-                        .map(|update| (update.target, &update.part)),
-                );
-            for (target, part) in written {
-                if part.is_empty() {
-                    whole.insert(target);
-                    continue;
-                }
-                match parts.iter_mut().find(|(signal, _)| *signal == target) {
-                    Some((_, bits)) => bits.extend(part),
-                    None => parts.push((target, part.clone())),
-                }
-            }
-            parts.retain(|(signal, _)| {
-                (writes.contains(signal) || registers.contains(signal)) && !whole.contains(signal)
-            });
-            self.procedural_driven
-                .extend(writes.iter().chain(&registers).map(|signal| signal.0));
-            if bound.is_some() {
-                self.unrolled_partly
-                    .extend(writes.iter().chain(&registers).map(|signal| signal.0));
-            }
-            // The design runs the item as a process; the lints still read
-            // what it lowered to here.
-            let lowered = self.hardware.drivers.split_off(drivers);
-            let clocked = self.hardware.event_blocks.split_off(event_blocks);
-            if !self.has_unbound_parameters() {
-                self.deferred.drivers.extend(lowered);
-                self.deferred.event_blocks.extend(clocked);
-            }
+            // The design runs the item as a process, and what it writes is
+            // found from that process (`read_item_facts`): what it lowered
+            // to here is no driver of the design.
+            self.hardware.drivers.truncate(drivers);
+            self.hardware.event_blocks.truncate(event_blocks);
             // What failed to lower as a driver graph is the CFG's to
             // judge: it reports its own errors. A call that recursed past
             // the inline limit has no hardware form either way, but in an
@@ -1252,7 +1200,7 @@ impl<'a> Lowering<'a> {
             // A bound on an unbound generic parameter is constant
             // once instantiated: nothing to simulate or warn about.
             if !self.has_unbound_parameters() {
-                self.defer_procedural_item(item, bound, (writes, registers, parts), bindings);
+                self.defer_procedural_item(item, bindings);
             }
         }
     }

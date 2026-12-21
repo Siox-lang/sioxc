@@ -374,6 +374,7 @@ fn normalize_value(
                 scrutinee,
                 arms: branches,
                 fallback: None,
+                covered: false,
             };
             *block = join;
             result

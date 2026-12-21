@@ -176,17 +176,7 @@ fn lower_src(src: &str) -> Design {
     let resolved = crate::resolve::resolve(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let mut design = lower(modules, &resolved, &hier, &mut sink);
-    let _ = lower_processes(
-        modules,
-        &resolved,
-        &typed,
-        &hier,
-        None,
-        &mut design,
-        &mut sink,
-        false,
-    );
+    let mut design = lower(modules, &resolved, &typed, &hier, &mut sink);
     expand_fixture_expressions(&mut design);
     design
 }
@@ -341,17 +331,7 @@ fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
     let resolved = crate::resolve::resolve(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let mut design = lower(modules, &resolved, &hier, &mut sink);
-    let _ = lower_processes(
-        modules,
-        &resolved,
-        &typed,
-        &hier,
-        None,
-        &mut design,
-        &mut sink,
-        false,
-    );
+    let _ = lower(modules, &resolved, &typed, &hier, &mut sink);
     sink.diagnostics().to_vec()
 }
 

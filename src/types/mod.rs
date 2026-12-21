@@ -224,9 +224,10 @@ impl Typed {
         &self.trait_contracts
     }
 
-    /// Whether the tuple `match` at `span` covers its scrutinee without a
-    /// `_` arm.
-    pub fn covers_tuple_match(&self, span: Span) -> bool {
+    /// Whether the `match` at `span` covers its scrutinee without a `_`
+    /// arm: its arms name every variant of an enum, every value of a number
+    /// or every combination of a tuple.
+    pub fn covers_match(&self, span: Span) -> bool {
         self.covered_tuple_matches.contains(&span)
     }
 
@@ -245,7 +246,7 @@ impl Typed {
         &self.conversions
     }
 
-    /// The matches [`Self::covers_tuple_match`] answers for.
+    /// The matches [`Self::covers_match`] answers for.
     pub fn covered_matches(&self) -> &HashSet<Span> {
         &self.covered_tuple_matches
     }

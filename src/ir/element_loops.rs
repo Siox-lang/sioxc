@@ -347,50 +347,7 @@ fn written_over(
 
 /// Read `moved[v]` in place of each value `v` a process reads.
 fn remap_reads(process: &mut ProcessCfg, moved: &HashMap<ProcessValueId, ProcessValueId>) {
-    let remap = |value: &mut ProcessValueId| {
-        if let Some(new) = moved.get(value) {
-            *value = *new;
-        }
-    };
-    for block in &mut process.blocks {
-        for instruction in &mut block.instructions {
-            match instruction {
-                ProcessInstruction::Declare { initializer, .. } => {
-                    initializer.iter_mut().for_each(remap);
-                }
-                ProcessInstruction::Assign { target, value, .. } => {
-                    remap(target);
-                    remap(value);
-                }
-                ProcessInstruction::Schedule {
-                    target,
-                    value,
-                    delay,
-                    ..
-                } => [target, value, delay].into_iter().for_each(remap),
-                ProcessInstruction::Runtime {
-                    arguments, format, ..
-                } => {
-                    arguments.iter_mut().for_each(remap);
-                    for part in format.iter_mut().flatten() {
-                        if let ProcessFormatPart::Value { value, .. } = part {
-                            remap(value);
-                        }
-                    }
-                }
-            }
-        }
-        match &mut block.terminator {
-            ProcessTerminator::Return { value, .. } => value.iter_mut().for_each(remap),
-            ProcessTerminator::Branch { condition, .. } => remap(condition),
-            ProcessTerminator::Match { scrutinee, .. } => remap(scrutinee),
-            ProcessTerminator::For { iterable, .. } => remap(iterable),
-            ProcessTerminator::Suspend { arguments, .. } => arguments.iter_mut().for_each(remap),
-            ProcessTerminator::Goto(_)
-            | ProcessTerminator::Stop { .. }
-            | ProcessTerminator::Finish { .. } => {}
-        }
-    }
+    remap_process_values(process, |value| moved.get(&value).copied().unwrap_or(value));
 }
 
 /// Whether a value puts two or more parts in a word, one after the other.

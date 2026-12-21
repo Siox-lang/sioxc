@@ -496,6 +496,10 @@ impl<'a> Checker<'a> {
             .into_iter()
             .filter(|v| !covered.contains(v.as_str()))
             .collect();
+        // Every variant is named: a target every arm assigns is no latch.
+        if missing.is_empty() {
+            self.covered_tuple_matches.insert(span);
+        }
         if !missing.is_empty() {
             let names = missing
                 .iter()

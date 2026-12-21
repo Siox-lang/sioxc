@@ -1,0 +1,1495 @@
+//! What a hardware item writes and reads, found from its process.
+//!
+//! The lints (latch, undriven, conflicting drivers, combinational loop) and
+//! the resolution of an item's writes ask of each signal an item writes:
+//! which bits, on every activation or only on some, under a clock edge or
+//! not, and from which signals. An item is a CFG, so this walks it with what
+//! is constant known: a `for` over a constant range runs once a value, a
+//! branch on a constant takes its side, and an index that folds names its
+//! element. What does not fold is the whole of what it could be: a write
+//! through a run-time index may write any element, and writes none of them
+//! for certain.
+//!
+//! The walk follows the structure the CFG was built from: the arms of a
+//! branch run to the block they join at, a loop's body back to its head, and
+//! a `break`, `continue` or `return` leaves for a block further out.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+
+use super::*;
+
+/// Bits `high..=low` of a signal: `(signal, high, low)`.
+pub(crate) type Part = (u32, u32, u32);
+
+/// Bits `high..=low`, ascending and apart.
+type Bits = Vec<(u32, u32)>;
+
+/// One write of an item to a signal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ItemWrite {
+    /// The signal written.
+    pub signal: SignalId,
+    /// The highest and lowest bit written.
+    pub bits: (u32, u32),
+    /// Whether exactly these bits are written: not where a run-time index
+    /// picks one element of them.
+    pub exact: bool,
+    /// Whether the write is under a clock edge.
+    pub clocked: bool,
+    /// What the value, the place's indices and the conditions it is written
+    /// under read of the signals' present values.
+    pub reads: Vec<Part>,
+    /// The assignment.
+    pub span: crate::diag::Span,
+}
+
+/// What one hardware item's process writes and reads.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ItemFacts {
+    /// Its writes, each place once.
+    pub writes: Vec<ItemWrite>,
+    /// The bits of each signal that every activation writes, outside a
+    /// clocked branch.
+    pub always: BTreeMap<u32, Bits>,
+    /// Those, and the bits every activation writes an element of through
+    /// an index that is not constant: such a write holds nothing back
+    /// either, whichever element it is.
+    pub reached: BTreeMap<u32, Bits>,
+    /// Every signal it reads, in any state.
+    pub reads: BTreeSet<u32>,
+    /// The first loop over a range with a bound that is not constant: the
+    /// `for` statement, and whether it is the first bound that is not.
+    pub unbounded: Option<(crate::diag::Span, bool)>,
+}
+
+impl ItemFacts {
+    /// The signals written under a clock edge.
+    pub(crate) fn registers(&self) -> Vec<SignalId> {
+        let registers: BTreeSet<u32> = (self.writes.iter())
+            .filter(|write| write.clocked)
+            .map(|write| write.signal.0)
+            .collect();
+        registers.into_iter().map(SignalId).collect()
+    }
+
+    /// The signals written, and never under a clock edge.
+    pub(crate) fn continuous(&self) -> Vec<SignalId> {
+        let registers = self.registers();
+        let written: BTreeSet<u32> = (self.writes.iter())
+            .map(|write| write.signal.0)
+            .filter(|signal| !registers.contains(&SignalId(*signal)))
+            .collect();
+        written.into_iter().map(SignalId).collect()
+    }
+
+    /// The bits written of each signal that is only written in part.
+    pub(crate) fn parts(&self, design: &Design) -> Vec<(SignalId, Vec<(u32, u32)>)> {
+        let mut written: BTreeMap<u32, Bits> = BTreeMap::new();
+        for write in &self.writes {
+            add_bits(written.entry(write.signal.0).or_default(), write.bits);
+        }
+        (written.into_iter())
+            .filter(|(signal, bits)| bits.as_slice() != [(signal_high(design, *signal), 0)])
+            .map(|(signal, bits)| (SignalId(signal), bits))
+            .collect()
+    }
+}
+
+/// The highest bit of a signal.
+fn signal_high(design: &Design, signal: u32) -> u32 {
+    (design.signals.get(signal as usize)).map_or(0, |signal| signal.width.max(1) - 1)
+}
+
+/// `bits` with `(high, low)` among them.
+pub(crate) fn add_bits(bits: &mut Bits, (mut high, mut low): (u32, u32)) {
+    bits.retain(|&(h, l)| {
+        let apart = l > high.saturating_add(1) || low > h.saturating_add(1);
+        if !apart {
+            high = high.max(h);
+            low = low.min(l);
+        }
+        apart
+    });
+    let at = bits.partition_point(|&(_, l)| l < low);
+    bits.insert(at, (high, low));
+}
+
+/// The bits in both.
+fn common_bits(a: &Bits, b: &Bits) -> Bits {
+    let mut common = Vec::new();
+    for &(ah, al) in a {
+        for &(bh, bl) in b {
+            let (high, low) = (ah.min(bh), al.max(bl));
+            if low <= high {
+                common.push((high, low));
+            }
+        }
+    }
+    common.sort_by_key(|&(_, low)| low);
+    common
+}
+
+type Reads = Rc<BTreeSet<Part>>;
+
+fn union(a: &Reads, b: &Reads) -> Reads {
+    if b.is_empty() || Rc::ptr_eq(a, b) {
+        return a.clone();
+    }
+    if a.is_empty() {
+        return b.clone();
+    }
+    if b.is_subset(a) {
+        return a.clone();
+    }
+    Rc::new(a.union(b).copied().collect())
+}
+
+/// What is known of a value: the integer it is, if it folds, and what it
+/// reads.
+#[derive(Clone, Default)]
+struct Known {
+    value: Option<i64>,
+    reads: Reads,
+    /// Whether it reads no local, and so is the same wherever it is read.
+    fixed: bool,
+}
+
+/// What holds where the walk stands.
+#[derive(Clone, Default)]
+struct State {
+    locals: HashMap<u32, Known>,
+    always: BTreeMap<u32, Bits>,
+    reached: BTreeMap<u32, Bits>,
+}
+
+/// The bits of each signal in both.
+fn common(a: &BTreeMap<u32, Bits>, b: &BTreeMap<u32, Bits>) -> BTreeMap<u32, Bits> {
+    (a.iter())
+        .filter_map(|(signal, bits)| {
+            let common = common_bits(bits, b.get(signal)?);
+            (!common.is_empty()).then_some((*signal, common))
+        })
+        .collect()
+}
+
+impl State {
+    /// What holds where two paths join.
+    fn join(mut self, other: State) -> State {
+        self.locals.retain(|local, known| {
+            let Some(theirs) = other.locals.get(local) else {
+                return false;
+            };
+            if known.value != theirs.value {
+                known.value = None;
+            }
+            known.reads = union(&known.reads, &theirs.reads);
+            true
+        });
+        self.always = common(&self.always, &other.always);
+        self.reached = common(&self.reached, &other.reached);
+        self
+    }
+}
+
+fn join_some(a: Option<State>, b: Option<State>) -> Option<State> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.join(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// A condition the walk is under.
+struct Guard {
+    reads: Reads,
+    clocked: bool,
+}
+
+/// The signals a place names, and the bits of the one it narrows to.
+struct Place<'a> {
+    leaves: Vec<SignalId>,
+    layout: Option<&'a SourceLayout>,
+    /// `(offset, width)` within the only leaf.
+    within: Option<(u32, u32)>,
+    exact: bool,
+    /// Whether it is in an element of an array of vectors or structs, which
+    /// keeps its leaves as `storage::stored_leaves` lays them out.
+    stored: bool,
+    /// How many leaves each element takes, where the place is some element
+    /// of an array of separate signals: the same part of every one.
+    each: usize,
+}
+
+/// The block every path from each block reaches, if one does.
+fn joins(process: &ProcessCfg) -> Vec<Option<u32>> {
+    let count = process.blocks.len();
+    let exit = count;
+    let successors = |block: usize| -> Vec<usize> {
+        let at = |block: &ProcessBlockId| block.0 as usize;
+        match &process.blocks[block].terminator {
+            ProcessTerminator::Goto(next) => vec![at(next)],
+            ProcessTerminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => vec![at(then_block), at(else_block)],
+            ProcessTerminator::Match { arms, fallback, .. } => (arms.iter())
+                .map(|arm| at(&arm.block))
+                .chain(fallback.as_ref().map(at))
+                .collect(),
+            ProcessTerminator::For { body, exit, .. } => vec![at(body), at(exit)],
+            ProcessTerminator::Suspend {
+                operation, resume, ..
+            } => std::iter::once(at(resume))
+                .chain(operation.timeout().as_ref().map(at))
+                .collect(),
+            _ => vec![exit],
+        }
+    };
+    let next: Vec<Vec<usize>> = (0..count)
+        .map(|block| {
+            let mut next = successors(block);
+            next.retain(|block| *block <= count);
+            next
+        })
+        .collect();
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); count + 1];
+    for (block, next) in next.iter().enumerate() {
+        for &after in next {
+            before[after].push(block);
+        }
+    }
+    // Blocks from the exit back, each after what it reaches the exit by.
+    let mut order = Vec::with_capacity(count + 1);
+    let mut seen = vec![false; count + 1];
+    let mut pending = vec![(exit, 0usize)];
+    seen[exit] = true;
+    while let Some((block, at)) = pending.pop() {
+        match before[block].get(at) {
+            Some(&earlier) => {
+                pending.push((block, at + 1));
+                if !seen[earlier] {
+                    seen[earlier] = true;
+                    pending.push((earlier, 0));
+                }
+            }
+            None => order.push(block),
+        }
+    }
+    let mut number = vec![usize::MAX; count + 1];
+    for (at, &block) in order.iter().enumerate() {
+        number[block] = at;
+    }
+    let mut join: Vec<Option<usize>> = vec![None; count + 1];
+    join[exit] = Some(exit);
+    let meet = |join: &[Option<usize>], mut a: usize, mut b: usize| {
+        while a != b {
+            while number[a] < number[b] {
+                a = join[a].unwrap_or(exit);
+            }
+            while number[b] < number[a] {
+                b = join[b].unwrap_or(exit);
+            }
+        }
+        a
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &block in order.iter().rev().skip(1) {
+            let mut found: Option<usize> = None;
+            for &after in &next[block] {
+                if join[after].is_some() {
+                    found = Some(match found {
+                        Some(found) => meet(&join, found, after),
+                        None => after,
+                    });
+                }
+            }
+            if found.is_some() && join[block] != found {
+                join[block] = found;
+                changed = true;
+            }
+        }
+    }
+    (join[..count].iter())
+        .map(|join| {
+            join.filter(|block| *block != exit)
+                .map(|block| block as u32)
+        })
+        .collect()
+}
+
+struct Walk<'a> {
+    process: &'a ProcessCfg,
+    ir: &'a ProcessIr,
+    design: &'a Design,
+    joins: Vec<Option<u32>>,
+    /// What is known of the values that read no local.
+    fixed: HashMap<u32, Known>,
+    /// What is known of the others, until a local is written.
+    moving: HashMap<u32, Known>,
+    /// Whether each condition reads an event.
+    edges: HashMap<u32, bool>,
+    writes: Vec<ItemWrite>,
+    /// What every activation has written where each path returns, and
+    /// what it has reached.
+    ends: Vec<(BTreeMap<u32, Bits>, BTreeMap<u32, Bits>)>,
+    unbounded: Option<(crate::diag::Span, bool)>,
+    steps: u32,
+    /// Take nothing as constant: every branch both ways, every loop once.
+    coarse: bool,
+}
+
+/// The blocks a walk may visit before it takes nothing as constant.
+const STEPS: u32 = 200_000;
+
+/// The facts of `process`, a hardware item of `design` whose values are in
+/// `ir`.
+pub(crate) fn item_facts(process: &ProcessCfg, ir: &ProcessIr, design: &Design) -> ItemFacts {
+    let walk = |coarse: bool| {
+        let mut walk = Walk {
+            process,
+            ir,
+            design,
+            joins: joins(process),
+            fixed: HashMap::new(),
+            moving: HashMap::new(),
+            edges: HashMap::new(),
+            writes: Vec::new(),
+            ends: Vec::new(),
+            unbounded: None,
+            steps: 0,
+            coarse,
+        };
+        let entry = process.entry.0;
+        let left = walk.run(entry, &mut Vec::new(), State::default(), &mut Vec::new());
+        debug_assert!(left.is_empty() || walk.steps > STEPS);
+        walk
+    };
+    let mut walked = walk(false);
+    if walked.steps > STEPS {
+        walked = walk(true);
+    }
+    let mut always: Option<(BTreeMap<u32, Bits>, BTreeMap<u32, Bits>)> = None;
+    for end in std::mem::take(&mut walked.ends) {
+        always = Some(match always {
+            Some((always, reached)) => (common(&always, &end.0), common(&reached, &end.1)),
+            None => end,
+        });
+    }
+    let (always, reached) = always.unwrap_or_default();
+    // Each place once, with everything any write of it reads.
+    let mut writes: Vec<ItemWrite> = Vec::new();
+    let mut found: HashMap<(u32, (u32, u32), bool, bool), usize> = HashMap::new();
+    for write in walked.writes {
+        let key = (write.signal.0, write.bits, write.exact, write.clocked);
+        match found.get(&key) {
+            Some(&at) => {
+                let reads: BTreeSet<Part> =
+                    (writes[at].reads.iter().chain(&write.reads).copied()).collect();
+                writes[at].reads = reads.into_iter().collect();
+            }
+            None => {
+                found.insert(key, writes.len());
+                writes.push(write);
+            }
+        }
+    }
+    // Every signal a value, a condition or an index reads. The place a write
+    // names is not read by being written.
+    fn indices(place: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<ProcessValueId>) {
+        match ir.values.get(place.0 as usize).map(|value| &value.kind) {
+            Some(ProcessValueKind::Index { base, index }) => {
+                roots.push(*index);
+                indices(*base, ir, roots);
+            }
+            Some(
+                ProcessValueKind::Field { base, .. }
+                | ProcessValueKind::PackedSlice { base, .. }
+                | ProcessValueKind::BitSlice { base, .. },
+            ) => indices(*base, ir, roots),
+            Some(ProcessValueKind::Concat(parts)) => {
+                for part in parts {
+                    indices(*part, ir, roots);
+                }
+            }
+            Some(ProcessValueKind::Signal { .. }) | None => {}
+            Some(_) => roots.push(place),
+        }
+    }
+    let mut roots = Vec::new();
+    for block in &process.blocks {
+        for instruction in &block.instructions {
+            match instruction {
+                ProcessInstruction::Assign { target, value, .. } => {
+                    roots.push(*value);
+                    indices(*target, ir, &mut roots);
+                }
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => {
+                    roots.extend([*value, *delay]);
+                    indices(*target, ir, &mut roots);
+                }
+                other => roots.extend(process_instruction_values(other)),
+            }
+        }
+        roots.extend(process_terminator_values(&block.terminator));
+    }
+    let mut reads = BTreeSet::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = roots.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(value) = ir.values.get(id.0 as usize) else {
+            continue;
+        };
+        if let ProcessValueKind::Signal { signals, .. } = &value.kind {
+            reads.extend(signals.iter().map(|signal| signal.0));
+        }
+        for_each_process_value_dependency(&value.kind, |operand| roots.push(operand));
+    }
+    ItemFacts {
+        writes,
+        always,
+        reached,
+        reads,
+        unbounded: walked.unbounded,
+    }
+}
+
+impl<'a> Walk<'a> {
+    /// Walk from `block` until a block of `stops`, with `state` holding and
+    /// under `guards`. Gives what holds at each stop reached; a path that
+    /// returns ends in `self.ends`.
+    fn run(
+        &mut self,
+        mut block: u32,
+        stops: &mut Vec<u32>,
+        mut state: State,
+        guards: &mut Vec<Guard>,
+    ) -> BTreeMap<u32, State> {
+        let mut reached: BTreeMap<u32, State> = BTreeMap::new();
+        let reach = |reached: &mut BTreeMap<u32, State>, at: u32, state: State| {
+            let joined = match reached.remove(&at) {
+                Some(earlier) => earlier.join(state),
+                None => state,
+            };
+            reached.insert(at, joined);
+        };
+        loop {
+            if stops.contains(&block) {
+                reach(&mut reached, block, state);
+                return reached;
+            }
+            self.steps += 1;
+            if self.steps > STEPS {
+                return reached;
+            }
+            let process = self.process;
+            let Some(cfg) = process.blocks.get(block as usize) else {
+                return reached;
+            };
+            self.moving.clear();
+            for instruction in &cfg.instructions {
+                self.execute(instruction, &mut state, guards);
+            }
+            match &cfg.terminator {
+                ProcessTerminator::Goto(next) => block = next.0,
+                ProcessTerminator::Suspend { resume, .. } => block = resume.0,
+                ProcessTerminator::Return { .. } => {
+                    self.ends.push((state.always, state.reached));
+                    return reached;
+                }
+                ProcessTerminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    let known = self.known(*condition, &state);
+                    if let Some(value) = known.value.filter(|_| !self.coarse) {
+                        block = if value != 0 {
+                            then_block.0
+                        } else {
+                            else_block.0
+                        };
+                        continue;
+                    }
+                    let join = self.joins[block as usize];
+                    let clocked = self.edge(*condition);
+                    let arms = [then_block.0, else_block.0];
+                    match self.arms(&arms, join, known.reads, clocked, state, stops, guards) {
+                        (Some(next), left) => {
+                            for (at, state) in left {
+                                reach(&mut reached, at, state);
+                            }
+                            state = next;
+                            block = join.expect("a state at the join");
+                        }
+                        (None, left) => {
+                            for (at, state) in left {
+                                reach(&mut reached, at, state);
+                            }
+                            return reached;
+                        }
+                    }
+                }
+                ProcessTerminator::Match {
+                    scrutinee,
+                    arms,
+                    fallback,
+                    covered,
+                } => {
+                    let known = self.known(*scrutinee, &state);
+                    let join = self.joins[block as usize];
+                    // Arms that name every value leave none for the fallback.
+                    let arms: Vec<u32> = (arms.iter().map(|arm| arm.block.0))
+                        .chain(fallback.filter(|_| !covered).map(|block| block.0))
+                        .collect();
+                    match self.arms(&arms, join, known.reads, false, state, stops, guards) {
+                        (Some(next), left) => {
+                            for (at, state) in left {
+                                reach(&mut reached, at, state);
+                            }
+                            state = next;
+                            block = join.expect("a state at the join");
+                        }
+                        (None, left) => {
+                            for (at, state) in left {
+                                reach(&mut reached, at, state);
+                            }
+                            return reached;
+                        }
+                    }
+                }
+                ProcessTerminator::For {
+                    local,
+                    iterable,
+                    body,
+                    exit,
+                    span,
+                } => {
+                    let (after, left) = self.repeat(
+                        block,
+                        (local.0, *iterable, body.0, exit.0, *span),
+                        state,
+                        stops,
+                        guards,
+                    );
+                    for (at, state) in left {
+                        reach(&mut reached, at, state);
+                    }
+                    match after {
+                        Some(after) => {
+                            state = after;
+                            block = exit.0;
+                        }
+                        None => return reached,
+                    }
+                }
+                _ => return reached,
+            }
+        }
+    }
+
+    /// Walk each of `arms` to `join` under a condition that reads `reads`.
+    /// Gives what holds at the join, if a path reaches it, and at the stops
+    /// further out that others left for.
+    #[allow(clippy::too_many_arguments)]
+    fn arms(
+        &mut self,
+        arms: &[u32],
+        join: Option<u32>,
+        reads: Reads,
+        clocked: bool,
+        state: State,
+        stops: &mut Vec<u32>,
+        guards: &mut Vec<Guard>,
+    ) -> (Option<State>, BTreeMap<u32, State>) {
+        guards.push(Guard { reads, clocked });
+        stops.extend(join);
+        let mut joined: Option<State> = None;
+        let mut left: BTreeMap<u32, State> = BTreeMap::new();
+        for &arm in arms {
+            for (at, state) in self.run(arm, stops, state.clone(), guards) {
+                if Some(at) == join {
+                    joined = join_some(joined, Some(state));
+                } else {
+                    let state = join_some(left.remove(&at), Some(state));
+                    left.extend(state.map(|state| (at, state)));
+                }
+            }
+        }
+        if join.is_some() {
+            stops.pop();
+        }
+        guards.pop();
+        self.moving.clear();
+        // The join may be a stop further out as well: a branch that ends a
+        // loop's body joins at the loop's head.
+        (joined, left)
+    }
+
+    /// Walk the loop at `head`: `(local, iterable, body, exit, span)`. Gives
+    /// what holds at its exit, and at the stops further out that a path
+    /// left for.
+    fn repeat(
+        &mut self,
+        head: u32,
+        (local, iterable, body, exit, span): (u32, ProcessValueId, u32, u32, crate::diag::Span),
+        state: State,
+        stops: &mut Vec<u32>,
+        guards: &mut Vec<Guard>,
+    ) -> (Option<State>, BTreeMap<u32, State>) {
+        let known = self.known(iterable, &state);
+        let range = match &self.ir.values[iterable.0 as usize].kind {
+            ProcessValueKind::Range {
+                left: Some(left),
+                right: Some(right),
+            } => Some((
+                self.known(*left, &state).value,
+                self.known(*right, &state).value,
+            )),
+            _ => None,
+        };
+        let mut left: BTreeMap<u32, State> = BTreeMap::new();
+        let leave = |left: &mut BTreeMap<u32, State>, at: u32, state: State| {
+            let state = join_some(left.remove(&at), Some(state));
+            left.extend(state.map(|state| (at, state)));
+        };
+        if let (Some((Some(first), Some(last))), false) = (range, self.coarse) {
+            // Once a value, in the order the range is written.
+            let count = first.abs_diff(last).saturating_add(1);
+            let mut next = Some(state);
+            let mut broke: Option<State> = None;
+            for step in 0..count {
+                let Some(mut state) = next.take() else {
+                    break;
+                };
+                if self.steps > STEPS {
+                    return (None, left);
+                }
+                let value = if first <= last {
+                    first.wrapping_add(step as i64)
+                } else {
+                    first.wrapping_sub(step as i64)
+                };
+                let bound = Known {
+                    value: Some(value),
+                    reads: Reads::default(),
+                    fixed: false,
+                };
+                state.locals.insert(local, bound);
+                self.moving.clear();
+                stops.extend([head, exit]);
+                let reached = self.run(body, stops, state, guards);
+                stops.truncate(stops.len() - 2);
+                for (at, state) in reached {
+                    if at == head {
+                        next = join_some(next, Some(state));
+                    } else if at == exit {
+                        broke = join_some(broke.take(), Some(state));
+                    } else {
+                        leave(&mut left, at, state);
+                    }
+                }
+            }
+            self.moving.clear();
+            return (join_some(next, broke), left);
+        }
+        // Not a constant range: the body once, for any value, with what it
+        // writes of the locals unknown before it. A range with a bound that
+        // is not constant may be empty, and has no RTL form.
+        let may_skip = range.is_some();
+        if let (Some((first, _)), false) = (range, self.coarse) {
+            self.unbounded.get_or_insert((span, first.is_none()));
+        }
+        let carried = self.written_locals(body, head, exit);
+        let mut entry = state.clone();
+        let mut after: Option<State> = None;
+        guards.push(Guard {
+            reads: known.reads.clone(),
+            clocked: false,
+        });
+        for _ in 0..8 {
+            let mut inside = entry.clone();
+            for carried in &carried {
+                if let Some(known) = inside.locals.get_mut(carried) {
+                    known.value = None;
+                }
+            }
+            let bound = Known {
+                value: None,
+                reads: known.reads.clone(),
+                fixed: false,
+            };
+            inside.locals.insert(local, bound);
+            self.moving.clear();
+            stops.extend([head, exit]);
+            let reached = self.run(body, stops, inside, guards);
+            stops.truncate(stops.len() - 2);
+            let mut back: Option<State> = None;
+            for (at, state) in reached {
+                if at == head || at == exit {
+                    back = join_some(back, Some(state));
+                } else {
+                    leave(&mut left, at, state);
+                }
+            }
+            let Some(back) = back else {
+                after = None;
+                break;
+            };
+            // What the locals read grows until a pass adds nothing.
+            let mut grown = false;
+            for (local, known) in &back.locals {
+                let Some(earlier) = entry.locals.get_mut(local) else {
+                    continue;
+                };
+                let reads = union(&earlier.reads, &known.reads);
+                grown |= reads.len() != earlier.reads.len();
+                earlier.reads = reads;
+            }
+            after = Some(back);
+            if !grown {
+                break;
+            }
+        }
+        guards.pop();
+        self.moving.clear();
+        let after = match (after, may_skip) {
+            (Some(after), true) => Some(state.join(after)),
+            (Some(after), false) => Some(after),
+            (None, true) => Some(state),
+            (None, false) => None,
+        };
+        let after = after.map(|mut after| {
+            for carried in &carried {
+                if let Some(known) = after.locals.get_mut(carried) {
+                    known.value = None;
+                }
+            }
+            after
+        });
+        (after, left)
+    }
+
+    /// The locals written from `body` on, before the loop's `head` or its
+    /// `exit`.
+    fn written_locals(&self, body: u32, head: u32, exit: u32) -> Vec<u32> {
+        let mut written = BTreeSet::new();
+        let mut seen = std::collections::HashSet::from([head, exit]);
+        let mut pending = vec![body];
+        while let Some(block) = pending.pop() {
+            if !seen.insert(block) {
+                continue;
+            }
+            let Some(cfg) = self.process.blocks.get(block as usize) else {
+                continue;
+            };
+            for instruction in &cfg.instructions {
+                match instruction {
+                    ProcessInstruction::Declare { local, .. } => {
+                        written.insert(local.0);
+                    }
+                    ProcessInstruction::Assign { target, .. } => {
+                        written.extend(self.local_root(*target));
+                    }
+                    _ => {}
+                }
+            }
+            match &cfg.terminator {
+                ProcessTerminator::Goto(next) => pending.push(next.0),
+                ProcessTerminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => pending.extend([then_block.0, else_block.0]),
+                ProcessTerminator::Match { arms, fallback, .. } => {
+                    pending.extend(arms.iter().map(|arm| arm.block.0));
+                    pending.extend(fallback.map(|block| block.0));
+                }
+                ProcessTerminator::For {
+                    local, body, exit, ..
+                } => {
+                    written.insert(local.0);
+                    pending.extend([body.0, exit.0]);
+                }
+                ProcessTerminator::Suspend { resume, .. } => pending.push(resume.0),
+                _ => {}
+            }
+        }
+        written.into_iter().collect()
+    }
+
+    /// The local of this process a place is, or is part of.
+    fn local_root(&self, mut place: ProcessValueId) -> Option<u32> {
+        loop {
+            match &self.ir.values.get(place.0 as usize)?.kind {
+                ProcessValueKind::Local { process, local } => {
+                    return (*process == self.process.id).then_some(local.0);
+                }
+                ProcessValueKind::Index { base, .. }
+                | ProcessValueKind::Field { base, .. }
+                | ProcessValueKind::PackedSlice { base, .. }
+                | ProcessValueKind::BitSlice { base, .. } => place = *base,
+                _ => return None,
+            }
+        }
+    }
+
+    fn execute(&mut self, instruction: &ProcessInstruction, state: &mut State, guards: &[Guard]) {
+        match instruction {
+            ProcessInstruction::Declare {
+                local, initializer, ..
+            } => {
+                let known = match initializer {
+                    Some(value) => self.known(*value, state),
+                    None => Known::default(),
+                };
+                state.locals.insert(local.0, known);
+                self.moving.clear();
+            }
+            ProcessInstruction::Assign {
+                target,
+                value,
+                span,
+                ..
+            } => self.assign(*target, &[*value], *span, state, guards),
+            ProcessInstruction::Schedule {
+                target,
+                value,
+                delay,
+                span,
+                ..
+            } => self.assign(*target, &[*value, *delay], *span, state, guards),
+            ProcessInstruction::Runtime { .. } => {}
+        }
+    }
+
+    /// Write `values` (the value, and what else the write reads) to `target`.
+    fn assign(
+        &mut self,
+        target: ProcessValueId,
+        values: &[ProcessValueId],
+        span: crate::diag::Span,
+        state: &mut State,
+        guards: &[Guard],
+    ) {
+        let mut known = self.known(values[0], state);
+        for value in &values[1..] {
+            known.reads = union(&known.reads, &self.known(*value, state).reads);
+            known.value = None;
+        }
+        if let Some(local) = self.local_root(target) {
+            let whole = matches!(
+                self.ir.values[target.0 as usize].kind,
+                ProcessValueKind::Local { .. }
+            );
+            if whole {
+                known.fixed = false;
+                state.locals.insert(local, known);
+            } else {
+                let indices = self.index_reads(target, state);
+                let held = state.locals.entry(local).or_default();
+                held.value = None;
+                held.reads = union(&union(&held.reads, &known.reads), &indices);
+            }
+            self.moving.clear();
+            return;
+        }
+        let mut places = vec![target];
+        let mut reads = known.reads.clone();
+        for guard in guards {
+            reads = union(&reads, &guard.reads);
+        }
+        let clocked = guards.iter().any(|guard| guard.clocked);
+        while let Some(place) = places.pop() {
+            if let ProcessValueKind::Concat(parts) = &self.ir.values[place.0 as usize].kind {
+                places.extend(parts.iter().rev());
+                continue;
+            }
+            let reads = union(&reads, &self.index_reads(place, state));
+            let (parts, exact) = match self.place(place, state) {
+                Some(found) => (self.parts(&found), found.exact),
+                // Not a place this knows: any of what it names.
+                None => {
+                    let signals = self.ir.signal_reads(place).unwrap_or_default();
+                    let whole = |signal: SignalId| (signal.0, self.high(signal.0), 0);
+                    (signals.into_iter().map(whole).collect(), false)
+                }
+            };
+            for (signal, high, low) in parts {
+                if !clocked {
+                    if exact {
+                        add_bits(state.always.entry(signal).or_default(), (high, low));
+                    }
+                    add_bits(state.reached.entry(signal).or_default(), (high, low));
+                }
+                self.writes.push(ItemWrite {
+                    signal: SignalId(signal),
+                    bits: (high, low),
+                    exact,
+                    clocked,
+                    reads: reads.iter().copied().collect(),
+                    span,
+                });
+            }
+        }
+    }
+
+    fn high(&self, signal: u32) -> u32 {
+        signal_high(self.design, signal)
+    }
+
+    /// The bits a place takes of each signal it names.
+    fn parts(&self, place: &Place<'_>) -> Vec<Part> {
+        match (place.within, place.leaves.as_slice()) {
+            (Some((offset, width)), [signal]) if width > 0 => {
+                vec![(signal.0, offset + width - 1, offset)]
+            }
+            (_, leaves) => (leaves.iter())
+                .map(|signal| (signal.0, self.high(signal.0), 0))
+                .collect(),
+        }
+    }
+
+    /// What the indices of a place read.
+    fn index_reads(&mut self, mut place: ProcessValueId, state: &State) -> Reads {
+        let mut reads = Reads::default();
+        loop {
+            match &self.ir.values[place.0 as usize].kind {
+                ProcessValueKind::Index { base, index } => {
+                    let (base, index) = (*base, *index);
+                    reads = union(&reads, &self.known(index, state).reads);
+                    place = base;
+                }
+                ProcessValueKind::Field { base, .. }
+                | ProcessValueKind::PackedSlice { base, .. }
+                | ProcessValueKind::BitSlice { base, .. } => place = *base,
+                _ => return reads,
+            }
+        }
+    }
+
+    /// The layout of a place.
+    fn layout(&self, place: ProcessValueId) -> Option<&'a SourceLayout> {
+        let ir = self.ir;
+        if let Some(layout) = ir
+            .value_layouts
+            .get(place.0 as usize)
+            .and_then(Option::as_ref)
+        {
+            return Some(layout);
+        }
+        match &ir.values.get(place.0 as usize)?.kind {
+            ProcessValueKind::Signal { signals, .. } => {
+                let [signal] = signals.as_slice() else {
+                    return None;
+                };
+                let path = &self.design.signals.get(signal.0 as usize)?.path;
+                self.design.source_layouts.get(path)
+            }
+            ProcessValueKind::Field { base, field } => {
+                let LayoutKind::Struct { fields, .. } = &self.layout(*base)?.kind else {
+                    return None;
+                };
+                (fields.iter())
+                    .find(|candidate| candidate.name == *field)
+                    .map(|candidate| &candidate.layout)
+            }
+            ProcessValueKind::Index { base, .. } => match &self.layout(*base)?.kind {
+                LayoutKind::Array { element, .. } => Some(element),
+                LayoutKind::Packed { element, .. } => element.as_deref(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The signals a place names with the present value of, narrowed as far
+    /// as its indices fold.
+    fn place(&mut self, place: ProcessValueId, state: &State) -> Option<Place<'a>> {
+        let ir = self.ir;
+        let layout = self.layout(place);
+        match &ir.values.get(place.0 as usize)?.kind {
+            ProcessValueKind::Signal {
+                signals,
+                state: ProcessSignalState::Current,
+            } => Some(Place {
+                leaves: signals.clone(),
+                layout,
+                within: None,
+                exact: true,
+                stored: false,
+                each: 0,
+            }),
+            ProcessValueKind::Index { base, index } => {
+                let mut found = self.place(*base, state)?;
+                let index = self.known(*index, state).value;
+                // Any element of what is named so far.
+                let any = |mut found: Place<'a>| {
+                    found.exact = false;
+                    found.layout = None;
+                    Some(found)
+                };
+                let Some(base) = found.layout else {
+                    return any(found);
+                };
+                match &base.kind {
+                    LayoutKind::Packed {
+                        field,
+                        range: Some(range),
+                        ..
+                    } if found.leaves.len() == 1 => {
+                        let composite = base.composite_element().is_some();
+                        // A bit of a vector in such an element is not at
+                        // its position there: its vector.
+                        if found.stored && !composite {
+                            return Some(found);
+                        }
+                        let Some(position) = index.and_then(|index| range.bit_position(index))
+                        else {
+                            return any(found);
+                        };
+                        let end = self.high(found.leaves[0].0) + 1;
+                        let (offset, width) = (found.within).unwrap_or((0, end));
+                        let offset = offset + position * field;
+                        let Some(width) = (offset + field).min(offset + width).checked_sub(offset)
+                        else {
+                            return any(found);
+                        };
+                        found.within = Some((offset, width.min(end.saturating_sub(offset))));
+                        found.layout = layout.or(base.composite_element());
+                        found.stored |= composite;
+                        Some(found)
+                    }
+                    LayoutKind::Array {
+                        range: Some(range),
+                        element,
+                    } if found.each == 0 => {
+                        let length = range.len().unwrap_or(0);
+                        let each = element.leaf_count().unwrap_or(0);
+                        let apart = each > 0 && found.leaves.len() as u64 == each * length;
+                        let position = index
+                            .and_then(|index| match range.ascending() {
+                                true => index.checked_sub(range.left),
+                                false => range.left.checked_sub(index),
+                            })
+                            .and_then(|position| u64::try_from(position).ok())
+                            .filter(|position| *position < length);
+                        match (position, apart, found.leaves.as_slice()) {
+                            (Some(position), true, _) => {
+                                let from = (position * each) as usize;
+                                found.leaves = found.leaves[from..from + each as usize].to_vec();
+                                found.layout = Some(element);
+                                Some(found)
+                            }
+                            // Some element: the same part of each.
+                            (None, true, _) => {
+                                found.exact = false;
+                                found.each = each as usize;
+                                found.layout = Some(element);
+                                Some(found)
+                            }
+                            (Some(position), false, [signal]) => {
+                                let Some(width) = element.field_width() else {
+                                    return any(found);
+                                };
+                                let (offset, _) =
+                                    (found.within).unwrap_or((0, self.high(signal.0) + 1));
+                                found.within = Some((offset + position as u32 * width, width));
+                                found.layout = Some(element);
+                                Some(found)
+                            }
+                            _ => any(found),
+                        }
+                    }
+                    _ => any(found),
+                }
+            }
+            ProcessValueKind::PackedSlice { base, left, right } => {
+                let mut found = self.place(*base, state)?;
+                if found.stored {
+                    return Some(found);
+                }
+                let Some(LayoutKind::Packed {
+                    field,
+                    range: Some(range),
+                    ..
+                }) = found.layout.map(|layout| &layout.kind)
+                else {
+                    found.exact = false;
+                    found.layout = None;
+                    return Some(found);
+                };
+                let [signal] = found.leaves.as_slice() else {
+                    return None;
+                };
+                let (Some(first), Some(last)) =
+                    (range.bit_position(*left), range.bit_position(*right))
+                else {
+                    found.exact = false;
+                    found.layout = None;
+                    return Some(found);
+                };
+                let (offset, _) = (found.within).unwrap_or((0, self.high(signal.0) + 1));
+                let low = first.min(last) * field;
+                let width = (first.abs_diff(last) + 1) * field;
+                found.within = Some((offset + low, width));
+                // Elements written against the declared direction are the
+                // same bits; what a further index of them names is not
+                // worked out.
+                found.layout = layout.filter(|_| first >= last);
+                Some(found)
+            }
+            ProcessValueKind::BitSlice { base, high, low } => {
+                let mut found = self.place(*base, state)?;
+                if found.stored {
+                    return Some(found);
+                }
+                let [signal] = found.leaves.as_slice() else {
+                    return None;
+                };
+                let (offset, _) = (found.within).unwrap_or((0, self.high(signal.0) + 1));
+                found.within = Some((offset + low, high.checked_sub(*low)? + 1));
+                found.layout = None;
+                Some(found)
+            }
+            ProcessValueKind::Field { base, field } => {
+                let mut found = self.place(*base, state)?;
+                let Some(LayoutKind::Struct { fields, .. }) =
+                    found.layout.map(|layout| &layout.kind)
+                else {
+                    found.exact = false;
+                    found.layout = None;
+                    return Some(found);
+                };
+                let overlay = found.layout.is_some_and(SourceLayout::is_overlay);
+                let at = fields
+                    .iter()
+                    .position(|candidate| candidate.name == *field)?;
+                let count = |field: &LayoutField| field.layout.leaf_count().unwrap_or(0) as usize;
+                let before: usize = fields[..at].iter().map(count).sum();
+                let all: usize = fields.iter().map(count).sum();
+                let chosen = count(&fields[at]);
+                if found.each == all && all > 0 && !overlay {
+                    // The field of every element.
+                    found.leaves = (found.leaves.chunks(all))
+                        .flat_map(|element| element[before..before + chosen].to_vec())
+                        .collect();
+                    found.each = chosen;
+                    found.layout = Some(&fields[at].layout);
+                    return Some(found);
+                }
+                if found.each == 0 && found.leaves.len() == all && !overlay && !found.stored {
+                    found.leaves = found.leaves[before..before + chosen].to_vec();
+                    found.layout = Some(&fields[at].layout);
+                    return Some(found);
+                }
+                let ([signal], true) = (found.leaves.as_slice(), found.stored) else {
+                    found.exact = false;
+                    found.layout = None;
+                    return Some(found);
+                };
+                // In an element of an array: its leaves side by side, a
+                // vector's codes after its value.
+                let holds = storage::codes_held(&self.design.logic_encodings);
+                let stored = |layout: &SourceLayout| -> Option<u32> {
+                    let leaves = storage::stored_leaves(layout, &holds)?;
+                    Some(leaves.iter().map(storage::StoredLeaf::bits).sum())
+                };
+                let mut offset = 0u32;
+                for candidate in &fields[..at] {
+                    let Some(bits) = stored(&candidate.layout) else {
+                        found.exact = false;
+                        found.layout = None;
+                        return Some(found);
+                    };
+                    offset += bits;
+                }
+                let Some(bits) = stored(&fields[at].layout) else {
+                    found.exact = false;
+                    found.layout = None;
+                    return Some(found);
+                };
+                let (base, _) = (found.within).unwrap_or((0, self.high(signal.0) + 1));
+                found.within = Some((base + offset, bits));
+                found.layout = Some(&fields[at].layout);
+                Some(found)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a condition reads an event: a clock edge.
+    fn edge(&mut self, condition: ProcessValueId) -> bool {
+        if let Some(edge) = self.edges.get(&condition.0) {
+            return *edge;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![condition];
+        let mut edge = false;
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let kind = &self.ir.values[id.0 as usize].kind;
+            // An element's event is its old value against its present one.
+            if let ProcessValueKind::Signal {
+                state: ProcessSignalState::Event | ProcessSignalState::Old,
+                ..
+            } = kind
+            {
+                edge = true;
+                break;
+            }
+            for_each_process_value_dependency(kind, |operand| pending.push(operand));
+        }
+        self.edges.insert(condition.0, edge);
+        edge
+    }
+
+    /// The operands a value is worked out from.
+    fn operands(&self, id: ProcessValueId) -> Vec<ProcessValueId> {
+        match &self.ir.values[id.0 as usize].kind {
+            ProcessValueKind::InlineCall { operand, .. } => vec![*operand],
+            ProcessValueKind::CheckedIndex { index, .. } => vec![*index],
+            kind => {
+                let mut operands = Vec::new();
+                for_each_process_value_dependency(kind, |operand| operands.push(operand));
+                operands
+            }
+        }
+    }
+
+    /// What is known of a value where `state` holds.
+    fn known(&mut self, id: ProcessValueId, state: &State) -> Known {
+        let mut pending = vec![id];
+        while let Some(&at) = pending.last() {
+            if self.fixed.contains_key(&at.0) || self.moving.contains_key(&at.0) {
+                pending.pop();
+                continue;
+            }
+            let operands = self.operands(at);
+            let before = pending.len();
+            for operand in &operands {
+                if !self.fixed.contains_key(&operand.0) && !self.moving.contains_key(&operand.0) {
+                    pending.push(*operand);
+                }
+            }
+            if pending.len() != before {
+                continue;
+            }
+            pending.pop();
+            let known = self.work_out(at, &operands, state);
+            if known.fixed {
+                self.fixed.insert(at.0, known);
+            } else {
+                self.moving.insert(at.0, known);
+            }
+        }
+        self.get(id)
+    }
+
+    fn get(&self, id: ProcessValueId) -> Known {
+        (self.fixed.get(&id.0))
+            .or_else(|| self.moving.get(&id.0))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// What is known of a value whose `operands` are.
+    fn work_out(
+        &mut self,
+        id: ProcessValueId,
+        operands: &[ProcessValueId],
+        state: &State,
+    ) -> Known {
+        let value = &self.ir.values[id.0 as usize];
+        let fixed = operands.iter().all(|operand| self.get(*operand).fixed);
+        let all = |walk: &Self| {
+            let mut reads = Reads::default();
+            for operand in operands {
+                reads = union(&reads, &walk.get(*operand).reads);
+            }
+            reads
+        };
+        // A result that does not fit its value is not the integer it folds to.
+        let fits = |result: Option<i64>| {
+            result.filter(|result| match value.bit_width {
+                Some(width) if width < 64 => {
+                    *result < (1i64 << width) && *result >= -(1i64 << (width - 1).min(62))
+                }
+                _ => true,
+            })
+        };
+        match &value.kind {
+            ProcessValueKind::Number(ProcessNumber::Integer(words)) => Known {
+                value: match words.as_slice() {
+                    [word] => Some(*word as i64),
+                    _ => None,
+                },
+                reads: Reads::default(),
+                fixed: true,
+            },
+            ProcessValueKind::Local { process, local } => {
+                let mut known = match *process == self.process.id {
+                    true => state.locals.get(&local.0).cloned().unwrap_or_default(),
+                    false => Known::default(),
+                };
+                known.fixed = false;
+                if self.coarse {
+                    known.value = None;
+                }
+                known
+            }
+            ProcessValueKind::Signal {
+                signals,
+                state: ProcessSignalState::Current,
+            } => Known {
+                value: None,
+                reads: Rc::new(
+                    (signals.iter())
+                        .map(|signal| (signal.0, self.high(signal.0), 0))
+                        .collect(),
+                ),
+                fixed: true,
+            },
+            // What a signal held, or whether it changed, is not its present
+            // value.
+            ProcessValueKind::Signal { .. } => Known {
+                fixed: true,
+                ..Known::default()
+            },
+            ProcessValueKind::Index { .. }
+            | ProcessValueKind::PackedSlice { .. }
+            | ProcessValueKind::BitSlice { .. }
+            | ProcessValueKind::Field { .. } => {
+                let reads = match self.place(id, state) {
+                    Some(place) => {
+                        let parts: BTreeSet<Part> = self.parts(&place).into_iter().collect();
+                        union(&Rc::new(parts), &self.index_reads(id, state))
+                    }
+                    None => all(self),
+                };
+                Known {
+                    value: None,
+                    reads,
+                    fixed,
+                }
+            }
+            ProcessValueKind::InlineCall { .. } | ProcessValueKind::CheckedIndex { .. } => {
+                let mut known = self.get(operands[0]);
+                known.fixed = fixed;
+                known
+            }
+            ProcessValueKind::RawResize { operand } => {
+                let mut known = self.get(*operand);
+                known.value = fits(known.value);
+                known.fixed = fixed;
+                known
+            }
+            ProcessValueKind::Unary { operation, operand } => {
+                let operand = self.get(*operand);
+                let result = match operation {
+                    ProcessUnaryOp::Neg => operand.value.and_then(i64::checked_neg),
+                    ProcessUnaryOp::Not if value.bit_width == Some(1) => {
+                        operand.value.map(|value| i64::from(value == 0))
+                    }
+                    ProcessUnaryOp::IntegerToNatural | ProcessUnaryOp::NaturalToInteger => {
+                        operand.value
+                    }
+                    _ => None,
+                };
+                Known {
+                    value: fits(result),
+                    reads: operand.reads,
+                    fixed,
+                }
+            }
+            ProcessValueKind::Binary {
+                operation,
+                left,
+                right,
+            } => {
+                let (left, right) = (self.get(*left), self.get(*right));
+                let result = match (left.value, right.value) {
+                    (Some(a), Some(b)) => fold(operation, a, b),
+                    _ => None,
+                };
+                Known {
+                    value: fits(result),
+                    reads: union(&left.reads, &right.reads),
+                    fixed,
+                }
+            }
+            ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                let condition = self.get(*condition);
+                let (then_value, else_value) = (self.get(*then_value), self.get(*else_value));
+                match condition.value {
+                    Some(chosen) => {
+                        let mut known = if chosen != 0 { then_value } else { else_value };
+                        known.fixed = fixed;
+                        known
+                    }
+                    None => Known {
+                        value: then_value
+                            .value
+                            .filter(|_| then_value.value == else_value.value),
+                        reads: union(
+                            &union(&condition.reads, &then_value.reads),
+                            &else_value.reads,
+                        ),
+                        fixed,
+                    },
+                }
+            }
+            _ => Known {
+                value: None,
+                reads: all(self),
+                fixed,
+            },
+        }
+    }
+}
+
+/// `a operation b` of integers, where it folds.
+fn fold(operation: &ProcessBinaryOp, a: i64, b: i64) -> Option<i64> {
+    use ProcessBinaryOp as Op;
+    let unsigned = a >= 0 && b >= 0;
+    Some(match operation {
+        Op::Add | Op::SignedAdd => a.checked_add(b)?,
+        Op::Sub | Op::SignedSub => a.checked_sub(b)?,
+        Op::Mul | Op::SignedMul => a.checked_mul(b)?,
+        Op::SignedDiv => a.checked_div(b)?,
+        Op::SignedRem => a.checked_rem(b)?,
+        Op::Div if unsigned => a.checked_div(b)?,
+        Op::Rem if unsigned => a.checked_rem(b)?,
+        Op::And => a & b,
+        Op::Or => a | b,
+        Op::Xor => a ^ b,
+        Op::Shl if (0..63).contains(&b) && a >= 0 => a.checked_shl(b as u32)?,
+        Op::Shr if (0..64).contains(&b) && a >= 0 => a >> b,
+        Op::Eq => i64::from(a == b),
+        Op::Ne => i64::from(a != b),
+        Op::SignedLt => i64::from(a < b),
+        Op::SignedLe => i64::from(a <= b),
+        Op::SignedGt => i64::from(a > b),
+        Op::SignedGe => i64::from(a >= b),
+        Op::Lt if unsigned => i64::from(a < b),
+        Op::Le if unsigned => i64::from(a <= b),
+        Op::Gt if unsigned => i64::from(a > b),
+        Op::Ge if unsigned => i64::from(a >= b),
+        _ => return None,
+    })
+}

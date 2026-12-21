@@ -1044,21 +1044,14 @@ impl Compiler {
         }
 
         let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
-        let mut design = crate::ir::lower_in(
-            &result.modules,
-            resolved,
-            &hierarchy,
-            &mut result.diagnostics,
-            base_dir,
-        );
-        let process_result = crate::ir::lower_processes(
+        let (design, process_result) = crate::ir::lower_in(
             &result.modules,
             resolved,
             typed,
             &hierarchy,
             result.test_plan.as_ref(),
-            &mut design,
             &mut result.diagnostics,
+            base_dir,
             request.debug,
         );
         result.stats.signals = Some(design.signals.len());

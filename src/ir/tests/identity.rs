@@ -11,17 +11,7 @@ fn lower(
     hierarchy: &Hierarchy,
     sink: &mut DiagnosticSink,
 ) -> Design {
-    let mut design = crate::ir::lower(modules, resolved, hierarchy, sink);
-    let _ = crate::ir::lower_processes(
-        modules,
-        resolved,
-        typed,
-        hierarchy,
-        None,
-        &mut design,
-        sink,
-        false,
-    );
+    let mut design = crate::ir::lower(modules, resolved, typed, hierarchy, sink);
     expand_fixture_expressions(&mut design);
     design
 }

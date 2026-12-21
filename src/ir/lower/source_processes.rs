@@ -132,12 +132,20 @@ struct LoweringContext<'a> {
     /// function's shared copy, evaluated where its selection reaches it, so
     /// CFG normalization leaves it alone.
     self_calls: &'a std::cell::RefCell<std::collections::HashSet<ProcessValueId>>,
+    /// The spans of the two bounds of each loop over a written range, by the
+    /// loop's own: where a bound is not a constant, the warning names it
+    /// ([`Procedures::loop_bound`]).
+    loop_bounds: &'a std::cell::RefCell<LoopBounds>,
     /// Recursive functions being expanded with a frame stack, innermost last.
     frames: Vec<cfg_calls::FrameState>,
     /// Functions to expand with a frame stack: a plain expansion found them
     /// recursive.
     frame_functions: std::collections::HashSet<crate::diag::Span>,
 }
+
+/// The spans of a range loop's two bounds, by the `for` statement's.
+type LoopBounds =
+    std::collections::HashMap<crate::diag::Span, (crate::diag::Span, crate::diag::Span)>;
 
 /// A shared value-function body per signature; `None` marks a signature whose
 /// body cannot be shared (it reads state, has effects or uses caller values).
@@ -2094,366 +2102,210 @@ fn normalized_suffix(
     }
 }
 
-/// Attach typed procedural behavior and an optional native-test plan to the
-/// canonical hardware process product already built by source lowering.
-///
-/// One explicit test process becomes one CFG. Legacy impl-scope test statements
-/// remain one implicit foreground process so their existing sequential/`await`
-/// behavior is preserved until the syntax is retired. Hardware CFGs retain
-/// their existing values, control flow, and ownership for every compiler output.
-///
-/// With `keep_calls`, for a debug build, each source call stays a call a
-/// debugger stops in, even of a function of constants.
-#[allow(clippy::too_many_arguments)]
-pub fn lower(
-    modules: &[Module],
-    resolved: &Resolved,
-    typed: &Typed,
-    hierarchy: &Hierarchy,
-    plan: Option<&TestPlan>,
-    design: &mut Design,
-    sink: &mut crate::diag::DiagnosticSink,
+/// What lowering the hardware items and then the testbench of one design
+/// share: the source's constants and functions, the function bodies shared
+/// across processes, and what is reported when lowering ends.
+pub(crate) struct Procedures<'a> {
+    modules: &'a [Module],
+    resolved: &'a Resolved,
+    typed: &'a Typed,
+    hierarchy: &'a Hierarchy,
+    /// A debug build keeps each source call a call a debugger stops in, even
+    /// of a function of constants.
     keep_calls: bool,
-) -> Result<(), String> {
-    // Hardware CFGs already exist from source hardware lowering. Retain their
-    // arena and ownership; lowering stimulus must never reconstruct hardware
-    // from a scheduler view. Procedural entries stay before hardware entries
-    // to preserve the runtime's foreground/clock dispatch order.
-    let mut process_ir = std::mem::take(&mut design.process_ir);
-    let hardware_processes = std::mem::take(&mut process_ir.processes);
-    let suffixes = constant_suffixes(modules, resolved);
-    let constants = source_constants(modules, resolved);
-    let type_aliases = source_type_aliases(modules, resolved);
-    let shared_functions = std::cell::RefCell::new(SharedFunctions::new());
-    let recursive_calls = std::cell::RefCell::new(Vec::new());
-    let rejected = std::cell::RefCell::new(Vec::new());
-    let self_calls = std::cell::RefCell::new(std::collections::HashSet::new());
-    let functions = process_functions(modules, resolved);
-    let constant_integers = module_constant_integers(modules, &functions);
+    suffixes: std::collections::HashMap<String, Vec<ConstantSuffix>>,
+    constants: std::collections::HashMap<crate::resolve::DefId, &'a ast::Expr>,
+    type_aliases: std::collections::HashMap<crate::resolve::DefId, &'a ast::Type>,
+    functions: crate::ir::FunctionIndex<'a>,
+    constant_integers: std::collections::HashMap<String, i64>,
+    shared_functions: std::cell::RefCell<SharedFunctions>,
+    #[allow(clippy::type_complexity)]
+    recursive_calls: std::cell::RefCell<Vec<(String, crate::diag::Span, crate::diag::Span, bool)>>,
+    rejected: std::cell::RefCell<Vec<crate::diag::Diagnostic>>,
+    self_calls: std::cell::RefCell<std::collections::HashSet<ProcessValueId>>,
+    loop_bounds: std::cell::RefCell<LoopBounds>,
+}
 
-    for test in plan.into_iter().flat_map(|plan| &plan.tests) {
-        let root_path = hierarchy.root_path(test.root);
-        let items = crate::testbench::implementation_items(modules, resolved, test.entity);
-        let mut test_processes = Vec::new();
-        let mut legacy_items = Vec::new();
+/// Where the hardware's processes wait, by id, while the testbench's are
+/// lowered before them: no process of a test is numbered so.
+const PARKED: u32 = 1 << 30;
 
-        register_test_storages(
-            &items,
+impl<'a> Procedures<'a> {
+    pub(crate) fn new(
+        modules: &'a [Module],
+        resolved: &'a Resolved,
+        typed: &'a Typed,
+        hierarchy: &'a Hierarchy,
+        keep_calls: bool,
+    ) -> Self {
+        let functions = process_functions(modules, resolved);
+        let constant_integers = module_constant_integers(modules, &functions);
+        Self {
             modules,
             resolved,
             typed,
             hierarchy,
-            test.root,
-            &root_path,
-            design,
-            &mut process_ir,
-        );
+            keep_calls,
+            suffixes: constant_suffixes(modules, resolved),
+            constants: source_constants(modules, resolved),
+            type_aliases: source_type_aliases(modules, resolved),
+            functions,
+            constant_integers,
+            shared_functions: Default::default(),
+            recursive_calls: Default::default(),
+            rejected: Default::default(),
+            self_calls: Default::default(),
+            loop_bounds: Default::default(),
+        }
+    }
 
-        // Legacy bare testbench statements and declarations form one
-        // source-ordered implicit process. Keep a
-        // declaration before the first statement as reset state, but do not
-        // hoist a later initializer across an earlier statement/await. DUT
-        // instance declarations are not Process storage and stay outside this
-        // legacy ordering rule.
-        let mut saw_legacy_statement = false;
-        let mut ordered_initializers = std::collections::HashSet::new();
-        for item in &items {
-            match item {
-                ImplItem::Stmt(statement) if !crate::testbench::is_clock_statement(statement) => {
-                    saw_legacy_statement = true;
+    /// Where the range of the loop at `span` writes its first bound, or its
+    /// second: the loop itself where it is over no written range.
+    pub(crate) fn loop_bound(&self, span: crate::diag::Span, first: bool) -> crate::diag::Span {
+        match self.loop_bounds.borrow().get(&span) {
+            Some(&(left, right)) => match first {
+                true => left,
+                false => right,
+            },
+            None => span,
+        }
+    }
+
+    /// Lower each hardware item of `design` to a process in `process_ir`, an
+    /// arena of their own: every process and concurrent statement, simulated
+    /// as a CFG that runs whenever a signal it reads changes. Gives the item
+    /// each process is of, in order. What an item writes is not known before
+    /// this, so its writes are not resolved yet (`finish_items`).
+    pub(crate) fn lower_items(&self, design: &Design, process_ir: &mut ProcessIr) -> Vec<usize> {
+        let (modules, resolved, typed, hierarchy, keep_calls) = (
+            self.modules,
+            self.resolved,
+            self.typed,
+            self.hierarchy,
+            self.keep_calls,
+        );
+        let (suffixes, constants, type_aliases) =
+            (&self.suffixes, &self.constants, &self.type_aliases);
+        let (functions, constant_integers) = (&self.functions, &self.constant_integers);
+        let (shared_functions, recursive_calls) = (&self.shared_functions, &self.recursive_calls);
+        let (rejected, self_calls) = (&self.rejected, &self.self_calls);
+        let loop_bounds = &self.loop_bounds;
+        let mut lowered = Vec::new();
+        for (index, item) in design.procedural_items.iter().enumerate() {
+            let Some((root, owner)) = instance_at(hierarchy, &item.path) else {
+                continue;
+            };
+            let entity = hierarchy.instance(owner).entity_id;
+            let items = crate::testbench::implementation_items(modules, resolved, entity);
+            let statements = items.iter().find_map(|candidate| match candidate {
+                ImplItem::Process(process) if process.span == item.span => {
+                    Some(process.body.stmts.clone())
                 }
-                ImplItem::Let(declaration)
-                    if saw_legacy_statement && declaration.value.is_some() =>
-                {
-                    let Some(definition) = resolved.declared(declaration.name.span) else {
+                ImplItem::Stmt(statement) if ast::stmt_span(statement) == item.span => {
+                    Some(vec![statement.clone()])
+                }
+                // A statement a generate built, its loop values written in.
+                // A concurrent one reads the generate's block locals it names
+                // (`let s: T = a[k] + 1; y[k] = s;`): they open the item.
+                ImplItem::Stmt(statement) => {
+                    generate_leaf(statement, item.span).map(|(leaf, lets)| {
+                        let written = |statement: &Stmt| {
+                            (item.bindings.iter()).fold(
+                                statement.clone(),
+                                |statement, (name, value)| {
+                                    crate::ir::subst_stmt(&statement, name, *value)
+                                },
+                            )
+                        };
+                        match written(leaf) {
+                            Stmt::Process(process) => process.body.stmts,
+                            statement => {
+                                let mut read = crate::syntax::pretty::print_stmts(
+                                    std::slice::from_ref(&statement),
+                                );
+                                let mut opening = Vec::new();
+                                for local in lets.into_iter().rev() {
+                                    let Stmt::Let(declaration) = local else {
+                                        continue;
+                                    };
+                                    if super::block_locals::mentions_name(
+                                        &read,
+                                        &declaration.name.text,
+                                    ) {
+                                        read.push_str(&crate::syntax::pretty::print_stmts(
+                                            std::slice::from_ref(local),
+                                        ));
+                                        opening.push(written(local));
+                                    }
+                                }
+                                opening.reverse();
+                                opening.push(statement);
+                                opening
+                            }
+                        }
+                    })
+                }
+                _ => None,
+            });
+            let Some(statements) = statements else {
+                continue;
+            };
+            let statements = statements.as_slice();
+            let id = ProcessId(process_ir.processes.len() as u32);
+            // The instance's parameters fold as constants (`unsigned<W>`).
+            let mut instance_integers = constant_integers.clone();
+            for (name, value) in &hierarchy.instance(owner).params {
+                if let crate::elab::ParamValue::Int(value) = value {
+                    instance_integers.insert(name.clone(), *value as i64);
+                }
+            }
+            // An impl may name them its own way (`impl<M: integer> Reg<M>` of
+            // `entity Reg<W>`): its names take them by position.
+            let declared = modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .find_map(|candidate| match candidate {
+                    ast::Item::Entity(declaration)
+                        if resolved.declared(declaration.name.span) == Some(entity) =>
+                    {
+                        Some(declaration)
+                    }
+                    _ => None,
+                });
+            let implementation = modules.iter().flat_map(|module| &module.items).find_map(
+                |candidate| match candidate {
+                    ast::Item::Impl(implementation)
+                        if implementation
+                            .items
+                            .iter()
+                            .any(|candidate| match candidate {
+                                ImplItem::Process(process) => process.span == item.span,
+                                ImplItem::Stmt(statement) => ast::stmt_span(statement) == item.span,
+                                _ => false,
+                            }) =>
+                    {
+                        Some(implementation)
+                    }
+                    _ => None,
+                },
+            );
+            if let (Some(declared), Some(ast::Type::Generic { args, .. })) = (
+                declared,
+                implementation.map(|implementation| &implementation.target),
+            ) {
+                for (parameter, argument) in declared.params.params.iter().zip(args) {
+                    let ast::GenericArg::Positional(ast::Expr::Path(path)) = argument else {
                         continue;
                     };
-                    if process_ir.storages.iter().any(|storage| {
-                        storage.owner == test.root && storage.source == Some(definition)
-                    }) {
-                        ordered_initializers.insert(definition);
+                    let [binder] = path.segments.as_slice() else {
+                        continue;
+                    };
+                    if let Some(&value) = instance_integers.get(&parameter.name.text) {
+                        instance_integers.insert(binder.text.clone(), value);
                     }
                 }
-                _ => {}
             }
-        }
-
-        // Initializers are ordinary canonical CFGs with an earlier activation
-        // boundary. Their locals, returned calls and suspension are real state,
-        // never an expression evaluated against a fake process id.
-        let mut initializer_process = ProcessCfg {
-            id: ProcessId(process_ir.processes.len() as u32),
-            root: test.root,
-            owner: test.root,
-            label: Some(format!("{root_path}::<initializers>")),
-            span: test.span,
-            activation: ProcessActivation::Initialization,
-            region: ProcessRegion::Procedural,
-            entry: ProcessBlockId(0),
-            inline_calls: Vec::new(),
-            locals: Vec::new(),
-            blocks: vec![ProcessBlock::empty(ProcessBlockId(0))],
-        };
-        let initializers = items
-            .iter()
-            .filter_map(|item| match item {
-                ImplItem::Let(declaration) if declaration.value.is_some() => Some(declaration),
-                _ => None,
-            })
-            .filter(|declaration| {
-                resolved
-                    .declared(declaration.name.span)
-                    .is_some_and(|definition| {
-                        !ordered_initializers.contains(&definition)
-                            && process_ir.storages.iter().any(|storage| {
-                                storage.owner == test.root && storage.source == Some(definition)
-                            })
-                    })
-            })
-            .collect::<Vec<_>>();
-        {
-            let mut context = LoweringContext {
-                keep_calls,
-                modules,
-                resolved,
-                typed,
-                design,
-                hierarchy,
-                root_path: &root_path,
-                aliases: &[],
-                process_ir: &mut process_ir,
-                suffixes: &suffixes,
-                constants: &constants,
-                type_aliases: &type_aliases,
-                constant_stack: std::collections::HashSet::new(),
-                functions: &functions,
-                constant_integers: &constant_integers,
-                value_bindings: Vec::new(),
-                constant_lets: Default::default(),
-                sized_struct_bases: Default::default(),
-                family_leaves: Default::default(),
-                qualified_types: Vec::new(),
-                type_bindings: Vec::new(),
-                family_locals: std::collections::HashMap::new(),
-                shared_calls: std::collections::HashMap::new(),
-                self_formats: Vec::new(),
-
-                widening: std::collections::HashSet::new(),
-                inline_self_values: Vec::new(),
-                inline_return_types: Vec::new(),
-                inline_return_blocks: Vec::new(),
-                inline_functions: std::collections::HashSet::new(),
-                inline_scope: None,
-                inline_value_locals: Vec::new(),
-                inline_value_branches: Vec::new(),
-                cfg_call_cache: Vec::new(),
-                shown_calls: Vec::new(),
-                shared_functions: &shared_functions,
-                recursive_calls: &recursive_calls,
-                rejected: &rejected,
-                self_calls: &self_calls,
-                frames: Vec::new(),
-                frame_functions: Default::default(),
-            };
-            let mut block = ProcessBlockId(0);
-            for declaration in initializers {
-                block = lower_ordered_storage_initializer(
-                    declaration,
-                    &mut context,
-                    &mut initializer_process,
-                    block,
-                )
-                .expect("registered initializer storage");
-            }
-            cfg_calls::lower_value_calls(&mut initializer_process, &mut context);
-        }
-        if !initializer_process.blocks[0].instructions.is_empty()
-            || initializer_process.blocks.len() > 1
-        {
-            test_processes.push(initializer_process.id);
-            process_ir.processes.push(initializer_process);
-        }
-
-        for item in &items {
-            match item {
-                ImplItem::Process(process) => {
-                    let id = ProcessId(process_ir.processes.len() as u32);
-                    let label = process
-                        .label
-                        .as_ref()
-                        .map(|label| format!("{root_path}::{}", label.text));
-                    let activation = process_activation(
-                        &process.body.stmts,
-                        &root_path,
-                        design,
-                        resolved,
-                        test.root,
-                        &process_ir,
-                    );
-                    let lowered = {
-                        let mut context = LoweringContext {
-                            keep_calls,
-                            modules,
-                            resolved,
-                            typed,
-                            design,
-                            hierarchy,
-                            root_path: &root_path,
-                            aliases: &[],
-                            process_ir: &mut process_ir,
-                            suffixes: &suffixes,
-                            constants: &constants,
-                            type_aliases: &type_aliases,
-                            constant_stack: std::collections::HashSet::new(),
-                            functions: &functions,
-                            constant_integers: &constant_integers,
-                            value_bindings: Vec::new(),
-                            constant_lets: Default::default(),
-                            sized_struct_bases: Default::default(),
-                            family_leaves: Default::default(),
-                            qualified_types: Vec::new(),
-                            type_bindings: Vec::new(),
-                            family_locals: std::collections::HashMap::new(),
-                            shared_calls: std::collections::HashMap::new(),
-                            self_formats: Vec::new(),
-
-                            widening: std::collections::HashSet::new(),
-                            inline_self_values: Vec::new(),
-                            inline_return_types: Vec::new(),
-                            inline_return_blocks: Vec::new(),
-                            inline_functions: std::collections::HashSet::new(),
-                            inline_scope: None,
-                            inline_value_locals: Vec::new(),
-                            inline_value_branches: Vec::new(),
-                            cfg_call_cache: Vec::new(),
-                            shown_calls: Vec::new(),
-                            shared_functions: &shared_functions,
-                            recursive_calls: &recursive_calls,
-                            rejected: &rejected,
-                            self_calls: &self_calls,
-                            frames: Vec::new(),
-                            frame_functions: Default::default(),
-                        };
-                        lower_process(
-                            id,
-                            test.root,
-                            label,
-                            process.span,
-                            activation,
-                            &process.body.stmts,
-                            &mut context,
-                        )
-                    };
-                    process_ir.processes.push(lowered);
-                    test_processes.push(id);
-                }
-                ImplItem::Stmt(statement) if crate::testbench::is_clock_statement(statement) => {
-                    // Legacy impl-scope syntax still denotes a concurrent
-                    // clock process. Keeping it in the foreground statement
-                    // list would make Process IR lose the scheduling boundary.
-                    // Give it an ordinary reactive CFG now.
-                    let id = ProcessId(process_ir.processes.len() as u32);
-                    let statements = std::slice::from_ref(statement);
-                    let activation = process_activation(
-                        statements,
-                        &root_path,
-                        design,
-                        resolved,
-                        test.root,
-                        &process_ir,
-                    );
-                    let lowered = {
-                        let mut context = LoweringContext {
-                            keep_calls,
-                            modules,
-                            resolved,
-                            typed,
-                            design,
-                            hierarchy,
-                            root_path: &root_path,
-                            aliases: &[],
-                            process_ir: &mut process_ir,
-                            suffixes: &suffixes,
-                            constants: &constants,
-                            type_aliases: &type_aliases,
-                            constant_stack: std::collections::HashSet::new(),
-                            functions: &functions,
-                            constant_integers: &constant_integers,
-                            value_bindings: Vec::new(),
-                            constant_lets: Default::default(),
-                            sized_struct_bases: Default::default(),
-                            family_leaves: Default::default(),
-                            qualified_types: Vec::new(),
-                            type_bindings: Vec::new(),
-                            family_locals: std::collections::HashMap::new(),
-                            shared_calls: std::collections::HashMap::new(),
-                            self_formats: Vec::new(),
-
-                            widening: std::collections::HashSet::new(),
-                            inline_self_values: Vec::new(),
-                            inline_return_types: Vec::new(),
-                            inline_return_blocks: Vec::new(),
-                            inline_functions: std::collections::HashSet::new(),
-                            inline_scope: None,
-                            inline_value_locals: Vec::new(),
-                            inline_value_branches: Vec::new(),
-                            cfg_call_cache: Vec::new(),
-                            shown_calls: Vec::new(),
-                            shared_functions: &shared_functions,
-                            recursive_calls: &recursive_calls,
-                            rejected: &rejected,
-                            self_calls: &self_calls,
-                            frames: Vec::new(),
-                            frame_functions: Default::default(),
-                        };
-                        lower_process(
-                            id,
-                            test.root,
-                            Some(format!("{root_path}::<clock:{}>", id.0)),
-                            ast::stmt_span(statement),
-                            activation,
-                            statements,
-                            &mut context,
-                        )
-                    };
-                    process_ir.processes.push(lowered);
-                    test_processes.push(id);
-                }
-                ImplItem::Stmt(_) => legacy_items.push(*item),
-                ImplItem::Let(declaration)
-                    if instance_has_runtime_connections(declaration, resolved) =>
-                {
-                    legacy_items.push(*item);
-                }
-                ImplItem::Let(declaration)
-                    if resolved
-                        .declared(declaration.name.span)
-                        .is_some_and(|definition| ordered_initializers.contains(&definition)) =>
-                {
-                    legacy_items.push(*item);
-                }
-                ImplItem::Type { .. } => {}
-                ImplItem::Const(_)
-                | ImplItem::Fn(_)
-                | ImplItem::ModeField { .. }
-                | ImplItem::Let(_)
-                | ImplItem::AttrBinding(_)
-                | ImplItem::Attr(_)
-                | ImplItem::Block(_) => {}
-            }
-        }
-
-        if !legacy_items.is_empty() {
-            let id = ProcessId(process_ir.processes.len() as u32);
-            let span = legacy_items
-                .first()
-                .map(|item| match item {
-                    ImplItem::Stmt(statement) => ast::stmt_span(statement),
-                    ImplItem::Let(declaration) => declaration.span,
-                    _ => test.span,
-                })
-                .unwrap_or(test.span);
-            let lowered = {
+            let mut process = {
                 let mut context = LoweringContext {
                     keep_calls,
                     modules,
@@ -2461,15 +2313,15 @@ pub fn lower(
                     typed,
                     design,
                     hierarchy,
-                    root_path: &root_path,
-                    aliases: &[],
-                    process_ir: &mut process_ir,
-                    suffixes: &suffixes,
-                    constants: &constants,
-                    type_aliases: &type_aliases,
+                    root_path: &item.path,
+                    aliases: &item.aliases,
+                    process_ir: &mut *process_ir,
+                    suffixes,
+                    constants,
+                    type_aliases,
                     constant_stack: std::collections::HashSet::new(),
-                    functions: &functions,
-                    constant_integers: &constant_integers,
+                    functions,
+                    constant_integers: &instance_integers,
                     value_bindings: Vec::new(),
                     constant_lets: Default::default(),
                     sized_struct_bases: Default::default(),
@@ -2490,246 +2342,508 @@ pub fn lower(
                     inline_value_branches: Vec::new(),
                     cfg_call_cache: Vec::new(),
                     shown_calls: Vec::new(),
-                    shared_functions: &shared_functions,
-                    recursive_calls: &recursive_calls,
-                    rejected: &rejected,
-                    self_calls: &self_calls,
+                    shared_functions,
+                    recursive_calls,
+                    rejected,
+                    self_calls,
+                    loop_bounds,
                     frames: Vec::new(),
                     frame_functions: Default::default(),
                 };
-                lower_legacy_process(
+                let mut process = lower_process(
                     id,
-                    test.root,
-                    Some(format!("{root_path}::<legacy>")),
-                    span,
-                    ProcessActivation::TimeZero,
-                    &legacy_items,
+                    owner,
+                    // Unlabeled, a hardware item is named for the first signal
+                    // it writes, as a combinational one always was.
+                    // Named once what it writes is known (`finish_items`).
+                    item.label.clone(),
+                    item.span,
+                    // Reactive from the start: a hardware write does not settle.
+                    ProcessActivation::Reactive {
+                        sensitivity: Vec::new(),
+                    },
+                    statements,
                     &mut context,
-                )
+                );
+                split_group_index_writes(&mut process, &mut context);
+                process
             };
-            process_ir.processes.push(lowered);
-            test_processes.push(id);
+            process.root = root;
+            process_ir.processes.push(process);
+            lowered.push(index);
         }
-
-        process_ir.tests.push(ProcessTest {
-            entity: test.entity,
-            root: test.root,
-            qualified_name: test.qualified_name.clone(),
-            span: test.span,
-            processes: test_processes,
-        });
+        lowered
     }
 
-    let hardware_offset = process_ir.processes.len() as u32;
-    for mut process in hardware_processes {
-        process.id = ProcessId(process.id.0 + hardware_offset);
-        if let Some(test) = process_ir
-            .tests
-            .iter_mut()
-            .find(|test| test.root == process.root)
-        {
-            test.processes.push(process.id);
+    /// Attach typed procedural behavior and an optional native-test plan to the
+    /// canonical hardware process product already built by source lowering.
+    ///
+    /// One explicit test process becomes one CFG. Legacy impl-scope test statements
+    /// remain one implicit foreground process so their existing sequential/`await`
+    /// behavior is preserved until the syntax is retired. Hardware CFGs retain
+    /// their existing values, control flow, and ownership for every compiler output.
+    ///
+    /// With `keep_calls`, for a debug build, each source call stays a call a
+    /// debugger stops in, even of a function of constants.
+    pub(crate) fn lower_tests(
+        &self,
+        plan: Option<&TestPlan>,
+        design: &mut Design,
+        sink: &mut crate::diag::DiagnosticSink,
+    ) -> Result<(), String> {
+        let (modules, resolved, typed, hierarchy, keep_calls) = (
+            self.modules,
+            self.resolved,
+            self.typed,
+            self.hierarchy,
+            self.keep_calls,
+        );
+        let (suffixes, constants, type_aliases) =
+            (&self.suffixes, &self.constants, &self.type_aliases);
+        let (functions, constant_integers) = (&self.functions, &self.constant_integers);
+        let (shared_functions, recursive_calls) = (&self.shared_functions, &self.recursive_calls);
+        let (rejected, self_calls) = (&self.rejected, &self.self_calls);
+        let loop_bounds = &self.loop_bounds;
+        // Hardware CFGs already exist from source hardware lowering. Retain their
+        // arena and ownership; lowering stimulus must never reconstruct hardware
+        // from a scheduler view. Procedural entries stay before hardware entries
+        // to preserve the runtime's foreground/clock dispatch order.
+        let mut process_ir = std::mem::take(&mut design.process_ir);
+        let hardware_processes = std::mem::take(&mut process_ir.processes);
+        // The hardware's locals name their processes, which move behind the
+        // tests': out of the way of the ids those are lowered with first.
+        let hardware_values = process_ir.values.len();
+        for value in &mut process_ir.values {
+            if let ProcessValueKind::Local { process, .. } = &mut value.kind {
+                process.0 += PARKED;
+            }
         }
-        process_ir.processes.push(process);
-    }
 
-    // Hardware items whose loops do not unroll run as procedural CFGs,
-    // re-evaluated whenever a signal they read changes.
-    for item in &design.procedural_items {
-        let Some((root, owner)) = instance_at(hierarchy, &item.path) else {
-            continue;
-        };
-        let entity = hierarchy.instance(owner).entity_id;
-        let items = crate::testbench::implementation_items(modules, resolved, entity);
-        let statements = items.iter().find_map(|candidate| match candidate {
-            ImplItem::Process(process) if process.span == item.span => {
-                Some(process.body.stmts.clone())
-            }
-            ImplItem::Stmt(statement) if ast::stmt_span(statement) == item.span => {
-                Some(vec![statement.clone()])
-            }
-            // A statement a generate built, its loop values written in.
-            // A concurrent one reads the generate's block locals it names
-            // (`let s: T = a[k] + 1; y[k] = s;`): they open the item.
-            ImplItem::Stmt(statement) => generate_leaf(statement, item.span).map(|(leaf, lets)| {
-                let written = |statement: &Stmt| {
-                    (item.bindings.iter()).fold(statement.clone(), |statement, (name, value)| {
-                        crate::ir::subst_stmt(&statement, name, *value)
-                    })
-                };
-                match written(leaf) {
-                    Stmt::Process(process) => process.body.stmts,
-                    statement => {
-                        let mut read =
-                            crate::syntax::pretty::print_stmts(std::slice::from_ref(&statement));
-                        let mut opening = Vec::new();
-                        for local in lets.into_iter().rev() {
-                            let Stmt::Let(declaration) = local else {
-                                continue;
-                            };
-                            if super::block_locals::mentions_name(&read, &declaration.name.text) {
-                                read.push_str(&crate::syntax::pretty::print_stmts(
-                                    std::slice::from_ref(local),
-                                ));
-                                opening.push(written(local));
-                            }
-                        }
-                        opening.reverse();
-                        opening.push(statement);
-                        opening
-                    }
-                }
-            }),
-            _ => None,
-        });
-        let Some(statements) = statements else {
-            continue;
-        };
-        let statements = statements.as_slice();
-        let id = ProcessId(process_ir.processes.len() as u32);
-        // The instance's parameters fold as constants (`unsigned<W>`).
-        let mut instance_integers = constant_integers.clone();
-        for (name, value) in &hierarchy.instance(owner).params {
-            if let crate::elab::ParamValue::Int(value) = value {
-                instance_integers.insert(name.clone(), *value as i64);
-            }
-        }
-        // An impl may name them its own way (`impl<M: integer> Reg<M>` of
-        // `entity Reg<W>`): its names take them by position.
-        let declared = modules
-            .iter()
-            .flat_map(|module| &module.items)
-            .find_map(|candidate| match candidate {
-                ast::Item::Entity(declaration)
-                    if resolved.declared(declaration.name.span) == Some(entity) =>
-                {
-                    Some(declaration)
-                }
-                _ => None,
-            });
-        let implementation =
-            modules
-                .iter()
-                .flat_map(|module| &module.items)
-                .find_map(|candidate| match candidate {
-                    ast::Item::Impl(implementation)
-                        if implementation
-                            .items
-                            .iter()
-                            .any(|candidate| match candidate {
-                                ImplItem::Process(process) => process.span == item.span,
-                                ImplItem::Stmt(statement) => ast::stmt_span(statement) == item.span,
-                                _ => false,
-                            }) =>
-                    {
-                        Some(implementation)
-                    }
-                    _ => None,
-                });
-        if let (Some(declared), Some(ast::Type::Generic { args, .. })) = (
-            declared,
-            implementation.map(|implementation| &implementation.target),
-        ) {
-            for (parameter, argument) in declared.params.params.iter().zip(args) {
-                let ast::GenericArg::Positional(ast::Expr::Path(path)) = argument else {
-                    continue;
-                };
-                let [binder] = path.segments.as_slice() else {
-                    continue;
-                };
-                if let Some(&value) = instance_integers.get(&parameter.name.text) {
-                    instance_integers.insert(binder.text.clone(), value);
-                }
-            }
-        }
-        let mut process = {
-            let mut context = LoweringContext {
-                keep_calls,
+        for test in plan.into_iter().flat_map(|plan| &plan.tests) {
+            let root_path = hierarchy.root_path(test.root);
+            let items = crate::testbench::implementation_items(modules, resolved, test.entity);
+            let mut test_processes = Vec::new();
+            let mut legacy_items = Vec::new();
+
+            register_test_storages(
+                &items,
                 modules,
                 resolved,
                 typed,
-                design,
                 hierarchy,
-                root_path: &item.path,
-                aliases: &item.aliases,
-                process_ir: &mut process_ir,
-                suffixes: &suffixes,
-                constants: &constants,
-                type_aliases: &type_aliases,
-                constant_stack: std::collections::HashSet::new(),
-                functions: &functions,
-                constant_integers: &instance_integers,
-                value_bindings: Vec::new(),
-                constant_lets: Default::default(),
-                sized_struct_bases: Default::default(),
-                family_leaves: Default::default(),
-                qualified_types: Vec::new(),
-                type_bindings: Vec::new(),
-                family_locals: std::collections::HashMap::new(),
-                shared_calls: std::collections::HashMap::new(),
-                self_formats: Vec::new(),
-
-                widening: std::collections::HashSet::new(),
-                inline_self_values: Vec::new(),
-                inline_return_types: Vec::new(),
-                inline_return_blocks: Vec::new(),
-                inline_functions: std::collections::HashSet::new(),
-                inline_scope: None,
-                inline_value_locals: Vec::new(),
-                inline_value_branches: Vec::new(),
-                cfg_call_cache: Vec::new(),
-                shown_calls: Vec::new(),
-                shared_functions: &shared_functions,
-                recursive_calls: &recursive_calls,
-                rejected: &rejected,
-                self_calls: &self_calls,
-                frames: Vec::new(),
-                frame_functions: Default::default(),
-            };
-            let mut process = lower_process(
-                id,
-                owner,
-                // Unlabeled, a hardware item is named for the first signal
-                // it writes, as a combinational one always was.
-                Some(item.label.clone().unwrap_or_else(|| {
-                    match (item.writes.iter().chain(&item.registers)).next() {
-                        Some(signal) => format!(
-                            "{}::<hardware:{}>",
-                            item.path, design.signals[signal.0 as usize].path
-                        ),
-                        _ => format!("{}::<procedural:{}>", item.path, id.0),
-                    }
-                })),
-                item.span,
-                // Reactive from the start: a hardware write does not settle.
-                ProcessActivation::Reactive {
-                    sensitivity: Vec::new(),
-                },
-                statements,
-                &mut context,
+                test.root,
+                &root_path,
+                design,
+                &mut process_ir,
             );
-            split_group_index_writes(&mut process, &mut context);
-            process
-        };
-        process.root = root;
-        redirect_contributions(&mut process, &item.contributions, &mut process_ir);
-        start_neutral(&mut process, &item.neutral, design, &mut process_ir);
-        process.activation = ProcessActivation::Reactive {
-            sensitivity: procedural_sensitivity(&process, &process_ir, design),
-        };
-        if let Some(test) = process_ir.tests.iter_mut().find(|test| test.root == root) {
-            test.processes.push(id);
-        }
-        process_ir.processes.push(process);
-    }
 
-    for diagnostic in rejected.into_inner() {
-        sink.emit(diagnostic);
-    }
-    let mut reported = std::collections::HashSet::new();
-    for (name, call, function, polymorphic) in recursive_calls.into_inner() {
-        if polymorphic && reported.insert(function) {
-            sink.emit(
+            // Legacy bare testbench statements and declarations form one
+            // source-ordered implicit process. Keep a
+            // declaration before the first statement as reset state, but do not
+            // hoist a later initializer across an earlier statement/await. DUT
+            // instance declarations are not Process storage and stay outside this
+            // legacy ordering rule.
+            let mut saw_legacy_statement = false;
+            let mut ordered_initializers = std::collections::HashSet::new();
+            for item in &items {
+                match item {
+                    ImplItem::Stmt(statement)
+                        if !crate::testbench::is_clock_statement(statement) =>
+                    {
+                        saw_legacy_statement = true;
+                    }
+                    ImplItem::Let(declaration)
+                        if saw_legacy_statement && declaration.value.is_some() =>
+                    {
+                        let Some(definition) = resolved.declared(declaration.name.span) else {
+                            continue;
+                        };
+                        if process_ir.storages.iter().any(|storage| {
+                            storage.owner == test.root && storage.source == Some(definition)
+                        }) {
+                            ordered_initializers.insert(definition);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // Initializers are ordinary canonical CFGs with an earlier activation
+            // boundary. Their locals, returned calls and suspension are real state,
+            // never an expression evaluated against a fake process id.
+            let mut initializer_process = ProcessCfg {
+                id: ProcessId(process_ir.processes.len() as u32),
+                root: test.root,
+                owner: test.root,
+                label: Some(format!("{root_path}::<initializers>")),
+                span: test.span,
+                activation: ProcessActivation::Initialization,
+                region: ProcessRegion::Procedural,
+                entry: ProcessBlockId(0),
+                inline_calls: Vec::new(),
+                locals: Vec::new(),
+                blocks: vec![ProcessBlock::empty(ProcessBlockId(0))],
+            };
+            let initializers = items
+                .iter()
+                .filter_map(|item| match item {
+                    ImplItem::Let(declaration) if declaration.value.is_some() => Some(declaration),
+                    _ => None,
+                })
+                .filter(|declaration| {
+                    resolved
+                        .declared(declaration.name.span)
+                        .is_some_and(|definition| {
+                            !ordered_initializers.contains(&definition)
+                                && process_ir.storages.iter().any(|storage| {
+                                    storage.owner == test.root && storage.source == Some(definition)
+                                })
+                        })
+                })
+                .collect::<Vec<_>>();
+            {
+                let mut context = LoweringContext {
+                    keep_calls,
+                    modules,
+                    resolved,
+                    typed,
+                    design,
+                    hierarchy,
+                    root_path: &root_path,
+                    aliases: &[],
+                    process_ir: &mut process_ir,
+                    suffixes,
+                    constants,
+                    type_aliases,
+                    constant_stack: std::collections::HashSet::new(),
+                    functions,
+                    constant_integers,
+                    value_bindings: Vec::new(),
+                    constant_lets: Default::default(),
+                    sized_struct_bases: Default::default(),
+                    family_leaves: Default::default(),
+                    qualified_types: Vec::new(),
+                    type_bindings: Vec::new(),
+                    family_locals: std::collections::HashMap::new(),
+                    shared_calls: std::collections::HashMap::new(),
+                    self_formats: Vec::new(),
+
+                    widening: std::collections::HashSet::new(),
+                    inline_self_values: Vec::new(),
+                    inline_return_types: Vec::new(),
+                    inline_return_blocks: Vec::new(),
+                    inline_functions: std::collections::HashSet::new(),
+                    inline_scope: None,
+                    inline_value_locals: Vec::new(),
+                    inline_value_branches: Vec::new(),
+                    cfg_call_cache: Vec::new(),
+                    shown_calls: Vec::new(),
+                    shared_functions,
+                    recursive_calls,
+                    rejected,
+                    self_calls,
+                    loop_bounds,
+                    frames: Vec::new(),
+                    frame_functions: Default::default(),
+                };
+                let mut block = ProcessBlockId(0);
+                for declaration in initializers {
+                    block = lower_ordered_storage_initializer(
+                        declaration,
+                        &mut context,
+                        &mut initializer_process,
+                        block,
+                    )
+                    .expect("registered initializer storage");
+                }
+                cfg_calls::lower_value_calls(&mut initializer_process, &mut context);
+            }
+            if !initializer_process.blocks[0].instructions.is_empty()
+                || initializer_process.blocks.len() > 1
+            {
+                test_processes.push(initializer_process.id);
+                process_ir.processes.push(initializer_process);
+            }
+
+            for item in &items {
+                match item {
+                    ImplItem::Process(process) => {
+                        let id = ProcessId(process_ir.processes.len() as u32);
+                        let label = process
+                            .label
+                            .as_ref()
+                            .map(|label| format!("{root_path}::{}", label.text));
+                        let activation = process_activation(
+                            &process.body.stmts,
+                            &root_path,
+                            design,
+                            resolved,
+                            test.root,
+                            &process_ir,
+                        );
+                        let lowered = {
+                            let mut context = LoweringContext {
+                                keep_calls,
+                                modules,
+                                resolved,
+                                typed,
+                                design,
+                                hierarchy,
+                                root_path: &root_path,
+                                aliases: &[],
+                                process_ir: &mut process_ir,
+                                suffixes,
+                                constants,
+                                type_aliases,
+                                constant_stack: std::collections::HashSet::new(),
+                                functions,
+                                constant_integers,
+                                value_bindings: Vec::new(),
+                                constant_lets: Default::default(),
+                                sized_struct_bases: Default::default(),
+                                family_leaves: Default::default(),
+                                qualified_types: Vec::new(),
+                                type_bindings: Vec::new(),
+                                family_locals: std::collections::HashMap::new(),
+                                shared_calls: std::collections::HashMap::new(),
+                                self_formats: Vec::new(),
+
+                                widening: std::collections::HashSet::new(),
+                                inline_self_values: Vec::new(),
+                                inline_return_types: Vec::new(),
+                                inline_return_blocks: Vec::new(),
+                                inline_functions: std::collections::HashSet::new(),
+                                inline_scope: None,
+                                inline_value_locals: Vec::new(),
+                                inline_value_branches: Vec::new(),
+                                cfg_call_cache: Vec::new(),
+                                shown_calls: Vec::new(),
+                                shared_functions,
+                                recursive_calls,
+                                rejected,
+                                self_calls,
+                                loop_bounds,
+                                frames: Vec::new(),
+                                frame_functions: Default::default(),
+                            };
+                            lower_process(
+                                id,
+                                test.root,
+                                label,
+                                process.span,
+                                activation,
+                                &process.body.stmts,
+                                &mut context,
+                            )
+                        };
+                        process_ir.processes.push(lowered);
+                        test_processes.push(id);
+                    }
+                    ImplItem::Stmt(statement)
+                        if crate::testbench::is_clock_statement(statement) =>
+                    {
+                        // Legacy impl-scope syntax still denotes a concurrent
+                        // clock process. Keeping it in the foreground statement
+                        // list would make Process IR lose the scheduling boundary.
+                        // Give it an ordinary reactive CFG now.
+                        let id = ProcessId(process_ir.processes.len() as u32);
+                        let statements = std::slice::from_ref(statement);
+                        let activation = process_activation(
+                            statements,
+                            &root_path,
+                            design,
+                            resolved,
+                            test.root,
+                            &process_ir,
+                        );
+                        let lowered = {
+                            let mut context = LoweringContext {
+                                keep_calls,
+                                modules,
+                                resolved,
+                                typed,
+                                design,
+                                hierarchy,
+                                root_path: &root_path,
+                                aliases: &[],
+                                process_ir: &mut process_ir,
+                                suffixes,
+                                constants,
+                                type_aliases,
+                                constant_stack: std::collections::HashSet::new(),
+                                functions,
+                                constant_integers,
+                                value_bindings: Vec::new(),
+                                constant_lets: Default::default(),
+                                sized_struct_bases: Default::default(),
+                                family_leaves: Default::default(),
+                                qualified_types: Vec::new(),
+                                type_bindings: Vec::new(),
+                                family_locals: std::collections::HashMap::new(),
+                                shared_calls: std::collections::HashMap::new(),
+                                self_formats: Vec::new(),
+
+                                widening: std::collections::HashSet::new(),
+                                inline_self_values: Vec::new(),
+                                inline_return_types: Vec::new(),
+                                inline_return_blocks: Vec::new(),
+                                inline_functions: std::collections::HashSet::new(),
+                                inline_scope: None,
+                                inline_value_locals: Vec::new(),
+                                inline_value_branches: Vec::new(),
+                                cfg_call_cache: Vec::new(),
+                                shown_calls: Vec::new(),
+                                shared_functions,
+                                recursive_calls,
+                                rejected,
+                                self_calls,
+                                loop_bounds,
+                                frames: Vec::new(),
+                                frame_functions: Default::default(),
+                            };
+                            lower_process(
+                                id,
+                                test.root,
+                                Some(format!("{root_path}::<clock:{}>", id.0)),
+                                ast::stmt_span(statement),
+                                activation,
+                                statements,
+                                &mut context,
+                            )
+                        };
+                        process_ir.processes.push(lowered);
+                        test_processes.push(id);
+                    }
+                    ImplItem::Stmt(_) => legacy_items.push(*item),
+                    ImplItem::Let(declaration)
+                        if instance_has_runtime_connections(declaration, resolved) =>
+                    {
+                        legacy_items.push(*item);
+                    }
+                    ImplItem::Let(declaration)
+                        if resolved
+                            .declared(declaration.name.span)
+                            .is_some_and(|definition| {
+                                ordered_initializers.contains(&definition)
+                            }) =>
+                    {
+                        legacy_items.push(*item);
+                    }
+                    ImplItem::Type { .. } => {}
+                    ImplItem::Const(_)
+                    | ImplItem::Fn(_)
+                    | ImplItem::ModeField { .. }
+                    | ImplItem::Let(_)
+                    | ImplItem::AttrBinding(_)
+                    | ImplItem::Attr(_)
+                    | ImplItem::Block(_) => {}
+                }
+            }
+
+            if !legacy_items.is_empty() {
+                let id = ProcessId(process_ir.processes.len() as u32);
+                let span = legacy_items
+                    .first()
+                    .map(|item| match item {
+                        ImplItem::Stmt(statement) => ast::stmt_span(statement),
+                        ImplItem::Let(declaration) => declaration.span,
+                        _ => test.span,
+                    })
+                    .unwrap_or(test.span);
+                let lowered = {
+                    let mut context = LoweringContext {
+                        keep_calls,
+                        modules,
+                        resolved,
+                        typed,
+                        design,
+                        hierarchy,
+                        root_path: &root_path,
+                        aliases: &[],
+                        process_ir: &mut process_ir,
+                        suffixes,
+                        constants,
+                        type_aliases,
+                        constant_stack: std::collections::HashSet::new(),
+                        functions,
+                        constant_integers,
+                        value_bindings: Vec::new(),
+                        constant_lets: Default::default(),
+                        sized_struct_bases: Default::default(),
+                        family_leaves: Default::default(),
+                        qualified_types: Vec::new(),
+                        type_bindings: Vec::new(),
+                        family_locals: std::collections::HashMap::new(),
+                        shared_calls: std::collections::HashMap::new(),
+                        self_formats: Vec::new(),
+
+                        widening: std::collections::HashSet::new(),
+                        inline_self_values: Vec::new(),
+                        inline_return_types: Vec::new(),
+                        inline_return_blocks: Vec::new(),
+                        inline_functions: std::collections::HashSet::new(),
+                        inline_scope: None,
+                        inline_value_locals: Vec::new(),
+                        inline_value_branches: Vec::new(),
+                        cfg_call_cache: Vec::new(),
+                        shown_calls: Vec::new(),
+                        shared_functions,
+                        recursive_calls,
+                        rejected,
+                        self_calls,
+                        loop_bounds,
+                        frames: Vec::new(),
+                        frame_functions: Default::default(),
+                    };
+                    lower_legacy_process(
+                        id,
+                        test.root,
+                        Some(format!("{root_path}::<legacy>")),
+                        span,
+                        ProcessActivation::TimeZero,
+                        &legacy_items,
+                        &mut context,
+                    )
+                };
+                process_ir.processes.push(lowered);
+                test_processes.push(id);
+            }
+
+            process_ir.tests.push(ProcessTest {
+                entity: test.entity,
+                root: test.root,
+                qualified_name: test.qualified_name.clone(),
+                span: test.span,
+                processes: test_processes,
+            });
+        }
+
+        let hardware_offset = process_ir.processes.len() as u32;
+        for mut process in hardware_processes {
+            process.id = ProcessId(process.id.0 + hardware_offset);
+            if let Some(test) = process_ir
+                .tests
+                .iter_mut()
+                .find(|test| test.root == process.root)
+            {
+                test.processes.push(process.id);
+            }
+            process_ir.processes.push(process);
+        }
+
+        for value in &mut process_ir.values[..hardware_values] {
+            if let ProcessValueKind::Local { process, .. } = &mut value.kind {
+                process.0 = process.0 - PARKED + hardware_offset;
+            }
+        }
+
+        for diagnostic in self.rejected.take() {
+            sink.emit(diagnostic);
+        }
+        let mut reported = std::collections::HashSet::new();
+        for (name, call, function, polymorphic) in self.recursive_calls.take() {
+            if polymorphic && reported.insert(function) {
+                sink.emit(
                 crate::diag::Diagnostic::error(format!(
                     "`{name}` calls itself with arguments of other types, so it has no finite expansion"
                 ))
@@ -2741,8 +2855,8 @@ pub fn lower(
                      types, without end; recurse with the types it was called with",
                 ),
             );
-        } else if reported.insert(function) {
-            sink.emit(
+            } else if reported.insert(function) {
+                sink.emit(
                 crate::diag::Diagnostic::error(format!(
                     "`{name}` calls itself, directly or through other calls, and cannot keep a frame"
                 ))
@@ -2755,34 +2869,79 @@ pub fn lower(
                      local argument only; pass a local, or write the recursion as a loop",
                 ),
             );
+            }
         }
-    }
 
-    split_struct_writes(&mut process_ir, design);
-    // A value of an array of vectors or structs, or one holding such an array,
-    // is as wide as the fields it is stored in, whatever its type counts.
-    let widths: Vec<Option<u32>> = (0..process_ir.values.len() as u32)
-        .map(|id| {
-            process_value_source_layout(ProcessValueId(id), &process_ir)
-                .filter(|layout| layout.holds_composite())
-                .and_then(SourceLayout::packed_width)
-        })
-        .collect();
-    for (value, width) in process_ir.values.iter_mut().zip(widths) {
-        value.bit_width = width.or(value.bit_width);
+        split_struct_writes(&mut process_ir, design);
+        // A value of an array of vectors or structs, or one holding such an array,
+        // is as wide as the fields it is stored in, whatever its type counts.
+        let widths: Vec<Option<u32>> = (0..process_ir.values.len() as u32)
+            .map(|id| {
+                process_value_source_layout(ProcessValueId(id), &process_ir)
+                    .filter(|layout| layout.holds_composite())
+                    .and_then(SourceLayout::packed_width)
+            })
+            .collect();
+        for (value, width) in process_ir.values.iter_mut().zip(widths) {
+            value.bit_width = width.or(value.bit_width);
+        }
+        // Backends look calls up by value (`ProcessIr::call_of`).
+        process_ir.calls.sort_unstable_by_key(|call| call.value.0);
+        // A debugger steps through a testbench as it is written.
+        if !keep_calls {
+            crate::ir::reduce_processes(&mut process_ir);
+        }
+        design.process_ir = process_ir;
+        if !keep_calls {
+            crate::ir::mark_known_locals(design);
+        }
+        crate::ir::companions::settle_procedural_companions(design);
+        crate::ir::derive_scheduler_forms(design).map_err(|error| error.message)
     }
-    // Backends look calls up by value (`ProcessIr::call_of`).
-    process_ir.calls.sort_unstable_by_key(|call| call.value.0);
-    // A debugger steps through a testbench as it is written.
-    if !keep_calls {
-        crate::ir::reduce_processes(&mut process_ir);
+}
+
+/// Finish the item processes of `design` in `process_ir`, the processes from
+/// `first` on, each of the item `items` names: point its writes of a resolved
+/// signal at its contribution, start it from the neutral value, name it for
+/// what it writes, and wake it on what it reads. Needs what resolution made
+/// of the items' writes, so it runs after it.
+pub(crate) fn finish_items(
+    design: &Design,
+    process_ir: &mut ProcessIr,
+    first: usize,
+    items: &[usize],
+) {
+    for (at, &index) in items.iter().enumerate() {
+        let item = &design.procedural_items[index];
+        let at = first + at;
+        // Out of the arena while it is rewritten, as it was while lowered.
+        let empty = ProcessCfg {
+            blocks: Vec::new(),
+            locals: Vec::new(),
+            inline_calls: Vec::new(),
+            label: None,
+            activation: ProcessActivation::Initialization,
+            ..process_ir.processes[at]
+        };
+        let mut process = std::mem::replace(&mut process_ir.processes[at], empty);
+        // Unlabeled, a hardware item is named for the first signal it
+        // writes, as a combinational one always was.
+        if process.label.is_none() {
+            process.label = Some(match (item.writes.iter().chain(&item.registers)).next() {
+                Some(signal) => format!(
+                    "{}::<hardware:{}>",
+                    item.path, design.signals[signal.0 as usize].path
+                ),
+                _ => format!("{}::<procedural:{}>", item.path, process.id.0),
+            });
+        }
+        redirect_contributions(&mut process, &item.contributions, process_ir);
+        start_neutral(&mut process, &item.neutral, design, process_ir);
+        process.activation = ProcessActivation::Reactive {
+            sensitivity: procedural_sensitivity(&process, process_ir, design),
+        };
+        process_ir.processes[at] = process;
     }
-    design.process_ir = process_ir;
-    if !keep_calls {
-        crate::ir::mark_known_locals(design);
-    }
-    crate::ir::companions::settle_procedural_companions(design);
-    crate::ir::derive_scheduler_forms(design).map_err(|error| error.message)
 }
 
 /// Register persistent state declared by one test root and connect each
@@ -9504,6 +9663,7 @@ fn lower_match(
         scrutinee,
         arms: arms.clone(),
         fallback,
+        covered: context.typed.covers_match(statement.span),
     };
 
     let mut tails = Vec::new();
@@ -10215,7 +10375,7 @@ fn lower_guarded_match(
     let mut fell_through = true;
     // A tuple match the checker proved covered has no fall-through: its
     // last arm is what remains.
-    let covered = context.typed.covers_tuple_match(statement.span);
+    let covered = context.typed.covers_match(statement.span);
     for (index, arm) in statement.arms.iter().enumerate() {
         let body = process.push_block();
         let last = covered && index + 1 == statement.arms.len();
@@ -10359,6 +10519,10 @@ fn lower_for(
     });
     if let (ast::Expr::Range { lo, hi, .. }, false) = (iterable, context.frames.is_empty()) {
         return lower_framed_range_for(local, lo, hi, body, span, context, process, block);
+    }
+    if let ast::Expr::Range { lo, hi, .. } = iterable {
+        let bounds = (ast::expr_span(lo), ast::expr_span(hi));
+        context.loop_bounds.borrow_mut().insert(span, bounds);
     }
 
     let iterable = value_ref(iterable, process, context);
@@ -22192,6 +22356,7 @@ mod tests {
             recursive_calls: &std::cell::RefCell::new(Vec::new()),
             rejected: &std::cell::RefCell::new(Vec::new()),
             self_calls: &std::cell::RefCell::new(std::collections::HashSet::new()),
+            loop_bounds: &std::cell::RefCell::new(LoopBounds::new()),
             frames: Vec::new(),
             frame_functions: Default::default(),
         };
@@ -22296,20 +22461,19 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
-        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lower(
+        let (design, lowered) = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
             &hierarchy,
             Some(&plan),
-            &mut design,
             &mut sink,
+            std::path::Path::new(""),
             false,
-        )
-        .expect("hardware scheduler view derives from Process IR");
+        );
+        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+
+        lowered.expect("hardware scheduler view derives from Process IR");
         assert!(design
             .process_ir
             .validate(design.signals.len() as u32)
@@ -22694,20 +22858,19 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
-        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lower(
+        let (design, lowered) = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
             &hierarchy,
             Some(&plan),
-            &mut design,
             &mut sink,
+            std::path::Path::new(""),
             false,
-        )
-        .expect("hardware scheduler view derives from Process IR");
+        );
+        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+
+        lowered.expect("hardware scheduler view derives from Process IR");
 
         let formatted = design
             .process_ir
@@ -22800,20 +22963,19 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
-        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lower(
+        let (design, lowered) = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
             &hierarchy,
             Some(&plan),
-            &mut design,
             &mut sink,
+            std::path::Path::new(""),
             false,
-        )
-        .expect("hardware scheduler view derives from Process IR");
+        );
+        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+
+        lowered.expect("hardware scheduler view derives from Process IR");
         let link = design
             .process_ir
             .storages
@@ -22860,23 +23022,21 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
-        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-        // The item is simulated as a process: the CFG lowering builds it,
-        // with or without a test plan.
-        assert!(design.process_ir.processes.is_empty());
-        assert_eq!(design.procedural_items.len(), 1);
-        lower(
+        let (design, lowered) = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
             &hierarchy,
             None,
-            &mut design,
-            &mut DiagnosticSink::new(),
+            &mut sink,
+            std::path::Path::new(""),
             false,
-        )
-        .expect("hardware scheduler view derives from Process IR");
+        );
+        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+        // The item is simulated as a process: the CFG lowering builds it,
+        // with or without a test plan.
+        assert_eq!(design.procedural_items.len(), 1);
+        lowered.expect("hardware scheduler view derives from Process IR");
         assert!(design.process_ir.tests.is_empty());
         assert_eq!(design.process_ir.processes.len(), 1);
         let process = &design.process_ir.processes[0];
@@ -22934,20 +23094,19 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
-        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lower(
+        let (design, lowered) = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
             &hierarchy,
             Some(&plan),
-            &mut design,
             &mut sink,
+            std::path::Path::new(""),
             false,
-        )
-        .expect("hardware scheduler view derives from Process IR");
+        );
+        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+
+        lowered.expect("hardware scheduler view derives from Process IR");
 
         assert!(design.process_ir.values.iter().any(|value| matches!(
             value.kind,
@@ -23013,20 +23172,19 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
-        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lower(
+        let (design, lowered) = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
             &hierarchy,
             Some(&plan),
-            &mut design,
             &mut sink,
+            std::path::Path::new(""),
             false,
-        )
-        .expect("hardware scheduler view derives from Process IR");
+        );
+        assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+
+        lowered.expect("hardware scheduler view derives from Process IR");
 
         assert_eq!(
             design.process_ir.value_layouts.len(),

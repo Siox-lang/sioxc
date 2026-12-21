@@ -1204,6 +1204,7 @@ impl<'a> Reducer<'a> {
             scrutinee,
             arms,
             fallback,
+            ..
         } = terminator
         else {
             return None;
@@ -1258,12 +1259,14 @@ impl<'a> Reducer<'a> {
                     scrutinee,
                     arms,
                     fallback,
+                    covered,
                 } => {
                     let decided = self.decided_arm(
                         &ProcessTerminator::Match {
                             scrutinee,
                             arms: arms.clone(),
                             fallback,
+                            covered,
                         },
                         &env,
                     );
@@ -1277,6 +1280,7 @@ impl<'a> Reducer<'a> {
                             },
                             arms,
                             fallback,
+                            covered,
                         },
                     }
                 }
@@ -1521,6 +1525,7 @@ impl<'a> Reducer<'a> {
                     scrutinee,
                     arms,
                     fallback,
+                    ..
                 } => (
                     *scrutinee,
                     arms.iter().map(|arm| arm.block).chain(*fallback).collect(),

@@ -1871,8 +1871,8 @@ impl<'a> Lowering<'a> {
             &computed,
             &layouts,
         );
-        // What the lints read of the procedural items too.
-        let drafts = [&mut self.hardware, &mut self.deferred, &mut self.combined];
+        // What the loop lint reads of the elements apart too.
+        let drafts = [&mut self.hardware, &mut self.combined];
         for expression in drafts.into_iter().flat_map(HardwareDraft::expressions_mut) {
             arena.remap_expression(expression, &mapped);
         }
