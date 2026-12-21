@@ -674,13 +674,14 @@ impl<'i, 'a> Source<'i, 'a> {
         }) {
             // A packed word (`MASK: unsigned<64> = 1 << 63`) is evaluated at
             // its declared width by the interpreter, like any typed constant.
-            // So is a vector family's bit pattern (`Word<4> = "10XZ"`).
-            if !self.supported_constant(&constant.ty)
-                && (self.packed_word_index(&constant.ty).is_none()
-                    || !self.closed_word(&constant.value, true, &mut HashSet::new()))
-                && (self.vector_family_index(&constant.ty).is_none()
-                    || !self.bits_literal(&constant.value, &mut HashSet::new()))
-            {
+            // So is a vector family's bit pattern (`Word<4> = "10XZ"`), and a
+            // table of them (`[Word<4>; 2] = ["1010", "X01Z"]`).
+            let folds = self.supported_constant(&constant.ty)
+                || (self.packed_word_index(&constant.ty).is_some()
+                    && self.closed_word(&constant.value, true, &mut HashSet::new()))
+                || (self.family_elements(&constant.ty)
+                    && self.written_bits(&constant.ty, &constant.value));
+            if !folds {
                 return None;
             }
             return Some(Binding::TypedExpression {
@@ -690,6 +691,22 @@ impl<'i, 'a> Source<'i, 'a> {
         }
         let (owner, variant) = self.declarations.enum_variant(path)?;
         Some(Binding::Value(Value::Variant { owner, variant }))
+    }
+
+    /// Whether `ty` is a sized vector family or a table of them, at any depth.
+    fn family_elements(&self, ty: &Type) -> bool {
+        self.vector_family_index(ty).is_some()
+            || self
+                .declarations
+                .normalize_type(ty)
+                .is_some_and(|normalized| match normalized.as_ref() {
+                    Type::Indexed {
+                        base,
+                        vector: false,
+                        ..
+                    } => self.family_elements(base),
+                    _ => false,
+                })
     }
 
     /// A constant's type the interpreter folds: a supported type, or an
@@ -830,6 +847,34 @@ impl<'i, 'a> Source<'i, 'a> {
                 let closed = self.bits_literal(&constant.value, active);
                 active.remove(&owner);
                 closed
+            }
+            // An element or slice of a constant whose patterns are all
+            // written: `T[1]` of a table, `W[2..1]`, `T[1][2..1]`.
+            Expr::Index { base, .. } => {
+                let mut root = base.as_ref();
+                while let Expr::Index { base, .. } = root {
+                    root = base;
+                }
+                let Expr::Path(path) = root else {
+                    return false;
+                };
+                let Some((owner, constant)) =
+                    self.resolved().resolved(path.span).and_then(|owner| {
+                        let constant = self
+                            .declarations
+                            .constant(owner)
+                            .or_else(|| self.functions?.constant(owner))?;
+                        Some((owner, constant))
+                    })
+                else {
+                    return false;
+                };
+                if !active.insert(owner) {
+                    return false;
+                }
+                let written = self.written_bits_in(&constant.ty, &constant.value, active);
+                active.remove(&owner);
+                written
             }
             _ => false,
         }
