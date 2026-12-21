@@ -1068,23 +1068,31 @@ impl<'a> Lowering<'a> {
                 // unrolls it: each statement it builds, its loop values
                 // written in, is an item of its own (VHDL's `for … generate`).
                 let leaves = match item {
-                    ast::ImplItem::Stmt(statement) => self.generate_leaves(statement, env),
+                    ast::ImplItem::Stmt(statement) => self.generate_leaves(statement),
                     _ => None,
                 };
                 match leaves {
-                    Some((leaves, untaken)) => {
-                        for block in &untaken {
+                    Some(leaves) => {
+                        for block in &leaves.untaken {
                             self.mark_unbuilt(block);
                         }
-                        for (leaf, bindings) in leaves {
-                            let leaf = match leaf {
+                        for placed in &leaves.placed {
+                            self.check_indices(placed);
+                        }
+                        for leaf in leaves.built {
+                            let item = match leaf.statement {
                                 ast::Stmt::Process(process) => ast::ImplItem::Process(process),
                                 statement => ast::ImplItem::Stmt(statement),
                             };
-                            self.lower_impl_item(&leaf, env, bindings);
+                            self.lower_impl_item(&item, leaf.bindings, leaf.instances);
                         }
                     }
-                    None => self.lower_impl_item(item, env, Vec::new()),
+                    None => {
+                        if let ast::ImplItem::Stmt(statement) = item {
+                            self.reject_renamed_instance_reads(statement, false);
+                        }
+                        self.lower_impl_item(item, Vec::new(), Vec::new());
+                    }
                 }
             }
         }
@@ -1117,8 +1125,8 @@ impl<'a> Lowering<'a> {
     fn lower_impl_item(
         &mut self,
         item: &ast::ImplItem,
-        env: &HashMap<String, i64>,
         bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
     ) {
         match item {
             ast::ImplItem::Process(process) => {
@@ -1149,20 +1157,10 @@ impl<'a> Lowering<'a> {
                         format!("{}::{}", self.cur_instance_path, label.text),
                     );
                 }
-                // A generate that builds instances is structure:
-                // elaboration unrolls it, and its wiring is lowered here.
-                let mut built = Vec::new();
-                gather_generate(
-                    statement,
-                    env,
-                    &crate::elab::GenPath::default(),
-                    &self.entities,
-                    self.resolved,
-                    &self.free_fns,
-                    &mut built,
-                );
-                if !built.is_empty() {
-                    self.lower_stmt(statement, None);
+                // An instance placed in its array, `stage[1] = Sub { .. };`,
+                // is structure that elaboration built.
+                if self.places_instance(statement) {
+                    self.check_indices(statement);
                     return;
                 }
             }
@@ -1172,51 +1170,119 @@ impl<'a> Lowering<'a> {
         // writes is found from that process (`read_item_facts`). One of an
         // unbound generic parameter is analysed once it is instantiated.
         if !self.has_unbound_parameters() {
-            self.defer_procedural_item(item, bindings);
+            self.defer_procedural_item(item, bindings, instances);
         }
+    }
+
+    /// Report the indices of `statement` that are outside what they index,
+    /// constant as a generate's loop values have made them.
+    fn check_indices(&mut self, statement: &ast::Stmt) {
+        let mut outside = Vec::new();
+        self.collect_stmt_bad_indices(statement, &mut outside);
+        self.report_bad_indices(outside);
     }
 
     /// The statements a generate `statement` builds, elaborated: a `for`
     /// over a constant range unrolled with its value written in, the taken
     /// branch of an `if` on a constant, nested generates likewise, each
-    /// with the loop values it was built with. `None` for a statement that
-    /// is not such a generate, or one that builds instances, which is
-    /// structure.
-    fn generate_leaves(
-        &self,
-        statement: &ast::Stmt,
-        env: &HashMap<String, i64>,
-    ) -> Option<GenerateLeaves> {
-        let mut built = Vec::new();
-        gather_generate(
-            statement,
-            env,
-            &crate::elab::GenPath::default(),
-            &self.entities,
-            self.resolved,
-            &self.free_fns,
-            &mut built,
-        );
-        if !built.is_empty() {
-            return None;
-        }
-        let mut leaves = (Vec::new(), Vec::new());
-        self.elaborate_generate(
-            statement,
-            &mut self.cur_env.clone(),
-            &mut Vec::new(),
-            &mut leaves,
-        )
-        .then_some(leaves)
+    /// with the loop values it was built with. Its instances are structure
+    /// that elaboration built. `None` for a statement that is not such a
+    /// generate.
+    fn generate_leaves(&self, statement: &ast::Stmt) -> Option<GenerateLeaves> {
+        let mut leaves = GenerateLeaves::default();
+        let mut place = GeneratePlace {
+            env: self.cur_env.clone(),
+            bindings: Vec::new(),
+            instances: Vec::new(),
+        };
+        let at = crate::elab::GenPath::default();
+        self.elaborate_generate(statement, &mut place, &at, &mut leaves)
+            .then_some(leaves)
     }
 
-    /// Push what `statement` builds onto `leaves`, if it is a generate:
-    /// whether it was one.
+    /// Report what in `statement`, a generate lowered as one item for the
+    /// block locals it writes, reads an instance it declares where
+    /// elaboration names that by its place: in a loop (`s_0`) or under a
+    /// label (`tap.t`), `renamed` saying a generate around it does. One item
+    /// has one name for it, and each iteration's instance has its own.
+    fn reject_renamed_instance_reads(&self, statement: &ast::Stmt, renamed: bool) {
+        let mut blocks = Vec::new();
+        match statement {
+            ast::Stmt::For { body, .. } => blocks.push((body, true)),
+            ast::Stmt::If(conditional) => {
+                let renamed = renamed || conditional.label.is_some();
+                blocks.push((&conditional.then, renamed));
+                let mut otherwise = conditional.else_.as_deref();
+                while let Some(branch) = otherwise {
+                    otherwise = match branch {
+                        ast::ElseBranch::Block(block) => {
+                            blocks.push((block, renamed));
+                            None
+                        }
+                        ast::ElseBranch::If(nested) => {
+                            blocks.push((&nested.then, renamed));
+                            nested.else_.as_deref()
+                        }
+                    };
+                }
+            }
+            _ => return,
+        }
+        fn head(place: &ast::Expr) -> Option<&ast::Ident> {
+            match place {
+                ast::Expr::Path(path) => path.segments.first(),
+                ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => head(base),
+                _ => None,
+            }
+        }
+        for (block, renamed) in blocks {
+            for (at, nested) in block.stmts.iter().enumerate() {
+                let ast::Stmt::Let(declaration) = nested else {
+                    self.reject_renamed_instance_reads(nested, renamed);
+                    continue;
+                };
+                if !renamed
+                    || instance_let_parts(declaration, &self.entities, self.resolved).is_none()
+                {
+                    continue;
+                }
+                for later in &block.stmts[at + 1..] {
+                    crate::syntax::walk::walk_stmt(&mut later.clone(), &mut |expression| {
+                        let reads =
+                            head(expression).is_some_and(|name| name.text == declaration.name.text);
+                        if reads {
+                            self.unsupported_exprs.borrow_mut().push((
+                                crate::syntax::pretty::expr_string(expression),
+                                ast::expr_span(expression),
+                            ));
+                        }
+                        !reads
+                    });
+                }
+            }
+        }
+    }
+
+    /// Whether `statement` places an instance in its array:
+    /// `stage[1] = Sub { .. };` with `Sub` an entity.
+    fn places_instance(&self, statement: &ast::Stmt) -> bool {
+        let ast::Stmt::Assign {
+            value: ast::Expr::Construct { ty: Some(ty), .. },
+            ..
+        } = statement
+        else {
+            return false;
+        };
+        type_def_id(ty, self.resolved).is_some_and(|id| self.entities.contains_key(&id))
+    }
+
+    /// Push what `statement` builds at `at` onto `leaves`, if it is a
+    /// generate: whether it was one.
     fn elaborate_generate(
         &self,
         statement: &ast::Stmt,
-        env: &mut HashMap<String, i64>,
-        bindings: &mut Vec<(String, i64)>,
+        place: &mut GeneratePlace,
+        at: &crate::elab::GenPath,
         leaves: &mut GenerateLeaves,
     ) -> bool {
         // Block locals are immediate values: a block that writes its own
@@ -1226,77 +1292,113 @@ impl<'a> Lowering<'a> {
             return false;
         }
         let build = |block: &ast::Block,
-                     env: &mut HashMap<String, i64>,
-                     bindings: &mut Vec<(String, i64)>,
+                     place: &mut GeneratePlace,
+                     at: &crate::elab::GenPath,
                      leaves: &mut GenerateLeaves| {
+            // The block's instances, by the names elaboration built them
+            // under: its statements read them by the names they declare.
+            let outer = place.instances.len();
             for nested in &block.stmts {
+                let ast::Stmt::Let(declaration) = nested else {
+                    continue;
+                };
+                if instance_let_parts(declaration, &self.entities, self.resolved).is_some() {
+                    let name = &declaration.name.text;
+                    place.instances.push((name.clone(), at.name(name)));
+                }
+            }
+            for nested in &block.stmts {
+                // A local is read by the statements that name it.
                 if matches!(nested, ast::Stmt::Let(_)) {
                     continue;
                 }
-                if !self.elaborate_generate(nested, env, bindings, leaves) {
-                    leaves.0.push((nested.clone(), bindings.clone()));
+                if self.places_instance(nested) {
+                    leaves.placed.push(nested.clone());
+                    continue;
+                }
+                if !self.elaborate_generate(nested, place, at, leaves) {
+                    self.reject_renamed_instance_reads(nested, !at.name("").is_empty());
+                    leaves.built.push(GenerateLeaf {
+                        statement: nested.clone(),
+                        bindings: place.bindings.clone(),
+                        instances: place.instances.clone(),
+                    });
                 }
             }
+            place.instances.truncate(outer);
         };
         match statement {
             ast::Stmt::For {
+                label,
                 var,
                 range: ast::Expr::Range { lo, hi, .. },
                 body,
                 ..
             } => {
-                let (Some(left), Some(right)) =
-                    (self.eval_const(lo, env), self.eval_const(hi, env))
-                else {
+                let (Some(left), Some(right)) = (
+                    self.eval_const(lo, &place.env),
+                    self.eval_const(hi, &place.env),
+                ) else {
                     return false;
                 };
-                let saved = env.get(&var.text).copied();
+                let saved = place.env.get(&var.text).copied();
                 for index in loop_range(left, right) {
-                    env.insert(var.text.clone(), index);
-                    bindings.push((var.text.clone(), index));
+                    place.env.insert(var.text.clone(), index);
+                    place.bindings.push((var.text.clone(), index));
                     let unrolled = ast::Block {
                         stmts: (body.stmts.iter())
                             .map(|nested| subst_stmt(nested, &var.text, index))
                             .collect(),
                         span: body.span,
                     };
-                    build(&unrolled, env, bindings, leaves);
-                    bindings.pop();
+                    let at = at.iteration(label.as_ref(), i128::from(index));
+                    build(&unrolled, place, &at, leaves);
+                    place.bindings.pop();
                 }
                 match saved {
-                    Some(value) => env.insert(var.text.clone(), value),
-                    None => env.remove(&var.text),
+                    Some(value) => place.env.insert(var.text.clone(), value),
+                    None => place.env.remove(&var.text),
                 };
                 true
             }
             ast::Stmt::If(conditional) if !expr_is_event(&conditional.cond) => {
-                let Some(taken) = self.eval_const(&conditional.cond, env) else {
+                let Some(taken) = self.eval_const(&conditional.cond, &place.env) else {
                     return false;
                 };
+                // One label names the whole chain.
+                let at = &at.branch(conditional.label.as_ref());
                 // What an untaken branch declares is not built.
                 if taken != 0 {
-                    build(&conditional.then, env, bindings, leaves);
+                    build(&conditional.then, place, at, leaves);
                     let mut untaken = conditional.else_.as_deref();
                     while let Some(branch) = untaken {
                         untaken = match branch {
                             ast::ElseBranch::Block(block) => {
-                                leaves.1.push(block.clone());
+                                leaves.untaken.push(block.clone());
                                 None
                             }
                             ast::ElseBranch::If(nested) => {
-                                leaves.1.push(nested.then.clone());
+                                leaves.untaken.push(nested.then.clone());
                                 nested.else_.as_deref()
                             }
                         };
                     }
                 } else {
-                    leaves.1.push(conditional.then.clone());
+                    leaves.untaken.push(conditional.then.clone());
                     match conditional.else_.as_deref() {
-                        Some(ast::ElseBranch::Block(block)) => build(block, env, bindings, leaves),
+                        Some(ast::ElseBranch::Block(block)) => build(block, place, at, leaves),
                         Some(ast::ElseBranch::If(nested)) => {
                             let nested = ast::Stmt::If(nested.clone());
-                            if !self.elaborate_generate(&nested, env, bindings, leaves) {
-                                leaves.0.push((nested, bindings.clone()));
+                            if !self.elaborate_generate(&nested, place, at, leaves) {
+                                self.reject_renamed_instance_reads(
+                                    &nested,
+                                    !at.name("").is_empty(),
+                                );
+                                leaves.built.push(GenerateLeaf {
+                                    statement: nested,
+                                    bindings: place.bindings.clone(),
+                                    instances: place.instances.clone(),
+                                });
                             }
                         }
                         None => {}
@@ -1309,9 +1411,33 @@ impl<'a> Lowering<'a> {
     }
 }
 
-/// What a generate builds, elaborated: each statement with the loop values
-/// it was built with, and the untaken branches, whose signals are unbuilt.
-type GenerateLeaves = (Vec<(ast::Stmt, Vec<(String, i64)>)>, Vec<ast::Block>);
+/// What a generate builds, elaborated.
+#[derive(Default)]
+struct GenerateLeaves {
+    /// Each statement it builds.
+    built: Vec<GenerateLeaf>,
+    /// The untaken branches, whose signals are unbuilt.
+    untaken: Vec<ast::Block>,
+    /// The instances it places in their arrays, its loop values written in.
+    placed: Vec<ast::Stmt>,
+}
+
+/// A statement a generate builds.
+struct GenerateLeaf {
+    statement: ast::Stmt,
+    /// The loop values it was built with, outermost first.
+    bindings: Vec<(String, i64)>,
+    /// The instances of the generates around it: the name each declares
+    /// and the one elaboration built it under, the innermost last.
+    instances: Vec<(String, String)>,
+}
+
+/// Where the elaboration of a generate stands.
+struct GeneratePlace {
+    env: HashMap<String, i64>,
+    bindings: Vec<(String, i64)>,
+    instances: Vec<(String, String)>,
+}
 
 /// Whether `statement` assigns a block local it or an enclosing block
 /// declared (`let pair: Pair = …; pair.first = …;`), `locals` being those in

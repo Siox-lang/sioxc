@@ -1022,6 +1022,7 @@ impl<'a> Lowering<'a> {
         &mut self,
         item: &ast::ImplItem,
         bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
     ) {
         let (span, label) = match item {
             ast::ImplItem::Process(process) => (process.span, process.label.as_ref()),
@@ -1050,6 +1051,7 @@ impl<'a> Lowering<'a> {
             span,
             label,
             bindings,
+            instances,
             // Found from its process, once that is lowered.
             writes: Vec::new(),
             parts: Vec::new(),

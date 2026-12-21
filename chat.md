@@ -1225,3 +1225,14 @@ item's process (`src/ir/item_facts.rs`, reported in
 `src/ir/lower/item_writes.rs`). `LoweringContext::loop_bounds` is
 `notes` (`SourceNotes`), which also names the function of a recursive call
 that keeps a frame.
+
+Stage 3, first part (2026-12-21). A generate that builds instances is
+elaborated like any other now: its statements are items of the process
+lowering, its instances stay elaboration's. `ProceduralItem` has a new
+field, `instances`: the name each instance of the generates around the
+item is declared by and the one it was built under (`s`, `s_0`), written
+into the item's statements before they are lowered
+(`name_built_instances`), so a statement may read its own iteration's
+instance. `Lowering::lower_stmt` is called from one place only, an
+output port connected to a place (`connect_output_place`); do not add
+callers, the rest of it is about to be deleted.

@@ -17,6 +17,10 @@ pub struct ProceduralItem {
     /// The loop values of the generates that built it, outermost first:
     /// the statement at `span` with each written in is the item.
     pub bindings: Vec<(String, i64)>,
+    /// The instances those generates declare: the name each is declared by
+    /// and the one elaboration built it under (`s`, `s_0`), the innermost
+    /// last. The item reads them by the first.
+    pub instances: Vec<(String, String)>,
     /// The signals it writes continuously, as a driver does.
     pub writes: Vec<SignalId>,
     /// The bits, `(high, low)`, it writes of those it writes only part of,

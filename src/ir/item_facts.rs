@@ -149,6 +149,24 @@ fn common_bits(a: &Bits, b: &Bits) -> Bits {
 
 type Reads = Rc<BTreeSet<Part>>;
 
+/// What is left of `part` beside the bits `taken`.
+fn without(part: Part, taken: &[Part]) -> Vec<Part> {
+    let mut left = vec![part];
+    for &(signal, high, low) in taken {
+        left = (left.into_iter())
+            .flat_map(|(at, top, bottom)| {
+                if at != signal || high < bottom || low > top {
+                    return vec![(at, top, bottom)];
+                }
+                let above = (top > high).then(|| (at, top, high + 1));
+                let below = (bottom < low).then(|| (at, low - 1, bottom));
+                above.into_iter().chain(below).collect()
+            })
+            .collect();
+    }
+    left
+}
+
 fn union(a: &Reads, b: &Reads) -> Reads {
     if b.is_empty() || Rc::ptr_eq(a, b) {
         return a.clone();
@@ -442,7 +460,7 @@ pub(crate) fn item_facts(
     // Each place once, with everything any write of it reads.
     let mut writes: Vec<ItemWrite> = Vec::new();
     let mut found: HashMap<(u32, (u32, u32), bool, bool), usize> = HashMap::new();
-    for write in walked.writes {
+    for write in std::mem::take(&mut walked.writes) {
         let key = (write.signal.0, write.bits, write.exact, write.clocked);
         match found.get(&key) {
             Some(&at) => {
@@ -511,6 +529,34 @@ pub(crate) fn item_facts(
         };
         if let ProcessValueKind::Signal { signals, .. } = &value.kind {
             reads.extend(signals.iter().map(|signal| signal.0));
+        }
+        // A struct update reads of its base what no field replaces.
+        if let ProcessValueKind::Construct {
+            fields,
+            spread: Some(base),
+            ..
+        } = &value.kind
+        {
+            let state = State::default();
+            let whole = (walked.place(*base, &state)).filter(|found| found.exact);
+            if let Some(whole) = whole {
+                let mut replaced = Vec::new();
+                for field in fields {
+                    roots.extend(field.value);
+                    let place = (field.name.as_deref())
+                        .zip(walked.place(*base, &state))
+                        .and_then(|(name, found)| walked.field(found, name))
+                        .filter(|place| place.exact);
+                    if let Some(place) = place {
+                        replaced.extend(walked.parts(&place));
+                    }
+                }
+                let kept =
+                    (walked.parts(&whole).into_iter()).flat_map(|part| without(part, &replaced));
+                reads.extend(kept.map(|(signal, _, _)| signal));
+                indices(*base, ir, &mut roots);
+                continue;
+            }
         }
         for_each_process_value_dependency(&value.kind, |operand| roots.push(operand));
     }
@@ -1316,69 +1362,73 @@ impl<'a> Walk<'a> {
                 Some(found)
             }
             ProcessValueKind::Field { base, field } => {
-                let mut found = self.place(*base, state)?;
-                let Some(LayoutKind::Struct { fields, .. }) =
-                    found.layout.map(|layout| &layout.kind)
-                else {
-                    found.exact = false;
-                    found.layout = None;
-                    return Some(found);
-                };
-                let overlay = found.layout.is_some_and(SourceLayout::is_overlay);
-                let at = fields
-                    .iter()
-                    .position(|candidate| candidate.name == *field)?;
-                let count = |field: &LayoutField| field.layout.leaf_count().unwrap_or(0) as usize;
-                let before: usize = fields[..at].iter().map(count).sum();
-                let all: usize = fields.iter().map(count).sum();
-                let chosen = count(&fields[at]);
-                if found.each == all && all > 0 && !overlay {
-                    // The field of every element.
-                    found.leaves = (found.leaves.chunks(all))
-                        .flat_map(|element| element[before..before + chosen].to_vec())
-                        .collect();
-                    found.each = chosen;
-                    found.layout = Some(&fields[at].layout);
-                    return Some(found);
-                }
-                if found.each == 0 && found.leaves.len() == all && !overlay && !found.stored {
-                    found.leaves = found.leaves[before..before + chosen].to_vec();
-                    found.layout = Some(&fields[at].layout);
-                    return Some(found);
-                }
-                let ([signal], true) = (found.leaves.as_slice(), found.stored) else {
-                    found.exact = false;
-                    found.layout = None;
-                    return Some(found);
-                };
-                // In an element of an array: its leaves side by side, a
-                // vector's codes after its value.
-                let holds = storage::codes_held(&self.design.logic_encodings);
-                let stored = |layout: &SourceLayout| -> Option<u32> {
-                    let leaves = storage::stored_leaves(layout, &holds)?;
-                    Some(leaves.iter().map(storage::StoredLeaf::bits).sum())
-                };
-                let mut offset = 0u32;
-                for candidate in &fields[..at] {
-                    let Some(bits) = stored(&candidate.layout) else {
-                        found.exact = false;
-                        found.layout = None;
-                        return Some(found);
-                    };
-                    offset += bits;
-                }
-                let Some(bits) = stored(&fields[at].layout) else {
-                    found.exact = false;
-                    found.layout = None;
-                    return Some(found);
-                };
-                let (base, _) = (found.within).unwrap_or((0, self.high(signal.0) + 1));
-                found.within = Some((base + offset, bits));
-                found.layout = Some(&fields[at].layout);
-                Some(found)
+                let found = self.place(*base, state)?;
+                self.field(found, field)
             }
             _ => None,
         }
+    }
+
+    /// Field `field` of the struct at `found`.
+    fn field(&self, mut found: Place<'a>, field: &str) -> Option<Place<'a>> {
+        let Some(LayoutKind::Struct { fields, .. }) = found.layout.map(|layout| &layout.kind)
+        else {
+            found.exact = false;
+            found.layout = None;
+            return Some(found);
+        };
+        let overlay = found.layout.is_some_and(SourceLayout::is_overlay);
+        let at = fields
+            .iter()
+            .position(|candidate| candidate.name == field)?;
+        let count = |field: &LayoutField| field.layout.leaf_count().unwrap_or(0) as usize;
+        let before: usize = fields[..at].iter().map(count).sum();
+        let all: usize = fields.iter().map(count).sum();
+        let chosen = count(&fields[at]);
+        if found.each == all && all > 0 && !overlay {
+            // The field of every element.
+            found.leaves = (found.leaves.chunks(all))
+                .flat_map(|element| element[before..before + chosen].to_vec())
+                .collect();
+            found.each = chosen;
+            found.layout = Some(&fields[at].layout);
+            return Some(found);
+        }
+        if found.each == 0 && found.leaves.len() == all && !overlay && !found.stored {
+            found.leaves = found.leaves[before..before + chosen].to_vec();
+            found.layout = Some(&fields[at].layout);
+            return Some(found);
+        }
+        let ([signal], true) = (found.leaves.as_slice(), found.stored) else {
+            found.exact = false;
+            found.layout = None;
+            return Some(found);
+        };
+        // In an element of an array: its leaves side by side, a
+        // vector's codes after its value.
+        let holds = storage::codes_held(&self.design.logic_encodings);
+        let stored = |layout: &SourceLayout| -> Option<u32> {
+            let leaves = storage::stored_leaves(layout, &holds)?;
+            Some(leaves.iter().map(storage::StoredLeaf::bits).sum())
+        };
+        let mut offset = 0u32;
+        for candidate in &fields[..at] {
+            let Some(bits) = stored(&candidate.layout) else {
+                found.exact = false;
+                found.layout = None;
+                return Some(found);
+            };
+            offset += bits;
+        }
+        let Some(bits) = stored(&fields[at].layout) else {
+            found.exact = false;
+            found.layout = None;
+            return Some(found);
+        };
+        let (base, _) = (found.within).unwrap_or((0, self.high(signal.0) + 1));
+        found.within = Some((base + offset, bits));
+        found.layout = Some(&fields[at].layout);
+        Some(found)
     }
 
     /// Whether a condition reads an event: a clock edge.
@@ -1536,6 +1586,35 @@ impl<'a> Walk<'a> {
                 Known {
                     value: None,
                     reads,
+                    fixed,
+                }
+            }
+            // A struct update reads of its base what no field replaces.
+            ProcessValueKind::Construct {
+                fields,
+                spread: Some(base),
+                ..
+            } => {
+                let mut reads = Reads::default();
+                let mut replaced = Vec::new();
+                for field in fields {
+                    if let Some(value) = field.value {
+                        reads = union(&reads, &self.get(value).reads);
+                    }
+                    let place = (field.name.as_deref())
+                        .zip(self.place(*base, state))
+                        .and_then(|(name, found)| self.field(found, name))
+                        .filter(|place| place.exact);
+                    if let Some(place) = place {
+                        replaced.extend(self.parts(&place));
+                    }
+                }
+                let kept: BTreeSet<Part> = (self.get(*base).reads.iter())
+                    .flat_map(|part| without(*part, &replaced))
+                    .collect();
+                Known {
+                    value: None,
+                    reads: union(&reads, &Rc::new(kept)),
                     fixed,
                 }
             }

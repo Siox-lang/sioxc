@@ -2224,12 +2224,14 @@ impl<'a> Procedures<'a> {
                 ImplItem::Stmt(statement) => {
                     generate_leaf(statement, item.span).map(|(leaf, lets)| {
                         let written = |statement: &Stmt| {
-                            (item.bindings.iter()).fold(
+                            let mut statement = (item.bindings.iter()).fold(
                                 statement.clone(),
                                 |statement, (name, value)| {
                                     crate::ir::subst_stmt(&statement, name, *value)
                                 },
-                            )
+                            );
+                            name_built_instances(&mut statement, &item.instances);
+                            statement
                         };
                         match written(leaf) {
                             Stmt::Process(process) => process.body.stmts,
@@ -2242,6 +2244,11 @@ impl<'a> Procedures<'a> {
                                     let Stmt::Let(declaration) = local else {
                                         continue;
                                     };
+                                    // An instance is structure, which the
+                                    // statement reads as the entity's own.
+                                    if declaration_is_entity(declaration, resolved) {
+                                        continue;
+                                    }
                                     if super::block_locals::mentions_name(
                                         &read,
                                         &declaration.name.text,
@@ -4441,6 +4448,15 @@ fn lower_statement_inner(
         {
             lower_function_static(declaration, process, context, block)
         }
+        // An instance in a hardware item (`let l: Leaf = {};` under a
+        // generate `if` whose condition did not fold here, #624) is
+        // structure that elaboration built: no local of the process.
+        Stmt::Let(declaration)
+            if matches!(process.activation, ProcessActivation::Reactive { .. })
+                && declaration_is_entity(declaration, context.resolved) =>
+        {
+            Some(block)
+        }
         // `let b: Box<(integer, integer)> = { .val = (10, 20) }`: a generic
         // struct's construct has no field types to give its values, but the
         // local is laid out from its declaration (#196). Declared bare and
@@ -5322,6 +5338,29 @@ fn assignment_base(target: &ast::Expr) -> Option<&ast::Path> {
         ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => assignment_base(base),
         _ => None,
     }
+}
+
+/// Write into `statement` the names elaboration built a generate's
+/// `instances` under, which it reads by the names they are declared by:
+/// `s.y` in `for i in 0..N { let s: Sub = {}; y[i] = s.y; }` is `s_0.y`.
+fn name_built_instances(statement: &mut Stmt, instances: &[(String, String)]) {
+    if instances.iter().all(|(declared, built)| declared == built) {
+        return;
+    }
+    crate::syntax::walk::walk_stmt(statement, &mut |expression| {
+        let head = match expression {
+            ast::Expr::Path(path) => path.segments.first_mut(),
+            _ => None,
+        };
+        if let Some(head) = head {
+            // The innermost generate that declares the name.
+            let built = (instances.iter().rev()).find(|(declared, _)| *declared == head.text);
+            if let Some((_, built)) = built {
+                head.text = built.clone();
+            }
+        }
+        true
+    });
 }
 
 /// The statement at `span` inside the generate `statement`: one it builds.
@@ -9277,6 +9316,7 @@ fn assign_process_value(
     let open = |ty: &crate::types::Ty| match ty {
         crate::types::Ty::Array { elem, len, .. } => {
             *len == 0
+                || holds_open_vector(elem)
                 || matches!(elem.as_ref(), crate::types::Ty::Named(id, _)
                     if context.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Param))
         }
@@ -14223,6 +14263,21 @@ fn rebase_place(
         _ => unreachable!("runtime_element_place walks only projections"),
     }
     push_value(node.span, node.ty, node.bit_width, node.kind, context)
+}
+
+/// Whether `ty` is, or is an array of, a vector whose width a parameter
+/// of its entity gives (`[unsigned<W>; 2]` in `impl<W: integer> ..`): the
+/// checked type leaves it open, and the place it is stored in has it.
+fn holds_open_vector(ty: &crate::types::Ty) -> bool {
+    match ty {
+        crate::types::Ty::Array {
+            len: 0,
+            family: Some(_),
+            ..
+        } => true,
+        crate::types::Ty::Array { elem, .. } => holds_open_vector(elem),
+        _ => false,
+    }
 }
 
 /// The fixed type of an array literal given to an unconstrained `[T]`
@@ -20440,6 +20495,20 @@ fn value_ref_with_type_inner(
                 }
                 _ => None,
             };
+            // `[d, d]` of `unsigned<W>`s is checked with `W` open: the
+            // place it is written to says how wide its elements are.
+            if let (
+                Some(crate::types::Ty::Array { len: have, .. }),
+                Some(expected @ crate::types::Ty::Array { len: wanted, .. }),
+            ) = (ty.as_ref(), contextual_type)
+            {
+                let placed = have == wanted
+                    && ty.as_ref().is_some_and(holds_open_vector)
+                    && !holds_open_vector(expected);
+                if placed {
+                    ty = Some(expected.clone());
+                }
+            }
             let element_type = expected_elem.clone().or_else(|| match ty.as_ref() {
                 Some(crate::types::Ty::Array { elem, .. }) => Some(elem.as_ref().clone()),
                 _ => None,
@@ -20940,17 +21009,26 @@ fn stored_value_layout<'a>(
                         .is_some_and(|rest| rest.starts_with(['.', '['])))
         })
     };
+    // A struct of one field of its own type (`Box<Box<T>>`) is of that
+    // field's shape by name: the one whose fields are of the type's too is
+    // the value, the innermost by name where none is.
+    let mut named = None;
     let mut prefix = path.as_str();
     while let Some(end) = prefix.rfind(['.', '[']) {
         prefix = &prefix[..end];
         if !alone(prefix) {
             break;
         }
-        if let Some(layout) = (design.source_layouts.get(prefix)).filter(|layout| shape(layout)) {
+        let Some(layout) = (design.source_layouts.get(prefix)).filter(|layout| shape(layout))
+        else {
+            continue;
+        };
+        if same_stored_fields(layout, &typed) {
             return Some(layout);
         }
+        named = named.or(Some(layout));
     }
-    own
+    named.or(own)
 }
 
 /// The declared layout of the value a group of signals stores, where it is
@@ -21028,6 +21106,27 @@ fn same_stored_shape(layout: &SourceLayout, typed: &SourceLayout) -> bool {
                 == other.as_ref().and_then(|other| other.len())
         }
         (kind, other) => std::mem::discriminant(kind) == std::mem::discriminant(other),
+    }
+}
+
+/// Whether a declared layout is of a type's shape through its fields: a
+/// struct's are of the type's fields' shapes, in order.
+fn same_stored_fields(layout: &SourceLayout, typed: &SourceLayout) -> bool {
+    match (&layout.kind, &typed.kind) {
+        (
+            LayoutKind::Struct { fields, .. },
+            LayoutKind::Struct {
+                fields: typed_fields,
+                ..
+            },
+        ) => {
+            same_stored_shape(layout, typed)
+                && fields.len() == typed_fields.len()
+                && (fields.iter().zip(typed_fields)).all(|(field, typed)| {
+                    field.name == typed.name && same_stored_fields(&field.layout, &typed.layout)
+                })
+        }
+        _ => same_stored_shape(layout, typed),
     }
 }
 
