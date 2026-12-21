@@ -1305,11 +1305,10 @@ impl<'a> Lowering<'a> {
             // recover labels. Its result uses the array family's canonical
             // zero-based storage labels, so an explicit/partial slice can still
             // select it (`(a + b)[3..0]`) instead of lowering to `Unknown`.
-            // A constant has its declared labels (`Word<0..3>` ascends), which
-            // `source_constant_access` reads it at.
-            if matches!(base, ast::Expr::Path(path)
-                if self.free_fns.declarations().constant_path(path).is_some())
-            {
+            // A constant or a field of one has its declared labels
+            // (`Word<0..3>` ascends), which `source_constant_access` reads
+            // it at.
+            if self.free_fns.constant_member(base).is_some() {
                 return None;
             }
             if !matches!(

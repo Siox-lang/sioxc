@@ -684,14 +684,16 @@ impl<'a> Interpreter<'a> {
                     .ok_or_else(|| fail(Reason::Unsupported))?
             }
             // A slice of a named table, family pattern or packed word, or of
-            // an element of one (`TABLE[1..2]`, `W[2..1]`, `T[1][2..1]`), as
-            // IR's constant tables are sliced.
+            // an element or field of one (`TABLE[1..2]`, `W[2..1]`,
+            // `T[1][2..1]`, `P.a[2..1]`), as IR's constant tables are sliced.
             Expr::Index { base, index, .. }
-                if matches!(base.as_ref(), Expr::Path(_) | Expr::Index { .. })
-                    && matches!(
-                        index.as_ref(),
-                        Expr::Range { .. } | Expr::PartialRange { .. }
-                    ) =>
+                if matches!(
+                    base.as_ref(),
+                    Expr::Path(_) | Expr::Index { .. } | Expr::Field { .. }
+                ) && matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) =>
             {
                 let value = self.expression(base, None, depth + 1)?;
                 let (value, elements) = self.elements(base, value, depth)?;
