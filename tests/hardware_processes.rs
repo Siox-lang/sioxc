@@ -461,3 +461,102 @@ impl T {
     );
     runs("clean", source, &["q 1"]);
 }
+
+/// A call bound by a `let`, or passed as an argument, runs where it stands,
+/// once and whole, whichever of its fields are read afterwards and under
+/// whatever selection: not once a read, and not never. A `let` in a branch
+/// runs when its branch does.
+#[test]
+fn a_bound_call_runs_once_whatever_reads_it() {
+    if !have_clang() {
+        return;
+    }
+    let functions = r#"
+extern "C" { fn putchar(value: integer) -> integer; }
+struct Pair { pub left: integer, pub right: integer }
+fn leaf(value: integer) -> integer { return putchar(value + 65) - 64; }
+fn partial(value: integer) -> Pair { return Pair { .left = leaf(value), .right = leaf(value + 10) }; }
+fn consume(value: integer, left: Bool, right: Bool) -> integer {
+    let pair: Pair = partial(value);
+    let a: integer = if left { pair.left } else { 0 };
+    let b: integer = if right { pair.right } else { 0 };
+    return a + b;
+}
+fn pick(pair: Pair, left: Bool, right: Bool) -> integer {
+    return (if left { pair.left } else { 0 }) + (if right { pair.right } else { 0 });
+}
+fn inner(value: integer, flag: Bool) -> integer {
+    if flag {
+        let seen: integer = leaf(value + 20);
+        return if value > 100 { seen } else { 7 };
+    }
+    return 3;
+}
+"#;
+    // In a testbench: each line starts with what its calls printed.
+    let out = run(
+        "bound_calls",
+        &format!(
+            "module bound;{functions}#[test] entity T {{}}\n\
+             impl T {{ run: process {{\n\
+             print!(\"| both {{}}\", consume(1, true, true));\n\
+             print!(\"| none {{}}\", consume(1, false, false));\n\
+             print!(\"| picked {{}}\", pick(partial(1), true, true));\n\
+             print!(\"| unpicked {{}}\", pick(partial(1), false, false));\n\
+             print!(\"| inner {{}} {{}}\", inner(1, true), inner(1, false));\n\
+             }} }}\n"
+        ),
+        None,
+    );
+    for line in [
+        "BL| both 14",
+        "BL| none 0",
+        "BL| picked 14",
+        "BL| unpicked 0",
+        "V| inner 7 3",
+    ] {
+        assert!(
+            out.lines().any(|printed| printed == line),
+            "`{line}`:\n{out}"
+        );
+    }
+    // In hardware: every evaluation prints its whole pair, whatever the
+    // selections read of it, `BL` by the `let` and `DN` by the argument.
+    let out = run(
+        "bound_calls_hw",
+        &format!(
+            "module bound;{functions}\
+             entity Probe {{ left: Bool in, right: Bool in, a: integer out, b: integer out }}\n\
+             impl Probe {{ a = consume(1, left, right); b = pick(partial(3), left, right); }}\n\
+             #[test] entity T {{}}\n\
+             impl T {{\n\
+             let left: Bool = false; let right: Bool = false; let a: integer; let b: integer;\n\
+             let probe: Probe = {{ .left = left, .right = right, .a = a, .b = b }};\n\
+             run: process {{\n\
+             await 1ns; assert!(a == 0 and b == 0, \"neither\");\n\
+             left = true; await 1ns; assert!(a == 2 and b == 4, \"left\");\n\
+             left = false; right = true; await 1ns; assert!(a == 12 and b == 14, \"right\");\n\
+             left = true; await 1ns; assert!(a == 14 and b == 18, \"both\");\n\
+             }} }}\n"
+        ),
+        None,
+    );
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+    let effects = (out.split("running 1 test\n").nth(1))
+        .and_then(|rest| rest.split("test bound::T").next())
+        .unwrap_or_else(|| panic!("{out}"));
+    let pairs: Vec<&str> = (0..effects.len() / 2)
+        .map(|at| &effects[2 * at..2 * at + 2])
+        .collect();
+    assert!(
+        effects.len().is_multiple_of(2) && pairs.iter().all(|pair| ["BL", "DN"].contains(pair)),
+        "{effects:?}"
+    );
+    for pair in ["BL", "DN"] {
+        let evaluations = pairs.iter().filter(|printed| **printed == pair).count();
+        assert!(
+            evaluations >= 4,
+            "{pair} printed {evaluations} times: {effects:?}"
+        );
+    }
+}

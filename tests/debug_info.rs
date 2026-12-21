@@ -3769,9 +3769,22 @@ while gdb.selected_thread() is not None:
     whole = (int(result['left']), int(result['right']), int(result['unused']))
     assert whole == (value + 1, value + 11, value * 100), (value, str(result))
     seen.add(value)
-    # Not checked: the caller's `pair`. Its binding names the call as written,
-    # which the CFG lowering rebuilds when it moves the effectful call into
-    # the selections, so the debugger shows it optimized out.
+    # Once assigned, the caller's local holds the whole value, whichever of
+    # its fields the selections go on to read.
+    caller = 'selected_nested_partial::consume'
+    assert gdb.selected_frame().name() == caller, gdb.selected_frame().name()
+    for _ in range(5):
+        gdb.execute('next', to_string=True)
+        frame = gdb.selected_frame()
+        assert frame.name() == caller, frame.name()
+        try:
+            pair = frame.read_var('pair')
+            if (int(pair['left']), int(pair['right']), int(pair['unused'])) == whole:
+                break
+        except (gdb.error, gdb.MemoryError, ValueError):
+            pass
+    else:
+        raise AssertionError('pair never held ' + str(whole))
     gdb.execute('continue', to_string=True)
 assert seen == {1, 2, 3}, seen
 assert int(gdb.parse_and_eval('$_exitcode')) == 0
@@ -3795,10 +3808,25 @@ assert int(gdb.parse_and_eval('$_exitcode')) == 0
                     .output()
                     .unwrap(),
             );
-            // Each evaluation should run `partial` once, both leaves in order
-            // ("BL" per evaluation at 1). The process path runs it once per
-            // selected read of `pair` and not at all when none is read (an
-            // open bug), so only the agreement of both builds is checked.
+            // Each evaluation runs `partial` once and whole, whichever fields
+            // `consume` goes on to read: both leaves in order ("BL" at 1, "CM"
+            // at 2, "DN" at 3), never one alone and never none.
+            let printed = String::from_utf8_lossy(&output.stdout);
+            let effects = printed
+                .split("running 1 test\n")
+                .nth(1)
+                .and_then(|rest| rest.split("test selected_nested_partial").next())
+                .expect("the effects before the test's own line");
+            let pairs: Vec<&str> = (0..effects.len() / 2)
+                .map(|at| &effects[2 * at..2 * at + 2])
+                .collect();
+            assert!(
+                effects.len().is_multiple_of(2)
+                    && pairs.iter().all(|pair| ["BL", "CM", "DN"].contains(pair))
+                    && pairs.is_sorted()
+                    && ["BL", "CM", "DN"].iter().all(|pair| pairs.contains(pair)),
+                "{effects:?}"
+            );
             outputs.push((output.stdout, output.stderr));
         }
         assert_eq!(outputs[0], outputs[1]);

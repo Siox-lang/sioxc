@@ -113,6 +113,10 @@ struct LoweringContext<'a> {
     inline_value_branches: Vec<Vec<(ProcessValueId, [crate::diag::Span; 2])>>,
     /// Memoized call reachability in the append-only procedural value arena.
     cfg_call_cache: Vec<bool>,
+    /// Whether each value is, or is computed from, a call that shows every
+    /// time it runs ([`shows_each_run`]): 0 while not worked out, then 1 for
+    /// no and 2 for yes. As long as the arena it is cut back with.
+    shown_calls: Vec<u8>,
     /// Shared function bodies by signature, across every process lowered.
     shared_functions: &'a std::cell::RefCell<SharedFunctions>,
     /// Functions found calling themselves, with a call that does: reported
@@ -2243,6 +2247,7 @@ pub fn lower(
                 inline_value_locals: Vec::new(),
                 inline_value_branches: Vec::new(),
                 cfg_call_cache: Vec::new(),
+                shown_calls: Vec::new(),
                 shared_functions: &shared_functions,
                 recursive_calls: &recursive_calls,
                 rejected: &rejected,
@@ -2321,6 +2326,7 @@ pub fn lower(
                             inline_value_locals: Vec::new(),
                             inline_value_branches: Vec::new(),
                             cfg_call_cache: Vec::new(),
+                            shown_calls: Vec::new(),
                             shared_functions: &shared_functions,
                             recursive_calls: &recursive_calls,
                             rejected: &rejected,
@@ -2392,6 +2398,7 @@ pub fn lower(
                             inline_value_locals: Vec::new(),
                             inline_value_branches: Vec::new(),
                             cfg_call_cache: Vec::new(),
+                            shown_calls: Vec::new(),
                             shared_functions: &shared_functions,
                             recursive_calls: &recursive_calls,
                             rejected: &rejected,
@@ -2482,6 +2489,7 @@ pub fn lower(
                     inline_value_locals: Vec::new(),
                     inline_value_branches: Vec::new(),
                     cfg_call_cache: Vec::new(),
+                    shown_calls: Vec::new(),
                     shared_functions: &shared_functions,
                     recursive_calls: &recursive_calls,
                     rejected: &rejected,
@@ -2670,6 +2678,7 @@ pub fn lower(
                 inline_value_locals: Vec::new(),
                 inline_value_branches: Vec::new(),
                 cfg_call_cache: Vec::new(),
+                shown_calls: Vec::new(),
                 shared_functions: &shared_functions,
                 recursive_calls: &recursive_calls,
                 rejected: &rejected,
@@ -7805,6 +7814,7 @@ fn repeated_literal(
     context.process_ir.values.truncate(before[0]);
     context.process_ir.value_layouts.truncate(before[0]);
     context.cfg_call_cache.truncate(before[0]);
+    context.shown_calls.truncate(before[0]);
     Some(same)
 }
 
@@ -15735,7 +15745,13 @@ fn expand_process_function(
     context.inline_functions.remove(&function.span);
     // ...and that argument's format: `abs(x)` on a `ufixed<8, 4>` is one.
     let (result, result_span) = result?;
-    if drops_effect(first_expanded, result, context) {
+    let bound: Vec<ProcessValueId> = (locals.iter())
+        .flat_map(|local| local.values())
+        .chain(receiver)
+        .chain(arguments.iter().copied())
+        .collect();
+    if drops_effect(first_expanded, result, context) || selects_bound_call(result, &bound, context)
+    {
         return None;
     }
     let result = match (Some(result), generic_argument) {
@@ -17701,6 +17717,109 @@ fn drops_effect(first: usize, result: ProcessValueId, context: &LoweringContext<
         }),
         _ => false,
     })
+}
+
+/// Whether a value is a call that shows every time it runs: a foreign
+/// function's, or a draw of a random number. Run twice, or never, it is not
+/// what its source says.
+fn shows_each_run(kind: &ProcessValueKind) -> bool {
+    matches!(
+        kind,
+        ProcessValueKind::ForeignCall { .. }
+            | ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::Random
+                    | ProcessHostValueOp::RandomRange
+                    | ProcessHostValueOp::Uniform,
+                ..
+            }
+    )
+}
+
+/// Whether `id` is such a call ([`shows_each_run`]) or is computed from one.
+/// Worked out once a value, operands first.
+fn reads_shown_call(id: ProcessValueId, context: &mut LoweringContext<'_>) -> bool {
+    const NO: u8 = 1;
+    const YES: u8 = 2;
+    let values = &context.process_ir.values;
+    let marks = &mut context.shown_calls;
+    marks.resize(values.len(), 0);
+    let mut pending = vec![(id, false)];
+    while let Some((at, operands_done)) = pending.pop() {
+        let index = at.0 as usize;
+        if marks[index] != 0 {
+            continue;
+        }
+        let kind = &values[index].kind;
+        if shows_each_run(kind) {
+            marks[index] = YES;
+        } else if operands_done {
+            let mut shown = false;
+            crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                shown |= marks[operand.0 as usize] == YES
+            });
+            marks[index] = if shown { YES } else { NO };
+        } else {
+            pending.push((at, true));
+            crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                if marks[operand.0 as usize] == 0 {
+                    pending.push((operand, false));
+                }
+            });
+        }
+    }
+    marks[id.0 as usize] == YES
+}
+
+/// Whether a value form would run a call that shows ([`shows_each_run`])
+/// some other number of times than its source does: one `bound` to a `let`
+/// or passed as an argument, which runs where it stands, once, and which the
+/// `result` reads only under a selection. A value form runs a call under
+/// each selection that reads it: once a read, or never (`let pair =
+/// partial(v); return if l { pair.left } else { 0 };`). The statement order
+/// of a CFG expansion keeps it.
+fn selects_bound_call(
+    result: ProcessValueId,
+    bound: &[ProcessValueId],
+    context: &mut LoweringContext<'_>,
+) -> bool {
+    let bound: Vec<ProcessValueId> = (bound.iter().copied())
+        .filter(|value| reads_shown_call(*value, context))
+        .collect();
+    if bound.is_empty() {
+        return false;
+    }
+    reads_shown_call(result, context);
+    let values = &context.process_ir.values;
+    let marks = &context.shown_calls;
+    // The calls `roots` read: through a selection's arms too, or only up to
+    // what it selects by. Only what reads a call is walked.
+    let calls = |roots: &[ProcessValueId], arms: bool| {
+        let mut seen = std::collections::HashSet::new();
+        let mut calls = std::collections::HashSet::new();
+        let mut pending = roots.to_vec();
+        while let Some(id) = pending.pop() {
+            let index = id.0 as usize;
+            if marks[index] != 2 || !seen.insert(index) {
+                continue;
+            }
+            let kind = &values[index].kind;
+            if shows_each_run(kind) {
+                calls.insert(index);
+            }
+            match kind {
+                ProcessValueKind::Select { condition, .. } if !arms => pending.push(*condition),
+                ProcessValueKind::Match { scrutinee, .. } if !arms => pending.push(*scrutinee),
+                kind => crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                    pending.push(operand)
+                }),
+            }
+        }
+        calls
+    };
+    let always = calls(&[result], false);
+    calls(&bound, true)
+        .iter()
+        .any(|call| !always.contains(call))
 }
 
 /// A shape attribute (`'length`, `'high`, ..) of a value whose layout is
@@ -20413,6 +20532,7 @@ fn unsized_call_layout_inner(
 /// Insert one already-lowered value node.
 fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
     context.cfg_call_cache.truncate(length);
+    context.shown_calls.truncate(length);
     context.process_ir.values.truncate(length);
     context.process_ir.value_layouts.truncate(length);
     // Shared bodies and recorded calls built in the removed range go too.
@@ -22067,6 +22187,7 @@ mod tests {
             inline_value_locals: Vec::new(),
             inline_value_branches: Vec::new(),
             cfg_call_cache: vec![],
+            shown_calls: vec![],
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
             recursive_calls: &std::cell::RefCell::new(Vec::new()),
             rejected: &std::cell::RefCell::new(Vec::new()),

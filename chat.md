@@ -1178,3 +1178,13 @@ before it is converted (`integer<-8..7>` holding -3 was 13 in 5 bits, not
 source caller and unreadable arguments, a pure frame is entered once per
 statement that reads its result, a ranged integer local keeps 64 bits, and
 a statement over several lines gets one line-table row.
+
+Found by that port, and fixed (it predates this branch, in the testbench
+path too): a function expanded as a value ran a call bound by a `let` or
+passed as an argument once per selected read of it, or never
+(`let pair = partial(v); return if l { pair.left } else { 0 };`). A
+function that binds a foreign call or a random draw and reads it only
+under a selection is expanded as a CFG now (`selects_bound_call` in
+`source_processes.rs`), so the call runs where it stands, once; the
+debugger then shows the caller's local whole. The other three debugger
+gaps above stand.
