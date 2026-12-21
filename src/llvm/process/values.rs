@@ -2040,16 +2040,41 @@ pub(super) fn process_value<'ctx>(
                     ..
                 }) if design.signed_families.contains(family)
             );
-            let operand = process_value(
-                context,
-                module,
-                builder,
-                design,
-                *operand,
-                active,
-                index_sites,
-                cache,
-            )?;
+            // A logic string literal (`Word<8>("10XZ")`) has its value bits
+            // only in its packed layout; as a bare value it is text.
+            let literal_layout = process_value_layout(design, *operand).filter(|_| {
+                matches!(
+                    design
+                        .process_ir
+                        .values
+                        .get(operand.0 as usize)
+                        .map(|v| &v.kind),
+                    Some(ProcessValueKind::String(_))
+                )
+            });
+            let operand = match literal_layout {
+                Some(layout) => process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    layout,
+                    active,
+                    index_sites,
+                    cache,
+                )?,
+                None => process_value(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    active,
+                    index_sites,
+                    cache,
+                )?,
+            };
             if signed_integer_to_signed {
                 fit_signed(builder, operand, width)?
             } else {
