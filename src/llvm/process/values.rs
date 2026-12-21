@@ -1833,20 +1833,26 @@ fn process_value_built<'ctx>(
             },
         )?,
         ProcessValueKind::RawResize { operand } => {
-            let signed_integer_to_signed = matches!(
+            let integer = matches!(
                 design
                     .process_ir
                     .values
                     .get(operand.0 as usize)
                     .and_then(|v| v.ty.as_ref()),
                 Some(siox::types::Ty::Integer)
-            ) && matches!(
-                value.ty.as_ref(),
-                Some(siox::types::Ty::Array {
-                    family: Some(family),
-                    ..
-                }) if family.rsplit("::").next() == Some("signed")
             );
+            let signed_integer_to_signed = integer
+                && matches!(
+                    value.ty.as_ref(),
+                    Some(siox::types::Ty::Array {
+                        family: Some(family),
+                        ..
+                    }) if family.rsplit("::").next() == Some("signed")
+                );
+            // A ranged `integer` kept in fewer bits than the kernel word is
+            // still its number: converted, `integer<-8..7>` -3 is what
+            // `integer` -3 is. Its two's complement widens to the word first.
+            let ranged_negative = integer && declared_negative_integer(design, *operand);
             let operand = process_value(
                 context,
                 module,
@@ -1857,6 +1863,11 @@ fn process_value_built<'ctx>(
                 index_sites,
                 cache,
             )?;
+            let operand = if ranged_negative && operand.get_type().get_bit_width() < 64 {
+                fit_signed(builder, operand, 64)?
+            } else {
+                operand
+            };
             if signed_integer_to_signed {
                 fit_signed(builder, operand, width)?
             } else {

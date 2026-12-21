@@ -1,73 +1,12 @@
 //! Source hardware function locals retain canonical identities. Std-defined
 //! float arithmetic must compile as hardware without tree growth, even when
 //! caller ports shadow the library's integer local names.
-//!
-//! These are the evaluator's driver graphs, which it keeps for comparison
-//! while hardware runs as processes.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
-#[test]
-fn scheduler_views_cannot_override_canonical_cfgs_through_the_public_api() {
-    use siox::ir::Expr;
-    let source = r#"module canonical_api;
-entity Dut { clock: Bit in, enabled: Bool in, a: unsigned<8> out, b: unsigned<8> out, c: unsigned<8> out }
-impl Dut {
-    a = 1;
-    b = 2;
-    if clock.rising() { if enabled { c = 3; } }
-}
-"#;
-    for mutation in 0..7 {
-        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-            CompileRequest::new(
-                SourceInput::memory("/virtual/canonical_api.siox", source),
-                Emit::Metadata,
-            )
-            .with_hardware_processes(false),
-        );
-        assert!(
-            compilation.succeeded(),
-            "{}",
-            compilation.render_diagnostics()
-        );
-        let mut design = compilation.design.unwrap();
-        assert!(design.validate().is_empty());
-        let other = design.drivers[1].expr.clone();
-        match mutation {
-            0 => design.drivers[0].expr = Expr::Const(7),
-            1 => design.drivers[0].expr = other,
-            2 => design.drivers[0].target = design.drivers[1].target,
-            3 => design.drivers[0].cond = Some(other),
-            4 => design.drivers.clear(),
-            5 => design.event_blocks[0].condition = other,
-            6 => design.event_blocks[0].updates[0].expr = other,
-            _ => unreachable!(),
-        }
-        let issues = design.validate();
-        assert!(
-            !issues.is_empty(),
-            "mutation {mutation} authored independent behavior"
-        );
-        assert!(
-            issues
-                .iter()
-                .any(|issue| issue.contains("canonical Process")),
-            "{issues:?}"
-        );
-        #[cfg(feature = "llvm")]
-        {
-            let path = std::env::temp_dir().join(format!(
-                "siox_canonical_api_{}_{}.o",
-                std::process::id(),
-                mutation,
-            ));
-            let _ = std::fs::remove_file(&path);
-            let error = siox::llvm::emit_object(&design, &path).unwrap_err();
-            assert!(error.contains("canonical Process"), "{error}");
-            assert!(!path.exists(), "rejected design emitted an object");
-        }
-    }
+/// The values a design's processes use.
+fn used_values(design: &siox::ir::Design) -> usize {
+    design.process_ir.reachable_values().len()
 }
 
 #[test]
@@ -92,13 +31,11 @@ impl Dut {
     history = all;
 }
 "#;
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/aggregate_history.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -139,13 +76,11 @@ fn concatenation_parts_keep_their_source_anchors() {
     let source = "module concat_anchors; use std::bits::unsigned;\n\
         entity Dut { a: unsigned<4> in, b: unsigned<4> in, y: unsigned<8> out }\n\
         impl Dut { y = {a, b}; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/concat_anchors.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -188,13 +123,11 @@ fn if_expression_operands_keep_their_own_source_spans() {
     let source = "module if_anchors; use std::bits::unsigned;\n\
         entity Dut { flag: Bit in, y: unsigned<4> out }\n\
         impl Dut { y = if flag { 3 } else { 7 }; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/if_anchors.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -234,41 +167,39 @@ fn negative_packed_read_offsets_keep_integer_evaluation_boundaries() {
           ascending: Logic out, descending: Logic out }\n\
         impl Dut { let reverse: unsigned<-64..63>; reverse = a;\n\
           ascending = reverse[index]; descending = a[index]; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/negative_read_boundaries.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let mut shifts = 0;
-    for node in &design.process_ir.values {
-        if let siox::ir::ProcessValueKind::Binary {
-            operation: siox::ir::ProcessBinaryOp::Shr,
-            right,
-            ..
-        } = node.kind
-        {
-            if node.bit_width != Some(128) {
-                continue;
-            }
-            let offset = &design.process_ir.values[right.0 as usize];
-            assert!(
-                matches!(offset.kind, siox::ir::ProcessValueKind::RawResize { .. }),
-                "wide shift must not widen index arithmetic: {offset:?}"
-            );
-            assert_eq!(offset.ty, Some(siox::types::Ty::Integer));
-            assert_eq!(offset.bit_width, Some(64));
-            shifts += 1;
+    // Each read is an element of the 128-bit vector at a checked integer
+    // index, its bounds in the vector's own direction: the index is never
+    // widened to the vector.
+    let values = &design.process_ir.values;
+    let mut bounds = Vec::new();
+    for node in values {
+        let siox::ir::ProcessValueKind::Index { base, index } = node.kind else {
+            continue;
+        };
+        if values[base.0 as usize].bit_width != Some(128) {
+            continue;
         }
+        let offset = &values[index.0 as usize];
+        let siox::ir::ProcessValueKind::CheckedIndex { left, right, .. } = offset.kind else {
+            panic!("an unchecked index: {offset:?}");
+        };
+        assert_eq!(offset.ty, Some(siox::types::Ty::Integer));
+        assert_eq!(offset.bit_width, Some(64));
+        bounds.push((left, right));
     }
-    assert_eq!(shifts, 2, "both directed reads must exercise the boundary");
+    bounds.sort_unstable();
+    assert_eq!(bounds, [(-64, 63), (63, -64)], "both directed reads");
 }
 
 #[test]
@@ -277,13 +208,11 @@ fn source_selection_nodes_retain_access_and_index_spans() {
         entity Dut { a: unsigned<16> in, index: integer in,\n\
           y: unsigned<4> out, element: Logic out }\n\
         impl Dut { y = a[11..8]; element = a[index]; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/selection_anchors.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -294,8 +223,8 @@ fn source_selection_nodes_retain_access_and_index_spans() {
     let mut checked_index = false;
     for node in &design.process_ir.values {
         match node.kind {
-            siox::ir::ProcessValueKind::BitSlice {
-                high: 11, low: 8, ..
+            siox::ir::ProcessValueKind::PackedSlice {
+                left: 11, right: 8, ..
             } => {
                 let text = &source[node.span.start as usize..node.span.end as usize];
                 assert!(
@@ -329,35 +258,46 @@ fn packed_runtime_writes_have_one_update_per_storage_plane() {
         entity Dut { clk: Bit in, index: integer in, data: Logic in, q: Logic out }\n\
         impl Dut { let word: unsigned<128> = 0;\n\
           if clk.rising() { word[index] = data; } q = word[index]; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/compact_writes.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let updates: Vec<_> = design
-        .event_blocks
-        .iter()
-        .flat_map(|block| &block.updates)
+    let values = &design.process_ir.values;
+    let word = (design.signals.iter())
+        .position(|signal| signal.path.ends_with(".word"))
+        .unwrap();
+    let writes: Vec<_> = (design.process_ir.processes.iter())
+        .flat_map(|process| &process.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            siox::ir::ProcessInstruction::Assign { target, .. } => Some(*target),
+            _ => None,
+        })
+        .filter(|target| {
+            let siox::ir::ProcessValueKind::Index { base, .. } = values[target.0 as usize].kind
+            else {
+                return false;
+            };
+            matches!(&values[base.0 as usize].kind,
+                siox::ir::ProcessValueKind::Signal { signals, .. } if signals[0].0 as usize == word)
+        })
         .collect();
+    assert_eq!(writes.len(), 1, "one write of the element");
+    // Its value and its codes are written together: the vector and its
+    // companion.
+    let companion = design.meta_of[&(word as u32)];
+    assert_eq!(design.signals[word].width, 128);
     assert_eq!(
-        updates.len(),
-        2,
-        "one value update and one companion update"
+        design.signals[companion as usize].width,
+        siox::ir::companion_width(128).unwrap()
     );
-    let mut widths: Vec<_> = updates
-        .iter()
-        .map(|update| design.signals[update.target.0 as usize].width)
-        .collect();
-    widths.sort_unstable();
-    assert_eq!(widths, [128, siox::ir::companion_width(128).unwrap()]);
 }
 
 #[cfg(feature = "llvm")]
@@ -370,13 +310,11 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
           let value: unsigned<64> = unsigned<64>(labs(a)); return [value, value]; }\n\
         entity E { a: integer in, b: [unsigned<64>; 7..6] in, y: [unsigned<64>; 2..3] out }\n\
         impl E { y = supply(a) and b; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/operator_sharing.siox", source),
             Emit::LlvmIr,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -411,13 +349,11 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
         #[test] entity Test {}\n\
         impl Test { let a: [unsigned<4>; 2] = [0, 0]; let b: Bit = '0';\n\
           let dut: Dut = { .a = a, .b = b }; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/connected_planes.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -445,7 +381,19 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
     let drivers = (design.drivers.iter())
         .filter(|driver| driver.target.0 as usize == output)
         .count();
-    assert_eq!(drivers, 1, "one resolved driver expected");
+    assert_eq!(drivers, 1, "one resolution of the contributions expected");
+    let values = &design.process_ir.values;
+    let writes = |process: &siox::ir::ProcessCfg, signal: siox::ir::SignalId| {
+        (process.blocks.iter())
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| match instruction {
+                siox::ir::ProcessInstruction::Assign { target, .. } => matches!(
+                    &values[target.0 as usize].kind,
+                    siox::ir::ProcessValueKind::Signal { signals, .. } if signals.contains(&signal)
+                ),
+                _ => false,
+            })
+    };
     let mut pending = vec![siox::ir::SignalId(output as u32)];
     let mut seen = std::collections::HashSet::new();
     while let Some(signal) = pending.pop() {
@@ -457,6 +405,14 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
                 panic!("derived driver must retain canonical reads");
             };
             pending.extend(reads.iter().copied());
+        }
+        for process in (design.process_ir.processes.iter()).filter(|p| writes(p, signal)) {
+            if let siox::ir::ProcessActivation::Reactive { sensitivity } = &process.activation {
+                pending.extend(sensitivity.iter().filter_map(|read| match read {
+                    siox::ir::ProcessSensitivity::Signal(signal) => Some(*signal),
+                    _ => None,
+                }));
+            }
         }
     }
     assert!(
@@ -481,13 +437,11 @@ fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
         entity E { y: unsigned<4> out }\n\
         impl E { let a: [unsigned<4>; -1..0] = [\"1XZ0\", \"0ZX1\"];\n\
           let r: Record = Record { .bits = \"1XZ0\" }; y = a[-1]; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/literal_planes.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -533,13 +487,11 @@ fn procedure_arguments_share_foreign_values_without_caller_name_capture() {
         fn forward(pair: Pair, value: integer) { store(pair, value); }\n\
         entity E { a: integer in, first: integer out, second: integer out }\n\
         impl E { let pair: Pair; forward(pair, labs(a)); first = pair.first; second = pair.second; }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/procedure_sharing.siox", source),
             Emit::LlvmIr,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -578,8 +530,7 @@ fn complete_aggregate_stores_cover_all_leaves_without_hiding_partial_latches() {
             CompileRequest::new(
                 SourceInput::memory("/virtual/aggregate_coverage.siox", source),
                 Emit::Metadata,
-            )
-            .with_hardware_processes(false),
+            ),
         );
         assert!(
             compilation.succeeded(),
@@ -612,23 +563,20 @@ fn hardware_float_inline_retains_shared_values_and_lexical_types() {
     )
     .unwrap();
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(SourceInput::path(&entry), Emit::Metadata)
-            .with_hardware_processes(false),
+        CompileRequest::new(SourceInput::path(&entry), Emit::Metadata),
     );
     let _ = std::fs::remove_dir_all(dir);
     let rendered = compilation.render_diagnostics();
     assert!(compilation.succeeded(), "{rendered}");
     let design = compilation.design.unwrap();
     assert!(design.validate().is_empty(), "{:?}", design.validate());
+    // 2,133 when measured (2026-12-21); the evaluator's drivers took under
+    // 2,000.
     assert!(
-        design.process_ir.values.len() < 2_000,
+        used_values(&design) < 2_200,
         "hardware multiply expanded to {} values",
-        design.process_ir.values.len()
+        used_values(&design)
     );
-    assert!(design
-        .drivers
-        .iter()
-        .all(|write| matches!(write.expr, siox::ir::Expr::Canonical { .. })));
 }
 
 fn alias_source(count: usize) -> String {
@@ -649,13 +597,11 @@ fn repeated_block_local_updates_keep_linear_graphs_and_declared_widths() {
         source.push_str("x = x + x;\n");
     }
     source.push_str("s = x; } else { s = 0; } }\n");
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/updates.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -663,31 +609,38 @@ fn repeated_block_local_updates_keep_linear_graphs_and_declared_widths() {
     );
     let design = compilation.design.unwrap();
     assert!(design.validate().is_empty(), "{:?}", design.validate());
+    // Five an update when measured (2026-12-21).
     assert!(
-        design.process_ir.values.len() < 15_000,
+        used_values(&design) < 6_000,
         "{} values",
-        design.process_ir.values.len()
+        used_values(&design)
     );
-    let local_boundaries = design
-        .process_ir
-        .values
+    // The local keeps its declared format, and each update writes it: one
+    // assignment each, a linear chain rather than a tree.
+    let process = (design.process_ir.processes.iter())
+        .find(|process| process.locals.iter().any(|local| local.name == "x"))
+        .expect("the process declaring `x`");
+    let local = process
+        .locals
         .iter()
-        .enumerate()
-        .filter(|(_, value)| {
-            matches!(value.kind, siox::ir::ProcessValueKind::RawResize { .. })
-                && value.bit_width == Some(8)
-        })
-        .collect::<Vec<_>>();
+        .find(|local| local.name == "x")
+        .unwrap();
     assert!(
-        local_boundaries.len() >= 1_001,
-        "each update must retain the local format"
+        matches!(local.layout.as_ref().map(|layout| &layout.kind),
+            Some(siox::ir::LayoutKind::Packed { width: 8, family, .. }) if family.ends_with("unsigned")),
+        "{:?}",
+        local.layout
     );
-    for (index, _) in local_boundaries {
-        assert!(
-            matches!(design.process_ir.value_layouts[index].as_ref().map(|layout| &layout.kind),
-            Some(siox::ir::LayoutKind::Packed { width: 8, family, .. }) if family.ends_with("unsigned"))
-        );
-    }
+    let updates = (process.blocks.iter())
+        .flat_map(|block| &block.instructions)
+        .filter(|instruction| {
+            matches!(instruction,
+            siox::ir::ProcessInstruction::Assign { target, .. }
+                if matches!(design.process_ir.values[target.0 as usize].kind,
+                    siox::ir::ProcessValueKind::Local { .. }))
+        })
+        .count();
+    assert_eq!(updates, 1_000, "each update must write the local");
 }
 
 #[test]
@@ -697,13 +650,11 @@ fn nested_calls_share_repeated_arguments_without_intermediate_lets() {
         expression = format!("double({expression})");
     }
     let source = format!("module nested;\nfn double(x: integer) -> integer {{ return x + x; }}\nentity E {{ a: integer in, s: integer out }}\nimpl E {{ s = {expression}; }}\n");
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/nested.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -722,13 +673,11 @@ fn nested_calls_share_repeated_arguments_without_intermediate_lets() {
 #[test]
 fn repeated_static_array_parameter_reads_do_not_duplicate_foreign_argument_calls() {
     let source = "module shared_array;\nextern \"C\" { fn labs(x: integer) -> integer; }\nfn twice(v: [integer; 2]) -> integer { return v[0] + v[0]; }\nentity E { a: integer in, s: integer out }\nimpl E { s = twice([labs(a), 0]); }\n";
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/shared_array.siox", source),
             Emit::LlvmIr,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -760,13 +709,11 @@ fn repeated_static_array_parameter_reads_do_not_duplicate_foreign_argument_calls
 #[test]
 fn long_source_alias_chains_are_linear_and_do_not_recurse_per_statement() {
     let source = alias_source(2_000);
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/aliases.siox", source),
             Emit::Metadata,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",
@@ -784,13 +731,11 @@ fn long_source_alias_chains_are_linear_and_do_not_recurse_per_statement() {
 #[cfg(feature = "llvm")]
 #[test]
 fn typed_aliases_do_not_recompute_arithmetic_at_each_consumers_width() {
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/aliases.siox", alias_source(30)),
             Emit::LlvmIr,
-        )
-        .with_hardware_processes(false),
-    );
+        ));
     assert!(
         compilation.succeeded(),
         "{}",

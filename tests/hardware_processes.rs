@@ -1,37 +1,26 @@
-//! `-Z hardware-processes` simulates every process and concurrent statement of
-//! the hardware as a procedural process, as a testbench's are, rather than as
-//! drivers and event blocks (docs/proposals/one-pipeline.md, step 2). Each
-//! design here gives the same results both ways, at the forms the switch had
-//! to learn: several processes driving one resolved signal, the elements a
-//! process leaves unwritten, an `inout` port sharing its parent's net, an
-//! element's `::event` and `::old`, a function parameter named as a signal of
-//! the instance, an integer promoted to `real`, element-wise operators on
-//! arrays, a write through a runtime index into a row of a 2-D array, a
-//! trait method called through a view port, and a write through a runtime
-//! index into one packed signal. A process that can make no metavalue writes
-//! no codes.
+//! Every process and concurrent statement of the hardware is simulated as a
+//! procedural process, as a testbench's are (docs/proposals/one-pipeline.md).
+//! Each design here runs at a form that path had to learn: several
+//! processes driving one resolved signal, the elements a process leaves
+//! unwritten, an `inout` port sharing its parent's net, an element's
+//! `::event` and `::old`, a function parameter named as a signal of the
+//! instance, an integer promoted to `real`, element-wise operators on arrays,
+//! a write through a runtime index into a row of a 2-D array, a trait method
+//! called through a view port, and a write through a runtime index into one
+//! packed signal. A process that can make no metavalue writes no codes.
 #![cfg(feature = "llvm")]
 
 use std::process::Command;
 
-/// Build `source`'s tests, with hardware as processes when `processes`, run
-/// them and give what they printed. `wave` also records a waveform there.
-fn run(name: &str, source: &str, processes: bool, wave: Option<&std::path::Path>) -> String {
+/// Build `source`'s tests, run them and give what they printed. `wave` also
+/// records a waveform there.
+fn run(name: &str, source: &str, wave: Option<&std::path::Path>) -> String {
     let dir = std::env::temp_dir().join(format!("siox_hw_processes_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.siox"));
     std::fs::write(&file, source).unwrap();
-    let binary = dir.join(format!("{name}_{processes}"));
-    let mut build = Command::new(env!("CARGO_BIN_EXE_sioxc"));
-    build.args([
-        "-Z",
-        if processes {
-            "hardware-processes"
-        } else {
-            "evaluator"
-        },
-    ]);
-    let built = build
+    let binary = dir.join(name);
+    let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
         .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
         .args(["--test", "-o"])
         .arg(&binary)
@@ -52,14 +41,13 @@ fn run(name: &str, source: &str, processes: bool, wave: Option<&std::path::Path>
     text
 }
 
-/// The IR `source`'s tests are built from, with hardware as processes.
+/// The IR `source`'s tests are built from.
 fn ir(name: &str, source: &str) -> String {
     let dir = std::env::temp_dir().join(format!("siox_hw_processes_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.siox"));
     std::fs::write(&file, source).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
-        .args(["-Z", "hardware-processes"])
         .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
         .args(["--test", "--emit", "ir"])
         .arg(&file)
@@ -77,29 +65,21 @@ fn have_clang() -> bool {
     found
 }
 
-/// Run `source` both ways: each prints `expected` and passes.
-fn both(name: &str, source: &str, expected: &[&str]) {
+/// Run `source`: it prints `expected` and passes.
+fn runs(name: &str, source: &str, expected: &[&str]) {
     if !have_clang() {
         return;
     }
-    for processes in [false, true] {
-        let out = run(name, source, processes, None);
-        for line in expected {
-            assert!(
-                out.contains(line),
-                "{name} (processes: {processes}) did not print `{line}`:\n{out}"
-            );
-        }
-        assert!(
-            out.contains("test result: ok"),
-            "{name} (processes: {processes}) failed:\n{out}"
-        );
+    let out = run(name, source, None);
+    for line in expected {
+        assert!(out.contains(line), "{name} did not print `{line}`:\n{out}");
     }
+    assert!(out.contains("test result: ok"), "{name} failed:\n{out}");
 }
 
 #[test]
 fn processes_driving_a_resolved_signal_resolve() {
-    both(
+    runs(
         "bus",
         "module bus;
 use std::logic::Logic;
@@ -136,7 +116,7 @@ impl T {
 
 #[test]
 fn a_process_leaves_its_unwritten_resolved_elements_neutral() {
-    both(
+    runs(
         "lanes",
         "module lanes;
 use std::bits::unsigned;
@@ -161,7 +141,7 @@ impl T {
 
 #[test]
 fn an_inout_port_drives_and_reads_the_shared_net() {
-    both(
+    runs(
         "pads",
         "module pads;
 use std::logic::Logic;
@@ -196,7 +176,7 @@ impl T {
 
 #[test]
 fn an_elements_event_and_old_are_its_own() {
-    both(
+    runs(
         "history",
         "module history;
 use std::bits::unsigned;
@@ -227,7 +207,7 @@ impl T {
 
 #[test]
 fn a_parameter_is_not_the_instances_signal_of_its_name() {
-    both(
+    runs(
         "shadow",
         "module shadow;
 use std::bits::unsigned;
@@ -255,7 +235,7 @@ impl T {
 
 #[test]
 fn an_integer_is_promoted_to_real_by_value() {
-    both(
+    runs(
         "promoted",
         "module promoted;
 extern \"C\" { pub fn labs(value: integer) -> integer; }
@@ -302,7 +282,7 @@ impl T {
     print!(\"bus {}\", bus);
 }
 ";
-    let out = run("contribution", source, true, Some(&wave));
+    let out = run("contribution", source, Some(&wave));
     assert!(out.contains("bus '1'"), "{out}");
     let vcd = std::fs::read_to_string(&wave).unwrap();
     assert!(vcd.contains("bus"), "{vcd}");
@@ -311,7 +291,7 @@ impl T {
 
 #[test]
 fn element_wise_operators_take_arrays_apart_by_position() {
-    both(
+    runs(
         "elementwise",
         "module elementwise;
 use std::logic::Logic;
@@ -353,7 +333,7 @@ impl T {
 
 #[test]
 fn a_runtime_index_writes_the_row_it_names() {
-    both(
+    runs(
         "rows",
         "module rows;
 use std::bits::unsigned;
@@ -390,7 +370,7 @@ impl T {
 
 #[test]
 fn a_view_ports_method_is_its_views() {
-    both(
+    runs(
         "views",
         "module views;
 use std::bits::unsigned;
@@ -421,7 +401,7 @@ impl T {
 
 #[test]
 fn a_runtime_index_into_one_signal_keeps_its_codes() {
-    both(
+    runs(
         "dynx",
         "module dynx;
 use std::bits::unsigned;
@@ -479,5 +459,5 @@ impl T {
         !lowered.contains("$meta"),
         "a counter of a `Bit` clock has no companion:\n{lowered}"
     );
-    both("clean", source, &["q 1"]);
+    runs("clean", source, &["q 1"]);
 }

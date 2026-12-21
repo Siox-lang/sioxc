@@ -154,9 +154,6 @@ pub struct CompileRequest {
     pub dependency_info: Option<PathBuf>,
     /// Emit source DWARF directly from Process IR and disable LLVM optimization.
     pub debug: bool,
-    /// Simulate hardware as procedural processes, the default; `false` is
-    /// the evaluator's drivers and event blocks (`-Z evaluator`).
-    pub hardware_processes: bool,
     /// Lint levels from the command line (`-A`/`-W`/`-D`/`-F`), in the order
     /// given; later entries override earlier ones, and source directives
     /// override both unless a level is `forbid`.
@@ -195,7 +192,6 @@ impl CompileRequest {
             output: None,
             dependency_info: None,
             debug: false,
-            hardware_processes: true,
             lints: Vec::new(),
             link: Vec::new(),
             module_sources: Vec::new(),
@@ -240,13 +236,6 @@ impl CompileRequest {
     /// Build for a debugger: siox line mapping and no optimization.
     pub fn with_debug(mut self, debug: bool) -> Self {
         self.debug = debug;
-        self
-    }
-
-    /// Simulate hardware as procedural processes, as a testbench's are (the
-    /// default), or by the evaluator (`-Z evaluator`).
-    pub fn with_hardware_processes(mut self, hardware_processes: bool) -> Self {
-        self.hardware_processes = hardware_processes;
         self
     }
 
@@ -1055,15 +1044,12 @@ impl Compiler {
         }
 
         let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
-        let mut design = crate::ir::lower_with(
+        let mut design = crate::ir::lower_in(
             &result.modules,
             resolved,
             &hierarchy,
             &mut result.diagnostics,
             base_dir,
-            crate::ir::LowerOptions {
-                hardware_processes: request.hardware_processes,
-            },
         );
         let process_result = crate::ir::lower_processes(
             &result.modules,

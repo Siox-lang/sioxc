@@ -155,10 +155,8 @@ impl<'a> Lowering<'a> {
             writes.entry((driver.ctx, false)).or_default().push(write);
         }
         // Beside procedural items, the loop lint reads the elements apart.
-        if self.hardware_processes {
-            self.combined_contexts.insert(ctx);
-            self.combined.drivers.extend(combined);
-        }
+        self.combined_contexts.insert(ctx);
+        self.combined.drivers.extend(combined);
         let mut blocks = std::mem::take(&mut self.hardware.event_blocks);
         let mut events: Vec<Expr> = Vec::new();
         for block in &blocks {

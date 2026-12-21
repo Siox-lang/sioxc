@@ -523,9 +523,11 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 self.basic(nominal.as_deref().unwrap_or(fallback), width, encoding)
             }
             // `unsigned[8]`, not the source's `unsigned<8>`: GDB reads `<..>`
-            // in a name as a C++ template, and frames' names change.
+            // in a name as a C++ template, and frames' names change. The
+            // family by its own name, as a struct is: `Word[5]`, not
+            // `module::Word[5]`.
             LayoutKind::Packed { family, .. } => self.basic(
-                &format!("{family}[{width}]"),
+                &format!("{}[{width}]", family.rsplit("::").next().unwrap_or(family)),
                 width,
                 if process_layout_is_signed(layout) {
                     DW_ATE_SIGNED

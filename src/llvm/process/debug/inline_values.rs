@@ -1312,12 +1312,20 @@ impl ValueArguments<'_> {
         self.ids.contains(&id)
     }
 
-    fn new(source: &ProcessValueInline) -> Self {
+    /// A struct literal's fields are arguments as the literal is: the body
+    /// reads `wrapped.word` as the field's own value.
+    fn new(design: &Design, source: &ProcessValueInline) -> Self {
         Self {
             ids: source
                 .parameters
                 .iter()
-                .flat_map(|parameter| parameter.values())
+                .flat_map(|parameter| {
+                    let fields = literal_fields(design, parameter).unwrap_or_default();
+                    parameter
+                        .values()
+                        .chain(fields.into_iter().filter_map(|(_, id)| id))
+                        .collect::<Vec<_>>()
+                })
                 .collect(),
             values: Vec::new(),
             literals: Vec::new(),
@@ -1617,7 +1625,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         body_cache.debug_root = cache.debug_root;
         body_cache.hardware_calls = cache.hardware_calls;
         body_cache.plain_planes = cache.plain_planes;
-        body_cache.debug_arguments = Some(ValueArguments::new(source));
+        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
         let returned = inline_body(
             module,
             &body_builder,
@@ -1776,7 +1784,7 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.debug_arguments = Some(ValueArguments::new(source));
+        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
         let mut emitted = false;
         inline_body(
             module,
@@ -2408,12 +2416,14 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
                 true,
             ));
         }
+        let literal_fields = literal_fields(design, binding);
         for (variable, logic) in variables {
-            let pieces = if let Some(id) = binding.value {
+            let pieces = if let (Some(id), None) = (binding.value, &literal_fields) {
                 vec![(id, binding.layout.as_ref(), None)]
             } else {
-                binding
-                    .fields
+                literal_fields
+                    .as_ref()
+                    .unwrap_or(&binding.fields)
                     .iter()
                     .filter_map(|(path, id)| {
                         let root = binding.layout.as_ref()?;
@@ -2576,7 +2586,12 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
     // function-name breakpoint stops at.
     builder.set_current_debug_location(inline_caller.unwrap_or(entry_location));
     for binding in source.parameters.iter().chain(&source.locals) {
-        for id in binding.values() {
+        let literal = literal_fields(design, binding);
+        let ids: Vec<_> = match &literal {
+            Some(fields) => fields.iter().filter_map(|(_, id)| *id).collect(),
+            None => binding.values().collect(),
+        };
+        for id in ids {
             let width = design.process_ir.values[id.0 as usize]
                 .bit_width
                 .unwrap_or(64);
@@ -3159,6 +3174,39 @@ fn emitted_plane<'ctx>(
             (*of == id && *at == width && layout.is_some()).then_some(*plane)
         })
     })
+}
+
+/// A binding to a struct literal, by its fields: each shows once it is
+/// computed. Code can read the fields without building the literal whole
+/// (`wrapped.word`, or `Pair { .left = pair.left, .. }` from `pair`).
+fn literal_fields(
+    design: &Design,
+    binding: &siox::ir::ProcessValueBinding,
+) -> Option<Vec<(String, Option<ProcessValueId>)>> {
+    if !binding.fields.is_empty()
+        || !matches!(
+            binding.layout.as_ref().map(|layout| &layout.kind),
+            Some(LayoutKind::Struct { .. })
+        )
+    {
+        return None;
+    }
+    let ProcessValueKind::Construct {
+        fields,
+        spread: None,
+        ..
+    } = &design
+        .process_ir
+        .values
+        .get(binding.value?.0 as usize)?
+        .kind
+    else {
+        return None;
+    };
+    fields
+        .iter()
+        .map(|field| Some((field.name.clone()?, field.value)))
+        .collect()
 }
 
 /// Recover literal bits without host-integer truncation or executing a value.

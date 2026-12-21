@@ -1173,3 +1173,112 @@ impl T {
         ]
     );
 }
+
+/// Every operation that moves, joins or computes elements keeps each one's
+/// code, the unknown and the weak ones among them.
+#[test]
+fn elements_keep_their_codes_through_hardware() {
+    let printed = run(
+        "codes",
+        r#"module packed;
+use std::logic::{Bit, ClockLike, Logic};
+use std::bits::unsigned;
+entity E {
+    a: unsigned<8> in, b: unsigned<8> in, k: unsigned<8> in, s: Logic in, c: Bit in,
+    w: unsigned<8> in, i: integer in, y_put: unsigned<8> out, e_at: Logic out,
+    y_both: unsigned<8> out, e_of: Logic out, clk: Bit in, q: unsigned<8> out, r: unsigned<8> out,
+    u: unsigned<8> in, n: integer out, n_part: integer out,
+    y_and: unsigned<8> out, y_or: unsigned<8> out, y_xor: unsigned<8> out,
+    y_not: unsigned<8> out, y_copy: unsigned<8> out, y_slice: unsigned<4> out,
+    y_shl: unsigned<8> out, y_shr: unsigned<8> out, y_sel: unsigned<8> out,
+    y_add: unsigned<8> out, y_sum: unsigned<8> out, y_weak: unsigned<8> out,
+    y_parts: unsigned<8> out, y_nest: unsigned<8> out, e: Logic out
+}
+impl E {
+    y_and = a and b; y_or = a or b; y_xor = a xor b; y_not = not a;
+    y_copy = a; y_slice = a[5..2]; y_shl = a << 2; y_shr = a >> 3;
+    if c == '1' { y_sel = a; } else { y_sel = k; }
+    y_add = a + k; y_sum = k + k; y_weak = w + k;
+    y_parts[0] = a[7]; y_parts[3..1] = b[6..4]; y_parts[6..4] = k[2..0]; y_parts[7] = s;
+    y_nest = (a and b) or (not k);
+    e = a[3]; e_at = a[i]; e_of = (a and b)[2];
+    y_both = a; n = integer(u); n_part = integer(u[5..1]);
+    if clk.rising() { q = a xor b; r[i] = s; }
+    put: process { y_put = a; y_put[i - 3] = s; }
+}
+impl E { y_both = "ZZZZ1111"; }
+#[test]
+entity T {}
+impl T {
+    let a: unsigned<8> = "01XZUWLH"; let b: unsigned<8> = "1U0X1HL-";
+    let k: unsigned<8> = "00110101"; let s: Logic = 'W'; let c: Bit = '1';
+    let w: unsigned<8> = "0000LH01"; let i: integer = 6; let y_put: unsigned<8>; let e_at: Logic;
+    let y_both: unsigned<8>; let e_of: Logic; let clk: Bit;
+    let u: unsigned<8> = "LHU1U0H0"; let n: integer; let n_part: integer;
+    let q: unsigned<8> = "00000000"; let r: unsigned<8> = "0000LH01";
+    let y_and: unsigned<8>; let y_or: unsigned<8>; let y_xor: unsigned<8>;
+    let y_not: unsigned<8>; let y_copy: unsigned<8>; let y_slice: unsigned<4>;
+    let y_shl: unsigned<8>; let y_shr: unsigned<8>; let y_sel: unsigned<8>;
+    let y_add: unsigned<8>; let y_sum: unsigned<8>; let y_weak: unsigned<8>;
+    let y_parts: unsigned<8>; let y_nest: unsigned<8>; let e: Logic;
+    let dut: E = { .a = a, .b = b, .k = k, .s = s, .c = c,
+        .w = w, .i = i, .y_put = y_put, .e_at = e_at,
+        .y_both = y_both, .e_of = e_of, .clk = clk, .q = q, .r = r,
+        .u = u, .n = n, .n_part = n_part,
+        .y_and = y_and, .y_or = y_or, .y_xor = y_xor, .y_not = y_not, .y_copy = y_copy,
+        .y_slice = y_slice, .y_shl = y_shl, .y_shr = y_shr, .y_sel = y_sel, .y_add = y_add,
+        .y_sum = y_sum, .y_weak = y_weak, .y_parts = y_parts, .y_nest = y_nest, .e = e };
+    run: process {
+        await 1ns;
+        print!("| y_and {}{}{}{}{}{}{}{}", y_and[7], y_and[6], y_and[5], y_and[4], y_and[3], y_and[2], y_and[1], y_and[0]);
+        print!("| y_or {}{}{}{}{}{}{}{}", y_or[7], y_or[6], y_or[5], y_or[4], y_or[3], y_or[2], y_or[1], y_or[0]);
+        print!("| y_xor {}{}{}{}{}{}{}{}", y_xor[7], y_xor[6], y_xor[5], y_xor[4], y_xor[3], y_xor[2], y_xor[1], y_xor[0]);
+        print!("| y_not {}{}{}{}{}{}{}{}", y_not[7], y_not[6], y_not[5], y_not[4], y_not[3], y_not[2], y_not[1], y_not[0]);
+        print!("| y_copy {}{}{}{}{}{}{}{}", y_copy[7], y_copy[6], y_copy[5], y_copy[4], y_copy[3], y_copy[2], y_copy[1], y_copy[0]);
+        print!("| y_slice {}{}{}{}", y_slice[3], y_slice[2], y_slice[1], y_slice[0]);
+        print!("| y_shl {}{}{}{}{}{}{}{}", y_shl[7], y_shl[6], y_shl[5], y_shl[4], y_shl[3], y_shl[2], y_shl[1], y_shl[0]);
+        print!("| y_shr {}{}{}{}{}{}{}{}", y_shr[7], y_shr[6], y_shr[5], y_shr[4], y_shr[3], y_shr[2], y_shr[1], y_shr[0]);
+        print!("| y_sel {}{}{}{}{}{}{}{}", y_sel[7], y_sel[6], y_sel[5], y_sel[4], y_sel[3], y_sel[2], y_sel[1], y_sel[0]);
+        print!("| y_add {}{}{}{}{}{}{}{}", y_add[7], y_add[6], y_add[5], y_add[4], y_add[3], y_add[2], y_add[1], y_add[0]);
+        print!("| y_sum {}{}{}{}{}{}{}{}", y_sum[7], y_sum[6], y_sum[5], y_sum[4], y_sum[3], y_sum[2], y_sum[1], y_sum[0]);
+        print!("| y_weak {}{}{}{}{}{}{}{}", y_weak[7], y_weak[6], y_weak[5], y_weak[4], y_weak[3], y_weak[2], y_weak[1], y_weak[0]);
+        print!("| y_parts {}{}{}{}{}{}{}{}", y_parts[7], y_parts[6], y_parts[5], y_parts[4], y_parts[3], y_parts[2], y_parts[1], y_parts[0]);
+        print!("| y_nest {}{}{}{}{}{}{}{}", y_nest[7], y_nest[6], y_nest[5], y_nest[4], y_nest[3], y_nest[2], y_nest[1], y_nest[0]);
+        print!("| y_put {}{}{}{}{}{}{}{}", y_put[7], y_put[6], y_put[5], y_put[4], y_put[3], y_put[2], y_put[1], y_put[0]);
+        print!("| y_both {}{}{}{}{}{}{}{}", y_both[7], y_both[6], y_both[5], y_both[4], y_both[3], y_both[2], y_both[1], y_both[0]);
+        print!("| n {} {}", n, n_part);
+        print!("| e {} {} {}", e, e_at, e_of);
+        clk = '1';
+        await 1ns;
+        print!("| q {}{}{}{}{}{}{}{}", q[7], q[6], q[5], q[4], q[3], q[2], q[1], q[0]);
+        print!("| r {}{}{}{}{}{}{}{}", r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0]);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "y_and 0U0XUX0X",
+            "y_or 11XX1101",
+            "y_xor 1UXXUX0X",
+            "y_not 10XXUX10",
+            "y_copy 01XZUWLH",
+            "y_slice XZUW",
+            "y_shl XZUWLH00",
+            "y_shr 00001XZU",
+            "y_sel 01XZUWLH",
+            "y_add XXXXXXXX",
+            "y_sum 01101010",
+            "y_weak 00111010",
+            "y_parts W101U0X0",
+            "y_nest 110X1X1X",
+            "y_put 01XZWWLH",
+            "y_both 01XZU111",
+            "n 82 9",
+            "e U 1 X",
+            "q 1UXXUX0X",
+            "r 0W000000",
+        ]
+    );
+}

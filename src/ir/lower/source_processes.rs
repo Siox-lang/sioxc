@@ -17718,6 +17718,7 @@ fn shape_attribute(
         "right" => Some(range.right),
         "high" => Some(range.left.max(range.right)),
         "low" => Some(range.left.min(range.right)),
+        "ascending" => Some(i64::from(range.ascending())),
         _ => None,
     }
 }
@@ -18795,6 +18796,32 @@ fn value_ref_with_type_inner(
     if let ast::Expr::Path(path) = expression {
         if let Some(definition) = context.resolved.resolved(path.span) {
             if let Some(initializer) = context.constants.get(&definition).copied() {
+                // An integer constant expression is its value where it is
+                // read, as a constant call is: its operators are not lowered
+                // again at every read. A literal lowers as itself.
+                let computed = matches!(
+                    initializer,
+                    ast::Expr::Unary { .. } | ast::Expr::Binary { .. } | ast::Expr::Call { .. }
+                );
+                if let Some(value) = computed
+                    .then(|| {
+                        crate::ir::eval_const_exact(
+                            initializer,
+                            context.constant_integers,
+                            context.functions,
+                        )
+                    })
+                    .flatten()
+                {
+                    let number = if matches!(ty, Some(crate::types::Ty::Real)) {
+                        ProcessNumber::Real((value as f64).to_bits())
+                    } else {
+                        ProcessNumber::Integer(vec![value as u64])
+                    };
+                    let kind = ProcessValueKind::Number(number);
+                    let width = source_value_width(&kind, ty.as_ref(), process, context);
+                    return push_value(span, ty, width, kind, context);
+                }
                 if context.constant_stack.insert(definition) {
                     let value = value_ref_with_type(initializer, process, context, ty.as_ref());
                     context.constant_stack.remove(&definition);
@@ -19088,10 +19115,15 @@ fn value_ref_with_type_inner(
                         }
                     }
                 } else if let Some(number) = shape_attribute(base, &attr.text, process, context) {
+                    // A bound is an integer; the direction is a truth value.
+                    let (ty, width) = match attr.text.as_str() {
+                        "ascending" => (context.typed.expr_type(span).cloned(), 1),
+                        _ => (Some(crate::types::Ty::Integer), 64),
+                    };
                     return push_value(
                         span,
-                        Some(crate::types::Ty::Integer),
-                        Some(64),
+                        ty,
+                        Some(width),
                         ProcessValueKind::Number(ProcessNumber::Integer(vec![number as u64])),
                         context,
                     );
@@ -22301,7 +22333,7 @@ mod tests {
             .expect("DUT output signal");
         assert_eq!(hardware.root, descriptor.root);
         assert_ne!(hardware.owner, descriptor.root);
-        assert_eq!(hardware.region, ProcessRegion::Combinational);
+        assert_eq!(hardware.region, ProcessRegion::Procedural);
         assert_eq!(
             hardware.activation,
             ProcessActivation::Reactive {
@@ -22709,14 +22741,10 @@ mod tests {
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
         let mut design = crate::ir::lower(&modules, &resolved, &hierarchy, &mut sink);
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        // The source hardware walk already produced canonical CFGs. Clear
-        // the public compatibility view to prove attaching a test plan (or
-        // no plan) preserves those CFGs instead of importing scheduler units.
-        let hardware = design.process_ir.clone();
-        assert_eq!(hardware.processes.len(), 1);
-        design.drivers.clear();
-        design.event_blocks.clear();
+        // The item is simulated as a process: the CFG lowering builds it,
+        // with or without a test plan.
+        assert!(design.process_ir.processes.is_empty());
+        assert_eq!(design.procedural_items.len(), 1);
         lower(
             &modules,
             &resolved,
@@ -22728,13 +22756,11 @@ mod tests {
             false,
         )
         .expect("hardware scheduler view derives from Process IR");
-        assert_eq!(design.process_ir, hardware);
-        assert_eq!(design.drivers.len(), 1);
         assert!(design.process_ir.tests.is_empty());
         assert_eq!(design.process_ir.processes.len(), 1);
         let process = &design.process_ir.processes[0];
         assert_eq!(process.root, process.owner);
-        assert_eq!(process.region, ProcessRegion::Combinational);
+        assert_eq!(process.region, ProcessRegion::Procedural);
         assert!(matches!(
             process.activation,
             ProcessActivation::Reactive { ref sensitivity }

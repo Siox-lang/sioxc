@@ -260,7 +260,7 @@ impl<'a> Lowering<'a> {
                             // Simulated as processes, a runtime index into
                             // it (`cells[k].load(v)`) writes through its
                             // labels, as a testbench's does (#309).
-                            if let Some(ty) = l.ty.as_ref().filter(|_| self.hardware_processes) {
+                            if let Some(ty) = l.ty.as_ref() {
                                 let layout = self.source_layout(ty, env);
                                 (self.out.source_layouts)
                                     .insert(format!("{path}.{}", l.name.text), layout);
@@ -1068,9 +1068,7 @@ impl<'a> Lowering<'a> {
                 // unrolls it: each statement it builds, its loop values
                 // written in, is an item of its own (VHDL's `for … generate`).
                 let leaves = match item {
-                    ast::ImplItem::Stmt(statement) if self.hardware_processes => {
-                        self.generate_leaves(statement, env)
-                    }
+                    ast::ImplItem::Stmt(statement) => self.generate_leaves(statement, env),
                     _ => None,
                 };
                 match leaves {
@@ -1160,31 +1158,29 @@ impl<'a> Lowering<'a> {
             }
             _ => {}
         }
-        // A loop that does not unroll has no driver graph: the item
-        // is simulated as a procedural process instead (no RTL form).
-        // With hardware simulated as processes, every item is.
+        // Every item is simulated as a procedural process. A loop that
+        // does not unroll has no RTL form (W-P019).
         let bound = self.procedural_loop.take();
         let procedural = bound.is_some()
-            || (self.hardware_processes
-                && match item {
-                    ast::ImplItem::Process(_) => true,
-                    // A generate that builds instances is structure:
-                    // elaboration unrolls it, and its wiring stays.
-                    ast::ImplItem::Stmt(statement) => {
-                        let mut built = Vec::new();
-                        gather_generate(
-                            statement,
-                            env,
-                            &crate::elab::GenPath::default(),
-                            &self.entities,
-                            self.resolved,
-                            &self.free_fns,
-                            &mut built,
-                        );
-                        built.is_empty()
-                    }
-                    _ => false,
-                });
+            || match item {
+                ast::ImplItem::Process(_) => true,
+                // A generate that builds instances is structure:
+                // elaboration unrolls it, and its wiring stays.
+                ast::ImplItem::Stmt(statement) => {
+                    let mut built = Vec::new();
+                    gather_generate(
+                        statement,
+                        env,
+                        &crate::elab::GenPath::default(),
+                        &self.entities,
+                        self.resolved,
+                        &self.free_fns,
+                        &mut built,
+                    );
+                    built.is_empty()
+                }
+                _ => false,
+            };
         if procedural {
             let mut registers: Vec<SignalId> = (self.hardware.event_blocks[event_blocks..])
                 .iter()
@@ -1232,6 +1228,10 @@ impl<'a> Lowering<'a> {
             });
             self.procedural_driven
                 .extend(writes.iter().chain(&registers).map(|signal| signal.0));
+            if bound.is_some() {
+                self.unrolled_partly
+                    .extend(writes.iter().chain(&registers).map(|signal| signal.0));
+            }
             // The design runs the item as a process; the lints still read
             // what it lowered to here.
             let lowered = self.hardware.drivers.split_off(drivers);

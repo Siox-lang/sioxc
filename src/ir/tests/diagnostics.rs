@@ -182,8 +182,8 @@ fn integer_literals_keep_all_words() {
              impl E { y = 1020847100762815390427017310442723737601; }",
     );
     assert!(matches!(
-        &d.drivers[0].expr,
-        Expr::WideConst(words) if words == &[1, 2, 3]
+        written_to(&d, "E.y"),
+        Some(Expr::WideConst(words)) if words == [1, 2, 3]
     ));
 }
 
@@ -473,15 +473,11 @@ fn generic_trait_functions_access_applied_view_backing_fields() {
         .iter()
         .position(|s| s.path.ends_with(".device.sampled"))
         .expect("sampled signal");
-    let driver = d
-        .drivers
-        .iter()
-        .find(|driver| driver.target.0 as usize == sampled)
-        .expect("sampled driver");
+    let expr = written(&d, SignalId(sampled as u32)).expect("sampled driver");
     assert!(
-        matches!(driver.expr, Expr::Current(_)),
+        matches!(expr, Expr::Current(_)),
         "read() should lower to the selected backing signal: {:?}",
-        driver.expr
+        expr
     );
     let tx = d
         .signals
@@ -489,9 +485,7 @@ fn generic_trait_functions_access_applied_view_backing_fields() {
         .position(|s| s.path.ends_with(".device.bus.tx"))
         .expect("view tx signal");
     assert!(
-        d.drivers
-            .iter()
-            .any(|driver| driver.target.0 as usize == tx),
+        writes(&d, SignalId(tx as u32)),
         "generic write() should inline its nested trait method as a driver"
     );
 }
@@ -555,25 +549,15 @@ fn nullary_constructor_lowers_to_default() {
              entity E { y: Phase out, z: unsigned<8> out }\n\
              impl E { y = Phase(); z = unsigned<8>(); }\n",
     );
-    let drv = |suffix: &str| -> u64 {
-        let sig = d
-            .signals
-            .iter()
-            .position(|s| s.path.ends_with(suffix))
-            .expect("sig");
-        let dr = d
-            .drivers
-            .iter()
-            .find(|dr| dr.target.0 as usize == sig)
-            .expect("driver");
-        match &dr.expr {
-            Expr::Const(c) => *c,
-            other => panic!("{suffix} not a const: {other:?}"),
-        }
-    };
-    let idle = code_of(&d, "Phase", "Idle");
-    assert_eq!(drv(".y"), idle, "Phase() is the first variant");
-    assert_eq!(drv(".z"), 0, "unsigned<8>() == 0");
+    // Each is the default of its target's type, which the backend fills in
+    // from the layout: no call, and no constant spelled here.
+    for path in ["E.y", "E.z"] {
+        assert!(
+            matches!(written_kind(&d, path), ProcessValueKind::Default),
+            "{path}: {:?}",
+            written_kind(&d, path)
+        );
+    }
 }
 
 #[test]
@@ -590,29 +574,14 @@ fn nullary_constructor_defaults_struct_fields() {
              entity E { o: Packet out }\n\
              impl E { o = Packet::default(); }\n",
     );
-    let drv = |suffix: &str| -> u64 {
-        let sig = d
-            .signals
-            .iter()
-            .position(|s| s.path.ends_with(suffix))
-            .expect("sig");
-        let dr = d
-            .drivers
-            .iter()
-            .find(|dr| dr.target.0 as usize == sig)
-            .expect("driver");
-        match &dr.expr {
-            Expr::Const(c) => *c,
-            other => panic!("{suffix} not a const: {other:?}"),
-        }
-    };
-    assert_eq!(
-        drv(".o.header.ph"),
-        code_of(&d, "Phase", "Idle"),
-        "enum field → first variant"
-    );
-    assert_eq!(drv(".o.header.flag"), 0, "composed Bit field → 0");
-    assert_eq!(drv(".o.data"), 0, "numeric field → 0");
+    // The whole struct is written once with its default, every leaf in it.
+    for path in [".o.header.flag", ".o.header.ph", ".o.data"] {
+        assert!(
+            matches!(written_kind(&d, path), ProcessValueKind::Default),
+            "{path}: {:?}",
+            written_kind(&d, path)
+        );
+    }
 }
 
 #[test]
@@ -638,12 +607,8 @@ fn range_attributes_read_declared_bounds() {
             .iter()
             .position(|s| s.path.ends_with(suffix))
             .expect("sig");
-        let dr = d
-            .drivers
-            .iter()
-            .find(|dr| dr.target.0 as usize == sig)
-            .expect("driver");
-        match &dr.expr {
+        let expr = written(&d, SignalId(sig as u32)).expect("driver");
+        match &expr {
             Expr::Const(c) => *c,
             other => panic!("{suffix} not const: {other:?}"),
         }

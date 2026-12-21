@@ -7,10 +7,21 @@ use super::*;
 fn lower(
     modules: &[Module],
     resolved: &Resolved,
+    typed: &crate::types::Typed,
     hierarchy: &Hierarchy,
     sink: &mut DiagnosticSink,
 ) -> Design {
     let mut design = crate::ir::lower(modules, resolved, hierarchy, sink);
+    let _ = crate::ir::lower_processes(
+        modules,
+        resolved,
+        typed,
+        hierarchy,
+        None,
+        &mut design,
+        sink,
+        false,
+    );
     expand_fixture_expressions(&mut design);
     design
 }
@@ -47,7 +58,7 @@ fn equal_entity_leaves_lower_the_resolved_bodies() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     let names: HashSet<&str> = design
         .signals
         .iter()
@@ -85,7 +96,7 @@ fn equal_root_entity_leaves_get_distinct_qualified_paths() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -99,11 +110,7 @@ fn equal_root_entity_leaves_get_distinct_qualified_paths() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing root output") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     assert!(matches!(driven("a::Root.value"), Some(Expr::Const(11))));
     assert!(matches!(driven("b::Root.value"), Some(Expr::Const(22))));
@@ -136,7 +143,7 @@ fn equal_free_function_leaves_lower_the_resolved_bodies() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -150,11 +157,7 @@ fn equal_free_function_leaves_lower_the_resolved_bodies() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing output signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     assert!(matches!(driven("Top.left"), Some(Expr::Const(11))));
     assert!(matches!(driven("Top.right"), Some(Expr::Const(22))));
@@ -199,7 +202,7 @@ fn entity_associated_functions_keep_resolved_owner_identity() {
     assert_eq!(owner_keys, ["a::Device", "b::Device", "user::Top"]);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -213,11 +216,7 @@ fn entity_associated_functions_keep_resolved_owner_identity() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing output signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     let left = driven("Top.left");
     let right = driven("Top.right");
@@ -256,7 +255,7 @@ fn equal_type_alias_leaves_keep_the_resolved_representation() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -304,7 +303,7 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -333,11 +332,7 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing driven enum signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     assert!(matches!(driven(".left"), Some(Expr::Const(code)) if code == run));
     assert!(matches!(driven(".right"), Some(Expr::Const(code)) if code == high));
@@ -370,7 +365,7 @@ fn equal_struct_leaves_keep_fields_layouts_and_drivers_distinct() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -412,11 +407,7 @@ fn equal_struct_leaves_keep_fields_layouts_and_drivers_distinct() {
             .iter()
             .position(|candidate| std::ptr::eq(candidate, signal))
             .expect("signal index") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(id))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(id))
     };
     assert!(matches!(driver_value(left), Some(Expr::Const(5))));
     assert!(matches!(driver_value(right), Some(Expr::Const(17))));
@@ -438,7 +429,7 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -452,11 +443,7 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing applied-view field") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     assert!(matches!(driven(".stream.value"), Some(Expr::Const(11))));
     assert!(matches!(driven(".queue.value"), Some(Expr::Const(22))));
@@ -506,7 +493,7 @@ fn equal_view_and_trait_leaves_keep_module_specific_semantics() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -520,11 +507,7 @@ fn equal_view_and_trait_leaves_keep_module_specific_semantics() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing driven signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     assert!(matches!(driven(".left_tag"), Some(Expr::Const(11))));
     assert!(matches!(driven(".right_tag"), Some(Expr::Const(22))));
@@ -592,7 +575,7 @@ fn custom_traits_named_like_hooks_keep_their_module_identity() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -606,11 +589,7 @@ fn custom_traits_named_like_hooks_keep_their_module_identity() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing trait-default output") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     assert!(matches!(driven(".left"), Some(Expr::Const(11))));
     assert!(matches!(driven(".right"), Some(Expr::Const(22))));
@@ -651,7 +630,7 @@ fn custom_logic_encoding_trait_cannot_create_backend_metadata() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -724,7 +703,7 @@ fn equal_operator_operand_leaves_select_the_resolved_overload() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -738,11 +717,7 @@ fn equal_operator_operand_leaves_select_the_resolved_overload() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing driven output") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     let left = driven(".left");
     let right = driven(".right");
@@ -770,7 +745,7 @@ fn equal_module_constant_leaves_lower_the_resolved_values() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -784,11 +759,7 @@ fn equal_module_constant_leaves_lower_the_resolved_values() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing output signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     assert!(matches!(driven("Top.left"), Some(Expr::Const(11))));
     assert!(matches!(driven("Top.right"), Some(Expr::Const(22))));
@@ -815,11 +786,7 @@ fn module_range_constant_keeps_its_qualified_width_identity() {
         .position(|signal| signal.path == "Top.len")
         .expect("missing length output") as u32;
     assert!(matches!(
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(len))
-            .map(|driver| &driver.expr),
+        written(&design, SignalId(len)),
         Some(Expr::Const(8))
     ));
 }

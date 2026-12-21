@@ -393,7 +393,7 @@ impl<'a> Lowering<'a> {
             let port = self.plain_out_ports.contains(&signal);
             let expected = port || self.undriven_lets.contains(&signal);
             if expected
-                && !self.procedural_driven.contains(&target)
+                && !self.unrolled_partly.contains(&target)
                 && !self.unbuilt.contains(&target)
             {
                 for (hi, lo) in undriven {

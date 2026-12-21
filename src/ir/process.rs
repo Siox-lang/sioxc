@@ -2237,6 +2237,31 @@ impl ProcessIr {
         issues
     }
 
+    /// The values in use: those a process's instructions and terminators
+    /// reach, and those a shared function's body or a call reaches. What is
+    /// not among them was built and left unused, and no backend emits it.
+    pub fn reachable_values(&self) -> std::collections::HashSet<ProcessValueId> {
+        let mut pending: Vec<ProcessValueId> = (self.processes.iter())
+            .flat_map(|process| &process.blocks)
+            .flat_map(|block| {
+                (block.instructions.iter())
+                    .flat_map(process_instruction_values)
+                    .chain(process_terminator_values(&block.terminator))
+            })
+            .chain(self.functions.iter().map(|function| function.result))
+            .chain(self.calls.iter().map(|call| call.value))
+            .collect();
+        let mut reached = std::collections::HashSet::new();
+        while let Some(value) = pending.pop() {
+            if reached.insert(value) {
+                pending.extend(process_value_dependencies(
+                    &self.values[value.0 as usize].kind,
+                ));
+            }
+        }
+        reached
+    }
+
     /// Render the process IR as text, for `--emit ir` and for debugging a
     /// lowering change.
     pub fn to_ir_string(&self) -> String {

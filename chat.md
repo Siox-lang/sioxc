@@ -1138,3 +1138,43 @@ count_ones over 64 bits went from 715 to 297 instructions as processes, the
 same at 8 bits; results match `-Z evaluator`, 'X'/'Z'/'H' inputs included.
 What is left of the bit counts is std's loops, kept as loops (NVC); the
 size test in bit_methods stays on the evaluator.
+
+### 2026-12-21 — Claude — one pipeline, step 4: removing the evaluator
+
+Branch `feat/evaluator-removal`, stacked on `feat/hw-default` (#1017), in the
+`sioxc-g-tb` worktree. Touches lowering (`src/ir/lower*`), the scheduler
+forms and process codegen. Stages: (1) the evaluator is no longer a
+simulation path: `-Z evaluator` and `with_hardware_processes` go and its
+pinned tests move to processes; (2) the lints and each item's writes come
+from the item's CFG, so the evaluator no longer lowers items; (3) the
+evaluator's item-lowering code goes, and the event-block paths nothing
+feeds. Net resolution (contribution folds) and wiring stay as they are for
+now.
+
+Stage 1 notes (same day). Tests that read `design.drivers` or
+`event_blocks` of an item now read its process; the driver interpreter in
+`src/ir/tests/packed.rs` is an executed testbench in
+`tests/packed_composites.rs`. Found on the way, and fixed here: `x::ascending`
+was a run-time read of the signal (it folds like the other bounds now); a
+constant expression was lowered again at every read (it folds where read);
+the per-element "never driven" lint was off for every procedural item since
+#1017. Settled by the spec rather than by the evaluator: `integer(s)` is the
+raw bits, and a call runs whole, an unread field's effects included, so the
+debugger tests' `abort()` fields are plain values now. Also here, though it
+is main's: `LATCHES` in `src/llvm/process/state.rs` was one counter for the
+whole process, so a design compiled beside another one got a spurious latch
+check (a flaky instruction count in `packed_composites`); it counts by
+thread now. `ProcessIr::reachable_values` is new and public: size tests count
+the values in use, not the arena. Open: a concurrent `for` is a process per
+element (`element_loops::one_operation_for_all_elements`, ignored with that
+reason).
+
+The debugger suite (`tests/debug_info.rs`) is ported with four emitter
+fixes of its own: a packed type is named by its family's short name
+(`Word[5]`); a struct-literal binding is shown field by field; a ranged
+integer with a negative bound stored in under 64 bits is sign-extended
+before it is converted (`integer<-8..7>` holding -3 was 13 in 5 bits, not
+29). Not fixed, from that port: a hoisted effectful call's frame has no
+source caller and unreadable arguments, a pure frame is entered once per
+statement that reads its result, a ranged integer local keeps 64 bits, and
+a statement over several lines gets one line-table row.

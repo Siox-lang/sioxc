@@ -58,7 +58,7 @@ pub(crate) use known_locals::mark_known_locals;
 pub use layout::*;
 pub(crate) use lower::lower_processes;
 use lower::AccessStep;
-pub use lower::{lower, lower_in, lower_with, LowerOptions};
+pub use lower::{lower, lower_in};
 use lower_helpers::*;
 pub use lower_helpers::{
     array_families, derived_widths, enum_discriminants, enum_first_discriminants, eval_const_exact,
@@ -67,8 +67,6 @@ pub use lower_helpers::{
 pub use passes::call_fn_key;
 use passes::*;
 pub use process::*;
-#[cfg(test)]
-use query::render;
 pub use query::{read_set, IndexSite, Process, ProcessKind};
 pub(crate) use reduce::reduce_processes;
 pub use storage::companion_width;

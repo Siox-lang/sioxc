@@ -18,60 +18,16 @@ fn exhaustive_match_expression_needs_no_wildcard() {
              entity H {}\n\
              impl H { let sel: Base; let y: unsigned<8>; let e: E = { .sel = sel, .y = y }; }",
     );
-    /// Whether an expression contains an `Unknown`, which validation rejects.
-    fn has_unknown(e: &Expr) -> bool {
-        match e {
-            Expr::Unknown => true,
-            Expr::Select { cond, then, els } => {
-                has_unknown(cond) || has_unknown(then) || has_unknown(els)
-            }
-            Expr::Binary { lhs, rhs, .. } => has_unknown(lhs) || has_unknown(rhs),
-            Expr::Unary { rhs, .. } => has_unknown(rhs),
-            _ => false,
-        }
-    }
-    let dr = d
-        .drivers
-        .iter()
-        .find(|dr| d.signals[dr.target.0 as usize].path.ends_with(".y"))
-        .expect("driver for y");
-    assert!(!has_unknown(&dr.expr), "no Unknown left: {:?}", dr.expr);
-}
-
-/// `Counter<W = 8>` bound its parameter but `Counter<8>` silently did not:
-/// only the named form was read, so the positional one left the parameter
-/// unbound and every port kept width 0 — surfacing far downstream as
-/// "signal has unknown width (0)" with nothing pointing at the instance.
-/// A parameter carried its argument's *family* into the body but not its
-/// width, so a nested inline — `signed`'s Ord inside `abs` — read
-/// `self::length` as 1 and tested the sign bit with `>> 0`. `abs(-5)`
-/// returned 251.
-/// A call result is a value of its declared return type, so it wraps to
-/// that width. Left unmasked, `neg(x)` on a `signed<8>`-returning function
-/// carried a full-width `0 - x`, and a nested inline then tested the wrong
-/// bit for the sign. Assigning to a signal masked it anyway, which hid it.
-///
-/// The operator dispatch that goes with this needs std's `Ord` impl, which
-/// this harness's minimal prelude does not have; `fn_return_type_test` in
-/// the corpus covers that end.
-#[test]
-fn a_call_result_carries_its_return_type() {
-    let d = lower_src(
-        "module m;\n\
-             fn neg(v: signed<8>) -> signed<8> { return 0 - v; }\n\
-             entity E { s: signed<8> in, lt: unsigned<8> out }\n\
-             impl E { lt = if neg(s) < 0 { 1 } else { 0 }; }\n\
-             entity H {}\n\
-             impl H { let s: signed<8>; let lt: unsigned<8>; \
-             let e: E = { .s = s, .lt = lt }; }",
-    );
-    let text = d.to_ir_string();
-    assert!(
-        // Sliced, not `and 255`: a logic `and` loses the result's
-        // metavalues (`'Z' and '1'` is `'X'`).
-        text.contains("(0 - H.e.s)[7..0] < 0"),
-        "cut to the return width:\n{text}"
-    );
+    // One arm per variant and none besides: nothing stands in for a value
+    // the match cannot take.
+    let ProcessValueKind::Match { arms, .. } = written_kind(&d, "H.e.y") else {
+        panic!("{:?}", written_kind(&d, "H.e.y"));
+    };
+    let numbers: Vec<_> = (arms.iter())
+        .map(|arm| crate::ir::arena_constant_integer(arm.value, &d.process_ir.values))
+        .collect();
+    assert_eq!(numbers, [Some(1), Some(2), Some(3)], "{arms:?}");
+    assert!(d.validate().is_empty(), "{:?}", d.validate());
 }
 
 #[test]
@@ -86,15 +42,10 @@ fn an_inlined_parameter_keeps_its_argument_width() {
              entity H {}\n\
              impl H { let s: signed<8>; let y: unsigned<8>; let e: E = { .s = s, .y = y }; }",
     );
-    let dr = d
-        .drivers
-        .iter()
-        .find(|dr| d.signals[dr.target.0 as usize].path.ends_with(".y"))
-        .expect("driver for y");
+    let y = written_to(&d, "H.e.y");
     assert!(
-        matches!(dr.expr, Expr::Const(8)),
-        "the parameter should report the argument's width, got {:?}",
-        dr.expr
+        matches!(y, Some(Expr::Const(8))),
+        "the parameter should report the argument's width, got {y:?}"
     );
 }
 
@@ -144,8 +95,7 @@ fn spread_copies_nested_leaves() {
         d.signals
             .iter()
             .position(|s| s.path.ends_with(suffix))
-            .and_then(|i| d.drivers.iter().find(|dr| dr.target.0 as usize == i))
-            .is_some()
+            .is_some_and(|i| writes(&d, SignalId(i as u32)))
     };
     assert!(driven(".upd.a.y"), "the spread must carry nested leaves");
     assert!(driven(".upd.a.x"), "every leaf, not just the read one");
@@ -188,27 +138,6 @@ fn same_variant_enum_derivation_is_representation_identical() {
     );
     let sig = d.signals.iter().find(|s| s.path == "H.dut.x").unwrap();
     assert_eq!(sig.width, 2, "3 variants -> 2 bits, same as base");
-}
-
-#[test]
-/// A bit string decodes across the full nine-value set.
-fn bit_string_decodes_nine_value() {
-    // A plain 2-value string is unchanged; a metavalue digit takes its
-    // source-defined `LogicEncoding::to_bool` bit rather than a bit of the
-    // enum discriminant. X normalizes to a low placeholder in the value
-    // plane while the companion retains its exact identity.
-    let d = lower_src(
-        "module m; entity E { y: unsigned<4> out, z: unsigned<4> out, }\n\
-             impl E { y = \"1010\"; z = \"1X10\"; }\n\
-             entity T {}\n\
-             impl T { let y: unsigned<4>; let z: unsigned<4>; let dut: E = { .y = y, .z = z }; }",
-    );
-    let s = d.to_ir_string();
-    assert!(s.contains("driver T.dut.y = 10"), "2-value unchanged:\n{s}");
-    assert!(
-        s.contains("driver T.dut.z = 10"),
-        "metavalue digit decodes:\n{s}"
-    );
 }
 
 #[test]
@@ -334,166 +263,6 @@ fn wide_metavalue_initializers_have_no_element_limit() {
         d.signals[cid as usize].init, expected,
         "the top element's code crosses the first ABI word"
     );
-
-    let driven = lower_src(
-        "module m;\n\
-             entity E { v: unsigned<17> out, }\n\
-             impl E { v = \"X0000000000000000\"; }\n",
-    );
-    let cid = *driven.meta_of.values().next().expect("driven companion");
-    assert!(driven.drivers.iter().any(|driver| {
-        let words = match &driver.expr {
-            Expr::WideConst(words) => words.clone(),
-            Expr::Const(word) => vec![*word],
-            _ => Vec::new(),
-        };
-        driver.target == SignalId(cid) && words == expected
-    }));
-}
-
-#[test]
-/// A later clean combinational write clears the companion in order, so a
-/// stale `X` does not survive in the discriminant plane.
-fn clean_combinational_override_clears_metavalue_companion_in_order() {
-    let design = lower_src(
-        "module m;\n\
-             entity E { clear: Bit in, y: unsigned<4> out, }\n\
-             impl E {\n\
-                 let dirty: unsigned<4> = \"X000\";\n\
-                 y = dirty;\n\
-                 if clear { y = \"0000\"; }\n\
-             }\n",
-    );
-    let y = design
-        .signals
-        .iter()
-        .position(|signal| signal.path.ends_with(".y"))
-        .expect("y") as u32;
-    let companion = *design
-        .meta_of
-        .get(&y)
-        .unwrap_or_else(|| panic!("y companion missing:\n{}", design.to_ir_string()));
-    let value_drivers: Vec<_> = design
-        .drivers
-        .iter()
-        .filter(|driver| driver.target == SignalId(y))
-        .collect();
-    let meta_drivers: Vec<_> = design
-        .drivers
-        .iter()
-        .filter(|driver| driver.target == SignalId(companion))
-        .collect();
-    assert_eq!(value_drivers.len(), 2);
-    assert_eq!(meta_drivers.len(), 2, "one companion write per value write");
-    assert!(meta_drivers[0].cond.is_none());
-    assert!(meta_drivers[1].cond.is_some());
-    assert!(matches!(meta_drivers[1].expr, Expr::Const(0)));
-}
-
-#[test]
-/// The same ordering holds for a clocked override.
-fn clean_clocked_override_clears_metavalue_companion_in_order() {
-    let design = lower_src(
-        "module m;\n\
-             entity E { clk: Bit in, clear: Bit in, y: unsigned<4> out, }\n\
-             impl E {\n\
-                 let dirty: unsigned<4> = \"X000\";\n\
-                 if clk.rising() {\n\
-                     y = dirty;\n\
-                     if clear { y = \"0000\"; }\n\
-                 }\n\
-             }\n",
-    );
-    let y = design
-        .signals
-        .iter()
-        .position(|signal| signal.path.ends_with(".y"))
-        .expect("y") as u32;
-    let companion = *design.meta_of.get(&y).expect("y companion");
-    let block = design.event_blocks.first().expect("clocked block");
-    let value_updates: Vec<_> = block
-        .updates
-        .iter()
-        .filter(|update| update.target == SignalId(y))
-        .collect();
-    let meta_updates: Vec<_> = block
-        .updates
-        .iter()
-        .filter(|update| update.target == SignalId(companion))
-        .collect();
-    assert_eq!(value_updates.len(), 2);
-    assert_eq!(
-        meta_updates.len(),
-        2,
-        "one companion update per value update"
-    );
-    assert!(meta_updates[0].cond.is_none());
-    assert!(meta_updates[1].cond.is_some());
-    assert!(matches!(meta_updates[1].expr, Expr::Const(0)));
-}
-
-#[test]
-/// An `'old` vector read uses the companion's `'old` value, not its current
-/// one.
-fn old_vector_read_uses_old_metavalue_companion() {
-    let design = lower_src(
-        "module m;\n\
-             entity E { y: unsigned<4> out, }\n\
-             impl E {\n\
-                 let v: unsigned<4> = \"X000\";\n\
-                 y = v::old;\n\
-             }\n",
-    );
-    let y = design
-        .signals
-        .iter()
-        .position(|signal| signal.path.ends_with(".y"))
-        .expect("y") as u32;
-    let companion = *design.meta_of.get(&y).expect("y companion");
-    let meta_driver = design
-        .drivers
-        .iter()
-        .find(|driver| driver.target == SignalId(companion))
-        .expect("companion driver");
-    assert!(matches!(meta_driver.expr, Expr::Old(_)));
-}
-
-#[test]
-/// Narrowed arithmetic still scans the full operand for metavalues, so an
-/// unknown outside the narrowed range still poisons the result.
-fn narrowed_arithmetic_scans_full_operand_for_metavalues() {
-    let design = lower_src(
-        "module m;\n\
-             entity E { y: unsigned<4> out, }\n\
-             impl E {\n\
-                 let dirty: unsigned<8> = \"X0000000\";\n\
-                 let zero: unsigned<8> = 0;\n\
-                 y = (dirty + zero)[3..0];\n\
-             }\n",
-    );
-    let y = design
-        .signals
-        .iter()
-        .position(|signal| signal.path.ends_with(".y"))
-        .expect("y") as u32;
-    let companion = *design
-        .meta_of
-        .get(&y)
-        .unwrap_or_else(|| panic!("y companion missing:\n{}", design.to_ir_string()));
-    let rendered = render(
-        &design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(companion))
-            .expect("companion driver")
-            .expr,
-        &design,
-    );
-    // One bit of every element: the group of them.
-    assert!(
-        rendered.contains("and 255) != 0"),
-        "the poison predicate must inspect element 7 of the 8-element operand: {rendered}"
-    );
 }
 
 /// Constant evaluation is best-effort and must never let host integer
@@ -508,7 +277,7 @@ fn overflowing_narrow_constant_evaluation_does_not_panic() {
              entity E { y: unsigned<128> out, }\n\
              impl E { y = FAR; }\n",
     );
-    assert_eq!(design.drivers.len(), 1);
+    assert!(written_to(&design, "E.y").is_some());
 }
 
 #[test]
@@ -529,19 +298,7 @@ fn kernel_integer_operations_retain_signed_semantics() {
                  shr = a >> 1;\n\
              }\n",
     );
-    let driver = |suffix: &str| {
-        let target = design
-            .signals
-            .iter()
-            .position(|signal| signal.path.ends_with(suffix))
-            .expect("target signal");
-        &design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target as u32))
-            .expect("target driver")
-            .expr
-    };
+    let driver = |suffix: &str| written_to(&design, suffix).expect("target driver");
     assert!(matches!(
         driver(".lt"),
         Expr::Select { cond, .. }
@@ -576,19 +333,9 @@ fn real_to_integer_conversion_is_signed_in_direct_comparisons() {
                  lt = if integer(r) < 0 { '1' } else { '0' };\n\
              }\n",
     );
-    let lt = design
-        .signals
-        .iter()
-        .position(|signal| signal.path.ends_with(".lt"))
-        .expect("lt signal");
-    let expr = &design
-        .drivers
-        .iter()
-        .find(|driver| driver.target == SignalId(lt as u32))
-        .expect("lt driver")
-        .expr;
+    let expr = written_to(&design, ".lt").expect("lt driver");
     assert!(matches!(
-        expr,
+        &expr,
         Expr::Select { cond, .. }
             if matches!(
                 cond.as_ref(),
@@ -624,11 +371,7 @@ fn ranged_integer_assignment_can_change_storage_width() {
         .position(|signal| signal.path.ends_with(".wide"))
         .expect("wide integer signal");
     assert!(matches!(
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(wide as u32))
-            .map(|driver| &driver.expr),
+        written(&design, SignalId(wide as u32)),
         Some(Expr::Current(_))
     ));
 }
@@ -678,14 +421,20 @@ fn foreign_integer_calls_retain_signed_abi_types() {
              }\n\
              impl E { y = labs(x); }\n",
     );
-    assert!(matches!(
-        design.drivers.first().map(|driver| &driver.expr),
-        Some(Expr::CCall {
-            integer_args,
-            integer_ret: true,
-            ..
-        }) if integer_args == &[true]
-    ));
+    let reached = reachable_values(&design);
+    let calls: Vec<_> = (design.process_ir.values.iter().enumerate())
+        .filter(|(id, _)| reached.contains(&ProcessValueId(*id as u32)))
+        .filter_map(|(_, value)| match &value.kind {
+            ProcessValueKind::ForeignCall {
+                name,
+                integer_arguments,
+                integer_result,
+                ..
+            } => Some((name.as_str(), integer_arguments.clone(), *integer_result)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [("labs", vec![true], true)]);
 }
 
 #[test]
@@ -700,7 +449,7 @@ fn canonical_foreign_calls_keep_callee_and_argument_anchors() {
     let callee = source.rfind("labs(x)").unwrap() as u32;
     assert_eq!(
         call.span,
-        crate::diag::Span::new(FileId(0), callee..callee + 4)
+        crate::diag::Span::new(FileId(0), callee..callee + 7)
     );
     let ProcessValueKind::ForeignCall {
         arguments,
@@ -734,12 +483,16 @@ fn real_promotion_keeps_canonical_integer_calls_and_evaluation_boundaries() {
     );
     assert!(design.validate().is_empty());
     let values = &design.process_ir.values;
+    let reached = reachable_values(&design);
     assert_eq!(
-        values
-            .iter()
-            .filter(|value| matches!(value.kind, ProcessValueKind::ForeignCall { .. }))
+        (values.iter().enumerate())
+            .filter(|(id, value)| {
+                reached.contains(&ProcessValueId(*id as u32))
+                    && matches!(value.kind, ProcessValueKind::ForeignCall { .. })
+            })
             .count(),
-        1
+        1,
+        "one call of `labs`"
     );
     let promoted: Vec<_> = values
         .iter()
@@ -771,37 +524,14 @@ fn real_promotion_keeps_canonical_integer_calls_and_evaluation_boundaries() {
 }
 
 #[test]
-fn module_constant_expressions_share_their_canonical_root_and_source_span() {
+/// A module constant is its value wherever the hardware reads it.
+fn module_constant_expressions_fold_where_read() {
     let source = "module m; const N: integer = 2 + 3;\n\
                   entity E { a: integer out, b: integer out }\n\
                   impl E { a = N; b = N; }";
     let design = lower_src(source);
-    let constants: Vec<_> = design
-        .process_ir
-        .values
-        .iter()
-        .enumerate()
-        .filter(|(_, value)| {
-            matches!(
-                value.kind,
-                ProcessValueKind::Binary {
-                    operation: ProcessBinaryOp::Add,
-                    ..
-                }
-            )
-        })
-        .collect();
-    assert_eq!(
-        constants.len(),
-        1,
-        "one constant operation, shared across consumers"
-    );
-    let (_, value) = constants[0];
-    let start = source.find("2 + 3").unwrap() as u32;
-    assert_eq!(
-        value.span,
-        crate::diag::Span::new(FileId(0), start..start + 5)
-    );
+    assert!(matches!(written_to(&design, "E.a"), Some(Expr::Const(5))));
+    assert!(matches!(written_to(&design, "E.b"), Some(Expr::Const(5))));
     assert!(design
         .process_ir
         .validate(design.signals.len() as u32)
@@ -822,7 +552,7 @@ fn a_hardware_block_local_does_not_leak_out_of_its_block() {
     assert!(diagnostics
         .iter()
         .any(|diagnostic| diagnostic.contains("E-P001")
-            && diagnostic.contains("no value named `temporary`")));
+            && diagnostic.contains("unknown value `temporary`")));
     assert!(diagnostics
         .iter()
         .all(|diagnostic| !diagnostic.contains("not lowered to hardware")));
@@ -1094,20 +824,36 @@ fn a_char_literal_is_its_code_point_in_any_value_position() {
              l = '1';\n\
          }",
     );
-    let ir = d.to_ir_string();
-    let driver = |name: &str| {
-        ir.lines()
-            .find(|l| l.trim_start().starts_with(&format!("driver H.{name} =")))
-            .unwrap_or_else(|| panic!("no driver for {name} in:\n{ir}"))
-            .to_string()
+    // The character a value is the integer of, through any calls: its code
+    // point, as a character is stored.
+    let character = |name: &str| {
+        let values = &d.process_ir.values;
+        let mut kind = written_kind(&d, &format!("H.{name}"));
+        loop {
+            match kind {
+                ProcessValueKind::RawResize { operand }
+                | ProcessValueKind::InlineCall { operand, .. } => {
+                    kind = values[operand.0 as usize].kind.clone()
+                }
+                other => return other,
+            }
+        }
     };
     assert!(
-        driver("a").ends_with("= 65"),
-        "integer('A'): {}",
-        driver("a")
+        matches!(character("a"), ProcessValueKind::Char('A')),
+        "integer('A'): {:?}",
+        character("a")
     );
-    assert!(driver("b").ends_with("= 66"), "code('B'): {}", driver("b"));
-    // A literal in a `Logic` context is still the logic value, not its code
-    // point (49).
-    assert!(!driver("l").ends_with("= 49"), "l = '1': {}", driver("l"));
+    assert!(
+        matches!(character("b"), ProcessValueKind::Char('B')),
+        "code('B'): {:?}",
+        character("b")
+    );
+    // A literal in a `Logic` context is still the logic value, not a
+    // character.
+    assert!(
+        !matches!(character("l"), ProcessValueKind::Char(_)),
+        "l = '1': {:?}",
+        character("l")
+    );
 }

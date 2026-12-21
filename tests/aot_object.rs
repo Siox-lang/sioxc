@@ -35,10 +35,7 @@ impl Dut {
             SourceInput::memory(dir.join("effects.siox"), source),
             Emit::Object { top: None },
         )
-        .with_output(&object)
-        // The evaluator's drivers and its two combinational passes a settle;
-        // it stays one release beside hardware simulated as processes.
-        .with_hardware_processes(false),
+        .with_output(&object),
     );
     assert!(
         compilation.succeeded(),
@@ -47,16 +44,6 @@ impl Dut {
         compilation.failure
     );
     let design = compilation.design.unwrap();
-    assert_eq!(
-        design.drivers.len(),
-        5,
-        "struct leaves must cross a helper boundary"
-    );
-    assert_eq!(
-        design.event_blocks[0].updates.len(),
-        2,
-        "overwritten update must remain canonical"
-    );
     let clock = design
         .signals
         .iter()
@@ -92,9 +79,10 @@ int main(void) {{
     if (calls[65] != 0 || calls[70] != 0 || calls[71] != 0) return 4;
     sx_set({enabled}, 1);
     sx_settle();
-    calls[65] = 0;
-    sx_settle(); /* Stable state: pre-event and post-event combinational passes. */
-    if (calls[65] != 2) {{ fprintf(stderr, "shared call executed %u times\n", calls[65]); return 1; }}
+    /* One call for the five leaves of the struct it returns. */
+    if (calls[65] != 1) {{ fprintf(stderr, "shared call executed %u times\n", calls[65]); return 1; }}
+    sx_settle(); /* Nothing changed: no process runs again. */
+    if (calls[65] != 1) {{ fprintf(stderr, "stable settle called %u times\n", calls[65]); return 6; }}
     sx_set({clock}, 1);
     sx_settle();
     if (calls[70] != 1 || calls[71] != 1) {{
