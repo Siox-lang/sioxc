@@ -192,12 +192,9 @@ impl<'i, 'a> Source<'i, 'a> {
             }
             _ => {}
         }
-        self.type_id(ty, receiver).is_some_and(|id| {
-            self.supported_scalar_at(id, active)
-                || self
-                    .structure(id)
-                    .is_some_and(|s| s.base.is_none() && s.params.params.is_empty())
-        })
+        self.type_id(ty, receiver)
+            .is_some_and(|id| self.supported_scalar_at(id, active))
+            || self.structure_fields(ty, receiver).is_some()
     }
 
     fn supported_scalar(&self, id: DefId) -> bool {
@@ -221,6 +218,37 @@ impl<'i, 'a> Source<'i, 'a> {
 
     fn is_enum(&self, owner: DefId) -> bool {
         self.resolved().kind_of(owner) == Some(DefKind::Enum)
+    }
+
+    /// A plain struct type's owner and field types: a generic one's
+    /// (`Duo<unsigned<8>>`, a tuple's `(,)<A, B>`) with its type arguments
+    /// bound. `None` for a newtype or an unapplied generic.
+    pub(super) fn structure_fields(
+        &self,
+        ty: &Type,
+        receiver: Option<DefId>,
+    ) -> Option<(DefId, Vec<Type>)> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let (owner, args) = match normalized.as_ref() {
+            Type::Generic { base, args, .. } => (self.type_id(base, receiver)?, Some(args)),
+            _ => (self.type_id(ty, receiver)?, None),
+        };
+        let structure = self.structure(owner).filter(|s| s.base.is_none())?;
+        let types = match args {
+            None if structure.params.params.is_empty() => {
+                structure.fields.iter().map(|f| f.ty.clone()).collect()
+            }
+            Some(args) if !structure.params.params.is_empty() => {
+                let applied = self.declarations.arguments(&structure.params, args).ok()?;
+                structure
+                    .fields
+                    .iter()
+                    .map(|field| Some(self.instantiated_type(&applied, &field.ty)?.into_owned()))
+                    .collect::<Option<_>>()?
+            }
+            _ => return None,
+        };
+        Some((owner, types))
     }
 
     pub(super) fn derived_base(&self, owner: DefId) -> Option<&'a Type> {
@@ -770,6 +798,11 @@ impl<'i, 'a> Source<'i, 'a> {
             Expr::Call { callee, args, .. } if calls && self.function(callee).is_some() => args
                 .iter()
                 .all(|argument| self.closed_word(argument, calls, active)),
+            // An element or field of a constant (`TABLE[1]`, `PAIR.b`).
+            Expr::Index { base, index, .. } => {
+                self.closed_word(base, calls, active) && self.closed_word(index, calls, active)
+            }
+            Expr::Field { base, .. } => self.closed_word(base, calls, active),
             _ => false,
         }
     }
@@ -813,10 +846,10 @@ impl<'i, 'a> Source<'i, 'a> {
 
     /// A function the interpreter runs: no generics, and supported or sized
     /// packed-word parameters and result (a packed value keeps its declared
-    /// format through every operator).
+    /// format through every operator), or tables of them, as a constant's.
     pub(crate) fn supports_function(&self, function: &FnDecl) -> bool {
         let supported = |ty: &Type| {
-            self.supported(ty, None)
+            self.supported_constant(ty)
                 || self
                     .packed_word_index(ty)
                     .is_some_and(|(index, _)| index.is_some())

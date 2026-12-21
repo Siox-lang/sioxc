@@ -417,6 +417,20 @@ impl<'a> Interpreter<'a> {
                 let selected = self.condition(value, depth + 1, expr_span(cond))?;
                 return self.packed_operand(if selected { then } else { els }, depth + 1);
             }
+            // An element or field keeps its declared format: `TABLE[1]` of a
+            // `[unsigned<8>; 4]` is an 8-bit word, as `PAIR.b` of an
+            // `unsigned<8>` field (a generic struct's at its arguments).
+            Expr::Index { .. } | Expr::Field { .. } => {
+                let word = match self.declared_type(expression) {
+                    Some(ty) => self.word_of(&ty, depth + 1, expr_span(expression))?,
+                    None => None,
+                };
+                let value = self
+                    .expression(expression, None, depth + 1)?
+                    .exact()
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((value, word));
+            }
             // A call's value is already its return type's: a packed
             // return keeps its word.
             Expr::Call { callee, .. } => {
@@ -450,6 +464,43 @@ impl<'a> Interpreter<'a> {
             .rev()
             .find(|binding| binding.key == key)?;
         Some((binding.value.clone(), binding.ty))
+    }
+
+    /// The declared type of a constant, a local, or an element or field of
+    /// one (`TABLE[1]`, `GEN.a` of a `Duo<unsigned<8>>`).
+    fn declared_type(&self, expression: &Expr) -> Option<Type> {
+        let source = self.environment.source()?;
+        match expression {
+            Expr::Path(path) => match self.local(path) {
+                Some((_, ty)) => ty.cloned(),
+                None => match self.environment.binding(path)? {
+                    Binding::TypedExpression { ty, .. } => Some(ty.clone()),
+                    _ => None,
+                },
+            },
+            Expr::Field { base, field, .. } => {
+                let ty = self.declared_type(base)?;
+                let (owner, types) = source.structure_fields(&ty, None)?;
+                let position = source
+                    .structure(owner)?
+                    .fields
+                    .iter()
+                    .position(|declared| declared.name.text == field.text)?;
+                types.into_iter().nth(position)
+            }
+            Expr::Index { base, .. } => {
+                let ty = self.declared_type(base)?;
+                match source.normalized_type(&ty)?.as_ref() {
+                    Type::Indexed {
+                        base,
+                        vector: false,
+                        ..
+                    } => Some(base.as_ref().clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The format of a sized packed word type, `None` for any other type.
@@ -811,24 +862,22 @@ impl<'a> Interpreter<'a> {
                 .map(Value::Tuple);
         }
         if let Value::Record { owner, fields } = &value {
-            if source.type_id(ty, receiver) == Some(*owner) {
-                if source.derived_base(*owner).is_some() {
-                    return self.derived_value(*owner, fields.clone(), depth + 1, span);
-                }
-                let declaration = source
-                    .structure(*owner)
-                    .filter(|declaration| {
-                        declaration.base.is_none() && declaration.params.params.is_empty()
-                    })
-                    .ok_or_else(fail)?;
-                if fields.len() != declaration.fields.len() {
+            if source.type_id(ty, receiver) == Some(*owner) && source.derived_base(*owner).is_some()
+            {
+                return self.derived_value(*owner, fields.clone(), depth + 1, span);
+            }
+            if let Some((_, types)) = source
+                .structure_fields(ty, receiver)
+                .filter(|(declared, _)| declared == owner)
+            {
+                if fields.len() != types.len() {
                     return Err(fail());
                 }
                 return Ok(Value::Record {
                     owner: *owner,
                     fields: self.conform_values(
                         fields.clone(),
-                        declaration.fields.iter().map(|field| &field.ty),
+                        types.iter(),
                         Some(*owner),
                         depth + 1,
                         span,
@@ -1100,13 +1149,11 @@ impl<'a> Interpreter<'a> {
                 ty, args, spread, ..
             } => {
                 let source = source.ok_or_else(fail)?;
-                let owner = source
-                    .type_id(ty.as_ref().or(declared).ok_or_else(fail)?, receiver)
+                let written = ty.as_ref().or(declared).ok_or_else(fail)?;
+                let (owner, types) = source
+                    .structure_fields(written, receiver)
                     .ok_or_else(fail)?;
-                let structure = source
-                    .structure(owner)
-                    .filter(|s| s.base.is_none() && s.params.params.is_empty())
-                    .ok_or_else(fail)?;
+                let structure = source.structure(owner).ok_or_else(fail)?;
                 let previous = spread
                     .as_deref()
                     .map(|value| self.expression(value, None, depth + 1))
@@ -1114,7 +1161,8 @@ impl<'a> Interpreter<'a> {
                 if previous.as_ref().is_some_and(|value| !matches!(value, Value::Record { owner: actual, .. } if *actual == owner)) { return Err(fail()); }
                 let mut fields = Vec::with_capacity(structure.fields.len());
                 let mut used = vec![false; args.len()];
-                for (position, field) in structure.fields.iter().enumerate() {
+                for (position, (field, field_ty)) in structure.fields.iter().zip(&types).enumerate()
+                {
                     let mut selected =
                         args.iter()
                             .enumerate()
@@ -1129,19 +1177,14 @@ impl<'a> Interpreter<'a> {
                         used[index] = true;
                         self.declared_expression(
                             arg.value.as_ref().ok_or_else(fail)?,
-                            &field.ty,
+                            field_ty,
                             Some(owner),
                             depth + 1,
                         )?
                     } else if let Some(Value::Record { fields, .. }) = &previous {
                         fields.get(position).cloned().ok_or_else(fail)?
                     } else {
-                        self.default_value(
-                            &field.ty,
-                            Some(owner),
-                            depth + 1,
-                            expr_span(expression),
-                        )?
+                        self.default_value(field_ty, Some(owner), depth + 1, expr_span(expression))?
                     };
                     fields.push(value);
                 }

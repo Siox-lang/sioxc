@@ -43,6 +43,10 @@ fn array_offset(label: i128, left: i64, descending: bool) -> Option<usize> {
     usize::try_from(offset).ok()
 }
 
+/// A constant `for` runs at most this many passes, as many as hardware
+/// lowering unrolls (`ir::lower::calls`).
+const MAX_LOOP_ITERATIONS: u128 = 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
     Unsupported,
@@ -1723,6 +1727,48 @@ impl<'a> Interpreter<'a> {
                 }
                 Stmt::Expr(expression) => {
                     self.expression(expression, None, depth)?;
+                }
+                // `for i in lo..hi`: inclusive, in the bounds' direction, as
+                // hardware unrolls it, and bounded like that unrolling.
+                Stmt::For {
+                    var,
+                    range: Expr::Range { lo, hi, .. },
+                    body,
+                    ..
+                } => {
+                    let key = self
+                        .environment
+                        .declaration_key(var)
+                        .ok_or_else(|| fail(Reason::Unsupported))?;
+                    let mut bound = |e: &'a Expr| {
+                        self.expression(e, None, depth + 1)?
+                            .integer()
+                            .ok_or_else(|| fail(Reason::Unsupported))
+                    };
+                    let (first, last) = (bound(lo)?, bound(hi)?);
+                    if first.abs_diff(last) >= MAX_LOOP_ITERATIONS {
+                        return Err(fail(Reason::RecursionLimit));
+                    }
+                    let step = if first <= last { 1 } else { -1 };
+                    let mut index = first;
+                    loop {
+                        let frame = self.locals.last_mut().unwrap();
+                        let start = frame.bindings.len();
+                        frame.bindings.push(LocalBinding {
+                            key,
+                            value: Some(Value::Integer(index)),
+                            ty: None,
+                        });
+                        let result = self.statements(&body.stmts, expected_enum, depth + 1);
+                        self.locals.last_mut().unwrap().bindings.truncate(start);
+                        if let Some(value) = result? {
+                            return Ok(Some(value));
+                        }
+                        if index == last {
+                            break;
+                        }
+                        index += step;
+                    }
                 }
                 _ => return Err(fail(Reason::Unsupported)),
             }
