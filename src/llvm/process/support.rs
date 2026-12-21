@@ -1024,10 +1024,20 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         width.checked_add(concat_part_width(design, *part)?)
                     }) == value.bit_width
             }
-            ProcessValueKind::String(text) => u32::try_from(text.chars().count())
-                .ok()
-                .and_then(|length| length.checked_mul(32))
-                .is_some_and(|width| width != 0 && value.bit_width == Some(width)),
+            // A packed logic string (a constant's bit pattern) is its vector;
+            // any other string is 32-bit text.
+            ProcessValueKind::String(text) => match process_value_layout(design, id)
+                .filter(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
+            {
+                Some(layout) => {
+                    layout.packed_width() == value.bit_width
+                        && process_value_supported_in_layout(design, id, layout, &supported)
+                }
+                None => u32::try_from(text.chars().count())
+                    .ok()
+                    .and_then(|length| length.checked_mul(32))
+                    .is_some_and(|width| width != 0 && value.bit_width == Some(width)),
+            },
             ProcessValueKind::Suffixed { .. }
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)

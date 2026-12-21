@@ -6182,7 +6182,16 @@ fn process_display_kind(
 ) -> Option<ProcessDisplayKind> {
     let usable = |ty: &&crate::types::Ty| !matches!(ty, crate::types::Ty::Error);
     let process_value = context.process_ir.values.get(value.0 as usize)?;
-    if matches!(process_value.kind, ProcessValueKind::String(_)) {
+    // A packed logic string (`const W: Word<4> = "10XZ"`) is its vector.
+    if matches!(process_value.kind, ProcessValueKind::String(_))
+        && !matches!(
+            context.process_ir.value_layouts.get(value.0 as usize),
+            Some(Some(SourceLayout {
+                kind: LayoutKind::Packed { .. },
+                ..
+            }))
+        )
+    {
         return Some(ProcessDisplayKind::String);
     }
     let ty = context
@@ -16283,6 +16292,42 @@ fn value_ref_with_type_inner(
                         .or_else(|| ty.clone());
                     let constant_type =
                         literal_type(&declaration.value, constant_type.as_ref()).or(constant_type);
+                    // A vector family's bit pattern is the evaluator's value,
+                    // as hardware reads it (`Word<4> = "10XZ"`).
+                    if let Some(value) = constant_type.as_ref().and_then(|target| {
+                        let crate::types::Ty::Array {
+                            family: Some(family),
+                            ..
+                        } = target
+                        else {
+                            return None;
+                        };
+                        if !context
+                            .functions
+                            .constant_source()
+                            .bits_constant(declaration)
+                        {
+                            return None;
+                        }
+                        let value = process_declared_types(context)
+                            .constant(&declaration.value, Some(&declaration.ty))?;
+                        let crate::types::consteval::Value::Record { owner, fields } = &value
+                        else {
+                            return None;
+                        };
+                        if owner != family
+                            || !matches!(
+                                fields.as_ref(),
+                                [crate::types::consteval::Value::Array { .. }]
+                            )
+                        {
+                            return None;
+                        }
+                        constants::materialize(&value, target, span, context)
+                    }) {
+                        context.constant_stack.remove(&definition);
+                        return value;
+                    }
                     let mut value = value_ref_with_type(
                         &declaration.value,
                         process,

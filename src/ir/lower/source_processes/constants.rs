@@ -61,6 +61,25 @@ impl ConstantTarget for ProcessConstant<'_, '_> {
         };
         self.emit(value, layout, kind)
     }
+
+    /// A bit pattern as the literal spelling it: binary bits, or a logic
+    /// string in the packed layout (value and companion planes).
+    fn bits(&mut self, value: &Value, layout: &SourceLayout, text: &str) -> Option<ProcessValueId> {
+        let width = layout.packed_width().filter(|width| *width != 0)?;
+        if !text.chars().all(|bit| matches!(bit, '0' | '1')) {
+            return self.emit(value, layout, ProcessValueKind::String(text.to_string()));
+        }
+        let mut words = vec![0u64; width.div_ceil(64) as usize];
+        for (position, _) in text
+            .chars()
+            .rev()
+            .enumerate()
+            .filter(|(_, bit)| *bit == '1')
+        {
+            words[position / 64] |= 1 << (position % 64);
+        }
+        self.emit(value, layout, ProcessValueKind::BitString { width, words })
+    }
 }
 
 pub(super) fn materialize(

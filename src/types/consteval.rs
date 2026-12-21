@@ -776,8 +776,10 @@ impl<'a> Interpreter<'a> {
             }
             Expr::Binary { op, lhs, rhs, .. } => {
                 // The typed operand, not the enclosing Bool result, supplies enum literal context.
-                let (left, right) = if matches!(lhs.as_ref(), Expr::CharLit { .. })
-                    || Self::numeric_literal_parts(lhs).is_some()
+                let (left, right) = if matches!(
+                    lhs.as_ref(),
+                    Expr::CharLit { .. } | Expr::StrLit { .. } | Expr::BitStrLit { .. }
+                ) || Self::numeric_literal_parts(lhs).is_some()
                 {
                     let right = self.expression(rhs, None, depth + 1)?;
                     (self.contextual_expression(lhs, &right, depth + 1)?, right)
@@ -942,6 +944,9 @@ impl<'a> Interpreter<'a> {
             _ => None,
         };
         if let Some(value) = expected.and_then(|ty| self.numeric_literal(expression, &ty)) {
+            return value;
+        }
+        if let Some(value) = self.peer_bits(expression, peer) {
             return value;
         }
         self.expression(expression, peer.enum_owner(), depth)
@@ -1257,7 +1262,14 @@ impl<'a> Interpreter<'a> {
                             .ok_or_else(|| fail(Reason::Unsupported))?,
                         None => std::borrow::Cow::Borrowed(ty),
                     };
-                    self.declared_expression(argument, &ty, receiver_owner, depth + 1)?
+                    let value =
+                        self.declared_expression(argument, &ty, receiver_owner, depth + 1)?;
+                    // A packed word's arithmetic needs its number: a bit
+                    // pattern holding metavalues (`"0000X001"`) has none.
+                    if self.is_word_type(&ty) && value.exact().is_none() {
+                        return Err(fail(Reason::Unsupported));
+                    }
+                    value
                 }
                 None => self.expression(argument, None, depth + 1)?,
             });

@@ -190,6 +190,9 @@ impl<'a> Interpreter<'a> {
         };
         let ty = self.instantiated_type(ty).ok_or_else(fail)?;
         let ty = ty.as_ref();
+        if let Some(bits) = self.family_bits(expression, ty, depth)? {
+            return Ok(bits);
+        }
         // An unsized word (`rhs: unsigned`) keeps the general path.
         if let Some((Some(index), signed)) = self
             .environment
@@ -285,6 +288,115 @@ impl<'a> Interpreter<'a> {
             };
         let value = self.bind_concrete(ty, value, receiver, depth, expr_span(expression))?;
         self.checked_value(value, expr_span(expression))
+    }
+
+    /// A sized vector family's value as a bit pattern: the family over an
+    /// array of its element enum's values, the first character the MSB
+    /// (#853), labelled at the declared width. Metavalues are elements like
+    /// any other (`Word<4> = "10XZ"`). `None` for an expression that is no
+    /// bit pattern, and for a packed word with an exact number, which keeps
+    /// its number.
+    fn family_bits(
+        &mut self,
+        expression: &Expr,
+        ty: &Type,
+        depth: u32,
+    ) -> Result<Option<Value>, NotConstant> {
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let Some((family, index)) = source.vector_family_index(ty) else {
+            return Ok(None);
+        };
+        if !source.bits_literal(expression, &mut std::collections::HashSet::new())
+            || (source.packed_word_index(ty).is_some() && source.exact_word(expression))
+        {
+            return Ok(None);
+        }
+        let span = expr_span(expression);
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let (width, left, descending) =
+            self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        if let Expr::Path(_) = expression {
+            // Another constant's pattern, of this family and width.
+            let value = self.expression(expression, None, depth + 1)?;
+            return match &value {
+                Value::Record { owner, fields }
+                    if *owner == family
+                        && matches!(fields.as_ref(), [Value::Array { values, .. }]
+                        if values.len() == width as usize) =>
+                {
+                    Ok(Some(value))
+                }
+                _ => Err(fail()),
+            };
+        }
+        let text = bits_text(expression, width).ok_or_else(fail)?;
+        self.bits_record(family, &text, left, descending, span)
+            .map(Some)
+    }
+
+    /// A family's bit pattern from its element characters, MSB first.
+    fn bits_record(
+        &self,
+        family: DefId,
+        text: &str,
+        left: i64,
+        descending: bool,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let source = self.environment.source().ok_or_else(fail)?;
+        let element = source.family_element(family).ok_or_else(fail)?;
+        let values = text
+            .chars()
+            .map(|character| self.environment.enum_literal(character, element))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(fail)?;
+        Ok(Value::Record {
+            owner: family,
+            fields: Arc::from([Value::Array {
+                element: Arc::new(Ty::named(element)),
+                values: values.into(),
+                left,
+                descending,
+            }]),
+        })
+    }
+
+    /// A literal compared with a family's bit pattern is a pattern of the
+    /// same family and width: `W == "1010"`.
+    pub(super) fn peer_bits(
+        &self,
+        expression: &Expr,
+        peer: &Value,
+    ) -> Option<Result<Value, NotConstant>> {
+        let Value::Record { owner, fields } = peer else {
+            return None;
+        };
+        let [Value::Array {
+            values,
+            left,
+            descending,
+            ..
+        }] = fields.as_ref()
+        else {
+            return None;
+        };
+        if !matches!(expression, Expr::StrLit { .. } | Expr::BitStrLit { .. })
+            || !self.environment.source()?.is_vector_family(*owner)
+        {
+            return None;
+        }
+        let text = literal_bits(expression)?;
+        (text.chars().count() == values.len())
+            .then(|| self.bits_record(*owner, &text, *left, *descending, expr_span(expression)))
     }
 
     /// A packed word stores the low bits of an unsigned or, two's
@@ -540,7 +652,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Whether a type is a sized packed word (in the active frame's generics).
-    fn is_word_type(&self, ty: &Type) -> bool {
+    pub(super) fn is_word_type(&self, ty: &Type) -> bool {
         let Some(source) = self.environment.source() else {
             return false;
         };
@@ -1326,6 +1438,67 @@ impl<'a> Interpreter<'a> {
             }
         }
     }
+}
+
+/// A string or bit-string literal's element characters, MSB first: a plain
+/// string per character, a radix one its digits' bits (`x"A"` is `1010`).
+fn literal_bits(expression: &Expr) -> Option<String> {
+    match expression {
+        Expr::StrLit { text, .. } => Some(text.clone()),
+        Expr::BitStrLit { base, digits, .. } if crate::syntax::is_radix_prefix(*base) => {
+            let bits = crate::syntax::bits_per_digit(*base) as usize;
+            crate::syntax::radix_digits(digits)
+                .map(|digit| {
+                    let digit = digit.to_digit(crate::syntax::radix_of(*base))?;
+                    Some(format!("{digit:0bits$b}"))
+                })
+                .collect()
+        }
+        Expr::BitStrLit { digits, .. } => Some(digits.clone()),
+        _ => None,
+    }
+}
+
+/// A bit pattern's characters at `width`: a literal as written, or a family
+/// constructor's argument resized (language §3.28): a number's low bits, a
+/// string zero-extended or truncated at the left.
+fn bits_text(expression: &Expr, width: u32) -> Option<String> {
+    let width = width as usize;
+    let Expr::Call { args, .. } = expression else {
+        return literal_bits(expression).filter(|text| text.chars().count() == width);
+    };
+    let [argument] = args.as_slice() else {
+        return None;
+    };
+    if let Some(text) = literal_bits(argument) {
+        let count = text.chars().count();
+        return Some(if count >= width {
+            text.chars().skip(count - width).collect()
+        } else {
+            "0".repeat(width - count) + &text
+        });
+    }
+    let number = match argument {
+        Expr::Int { text, .. } => Wide::parse_literal(text)?,
+        Expr::Unary { rhs, .. } => match rhs.as_ref() {
+            Expr::Int { text, .. } => Wide::parse_literal(text)?.neg(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let words = number.words(u32::try_from(width).ok()?);
+    Some(
+        (0..width)
+            .rev()
+            .map(|bit| {
+                if words[bit / 64] >> (bit % 64) & 1 == 1 {
+                    '1'
+                } else {
+                    '0'
+                }
+            })
+            .collect(),
+    )
 }
 
 /// A packed word's format: its width and whether it is two's complement.
