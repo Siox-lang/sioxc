@@ -19347,7 +19347,7 @@ mod tests {
     #[test]
     fn packed_layout_recovery_reads_the_recorded_owner_not_the_spelling() {
         let mut sources = [
-            "module model; pub enum Cell { A, B } pub struct Word([Cell]);",
+            "module model; pub enum Cell { A, B } #[vector] pub struct Word([Cell]);",
             "module other; pub struct Other(integer);",
         ];
         for _ in 0..2 {
@@ -20001,7 +20001,7 @@ mod tests {
                }\n\
              }",
             "module std::logic; pub enum Bool { false, true } attr lang for Bool = \"bool\";
-             pub struct Word([Bool]); attr lang for Word = \"packed_word\";",
+             #[vector] pub struct Word([Bool]); attr lang for Word = \"packed_word\";",
             "module std::attrs; use std::logic::Bool; pub attr test: Bool for entity; attr lang for test = \"test\";",
             "module std::ops; use std::logic::Bool; pub enum Ordering { Less, Equal, Greater } \
              pub trait Boolean { fn as_bool() -> Bool; } attr lang for Boolean = \"boolean\"; \

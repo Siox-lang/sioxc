@@ -23,9 +23,9 @@ pub fn derived_widths(modules: &[Module], fns: &FunctionIndex<'_>) -> HashMap<St
         .collect()
 }
 
-/// The vector families declared across the loaded modules, used to recognize
-/// a library newtype over an array (`unsigned`, `signed`, or a user
-/// equivalent) as a vector rather than a plain aggregate.
+/// The vector families declared across the loaded modules (`#[vector]`
+/// structs such as `unsigned`, and newtypes over them), used to recognize
+/// them as vectors rather than plain aggregates.
 pub fn array_families(
     modules: &[Module],
     fns: &FunctionIndex<'_>,
@@ -34,14 +34,7 @@ pub fn array_families(
         crate::resolve::declarations::DeclarationIndex::collect(fns.resolved(), modules);
     declarations
         .structures()
-        .filter(|(_, structure)| {
-            structure.fields.is_empty()
-                && structure
-                    .base
-                    .as_ref()
-                    .and_then(|base| declarations.array_representation(base))
-                    .is_some()
-        })
+        .filter(|&(owner, _)| declarations.vector_family(owner))
         .map(|(owner, _)| owner)
         .collect()
 }

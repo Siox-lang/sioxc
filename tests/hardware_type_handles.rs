@@ -181,6 +181,7 @@ fn a_parameter_spelled_through_an_import_selects_its_declared_type() {
             "module {module};
 use std::logic::Logic;
 use std::ops::Add;
+#[vector]
 pub struct {name}([Logic]);
 impl Add<{name}, {name}> for {name} {{
     fn add(rhs: {name}) -> {name} {{

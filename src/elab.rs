@@ -2373,7 +2373,9 @@ mod tests {
     /// the hierarchy and its error count.
     fn elaborate_src(src: &str) -> (Hierarchy, usize) {
         // Numeric vectors and Boolean semantics come from source, not seeded values.
-        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
+        let src = format!(
+            "{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n"
+        );
         let src = src.as_str();
         let mut sink = DiagnosticSink::new();
         let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
@@ -2388,7 +2390,9 @@ mod tests {
 
     /// As `elaborate_src`, but through the root selection `check` uses.
     fn check_src(src: &str) -> usize {
-        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
+        let src = format!(
+            "{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n"
+        );
         let mut sink = DiagnosticSink::new();
         let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
@@ -2863,7 +2867,7 @@ mod tests {
               let y: Bit;\n\
               let dut: Sub = { .a = a, .y = y };\n\
             }\n\
-            struct unsigned([Logic]);\nstruct signed([Logic]);\n";
+            #[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n";
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
         let modules = std::slice::from_mut(&mut module);
@@ -2987,7 +2991,7 @@ mod tests {
     /// structurally rather than through a marker trait.
     fn nominal_array_connection_width_is_checked_without_a_marker_trait() {
         let src = "module m; \
-                   struct Word([integer]); \
+                   #[vector] struct Word([integer]); \
                    entity Sub { a: Word<8> in } impl Sub {} \
                    entity Top {} \
                    impl Top { let a: Word<4>; let dut: Sub = { .a = a }; }";

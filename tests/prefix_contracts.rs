@@ -106,7 +106,9 @@ fn radix_provider_family_and_element_identity_reach_native_execution() {
             &format!("impl Prefix<\"{symbol}\", [Char]> for PrefixAlias {{}}"),
         );
     }
-    contents.push_str("\npub struct Radix([std::logic::ULogic]);\npub type PrefixAlias = Radix;\n");
+    contents.push_str(
+        "\n#[vector] pub struct Radix([std::logic::ULogic]);\npub type PrefixAlias = Radix;\n",
+    );
     std::fs::write(bits, contents).unwrap();
     let text = r#"module prefix_contracts_api;
 use std::bits::{Radix, PrefixAlias};

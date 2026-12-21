@@ -351,6 +351,48 @@ impl<'a> DeclarationIndex<'a> {
         }
     }
 
+    /// Whether `id` is a vector family: a struct declared `#[vector]` over an
+    /// array, or a newtype over another family (`struct Byte(unsigned<8>)`).
+    /// Without the directive a struct over an array is an ordinary struct.
+    pub(crate) fn vector_family(&self, id: DefId) -> bool {
+        let mut current = id;
+        let mut seen = HashSet::new();
+        while seen.insert(current) {
+            let Some(declaration) = self.structure(current) else {
+                return false;
+            };
+            let Some(base) = declaration
+                .base
+                .as_ref()
+                .filter(|_| declaration.fields.is_empty())
+            else {
+                return false;
+            };
+            if declaration.vector {
+                return self.array_representation(base).is_some();
+            }
+            let Some(base) = self.normalize_type(base) else {
+                return false;
+            };
+            let mut head = base.as_ref();
+            while let Type::Indexed {
+                base, vector: true, ..
+            }
+            | Type::Generic { base, .. } = head
+            {
+                head = base;
+            }
+            let Some(next) = (match head {
+                Type::Path(path) => self.type_path_id(path),
+                _ => None,
+            }) else {
+                return false;
+            };
+            current = next;
+        }
+        false
+    }
+
     pub(crate) fn structures(&self) -> impl Iterator<Item = (DefId, &'a StructDecl)> + '_ {
         self.declarations
             .iter()

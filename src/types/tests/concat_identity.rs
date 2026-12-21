@@ -14,11 +14,11 @@ fn concatenation_uses_selected_family_element_without_logic_name_fallback() {
              fn to_x01() -> Self { return self; }
          }",
         "module std::bits;
-         pub struct Word([wire::Digit]);
+         #[vector] pub struct Word([wire::Digit]);
          attr lang for Word = \"packed_word\";",
         "module std::decoy;
          pub enum Logic { Wrong, Other }
-         pub struct unsigned([Logic]);",
+         #[vector] pub struct unsigned([Logic]);",
         "module client;
          fn scalar(a: wire::Digit, b: wire::Digit) -> std::bits::Word<2> { return { a, b }; }
          fn vectors(a: std::bits::Word<2>, b: std::bits::Word<3>)

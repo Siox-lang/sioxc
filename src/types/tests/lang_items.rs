@@ -10,7 +10,7 @@ fn radix_prefix_results_follow_borrowed_registered_contracts() {
         let provider = format!(
             "module numbers;
              pub enum Level {{ '0', '1' }}
-             pub struct Word([Level]);
+             #[vector] pub struct Word([Level]);
              pub type Alias = Word;
              pub type Fixed = Alias<9..2>;
              impl core::digits::Decode<\"x\", [Char]> for {target} {{}}
@@ -24,7 +24,7 @@ fn radix_prefix_results_follow_borrowed_registered_contracts() {
             provider,
             "module std::logic;
              pub enum Logic { '0', '1' }
-             pub struct unsigned([Logic]);
+             #[vector] pub struct unsigned([Logic]);
              pub trait Prefix<Tag: [Char], Input> {}
              impl Prefix<\"x\", [Char]> for unsigned {}"
                 .to_string(),
@@ -105,7 +105,7 @@ fn radix_prefix_failures_do_not_acquire_a_named_library_fallback() {
     for (declarations, digits, message) in [
         ("", "AB", "no `impl Prefix` declares it"),
         (
-            "struct Left([Cell]); struct Right([Cell]);
+            "#[vector] struct Left([Cell]); #[vector] struct Right([Cell]);
           impl Prefix<\"x\", [Char]> for Left {}
           impl Prefix<\"x\", [Char]> for Right {}",
             "AB",
@@ -124,13 +124,13 @@ fn radix_prefix_failures_do_not_acquire_a_named_library_fallback() {
             "cannot represent",
         ),
         (
-            "struct Narrow([Cell]);
+            "#[vector] struct Narrow([Cell]);
           impl Prefix<\"x\", [Char]> for Narrow<4> {}",
             "AB",
             "cannot represent",
         ),
         (
-            "struct Packed([Cell]);
+            "#[vector] struct Packed([Cell]);
           impl Prefix<\"x\", [Char]> for Packed {}",
             "GG",
             "invalid hex",
@@ -139,7 +139,7 @@ fn radix_prefix_failures_do_not_acquire_a_named_library_fallback() {
         let source = format!(
             "module invalid;
              enum Cell {{ '0', '1' }}
-             enum Logic {{ '0', '1' }} struct unsigned([Logic]);
+             enum Logic {{ '0', '1' }} #[vector] struct unsigned([Logic]);
              {declarations}
              fn probe() {{ let value: integer = x\"{digits}\"; }}"
         );
@@ -419,7 +419,7 @@ fn suffix_contracts_follow_aliases_and_module_order() {
         pub struct Measure {}
         pub type Alias = Measure;
         pub enum Cell { Low, High }
-        pub struct Word([Cell]);
+        #[vector] pub struct Word([Cell]);
         pub type Packed = Word;";
     let right = "module right;
         pub struct Measure {}
@@ -518,8 +518,8 @@ fn resize_preserves_its_operands_element_identity() {
         fn resize_right(value: right::Word<8>) -> right::Word<3> { return resize(value, 3); }
         fn resize_plain(value: [left::Cell; 8]) -> [left::Cell; 3] { return resize(value, 3); }
         fn resize_raw(value: integer) -> [left::Cell; 3] { return resize(value, WIDTH); }";
-    let left = "module left; pub enum Cell { Low, High } pub struct Word([Cell]);";
-    let right = "module right; pub enum Cell { Low, High } pub struct Word([Cell]);";
+    let left = "module left; pub enum Cell { Low, High } #[vector] pub struct Word([Cell]);";
+    let right = "module right; pub enum Cell { Low, High } #[vector] pub struct Word([Cell]);";
     for reversed in [false, true] {
         let mut sink = DiagnosticSink::default();
         let mut modules = with_core(
@@ -529,7 +529,7 @@ fn resize_preserves_its_operands_element_identity() {
                 crate::syntax::parse_module(FileId(2), right, &mut sink),
                 crate::syntax::parse_module(
                     FileId(3),
-                    "module std::bits; pub struct Word([left::Cell]);
+                    "module std::bits; #[vector] pub struct Word([left::Cell]);
                      attr lang for Word = \"packed_word\";",
                     &mut sink,
                 ),

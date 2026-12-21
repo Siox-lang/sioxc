@@ -297,7 +297,7 @@ fn conflicting_drivers_name_the_conflict_and_its_sites() {
               let p2: Producer = { .bus = wire, .value = b };\n\
             }\n";
     let mut sink = DiagnosticSink::new();
-    let full = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
+    let full = format!("{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n{CLK_PRELUDE}");
     let module = crate::syntax::parse_module(FileId(0), &full, &mut sink);
     let core = crate::syntax::parse_module(
         FileId(1),

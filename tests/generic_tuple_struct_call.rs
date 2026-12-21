@@ -123,17 +123,18 @@ impl Tb {
     assert!(out.contains("y=2 z=3"), "{out}");
 }
 
-/// The non-generic and two-field forms are not in the language: a newtype
-/// over an array is a packed vector of enum elements, and named tuple
-/// structs beyond one field are not part of tuples (language.md 3.7). Both
-/// stop at compile time.
+/// A `#[vector]` family over non-enum elements and the two-field form are
+/// not in the language: a vector family is packed, its elements single-bit
+/// enums, and named tuple structs beyond one field are not part of tuples
+/// (language.md 3.7). Both stop at compile time. (Without `#[vector]` the
+/// non-generic form is an ordinary struct: tests/vector_opt_in.rs.)
 #[test]
 fn non_generic_and_two_field_forms_are_compile_errors() {
     let (build_output, run) = build(
         "non_generic",
         r#"module non_generic;
 use std::bits::unsigned;
-pub struct P([unsigned<8>; 2]);
+#[vector] pub struct P([unsigned<8>; 2]);
 #[test]
 entity Tb {}
 impl Tb { let a: P = P([2, 3]); }

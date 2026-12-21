@@ -554,7 +554,7 @@ fn trait_signatures_do_not_use_assignment_coercions() {
         ("(integer, U<3>)", "(real, U<3>)", 1),
     ] {
         let source = format!(
-            "module model; enum Bit {{ '0', '1' }} struct U([Bit]); struct S([Bit]);
+            "module model; enum Bit {{ '0', '1' }} #[vector] struct U([Bit]); #[vector] struct S([Bit]);
              struct Value {{}}
              trait Contract {{ fn apply(value: {required}); }}
              impl Contract for Value {{ fn apply(value: {actual}) {{}} }}"

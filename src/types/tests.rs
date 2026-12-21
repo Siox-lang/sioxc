@@ -46,14 +46,14 @@ const VEC: &str = "\n\
         impl<T: And<T, T>> And<T, T> for [T] { fn and(rhs: [T]) -> [T] { return self; } }\n\
         impl<T: Or<T, T>> Or<T, T> for [T] { fn or(rhs: [T]) -> [T] { return self; } }\n\
         impl<T: Not<T>> Not<T> for [T] { fn not() -> [T] { return self; } }\n\
-        struct unsigned([Logic]);\n\
+        #[vector] struct unsigned([Logic]);\n\
         impl Prefix<\"x\", [Char]> for unsigned {}\n\
         impl Prefix<\"o\", [Char]> for unsigned {}\n\
         impl Add<unsigned, unsigned> for unsigned { fn add(rhs: unsigned) -> unsigned { return self; } }\n\
         impl Div<unsigned, unsigned> for unsigned { fn div(rhs: unsigned) -> unsigned { return self; } }\n\
         impl Eq<unsigned> for unsigned { fn eq(rhs: unsigned) -> Bool { return true; } }\n\
         impl Ord<unsigned> for unsigned { fn lt(rhs: unsigned) -> Bool { return false; } fn le(rhs: unsigned) -> Bool { return true; } }\n\
-        struct signed([Logic]);\n";
+        #[vector] struct signed([Logic]);\n";
 
 /// `module m` with [`VEC`] appended, whose integer words come from a
 /// `std::bits` that registers their lang roles: a numeric domain or
@@ -61,10 +61,16 @@ const VEC: &str = "\n\
 fn numeric_modules(src: &str, sink: &mut DiagnosticSink) -> Vec<Module> {
     let vec = VEC
         .replace("enum Logic", "pub enum Logic")
-        .replace("struct unsigned([Logic]);", "use std::bits::unsigned;")
-        .replace("struct signed([Logic]);", "use std::bits::signed;");
+        .replace(
+            "#[vector] struct unsigned([Logic]);",
+            "use std::bits::unsigned;",
+        )
+        .replace(
+            "#[vector] struct signed([Logic]);",
+            "use std::bits::signed;",
+        );
     let words = "module std::bits; use m::Logic;
-        pub struct unsigned([Logic]); pub struct signed([Logic]);
+        #[vector] pub struct unsigned([Logic]); #[vector] pub struct signed([Logic]);
         attr lang for unsigned = \"packed_word\"; attr lang for signed = \"signed_word\";";
     with_core(
         vec![

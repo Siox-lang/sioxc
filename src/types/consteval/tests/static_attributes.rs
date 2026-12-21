@@ -150,7 +150,7 @@ fn static_port_attributes_borrow_owner_types_without_reading_signal_values() {
          pub const input: integer = 999;
          fn count() -> integer { return 6; }
          pub enum Level { '0', '1' }
-         pub struct Word([Level]);
+         #[vector] pub struct Word([Level]);
          pub type Packed = Word<4>;
          pub type Incoming = [integer; 5..2];
          pub type Grid = [[integer; -2..1]; 5..2];

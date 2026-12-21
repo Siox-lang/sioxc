@@ -18,7 +18,9 @@ pub(crate) fn normalize_aliases(
         let index = DeclarationIndex::collect(resolved, modules);
         families = index
             .structures()
-            .filter(|(_, declaration)| is_vector_family(declaration))
+            .filter(|(id, declaration)| {
+                declaration.params.params.is_empty() && index.vector_family(*id)
+            })
             .map(|(id, _)| id)
             .collect();
         let problems = std::cell::RefCell::new(Vec::new());
@@ -174,17 +176,6 @@ pub(crate) fn normalize_aliases(
     );
     debug_assert!(types.values().all(VecDeque::is_empty));
     debug_assert!(calls.values().all(VecDeque::is_empty));
-}
-
-/// A vector family, `struct unsigned([Logic]);`: its one argument is a
-/// width or range, `unsigned<8>`, read as the indexed form. The parser does
-/// this by spelling for std's names and the file's own families; this does
-/// it by identity, so a renamed import (`use S = std::bits::signed;`) reads
-/// `S<8>(x)` and `S<8>` exactly as the original name does.
-fn is_vector_family(declaration: &StructDecl) -> bool {
-    declaration.params.params.is_empty()
-        && declaration.fields.is_empty()
-        && matches!(declaration.base, Some(Type::Indexed { .. }))
 }
 
 /// The parser's `vector_bound`: the one bound of `family<..>`.

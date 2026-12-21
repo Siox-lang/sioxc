@@ -585,16 +585,16 @@ mod tests {
         let mut sources = [
             "module left;
              pub enum Digit { Zero, One }
-             pub struct Word([Digit; 7]); pub struct Wrapped(Word);
+             #[vector] pub struct Word([Digit; 7]); pub struct Wrapped(Word);
              pub type Alias = Wrapped;
-             pub struct Sized<N: integer>([Digit; N]);
+             #[vector] pub struct Sized<N: integer>([Digit; N]);
              pub type Generic<M: integer> = Sized<M>;
              fn probe(a: Alias, b: Generic<11>, c: (Alias, Generic<9>), d: [Digit; 5..2]) {}",
             "module right;
              pub enum Digit { Zero, One }
-             pub struct Word([Digit; 13]); pub struct Wrapped(Word);
+             #[vector] pub struct Word([Digit; 13]); pub struct Wrapped(Word);
              pub type Alias = Wrapped;
-             pub struct Sized<N: integer>([Digit; N]);
+             #[vector] pub struct Sized<N: integer>([Digit; N]);
              pub type Generic<M: integer> = Sized<M>;
              fn probe(a: Alias, b: Generic<17>, c: (Alias, Generic<19>), d: [Digit; -2..1]) {}",
             "module client; use A = left::Alias; use B = right::Alias;

@@ -51,7 +51,7 @@ fn run(name: &str, files: &[(&str, &str)], input: &str) -> String {
 
 const BUS: &str = "module bus;
 use std::logic::Logic;
-pub struct Bus([Logic]);
+#[vector] pub struct Bus([Logic]);
 ";
 
 /// A user enum named `Logic` beside std's: std's keeps its own key, and a
@@ -115,7 +115,7 @@ impl T {{
 #[test]
 fn a_return_type_namesake_of_the_owner_is_not_the_owner() {
     let word = |module: &str| {
-        format!("module {module};\nuse std::logic::Logic;\npub struct Word([Logic]);\n")
+        format!("module {module};\nuse std::logic::Logic;\n#[vector] pub struct Word([Logic]);\n")
     };
     for (imports, a) in [
         ("use a::Word; use B = b::Word;", "Word"),

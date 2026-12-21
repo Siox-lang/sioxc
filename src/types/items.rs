@@ -593,6 +593,43 @@ impl<'a> Checker<'a> {
                 for ty in structure.fields.iter().map(|field| &field.ty) {
                     self.record_type_attr_reads_in(ty, &HashMap::new());
                 }
+                let owner = self.resolved.declared(structure.name.span);
+                if structure.vector
+                    && !owner.is_some_and(|owner| self.declarations.vector_family(owner))
+                {
+                    self.error_with_help(
+                        codes::VECTOR_FAMILY,
+                        structure.name.span,
+                        format!(
+                            "`#[vector]` on `{}`, which is not a newtype over an array",
+                            structure.name.text
+                        ),
+                        format!(
+                            "a vector family wraps an array of single-bit elements: \
+                             `#[vector] struct {}([Logic]);`",
+                            structure.name.text
+                        ),
+                    );
+                } else if !structure.vector
+                    && structure.fields.is_empty()
+                    && structure.base.as_ref().is_some_and(|base| {
+                        self.declarations.normalize_type(base).is_some_and(|base| {
+                            matches!(*base, Type::Indexed { vector: false, .. })
+                        })
+                    })
+                {
+                    // `struct Row(Bytes);` for `type Bytes = [unsigned<8>; 4];`:
+                    // neither the position `.0` the written array gives nor
+                    // a family.
+                    self.error_with_help(
+                        codes::VECTOR_FAMILY,
+                        structure.name.span,
+                        format!("`{}` wraps an array through an alias", structure.name.text),
+                        "write the array in the parentheses for an ordinary struct holding it \
+                         as `.0`, or add `#[vector]` for a vector family"
+                            .to_string(),
+                    );
+                }
                 if let Some(base) = &structure.base {
                     // `struct Box<T>(T)` derives from a type it does not know:
                     // no representation to share, `?` widths and a test that
@@ -607,13 +644,15 @@ impl<'a> Checker<'a> {
                         Type::Path(path) => self.resolved.resolved(path.span),
                         _ => None,
                     };
-                    if parameter.is_some_and(|id| {
-                        self.resolved.parameter_kind(id)
-                            == Some(crate::resolve::ParameterKind::Type)
-                            && structure.params.params.iter().any(|parameter| {
-                                self.resolved.declared(parameter.name.span) == Some(id)
-                            })
-                    }) {
+                    if !structure.vector
+                        && parameter.is_some_and(|id| {
+                            self.resolved.parameter_kind(id)
+                                == Some(crate::resolve::ParameterKind::Type)
+                                && structure.params.params.iter().any(|parameter| {
+                                    self.resolved.declared(parameter.name.span) == Some(id)
+                                })
+                        })
+                    {
                         self.error_with_help(
                             codes::TYPE_MISMATCH,
                             structure.name.span,
@@ -629,24 +668,19 @@ impl<'a> Checker<'a> {
                             ),
                         );
                     }
-                    // A newtype over an array is a packed vector family: one
-                    // index over single-bit (enum) elements, or over another
-                    // family (`struct Byte(unsigned<8>)`). Over `[Point]` or
-                    // `[unsigned<8>; 4]` its elements read as single bits: a
-                    // 4-bit `[PointList; 4]` (#206, #176).
+                    // A `#[vector]` family is packed: one index over
+                    // single-bit (enum) elements, or over another family
+                    // (`struct Byte(unsigned<8>)`). Over `[Point]` or
+                    // `[unsigned<8>; 4]` its elements would read as single
+                    // bits: a 4-bit `[PointList; 4]` (#206, #176).
                     if let (true, Type::Indexed { base: inner, .. }) =
                         (structure.fields.is_empty(), base)
                     {
-                        let generic = |name: &str| {
-                            structure.params.params.iter().any(|p| p.name.text == name)
-                        };
                         let packed = match inner.as_ref() {
                             Type::Path(path) => match self.resolved.resolved(path.span) {
                                 Some(owner) => {
                                     self.is_enum_ty(&self.path_ty(path))
                                         || self.is_array_family(owner)
-                                        || path.segments.len() == 1
-                                            && generic(&path.segments[0].text)
                                 }
                                 None => true,
                             },
@@ -657,14 +691,15 @@ impl<'a> Checker<'a> {
                                 codes::TYPE_MISMATCH,
                                 structure.name.span,
                                 format!(
-                                    "`{}` wraps `{}`, but a newtype over an array is a packed \
+                                    "`{}` wraps `{}`, but a `#[vector]` family is a packed \
                                      vector, so its elements must be an enum such as `Logic`",
                                     structure.name.text,
                                     crate::syntax::pretty::type_str(base)
                                 ),
                                 format!(
-                                    "use an element such as `Logic` or `Bit`, or hold the \
-                                     array in a field: `struct {} {{ pub items: {} }}`",
+                                    "use an element such as `Logic` or `Bit`, or drop \
+                                     `#[vector]` for an ordinary struct holding the array as \
+                                     `.0`: `struct {}({});`",
                                     structure.name.text,
                                     crate::syntax::pretty::type_str(base)
                                 ),
@@ -684,9 +719,17 @@ impl<'a> Checker<'a> {
                                 field.name.text,
                                 crate::syntax::pretty::type_str(&field.ty)
                             ),
-                            "give the array a length, or make the struct generic over it \
-                             (`struct S<N: integer> { pub data: [T; N] }`)"
-                                .to_string(),
+                            if field.name.text == "0" {
+                                format!(
+                                    "give the array a length, or declare a vector family sized \
+                                     at use (`{name}<8>`): `#[vector] struct {name}(..);`",
+                                    name = structure.name.text
+                                )
+                            } else {
+                                "give the array a length, or make the struct generic over it \
+                                 (`struct S<N: integer> { pub data: [T; N] }`)"
+                                    .to_string()
+                            },
                         );
                     }
                 }

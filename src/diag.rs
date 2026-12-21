@@ -725,6 +725,10 @@ pub mod codes {
     pub const RETIRED_ATTRIBUTE_ACCESS: &str = "E-P041";
     /// Postfix array types now use `[T; N]`, or `Family<N>` for vector bounds.
     pub const RETIRED_ARRAY_SUFFIX: &str = "E-P042";
+    /// Vector-family syntax (`Word<8>`) on a struct that does not declare
+    /// `#[vector]`, or `#[vector]` on a declaration that is not a newtype
+    /// over an array.
+    pub const VECTOR_FAMILY: &str = "E-P043";
 
     // Warnings
     // W-P001 retired: parallel drivers are legal when their type implements

@@ -19,7 +19,7 @@ fn borrowed_array_bases_preserve_native_labels_and_nominal_scope() {
                     format!(
                         "module providers::{name};
                          pub type Storage = [Logic; {range}];
-                         pub struct Words(Storage);
+                         #[vector] pub struct Words(Storage);
                          pub struct Chained(Words);
                          pub type Kernel = {kernel};
                          pub struct Measure(Kernel);"

@@ -518,7 +518,7 @@ fn borrowed_generic_signatures_keep_inferred_returns_scoped_to_the_selected_func
 fn generic_instantiation_cache_keeps_nominal_arguments_distinct() {
     for arrays in [false, true] {
         let declarations = if arrays {
-            "pub enum Cell { Low, High } pub struct Token<N: integer>([Cell; N]);"
+            "pub enum Cell { Low, High } #[vector] pub struct Token<N: integer>([Cell; N]);"
         } else {
             "pub struct Token {}"
         };

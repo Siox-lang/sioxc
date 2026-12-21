@@ -234,7 +234,7 @@ fn sized_receiver_families_preserve_original_argument_ids_and_values() {
             FileId(0),
             "module model;
          enum Digit { Low, High }
-         struct Bits([Digit]); struct Other([Digit]);
+         #[vector] struct Bits([Digit]); #[vector] struct Other([Digit]);
          struct Envelope<N: integer, T> { pub value: T }
          impl Bits {
              pub fn wrap() -> Envelope<T = Bits, N = 8> { return { .value = self }; }

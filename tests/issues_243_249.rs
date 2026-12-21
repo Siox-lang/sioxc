@@ -141,7 +141,7 @@ fn widths_and_histories_are_checked() {
             r#"module test_repro_word_width;
 use std::logic::Logic;
 
-pub struct Word([Logic; 15..8]); // 8-bit vector
+#[vector] pub struct Word([Logic; 15..8]); // 8-bit vector
 
 fn takes_word(w: Word) -> Logic {
     return w[10];
@@ -165,7 +165,7 @@ impl Top {
             r#"module test_tb_word_width;
 use std::logic::Logic;
 
-pub struct Word([Logic; 15..8]);
+#[vector] pub struct Word([Logic; 15..8]);
 
 #[test]
 entity Top {}
@@ -184,7 +184,7 @@ impl Top {
             r#"module test_repro_word_bounds;
 use std::logic::Logic;
 
-pub struct Word([Logic; 15..8]);
+#[vector] pub struct Word([Logic; 15..8]);
 
 #[test]
 entity Top {}

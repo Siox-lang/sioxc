@@ -176,7 +176,7 @@ fn resolve_fixture(
 
 fn lower_src(src: &str) -> Design {
     // unsigned/signed are library types (attribute-marked vectors), not seeded.
-    let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
+    let src = format!("{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n{CLK_PRELUDE}");
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
     let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
@@ -229,7 +229,7 @@ fn expand_fixture_expressions(design: &mut Design) {
 
 /// Lower `src` and return the diagnostics it produced.
 fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
-    let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
+    let src = format!("{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n{CLK_PRELUDE}");
     let mut sink = DiagnosticSink::new();
     let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
     let core = crate::syntax::parse_module(
