@@ -77,14 +77,16 @@ impl Lowering<'_> {
         }
     }
 
-    /// A hardware `let` initializer's power-on words, low word first, from
+    /// A hardware `let` initializer's power-on planes, low word first, from
     /// the shared evaluator: at the signal's declared type when it has one,
     /// else the bare value (a number sign-extended; the caller truncates).
+    /// The second plane is a bit pattern's discriminants (`= M`, `M` a
+    /// constant `"10XZ"`), empty when it holds no metavalue.
     pub(super) fn evaluated_init_words(
         &self,
         expression: &ast::Expr,
         ty: Option<&ast::Type>,
-    ) -> Option<Vec<u64>> {
+    ) -> Option<(Vec<u64>, Vec<u64>)> {
         let typed = ty.and_then(|ty| {
             let value =
                 eval_applied_constant(expression, Some(ty), &self.cur_env, &self.free_fns, &[])?;
@@ -94,19 +96,51 @@ impl Lowering<'_> {
                 Val::Scalar(Expr::Const(word)) => Some(vec![word]),
                 Val::Scalar(Expr::WideConst(words)) => Some(words),
                 Val::Scalar(Expr::Real(value)) => Some(vec![value.to_bits()]),
+                Val::Scalar(pattern) => return self.pattern_planes(&pattern),
                 _ => None,
             }
+            .map(|words| (words, Vec::new()))
         });
         if typed.is_some() {
             return typed;
         }
         let value = eval_applied_constant(expression, None, &self.cur_env, &self.free_fns, &[])?;
-        match value {
-            Value::Integer(_) | Value::Wide(_) => Some(value.exact()?.words(64 * 64)),
-            Value::Natural(value) => Some(vec![value]),
-            Value::Real(value) => Some(vec![value.to_bits()]),
-            _ => Some(vec![self.free_fns.constant_source().word(value)? as u64]),
+        let words = match value {
+            Value::Integer(_) | Value::Wide(_) => value.exact()?.words(64 * 64),
+            Value::Natural(value) => vec![value],
+            Value::Real(value) => vec![value.to_bits()],
+            _ => vec![self.free_fns.constant_source().word(value)? as u64],
+        };
+        Some((words, Vec::new()))
+    }
+
+    /// A materialized bit pattern's planes: its value words and its explicit
+    /// companion's discriminants (`LoweredConstant::bits`), through the
+    /// layout boundary and low-aligned slice a bound constant leaf adds (the
+    /// caller cuts both planes to the leaf's width). `None` for anything else.
+    pub(super) fn pattern_planes(&self, value: &Expr) -> Option<(Vec<u64>, Vec<u64>)> {
+        let Expr::Canonical { value: id, .. } = value else {
+            return None;
+        };
+        let arena = self.source_values.borrow();
+        let number = |id: ProcessValueId| match &arena.ir.values[id.0 as usize].kind {
+            ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
+            _ => None,
+        };
+        let (mut node, mut meta) = (*id, None);
+        loop {
+            if let (None, Some(Expr::Canonical { value, .. })) =
+                (meta, arena.explicit_meta.get(&node))
+            {
+                meta = Some(*value);
+            }
+            node = match arena.ir.values[node.0 as usize].kind {
+                ProcessValueKind::RawResize { operand } => operand,
+                ProcessValueKind::BitSlice { base, low: 0, .. } => base,
+                _ => break,
+            };
         }
+        Some((number(node)?, number(meta?)?))
     }
 
     fn materialize_constant(
