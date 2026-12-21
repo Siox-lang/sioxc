@@ -192,7 +192,7 @@ impl<'a> Lowering<'a> {
                         .collect();
                     let elems: Vec<ast::Expr> =
                         elems.iter().map(|e| subst_expr_paths(e, &bound)).collect();
-                    self.seed_elements(prefix, elems.iter().collect(), span);
+                    self.seed_elements(prefix, elems.iter().collect(), f.ret.as_ref(), span);
                     return;
                 }
             }
@@ -330,7 +330,7 @@ impl<'a> Lowering<'a> {
                 }
                 // `{ .arr = [4, 5, 6] }` seeds `arr[0..2]`.
                 ast::Expr::Array { elems, .. } => {
-                    self.seed_elements(&path, elems.iter().collect::<Vec<_>>(), span);
+                    self.seed_elements(&path, elems.iter().collect::<Vec<_>>(), field_ty, span);
                     continue;
                 }
                 // `{ .name = "abc" }` seeds one element per character.
@@ -355,7 +355,7 @@ impl<'a> Lowering<'a> {
             };
             // The field's own enum type resolves a character literal
             // (`.state = 'Z'`) to its variant.
-            if !self.seed_constant_leaf(id, value) {
+            if !self.seed_constant_leaf(id, value, field_ty) {
                 self.report_non_constant_init(&path, span);
             }
         }
@@ -366,15 +366,25 @@ impl<'a> Lowering<'a> {
         &mut self,
         prefix: &str,
         elems: Vec<&ast::Expr>,
+        array: Option<&ast::Type>,
         span: crate::diag::Span,
     ) {
+        let element = array.and_then(|ty| match self.resolve_alias(ty) {
+            ast::Type::Indexed {
+                base,
+                vector: false,
+                ..
+            } => Some(base.as_ref().clone()),
+            _ => None,
+        });
+        let element = element.as_ref();
         let indices = self.local_array.get(prefix).cloned().unwrap_or_default();
         for (elem, i) in elems.into_iter().zip(indices) {
             let path = format!("{prefix}[{i}]");
             let Some(&id) = self.locals.get(&path) else {
                 if self.local_array.contains_key(&path) {
                     if let ast::Expr::Array { elems, .. } = elem {
-                        self.seed_elements(&path, elems.iter().collect(), span);
+                        self.seed_elements(&path, elems.iter().collect(), element, span);
                     }
                     continue;
                 }
@@ -406,7 +416,7 @@ impl<'a> Lowering<'a> {
                 }
                 continue;
             };
-            if !self.seed_constant_leaf(id, elem) {
+            if !self.seed_constant_leaf(id, elem, element) {
                 self.report_non_constant_init(&path, span);
             }
         }
@@ -501,9 +511,15 @@ impl<'a> Lowering<'a> {
     /// Every constant storage leaf owns both its value bits and literal
     /// metadata. Array elements and struct fields must not silently use a
     /// value-only initializer while an equivalent scalar retains X/Z.
-    pub(super) fn seed_constant_leaf(&mut self, id: SignalId, expression: &ast::Expr) -> bool {
+    pub(super) fn seed_constant_leaf(
+        &mut self,
+        id: SignalId,
+        expression: &ast::Expr,
+        ty: Option<&ast::Type>,
+    ) -> bool {
         let signal = &self.out.signals[id.0 as usize];
-        let Some(mut words) = self.const_init_words(expression, self.signal_enum(id), signal.char)
+        let Some(mut words) =
+            self.const_init_words(expression, ty, self.signal_enum(id), signal.char)
         else {
             return false;
         };
@@ -882,6 +898,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn const_init_words(
         &self,
         expression: &ast::Expr,
+        ty: Option<&ast::Type>,
         target: Option<DefId>,
         is_char: bool,
     ) -> Option<Vec<u64>> {
@@ -904,15 +921,12 @@ impl<'a> Lowering<'a> {
                 _ => {}
             }
         }
-        match self.lower_const_value(expression, &self.cur_env) {
-            Some(Expr::WideConst(words)) => Some(words),
-            Some(Expr::Const(value)) => Some(vec![value]),
-            // A `real` constant initializes with its IEEE bits (#716).
-            Some(Expr::Real(value)) => Some(vec![value.to_bits()]),
-            _ => self
-                .const_init_value(expression, target, is_char)
-                .map(|value| vec![value]),
-        }
+        // Any other constant is the shared evaluator's, at the declared type
+        // (a `real` initializes with its IEEE bits, #716).
+        self.evaluated_init_words(expression, ty).or_else(|| {
+            self.const_init_value(expression, target, is_char)
+                .map(|value| vec![value])
+        })
     }
 
     /// The initial value of a constant `let` initializer, folded at compile
