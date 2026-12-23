@@ -195,13 +195,13 @@ impl T { process { let w: Wrapper = Wrapper(Inner { .x = 42 }); let p: Pair = Pa
     passes(&out, "42\n");
     let out = run(
         "newtype_over_nested_array",
-        "module m;\nuse std::bits::unsigned;\nstruct Table([unsigned<8>; 4]);\n\
+        "module m;\nuse std::bits::unsigned;\n#[vector] struct Table([unsigned<8>; 4]);\n\
          #[test] entity T {}\nimpl T { process { let t: Table; } }\n",
     );
     assert!(out.contains("`Table` wraps `[unsigned<8>; 4]`"), "{out}");
     let out = run(
         "newtype_over_structs",
-        "module m;\npub struct Point { pub x: integer, pub y: integer, }\npub struct PointList([Point]);\n\
+        "module m;\npub struct Point { pub x: integer, pub y: integer, }\n#[vector] pub struct PointList([Point]);\n\
          entity Top { y: PointList<4> out, }\nimpl Top { y = 0; }\n",
     );
     assert!(out.contains("`PointList` wraps `[Point]`"), "{out}");

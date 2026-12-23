@@ -123,7 +123,7 @@ impl Lowering<'_> {
         }
         let operand = |value, layout: &SourceLayout| OperatorOperand {
             value,
-            family: Self::source_layout_family(layout),
+            family: self.source_layout_family(layout),
             width: layout
                 .bit_width()
                 .and_then(|width| u32::try_from(width).ok())
@@ -137,13 +137,13 @@ impl Lowering<'_> {
                 let (rhs, layout) = rhs?;
                 let rhs = operand(rhs, &layout);
                 let spelling = crate::syntax::pretty::bin_op(op);
-                if let Some(function) = lhs.family.as_deref().and_then(|family| {
-                    self.source_binary_operator(spelling, family, rhs.family.as_deref(), span)
+                if let Some(function) = lhs.family.and_then(|family| {
+                    self.source_binary_operator(spelling, family, rhs.family, span)
                 }) {
-                    self.inline_source_operator(function, span, lhs, Some(rhs))?
+                    self.inline_source_operator(function, span, lhs, Some(rhs), HashMap::new())?
                 } else {
-                    let integer = lhs.family.as_deref() == Some("integer")
-                        || rhs.family.as_deref() == Some("integer");
+                    let integer = self.is_kernel(lhs.family, "integer")
+                        || self.is_kernel(rhs.family, "integer");
                     let (Val::Scalar(lhs), Val::Scalar(rhs)) = (lhs.value, rhs.value) else {
                         return None;
                     };
@@ -158,10 +158,9 @@ impl Lowering<'_> {
                 };
                 if let Some(function) = lhs
                     .family
-                    .as_deref()
                     .and_then(|family| self.source_unary_operator(spelling, family))
                 {
-                    self.inline_source_operator(function, span, lhs, None)?
+                    self.inline_source_operator(function, span, lhs, None, HashMap::new())?
                 } else {
                     let Val::Scalar(value) = lhs.value else {
                         return None;

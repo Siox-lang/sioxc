@@ -69,6 +69,54 @@ impl Tb {
     assert!(out.contains("got=42 low=10 none=0 nlow=0"), "{out}");
 }
 
+#[test]
+fn issue_897_process_calls_keep_two_views_of_one_backing_type_distinct() {
+    let out = run(
+        "process_view_identity",
+        r#"module process_view_identity;
+struct Bus { pub data: integer }
+impl Bus {
+    pub fn number() -> integer { return -1; }
+    pub fn offset() -> integer { return 7; }
+}
+view ReaderA for Bus { data in }
+view ReaderB for Bus { data in }
+impl ReaderA {
+    pub fn number() -> integer { return self.data + 100; }
+    pub fn report() -> integer { return self.number() + self.offset(); }
+}
+impl Bus ReaderB {
+    fn number() -> integer { return self.data + 200; }
+    pub fn report() -> integer { return self.number() + 2; }
+}
+entity Consumer { left: Bus ReaderA, right: Bus ReaderB, a: integer out, b: integer out }
+impl Consumer {
+    process {
+        a = left.report();
+        b = right.report();
+    }
+}
+#[test]
+entity Tb {}
+impl Tb {
+    let left: Bus; let right: Bus;
+    let a: integer; let b: integer;
+    let consumer: Consumer = Consumer { .left = left, .right = right, .a = a, .b = b };
+    process {
+        left.data = 3; right.data = 9;
+        await 1ns;
+        assert!(a == 110 and b == 211);
+        left.data = 8; right.data = 5;
+        await 1ns;
+        assert!(a == 115 and b == 207);
+        print!("distinct view outputs: {} {}\n", a, b);
+    }
+}
+"#,
+    );
+    assert!(out.contains("distinct view outputs: 115 207"), "{out}");
+}
+
 /// A recursive function returning a fixed array or a newtype over one: the
 /// call stays a call, and had no layout to read it whole (#895).
 #[test]

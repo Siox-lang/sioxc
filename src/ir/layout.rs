@@ -32,6 +32,19 @@ impl LayoutRange {
         self.left <= self.right
     }
 
+    /// Label of an element in declaration order, including negative labels.
+    pub(crate) fn label_at(self, offset: usize) -> Option<i64> {
+        let offset = u64::try_from(offset).ok()?;
+        if offset > self.left.abs_diff(self.right) {
+            return None;
+        }
+        if self.ascending() {
+            self.left.checked_add_unsigned(offset)
+        } else {
+            self.left.checked_sub_unsigned(offset)
+        }
+    }
+
     /// A packed label's bit position: the right index is the LSB and the
     /// left the MSB, whichever way the range runs (VHDL; #853).
     pub fn bit_position(self, label: i64) -> Option<u32> {
@@ -42,7 +55,7 @@ impl LayoutRange {
     }
 
     /// The label of the element at a bit position.
-    pub fn label_at(self, bit: u32) -> i64 {
+    pub fn label_of_bit(self, bit: u32) -> i64 {
         if self.ascending() {
             self.right - i64::from(bit)
         } else {
@@ -113,6 +126,11 @@ impl ElementSpan {
     }
 }
 
+/// The `nominal` lowering gives a scalar layout of the `c_float` lang item, the
+/// only name the backend reads to store a C `float`. A user type's nominal is
+/// its own module-qualified key, so a user `c_float` never equals it.
+pub const C_FLOAT_NOMINAL: &str = "std::ffi::c_float";
+
 /// The representation semantics of one scalar storage leaf. Nominal identity
 /// remains on `LayoutKind::Scalar`; this enum describes how engines interpret
 /// its bits.
@@ -179,6 +197,9 @@ pub enum LayoutKind {
         domain: ScalarDomain,
         /// The declared type's name, when it has a nominal identity.
         nominal: Option<String>,
+        /// The declaration `nominal` (or an enum `domain`) spells, when it
+        /// has one: lowering selects implementations by it, never by name.
+        owner: Option<crate::resolve::DefId>,
         /// Dynamic value constraint for ranged numerics, not an index range.
         value_range: Option<(i64, i64)>,
     },
@@ -192,10 +213,19 @@ pub enum LayoutKind {
         /// The nominal vector family, such as `unsigned`; empty for a plain
         /// array, `[Bit; 8]`.
         family: String,
+        /// The family's declaration, which `family` spells.
+        owner: Option<crate::resolve::DefId>,
+        /// Whether the value is two's complement (`signed`, by the family's
+        /// lang role), so resizing extends its top bit and debuggers and C
+        /// read it as a signed integer.
+        signed: bool,
         /// The declared index range, when it is known.
         range: Option<LayoutRange>,
         /// The element enum, when elements render as variants.
         element_enum: Option<String>,
+        /// The declaration `element_enum` spells: lowering selects an
+        /// element's operators by it, never by name.
+        element_owner: Option<crate::resolve::DefId>,
     },
     /// A source array represented recursively (and currently flattened into
     /// one signal per scalar leaf).
@@ -211,8 +241,15 @@ pub enum LayoutKind {
         name: String,
         /// Applied directional view, when this value was declared through one.
         view: Option<String>,
+        /// The declarations `view` and `name` spell, as an implementation
+        /// owner: `(view, Some(struct))` through a view, else `(struct,
+        /// None)`. A tuple or an anonymous aggregate has none.
+        owner: Option<(crate::resolve::DefId, Option<crate::resolve::DefId>)>,
         /// The fields, in declaration order.
         fields: Vec<LayoutField>,
+        /// A payload enum (`syntax::sum`): its first field is the generated
+        /// tag (`EnumDecl::sum_tag`), and the variants overlay one region.
+        overlay: bool,
     },
     /// A best-effort placeholder for an unresolved/parametric source type.
     /// Keeping it in the tree is more useful to diagnostics and tools than
@@ -237,6 +274,7 @@ impl SourceLayout {
                 LayoutKind::Scalar {
                     width: field,
                     domain: ScalarDomain::Enum(name),
+                    owner,
                     ..
                 },
                 Some(length),
@@ -247,8 +285,11 @@ impl SourceLayout {
                     width: length * field,
                     field: *field,
                     family: String::new(),
+                    owner: None,
+                    signed: false,
                     range,
                     element_enum: Some(name.clone()),
+                    element_owner: *owner,
                 }
             }
             _ => LayoutKind::Array {
@@ -290,6 +331,7 @@ impl SourceLayout {
                 family,
                 range,
                 element_enum: Some(name),
+                element_owner,
                 ..
             } if family.is_empty() => LayoutKind::Array {
                 range: *range,
@@ -299,6 +341,7 @@ impl SourceLayout {
                         width: *field,
                         domain: ScalarDomain::Enum(name.clone()),
                         nominal: Some(name.clone()),
+                        owner: *element_owner,
                         value_range: None,
                     },
                 }),
@@ -307,9 +350,17 @@ impl SourceLayout {
                 range: *range,
                 element: Box::new(element.spread()),
             },
-            LayoutKind::Struct { name, view, fields } => LayoutKind::Struct {
+            LayoutKind::Struct {
+                name,
+                view,
+                owner,
+                fields,
+                overlay,
+            } => LayoutKind::Struct {
                 name: name.clone(),
                 view: view.clone(),
+                owner: *owner,
+                overlay: *overlay,
                 fields: fields
                     .iter()
                     .map(|field| LayoutField {
@@ -370,17 +421,7 @@ impl SourceLayout {
     /// read, so the variants share one region after the tag, as wide as the
     /// widest (owner, 2026-12-02).
     pub fn is_overlay(&self) -> bool {
-        let LayoutKind::Struct { fields, .. } = &self.kind else {
-            return false;
-        };
-        fields.first().is_some_and(|tag| {
-            tag.name == "tag"
-                && matches!(
-                    &tag.layout.kind,
-                    LayoutKind::Scalar { domain: ScalarDomain::Enum(name), .. }
-                        if name.ends_with("__Tag")
-                )
-        })
+        matches!(self.kind, LayoutKind::Struct { overlay: true, .. })
     }
 
     /// Packed width accepted by canonical Process IR values.

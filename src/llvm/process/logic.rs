@@ -68,6 +68,7 @@ pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             ProcessValueKind::String(_)
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
+            | ProcessValueKind::Associated { .. }
             | ProcessValueKind::Range { .. }
             | ProcessValueKind::Invalid => false,
             // A recursive call of a shared value function over binary
@@ -653,7 +654,10 @@ fn process_packed_meta_uncached<'ctx>(
         ProcessValueKind::Concat(parts) => {
             let LayoutKind::Packed {
                 family,
+                owner,
+                signed,
                 element_enum,
+                element_owner,
                 ..
             } = &layout.kind
             else {
@@ -671,11 +675,14 @@ fn process_packed_meta_uncached<'ctx>(
                         width: part_width,
                         field: 1,
                         family: family.clone(),
+                        owner: *owner,
+                        signed: *signed,
                         range: Some(LayoutRange {
                             left: 0,
                             right: i64::from(part_width).checked_sub(1)?,
                         }),
                         element_enum: element_enum.clone(),
+                        element_owner: *element_owner,
                     },
                 };
                 let metadata = process_packed_meta_in_layout(

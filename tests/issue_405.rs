@@ -50,7 +50,7 @@ fn an_array_of_bit_characters_builds_the_newtype() {
 const EQ: &str = r#"module t405_ord;
 
 #[derive(Eq)]
-pub struct Byte([Bit; 8]);
+#[vector] pub struct Byte([Bit; 8]);
 
 #[test]
 entity Tb {}
@@ -69,7 +69,7 @@ impl Tb {
 const LITERAL: &str = r#"module test_byte_array_literal;
 use std::sim::*;
 
-pub struct Byte([Bit; 8]);
+#[vector] pub struct Byte([Bit; 8]);
 
 #[test]
 entity Tb {}

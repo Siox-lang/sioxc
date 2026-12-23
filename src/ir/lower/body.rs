@@ -6,7 +6,7 @@ impl<'a> Lowering<'a> {
     /// Fold constants owned by one entity implementation into the active
     /// instance environment. Callers snapshot the constant tables around this
     /// operation because equal leaf names in different impls are independent.
-    pub(super) fn fold_impl_constants(&mut self, entity_id: DefId, env: &mut HashMap<String, i64>) {
+    pub(super) fn fold_impl_constants(&mut self, entity_id: DefId, env: &HashMap<String, i64>) {
         let body_consts: Vec<&ast::ConstDecl> = self
             .impls
             .get(&entity_id)
@@ -21,39 +21,26 @@ impl<'a> Lowering<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        for constant in &body_consts {
-            let name = &constant.name.text;
-            self.consts.remove(name);
-            self.const_values.remove(name);
-            self.const_arrays.remove(name);
-            self.consts_real.remove(name);
-            self.const_ranges.remove(name);
-            let member = |key: &String| {
-                key.strip_prefix(name.as_str())
-                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
-            };
-            self.const_values.retain(|key, _| !member(key));
-            self.const_arrays.retain(|key, _| !member(key));
-            self.consts.retain(|key, _| !member(key));
+        let body_consts: Vec<(DefId, &ast::ConstDecl)> = body_consts
+            .into_iter()
+            .filter_map(|constant| Some((self.free_fns.constant_decl_owner(constant)?, constant)))
+            .collect();
+        for (owner, _) in &body_consts {
+            self.forget_constant(*owner);
         }
+        // Instance parameters are bound by name; the constants themselves are
+        // read by identity from the folded tables.
         for _ in 0..=body_consts.len() {
             let mut progressed = false;
-            for constant in &body_consts {
-                let mut scope = self.consts.clone();
-                scope.extend(env.iter().map(|(name, value)| (name.clone(), *value)));
-                if self.fold_const(&constant.name.text, constant, &scope) {
-                    progressed = true;
-                    if let Some(&value) = self.consts.get(&constant.name.text) {
-                        env.insert(constant.name.text.clone(), value);
-                    }
-                }
+            for (owner, constant) in &body_consts {
+                progressed |= self.fold_const(*owner, constant, env);
             }
             if !progressed {
                 break;
             }
         }
-        for constant in &body_consts {
-            self.report_unfolded_constant(&constant.name.text, constant);
+        for (owner, constant) in &body_consts {
+            self.report_unfolded_constant(*owner, constant, env);
         }
     }
 
@@ -68,7 +55,7 @@ impl<'a> Lowering<'a> {
         aliases: &HashMap<String, SignalId>,
         is_root: bool,
     ) -> HashMap<String, (SignalId, Option<ast::Direction>)> {
-        let Some(edecl) = self.entities.get(&entity_id).copied() else {
+        let Some(edecl) = self.free_fns.entity(entity_id) else {
             return HashMap::new();
         };
 
@@ -126,12 +113,10 @@ impl<'a> Lowering<'a> {
         // constant tables: array sizes and slice bounds resolve through the
         // env, so a constant missing from it left `let regs: [unsigned<8>; K]`
         // with no elements at all.
-        let saved_consts = self.consts.clone();
+        let saved_consts = self.free_fns.constant_words.clone();
         let saved_const_values = self.const_values.clone();
         let saved_const_arrays = self.const_arrays.clone();
-        let saved_consts_real = self.consts_real.clone();
-        let saved_const_ranges = self.const_ranges.clone();
-        self.fold_impl_constants(entity_id, &mut renamed);
+        self.fold_impl_constants(entity_id, &renamed);
         let env = &renamed;
         let type_env = &renamed_types;
         let saved_env = std::mem::replace(&mut self.cur_env, env.clone());
@@ -174,12 +159,19 @@ impl<'a> Lowering<'a> {
             while let ast::Type::Indexed { base, .. } = element {
                 element = base;
             }
-            let view = self.view_of(element).and_then(|k| self.view_dirs.get(&k));
+            let view = self
+                .free_fns
+                .declarations()
+                .applied_view(element)
+                .map(|(_, view)| view);
             for (k, &id) in &self.locals {
                 if *k == p.name.text || k.starts_with(&dot) || k.starts_with(&idx) {
                     let dir = match view {
-                        Some(m) => view_leaf(&k[p.name.text.len()..])
-                            .and_then(|field| m.get(field).copied())
+                        Some(view) => view_leaf(&k[p.name.text.len()..])
+                            .and_then(|name| {
+                                view.fields.iter().find(|field| field.name.text == name)
+                            })
+                            .map(|field| field.dir)
                             .or(p.dir),
                         None => p.dir,
                     };
@@ -209,8 +201,6 @@ impl<'a> Lowering<'a> {
                         s,
                         env,
                         &crate::elab::GenPath::default(),
-                        &self.entities,
-                        self.resolved,
                         &self.free_fns,
                         &mut subinsts,
                     );
@@ -231,8 +221,7 @@ impl<'a> Lowering<'a> {
                     // e.g. `unsigned<8>`) is a signal even when some entity is also
                     // named `T` — let it fall through to the signal path, where
                     // `add_typed_signal` substitutes `T` via `cur_type_env`.
-                    if let Some((cty, args)) = instance_let_parts(l, &self.entities, self.resolved)
-                    {
+                    if let Some((cty, args)) = instance_let_parts(l, &self.free_fns) {
                         let is_type_param =
                             type_head_name(&cty).is_some_and(|h| self.cur_type_env.contains_key(h));
                         if !is_type_param {
@@ -244,15 +233,11 @@ impl<'a> Lowering<'a> {
                     // one built; `stage[i] = Cell { .. }` and later port
                     // writes wire them (#290).
                     // `[[Cell; R]; C]` nests (#300).
-                    let slots =
-                        l.ty.as_ref()
-                            .filter(|_| l.value.is_none())
-                            .and_then(|ty| crate::elab::instance_array_slots(ty, env));
+                    let slots = l.ty.as_ref().filter(|_| l.value.is_none()).and_then(|ty| {
+                        crate::elab::instance_array_slots(ty, env, self.free_fns.constant_source())
+                    });
                     if let Some((base, slots)) = slots {
-                        let entity = type_def_id(base, self.resolved)
-                            .is_some_and(|id| self.entities.contains_key(&id))
-                            && !type_head_name(base)
-                                .is_some_and(|head| self.cur_type_env.contains_key(head));
+                        let entity = self.free_fns.entity_type_id(base).is_some();
                         if entity {
                             self.instance_arrays.insert(l.name.text.clone());
                             // Each level's labels, for bounds checks; no signals.
@@ -350,10 +335,7 @@ impl<'a> Lowering<'a> {
                             for (c, i) in text.chars().zip(&indices) {
                                 if let Some(&id) = self.locals.get(&format!("{}[{i}]", l.name.text))
                                 {
-                                    let en = self.out.signals[id.0 as usize].enum_type.clone();
-                                    let v = en
-                                        .and_then(|e| self.char_disc(c, &e))
-                                        .unwrap_or(c as u32 as u64);
+                                    let v = self.signal_char_disc(id, c).unwrap_or(c as u32 as u64);
                                     self.out.signals[id.0 as usize].init = vec![v];
                                 }
                             }
@@ -364,10 +346,10 @@ impl<'a> Lowering<'a> {
                     // always honoured this; hardware lowering did not, so an
                     // entity-level struct local silently powered on at 0.
                     if let Some(ast::Expr::Construct { args, spread, .. }) = &l.value {
-                        let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
+                        let head = l.ty.as_ref().and_then(|ty| self.written_type(ty, None));
                         self.seed_struct_literal(
                             &l.name.text,
-                            head.as_deref(),
+                            head,
                             args,
                             spread.as_deref(),
                             l.span,
@@ -379,20 +361,18 @@ impl<'a> Lowering<'a> {
                         // under `name.field`. So `let p: Pair = make(6)` seeded
                         // nothing and every field powered on at zero, silently.
                         if let Some(value) = &l.value {
-                            let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
+                            let head = l.ty.as_ref().and_then(|ty| self.written_type(ty, None));
                             // A newtype over an array (`Matrix<T, R, C>([[T; C]; R])`)
                             // of an array literal, written as one or by its
                             // conversion: its position `.0` is that literal.
-                            let newtype = head
-                                .as_deref()
-                                .and_then(|h| self.newtype_array_args(h, value));
+                            let newtype = head.and_then(|h| self.newtype_array_args(h, value));
                             match newtype
                                 .map(|args| (args, None))
                                 .or_else(|| self.struct_literal_from_call(value))
                             {
                                 Some((fields, spread)) => self.seed_struct_literal(
                                     &l.name.text,
-                                    head.as_deref(),
+                                    head,
                                     &fields,
                                     spread.as_ref(),
                                     l.span,
@@ -420,17 +400,15 @@ impl<'a> Lowering<'a> {
                                 // A positional literal (`let p: Pair = { 6, 7 }`)
                                 // is the named form without the field names.
                                 None if head
-                                    .as_deref()
                                     .and_then(|h| self.positional_struct_args(h, value))
                                     .is_some() =>
                                 {
                                     let args = head
-                                        .as_deref()
                                         .and_then(|h| self.positional_struct_args(h, value))
                                         .unwrap_or_default();
                                     self.seed_struct_literal(
                                         &l.name.text,
-                                        head.as_deref(),
+                                        head,
                                         &args,
                                         None,
                                         l.span,
@@ -459,7 +437,7 @@ impl<'a> Lowering<'a> {
                     };
                     if let Some(ast::Expr::Array { elems, .. }) = &l.value {
                         let name = l.name.text.clone();
-                        self.seed_elements(&name, elems.iter().collect(), l.span);
+                        self.seed_elements(&name, elems.iter().collect(), l.ty.as_ref(), l.span);
                     } else if let Some(value) = l.value.as_ref().filter(|value| {
                         (self.local_array.contains_key(&l.name.text) || plain_packed(self))
                             && !self.local_struct.contains_key(&l.name.text)
@@ -476,8 +454,7 @@ impl<'a> Lowering<'a> {
                     // An instance array (`let stage: [Inc; N]`, Inc an entity) is
                     // built element-wise, not driven — never a signal to check.
                     let is_instance_array = l.ty.as_ref().is_some_and(|ty| {
-                        type_def_id(ty, self.resolved)
-                            .is_some_and(|id| self.entities.contains_key(&id))
+                        self.free_fns.entity_type_id(ty).is_some()
                             && !type_head_name(ty)
                                 .is_some_and(|head| self.cur_type_env.contains_key(head))
                     });
@@ -652,7 +629,7 @@ impl<'a> Lowering<'a> {
                             {
                                 true
                             }
-                            None => self.seed_constant_leaf(id, v),
+                            None => self.seed_constant_leaf(id, v, l.ty.as_ref()),
                         };
                         if !seeded {
                             self.report_non_constant_init(&l.name.text, l.span);
@@ -667,7 +644,7 @@ impl<'a> Lowering<'a> {
         // parent's. The recursion saves/restores this body's scope, so the
         // parent's names resolve again here.
         for (inst, cty, conns) in &subinsts {
-            let Some(sub_id) = type_def_id(cty, self.resolved) else {
+            let Some(sub_id) = self.free_fns.entity_type_id(cty) else {
                 continue;
             };
             // Cyclic instantiation (already diagnosed by the elaborator): don't
@@ -676,8 +653,7 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let sub_path = format!("{path}.{inst}");
-            let mut sub_env = self.consts.clone();
-            sub_env.extend(self.construct_params(cty, sub_id, env));
+            let sub_env = self.construct_params(cty, sub_id, env);
             let sub_type_env = self.construct_type_params(cty, sub_id);
 
             // Resolve `inout` connections to the parent net they share *before*
@@ -688,7 +664,7 @@ impl<'a> Lowering<'a> {
             // order), used both for inout aliasing and the wiring below.
             let norm = self.norm_conns(conns, sub_id);
             let mut aliases: HashMap<String, SignalId> = HashMap::new();
-            if let Some(decl) = self.entities.get(&sub_id).copied() {
+            if let Some(decl) = self.free_fns.entity(sub_id) {
                 // `child.io = io;` after the instance drives the port one way:
                 // the child's own drivers never reached the parent net (#191).
                 // An inout shares its net only through the construction.
@@ -1110,11 +1086,9 @@ impl<'a> Lowering<'a> {
         self.instance_arrays = saved_instance_arrays;
         self.cur_env = saved_env;
         self.cur_type_env = saved_type_env;
-        self.consts = saved_consts;
+        self.free_fns.constant_words = saved_consts;
         self.const_values = saved_const_values;
         self.const_arrays = saved_const_arrays;
-        self.consts_real = saved_consts_real;
-        self.const_ranges = saved_const_ranges;
         self.cur_instance_path = saved_instance_path;
         ports
     }

@@ -122,7 +122,15 @@ fn builds_format(design: &Design, value: ProcessValueId) -> bool {
         let Some(node) = design.process_ir.values.get(id.0 as usize) else {
             continue;
         };
-        if matches!(node.kind, ProcessValueKind::Format { .. }) {
+        // `StringFrom` formats its fixed text into the buffer too.
+        if matches!(
+            node.kind,
+            ProcessValueKind::Format { .. }
+                | ProcessValueKind::HostCall {
+                    operation: ProcessHostValueOp::StringFrom,
+                    ..
+                }
+        ) {
             return true;
         }
         crate::ir::process::for_each_process_value_dependency(&node.kind, |operand| {
@@ -149,11 +157,13 @@ pub(super) fn emit_process_format<'ctx>(
     // A `format!` among the parts formats into the same runtime buffer:
     // evaluated inside this message it reset what was already written
     // (`print!("[{}]", format!(..))` lost its `[`). Evaluate those first;
-    // the message then reads them from the cache.
+    // the message then reads them from the cache. A later one's guarded
+    // effect clears the cache, so each is put back: all dominate the message.
+    let mut built = Vec::new();
     for part in format {
         if let ProcessFormatPart::Value { value, .. } = part {
             if builds_format(design, *value) {
-                process_value(
+                let emitted = process_value(
                     context,
                     module,
                     builder,
@@ -163,9 +173,11 @@ pub(super) fn emit_process_format<'ctx>(
                     index_sites,
                     cache,
                 )?;
+                built.push((cache.key(*value, None, None), emitted));
             }
         }
     }
+    cache.emitted.extend(built);
     let begin = module
         .get_function("sx_runtime_format_begin")
         .unwrap_or_else(|| {

@@ -7,8 +7,8 @@ module core::convert;
 // source, like `Add<Rhs, Out>`). Conversions NEVER fire implicitly — only at a
 // conversion expression. Kernel numeric conversions (`unsigned<16>(x)`,
 // `integer(x)`, `resize`) stay width-driven builtins.
-pub trait From {
-    static fn from(v: Self) -> Self;
+pub trait From<Source> {
+    static fn from(v: Source) -> Self;
 }
 
 attr lang for From = "from";
@@ -19,8 +19,8 @@ attr lang for From = "from";
 // Never an operator's operand: `a + b` dispatches on the operands' types, so a
 // conversion there is written `T(x)`. Unlike Rust's, it is not implied by
 // `From`.
-pub trait Into {
-    fn into() -> Self;
+pub trait Into<Target> {
+    fn into() -> Target;
 }
 
 attr lang for Into = "into";

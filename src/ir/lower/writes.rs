@@ -462,20 +462,24 @@ impl<'a> Lowering<'a> {
         Some(self.with_metavalues(&value, repeat(neutral, 4), span))
     }
 
-    /// The code of a character literal as the enum `element`.
+    /// The code of a character literal as the enum whose output key is
+    /// `element`, by the symbols recorded for its codes.
     pub(super) fn element_code(&self, source: &ast::Expr, element: &str) -> Option<u64> {
-        match source {
-            ast::Expr::CharLit { ch, .. } => self.char_disc(*ch, element),
-            _ => None,
-        }
+        let ast::Expr::CharLit { ch, .. } = source else {
+            return None;
+        };
+        let symbol = format!("'{ch}'");
+        (self.out.enum_syms.get(element)?.iter())
+            .find_map(|(code, name)| (*name == symbol).then_some(*code))
     }
 
     /// `source` as one element of the packed `signal`, whose elements are whole
     /// codes.
     fn lower_signal_element(&self, source: &ast::Expr, signal: SignalId) -> Expr {
-        let element = self.signal_element(signal);
-        match element.and_then(|element| self.named_source_layout(element, ast::expr_span(source)))
-        {
+        let element = self.code_elements.get(&signal.0).and_then(|&(element, _)| {
+            self.named_source_layout((element, None), ast::expr_span(source))
+        });
+        match element {
             Some(element) => self.lower_element(source, &HashMap::new(), &element),
             None => Expr::Unknown,
         }
@@ -790,12 +794,7 @@ impl<'a> Lowering<'a> {
         // A constant table (`TABLE[1..2]`, `COPY`) is an array of values,
         // with no storage layout; read whole or sliced it had no hardware
         // form (#261).
-        let table = |e: &ast::Expr| {
-            self.free_fns
-                .constant_expr_key(e)
-                .and_then(|key| self.const_arrays.get(&key))
-                .map(Vec::len)
-        };
+        let table = |e: &ast::Expr| self.const_array_for(e);
         let array = |e: &ast::Expr| {
             matches!(layout(e), Some(LayoutKind::Array { .. })) || table(e).is_some()
         };
@@ -850,9 +849,10 @@ impl<'a> Lowering<'a> {
                 };
                 bounds(lo, hi)?.into_iter().map(|n| at(source, n)).collect()
             }
-            whole if table(whole).is_some() => {
-                (0..table(whole)? as i64).map(|n| at(whole, n)).collect()
-            }
+            whole if table(whole).is_some() => table(whole)?
+                .labelled()
+                .map(|(label, _)| at(whole, label))
+                .collect(),
             _ => return None,
         };
         if elements.len() != targets.len() {
@@ -1065,12 +1065,10 @@ impl<'a> Lowering<'a> {
         let Some(domains) = positions
             .iter()
             .map(|position| {
-                let ty = self.operand_type_name(position)?;
+                let ty = self.operand_type(position)?;
                 Some(
-                    self.enum_variants
-                        .get(&ty)?
-                        .keys()
-                        .cloned()
+                    self.enum_members_of(ty)?
+                        .map(|(name, _)| name.to_owned())
                         .collect::<Vec<_>>(),
                 )
             })

@@ -28,6 +28,7 @@ fn wave_elements<'d>(
         family,
         range: Some(range),
         element_enum: Some(name),
+        ..
     } = &design.source_layouts.get(&signal.path)?.kind
     else {
         return None;
@@ -37,7 +38,7 @@ fn wave_elements<'d>(
     }
     let elements = (0..width / field).rev().map(|position| {
         let (_, low) = siox::ir::ElementSpan::one(position, *field).bits();
-        (range.label_at(position), (low, *field))
+        (range.label_of_bit(position), (low, *field))
     });
     Some((name, elements.collect()))
 }

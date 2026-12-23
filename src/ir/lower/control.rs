@@ -75,7 +75,7 @@ impl<'a> Lowering<'a> {
         // worked, and so did a scalar connection in a loop, which merely
         // lowered to a value nobody used.
         if let ast::Stmt::Let(l) = stmt {
-            if instance_let_parts(l, &self.entities, self.resolved).is_some() {
+            if instance_let_parts(l, &self.free_fns).is_some() {
                 return;
             }
         }
@@ -89,7 +89,7 @@ impl<'a> Lowering<'a> {
             ..
         } = stmt
         {
-            if type_def_id(t, self.resolved).is_some_and(|id| self.entities.contains_key(&id)) {
+            if self.free_fns.entity_type_id(t).is_some() {
                 return;
             }
         }
@@ -449,9 +449,6 @@ impl<'a> Lowering<'a> {
                         });
                         off -= w;
                     }
-                } else if self.record_unelaborated_instance_use(target) {
-                    // The concrete child does not exist, so there is no port
-                    // signal to drive. The queued E-P022 names the real cause.
                 } else {
                     self.report_bad_assign_target(target);
                 }
@@ -528,13 +525,13 @@ impl<'a> Lowering<'a> {
                         updates,
                         ctx: self.cur_ctx,
                     });
-                } else if let Some(k) = self.eval_const(&iff.cond, &self.cur_env) {
+                } else if let Some(k) = self.eval_condition(&iff.cond, &self.cur_env) {
                     // A generate-if: the condition is a compile-time constant
                     // (a parameter/const), so only the taken branch is lowered.
                     // Its instances were gathered structurally; lowering the
                     // untaken branch too would add a spurious driver that
                     // collides with a conditionally-instantiated block.
-                    if k != 0 {
+                    if k {
                         self.lower_combinational_block(&iff.then, cond.clone());
                         let mut untaken = iff.else_.as_deref();
                         while let Some(branch) = untaken {
@@ -787,9 +784,9 @@ impl<'a> Lowering<'a> {
                 // fixes: `scrutinee[k].matches('1')`, all of them together. A
                 // `-` position matches anything and adds nothing.
                 let element_matches = self
-                    .operand_type_name(scrutinee)
-                    .and_then(|family| self.array_element_enum(&family))
-                    .and_then(|element| self.find_method(&element, "matches", None))
+                    .operand_type(scrutinee)
+                    .and_then(|family| self.family_element(family))
+                    .and_then(|element| self.find_method(element, "matches", None))
                     .is_some();
                 if element_matches {
                     if let Some((left, right)) = self.operand_range(scrutinee, env) {
@@ -862,48 +859,70 @@ impl<'a> Lowering<'a> {
             ast::Pattern::Bounds { lo, hi, span } => {
                 let (mut low, mut high) = (lo.as_deref(), hi.as_deref());
                 if let (Some(l), Some(h)) = (low, high) {
-                    // An integer bound folds; a real, a time or a real
-                    // constant (`2.0..1.0`, `20ns..10ns`) lowers to a
-                    // constant to compare, as the testbench does (#572).
-                    let number = |text: &str| text.replace('_', "").parse::<f64>().ok();
-                    // A unit's value is its number times its scale, so
-                    // `1us..500ns` orders as 1e9 fs against 5e8 fs (#617).
-                    let scaled = |text: &str, suffix: &str| {
-                        Some(number(text)? * crate::syntax::ast::suffix_scale(suffix)? as f64)
-                    };
-                    let same_unit = match (l, h) {
-                        (
-                            ast::Expr::SuffixLit {
-                                text: a, suffix: x, ..
-                            },
-                            ast::Expr::SuffixLit {
-                                text: b, suffix: y, ..
-                            },
-                        ) => {
-                            let (a, b) = if x.text == y.text {
-                                (number(a), number(b))
-                            } else {
-                                (scaled(a, &x.text), scaled(b, &y.text))
-                            };
-                            Some(matches!((a, b), (Some(a), Some(b)) if a > b))
-                        }
-                        _ => None,
-                    };
-                    let descending = match (
-                        self.eval_const(l, &self.cur_env),
-                        self.eval_const(h, &self.cur_env),
-                    ) {
-                        (Some(l), Some(h)) => l > h,
-                        _ => same_unit.unwrap_or_else(|| {
-                            match (self.lower_scalar_env(l, env), self.lower_scalar_env(h, env)) {
-                                (Expr::Real(l), Expr::Real(h)) => l > h,
-                                (Expr::Const(l), Expr::Const(h)) => l > h,
-                                _ => false,
+                    use crate::types::consteval::RangeOrder;
+                    let owner = self
+                        .expr_types
+                        .get(&ast::expr_span(scrutinee))
+                        .and_then(|ty| match ty {
+                            crate::types::Ty::Named(owner, _)
+                                if self.resolved.kind_of(*owner)
+                                    == Some(crate::resolve::DefKind::Enum) =>
+                            {
+                                Some(*owner)
                             }
-                        }),
-                    };
-                    if descending {
-                        std::mem::swap(&mut low, &mut high);
+                            _ => None,
+                        });
+                    let constants = self.source_call_constants(&self.cur_env);
+                    match eval_range_order_fns(
+                        l,
+                        h,
+                        constants.as_ref().unwrap_or(&self.cur_env),
+                        &self.free_fns,
+                        owner,
+                    ) {
+                        Some(RangeOrder::Forward) => {}
+                        Some(RangeOrder::Reversed) => std::mem::swap(&mut low, &mut high),
+                        Some(RangeOrder::Unordered) => return Some(Expr::Const(0)),
+                        None => {
+                            // Bounds that are not scalar constants still use
+                            // their source order, including partial orders.
+                            let interval = |lower, upper| {
+                                let above = self.pattern_bound_compare(
+                                    ast::BinOp::Ge,
+                                    scrutinee,
+                                    scrut,
+                                    lower,
+                                    env,
+                                    *span,
+                                );
+                                let below = self.pattern_bound_compare(
+                                    ast::BinOp::Le,
+                                    scrutinee,
+                                    scrut,
+                                    upper,
+                                    env,
+                                    *span,
+                                );
+                                self.source_binary(BinOp::And, &above, &below, *span)
+                            };
+                            let left = self.lower_scalar_env(l, env);
+                            let right = self.lower_scalar_env(h, env);
+                            let forward =
+                                self.pattern_bound_compare(ast::BinOp::Le, l, &left, h, env, *span);
+                            let reversed = self.pattern_bound_compare(
+                                ast::BinOp::Le,
+                                h,
+                                &right,
+                                l,
+                                env,
+                                *span,
+                            );
+                            let forward =
+                                self.source_binary(BinOp::And, &forward, &interval(l, h), *span);
+                            let reversed =
+                                self.source_binary(BinOp::And, &reversed, &interval(h, l), *span);
+                            return Some(self.source_binary(BinOp::Or, &forward, &reversed, *span));
+                        }
                     }
                 }
                 let ge = low.map(|bound| {
@@ -933,7 +952,11 @@ impl<'a> Lowering<'a> {
                             // expression lives there, so the part is typed by
                             // its own path.
                             let at = (span.start + index as u32).min(span.end);
-                            let at = crate::diag::Span::new(span.file, at..at);
+                            let at = crate::diag::Span {
+                                start: at,
+                                end: at,
+                                ..*span
+                            };
                             ast::Expr::Field {
                                 base: Box::new(whole.clone()),
                                 field: ast::Ident {
@@ -1023,7 +1046,7 @@ impl<'a> Lowering<'a> {
                 if matches!(
                     self.expr_types.get(&ast::expr_span(scrutinee)),
                     Some(crate::types::Ty::Char)
-                ) || self.operand_type_name(scrutinee).as_deref() == Some("Char") =>
+                ) || self.is_kernel(self.operand_type(scrutinee), "Char") =>
             {
                 Some(self.source_binary(BinOp::Eq, scrut, &Expr::Const(*ch as u64), *span))
             }
@@ -1345,9 +1368,6 @@ impl<'a> Lowering<'a> {
                             });
                             off -= w;
                         }
-                    } else if self.record_unelaborated_instance_use(target) {
-                        // As above, suppress the generic assign-target error;
-                        // E-P022 identifies the absent concrete child.
                     } else {
                         self.report_bad_assign_target(target);
                     }

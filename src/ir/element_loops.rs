@@ -282,6 +282,8 @@ enum Key {
 /// The value arena, where equal values have one name.
 struct Arena<'d> {
     signals: &'d [Signal],
+    /// The two's-complement vector families.
+    signed_families: &'d HashSet<crate::resolve::DefId>,
     tables: &'d [LookupTable],
     ir: &'d mut ProcessIr,
     /// Whether computing a value can fail or have an effect.
@@ -295,6 +297,7 @@ impl<'d> Arena<'d> {
     fn new(design: &'d mut Design) -> Self {
         let mut arena = Self {
             signals: &design.signals,
+            signed_families: &design.signed_families,
             tables: &design.lookup_tables,
             acts: Vec::with_capacity(design.process_ir.values.len()),
             same: Vec::new(),
@@ -404,17 +407,17 @@ impl<'d> Arena<'d> {
 
     /// Whether the value itself says that a wider reader extends its sign.
     fn signed(&self, id: ProcessValueId) -> bool {
-        let family = |family: &str| family.rsplit("::").next() == Some("signed");
         let by_layout = match self.layout(id) {
             Some(LayoutKind::Scalar { domain, .. }) => *domain == ScalarDomain::Integer,
-            Some(LayoutKind::Packed { family: name, .. }) => family(name),
+            Some(LayoutKind::Packed { signed, .. }) => *signed,
             _ => false,
         };
         let by_type = match &self.ir.values[id.0 as usize].ty {
             Some(Ty::Integer) => true,
             Some(Ty::Array {
-                family: Some(name), ..
-            }) => family(name),
+                family: Some(family),
+                ..
+            }) => self.signed_families.contains(family),
             _ => false,
         };
         let by_signal = match self.kind(id) {

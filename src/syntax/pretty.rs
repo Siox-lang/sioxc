@@ -19,8 +19,21 @@ pub fn print_module(module: &Module) -> String {
         pending: Vec::new(),
     };
     MACRO_ARGS.with(|args| args.borrow_mut().clone_from(&module.macro_args));
+    FAMILIES.with(|families| {
+        *families.borrow_mut() = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(s) if s.vector && s.params.params.is_empty() => {
+                    Some(s.name.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
     p.module(module);
     MACRO_ARGS.with(|args| args.borrow_mut().clear());
+    FAMILIES.with(|families| families.borrow_mut().clear());
     p.out
 }
 
@@ -77,6 +90,10 @@ thread_local! {
     /// arguments are not expressions. Expression printing is a free function
     /// tree, so this is how it reaches them.
     static MACRO_ARGS: std::cell::RefCell<MacroArgTable> =
+        std::cell::RefCell::default();
+    /// The printed module's own `#[vector]` families, whose bounds print in
+    /// angle brackets as the parser reads them (`Word<8>(x)`).
+    static FAMILIES: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::default();
 }
 
@@ -314,9 +331,17 @@ impl Printer {
             let traits: Vec<&str> = s.derives.iter().map(|t| t.text.as_str()).collect();
             self.line(&format!("#[derive({})]", traits.join(", ")));
         }
+        if s.vector {
+            self.line("#[vector]");
+        }
         let kw = pub_kw(s.is_pub);
-        // Newtype: `struct B(A);` — it never carries a body.
-        if let Some(t) = &s.base {
+        // Newtype: `struct B(A);` — it never carries a body; nor does a
+        // struct over an array, holding it as `.0`.
+        let tuple = match s.fields.as_slice() {
+            [field] if field.name.text == "0" => Some(&field.ty),
+            _ => None,
+        };
+        if let Some(t) = s.base.as_ref().or(tuple) {
             self.line(&format!(
                 "{kw}struct {}{}({});",
                 s.name.text,
@@ -1016,6 +1041,9 @@ pub fn dir_str(d: Direction) -> &'static str {
 
 /// Render a path as its `::`-joined segments.
 fn path(p: &Path) -> String {
+    if p.is_boolean_literal() {
+        return p.segments[1].text.clone();
+    }
     p.segments
         .iter()
         .map(|s| s.text.clone())
@@ -1299,15 +1327,6 @@ fn expr_inner(e: &Expr) -> (String, u8) {
         Expr::BitStrLit { base, digits, .. } => (format!("{base}\"{digits}\""), u8::MAX),
         Expr::CharLit { ch, .. } => (format!("'{ch}'"), u8::MAX),
         Expr::StrLit { text, .. } => (format!("\"{}\"", escape_str(text)), u8::MAX),
-        // `true`/`false` desugar to `Bool::true`/`Bool::false`; print them back
-        // in their surface form so source round-trips.
-        Expr::Path(p)
-            if p.segments.len() == 2
-                && p.segments[0].text == "Bool"
-                && matches!(p.segments[1].text.as_str(), "true" | "false") =>
-        {
-            (p.segments[1].text.clone(), u8::MAX)
-        }
         Expr::Path(p) => (path(p), u8::MAX),
         Expr::Field { base, field, .. } => (
             format!("{}.{}", expr_prec(base, POSTFIX_PREC), field.text),
@@ -1486,17 +1505,47 @@ fn expr_inner(e: &Expr) -> (String, u8) {
     }
 }
 
-/// `unsigned` or `signed`, whose bounds are written in angle brackets.
+/// A vector family whose bounds are written in angle brackets: std's
+/// `unsigned`/`signed`, or the module's own `#[vector]` struct, the set the
+/// parser knows before resolution.
 fn is_vector_family_path(p: &Path) -> bool {
-    p.segments
-        .last()
-        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
+    p.segments.last().is_some_and(|last| {
+        last.text == "unsigned"
+            || last.text == "signed"
+            || p.segments.len() == 1 && FAMILIES.with(|f| f.borrow().contains(&last.text))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::diag::{DiagnosticSink, FileId};
+
+    #[test]
+    fn boolean_literals_roundtrip_without_rewriting_explicit_paths() {
+        let source = "module user; enum Bool { false, true }
+            fn literal() -> core::primitive::Bool { return true; }
+            fn explicit() -> Bool { return Bool::true; }
+            fn choose(value: core::primitive::Bool) -> integer {
+                return match value { true => 1, false => 0 };
+            }
+            fn user_choose(value: Bool) -> integer {
+                return match value { Bool::true => 1, Bool::false => 0 };
+            }";
+        roundtrip(source);
+        let mut sink = DiagnosticSink::default();
+        let module = crate::syntax::parse_module(FileId(0), source, &mut sink);
+        let printed = print_module(&module);
+        for spelling in [
+            "return true;",
+            "return Bool::true;",
+            "true =>",
+            "Bool::true =>",
+        ] {
+            assert!(printed.contains(spelling), "{printed}");
+        }
+        assert!(!printed.contains("(bool)"), "{printed}");
+    }
 
     /// Assert that printing a parsed module reproduces `src` exactly, and that
     /// reparsing the result is stable. Every case below is one grammar shape
@@ -1590,7 +1639,7 @@ mod tests {
              enum State { Idle = 0, Run = 1 }\n\
              struct Header { valid: Bit }\n\
              struct Packet { header: Header, data: unsigned<8> }\n\
-             struct Word([Bit]);\n",
+             #[vector] struct Word([Bit]);\n",
         );
     }
 

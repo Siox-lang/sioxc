@@ -2,6 +2,708 @@
 
 use super::*;
 
+#[test]
+fn generic_error_types_do_not_invent_unsatisfied_bounds() {
+    for namespace in ["contract", "core::contract", "std::contract"] {
+        let provider = format!("module {namespace}; pub trait Required {{}}");
+        for argument in [
+            "value.missing",
+            "(value.missing, 1)",
+            "[value.missing]",
+            "(1, [value.missing])",
+        ] {
+            let caller = format!(
+                "module caller;
+                 fn require<T: {namespace}::Required>(argument: T) {{}}
+                 fn check(value: integer) {{ require({argument}); }}"
+            );
+            let mut sources = [(provider.as_str(), FileId(0)), (caller.as_str(), FileId(1))];
+            for _ in 0..2 {
+                let sink = check_modules(&sources);
+                let errors: Vec<_> = sink
+                    .diagnostics()
+                    .iter()
+                    .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+                    .collect();
+                assert_eq!(
+                    errors.len(),
+                    1,
+                    "{namespace} / {argument}: {:?}",
+                    sink.diagnostics()
+                );
+                assert_eq!(errors[0].code, Some(codes::UNKNOWN_NAME));
+                assert!(errors[0].message.contains("missing"), "{:?}", errors[0]);
+                sources.reverse();
+            }
+        }
+    }
+}
+
+#[test]
+fn generic_error_types_preserve_known_argument_checks() {
+    for (arguments, count) in [
+        ("value.missing, known_integer, known_real", 2),
+        ("(value.missing, known_integer), (known_integer, known_integer), (known_integer, known_integer)", 1),
+        ("(value.missing, known_integer), (known_integer, known_real), (known_integer, known_real)", 2),
+        ("[value.missing], [known_integer], [known_integer]", 1),
+        ("([value.missing], known_integer), ([known_integer], known_real), ([known_integer], known_real)", 2),
+        ("value.missing, 0, known_real", 1),
+        ("value.missing, known_integer, 0", 1),
+    ] {
+        let source = format!(
+            "module caller;
+             fn consistent<T>(first: T, second: T, third: T) {{}}
+             fn check(value: integer, known_integer: integer, known_real: real) {{
+                 consistent({arguments});
+             }}"
+        );
+        let sink = check_modules(&[(&source, FileId(0))]);
+        let errors: Vec<_> = sink.diagnostics().iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), count, "{arguments}: {:?}", sink.diagnostics());
+        assert_eq!(errors.iter().filter(|diagnostic| diagnostic.code == Some(codes::UNKNOWN_NAME)).count(), 1);
+        assert_eq!(errors.iter().filter(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH)
+            && diagnostic.message.contains("generic parameter `T` was inferred as")).count(), count - 1);
+    }
+}
+
+#[test]
+fn generic_error_types_do_not_hide_other_parameter_bounds() {
+    let provider = "module contract;
+        pub trait Required {}
+        impl Required for integer {}";
+    let caller = "module caller;
+        fn require<T: contract::Required, U: contract::Required>(bad: T, good: T, other: U) {}
+        fn check(value: integer, known_integer: integer, known_real: real) {
+            require(value.missing, known_integer, known_real);
+        }";
+    let mut sources = [(provider, FileId(0)), (caller, FileId(1))];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|diagnostic| diagnostic.code == Some(codes::UNKNOWN_NAME))
+                .count(),
+            1
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH)
+                    && diagnostic
+                        .message
+                        .contains("`real` does not satisfy the bound `U: Required`"))
+                .count(),
+            1
+        );
+        sources.reverse();
+    }
+}
+
+#[test]
+fn generic_error_types_preserve_known_body_and_return_checks() {
+    for (function, arguments) in [
+        (
+            "fn inspect<T>(value: T) -> integer { return value.1; }",
+            "(value.missing, known_real)",
+        ),
+        (
+            "fn inspect<T, U>(bad: T, other: U) -> integer { return other; }",
+            "value.missing, known_real",
+        ),
+    ] {
+        let source = format!(
+            "module caller; {function}
+             fn check(value: integer, known_real: real) {{ inspect({arguments}); }}"
+        );
+        let sink = check_modules(&[(&source, FileId(0))]);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 2, "{source}: {:?}", sink.diagnostics());
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|diagnostic| diagnostic.code == Some(codes::UNKNOWN_NAME))
+                .count(),
+            1
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH)
+                    && diagnostic.message.contains("real")
+                    && diagnostic.message.contains("integer"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn generic_error_types_without_bindings_still_check_concrete_body_errors() {
+    let source = "module caller;
+        fn inspect<T>(argument: T) -> integer {
+            let invalid: integer = 1.5;
+            return 0;
+        }
+        fn check(value: integer) {
+            inspect(value.missing);
+        }";
+    let sink = check_modules(&[(source, FileId(0))]);
+    let errors: Vec<_> = sink
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|diagnostic| diagnostic.code == Some(codes::UNKNOWN_NAME))
+            .count(),
+        1
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn generic_inference_shares_contextual_domain_for_returns_and_bodies() {
+    let source = "module caller;
+        fn choose<T>(first: T, second: T) -> T { return second; }
+        fn check(known_real: real) {
+            let valid: real = choose(0, known_real);
+            let invalid: integer = choose(0, known_real);
+        }";
+    let sink = check_modules(&[(source, FileId(0))]);
+    let errors: Vec<_> = sink
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+    assert_eq!(errors[0].code, Some(codes::TYPE_MISMATCH));
+    assert!(errors[0].message.contains("integer") && errors[0].message.contains("real"));
+    let span = errors[0].primary.unwrap();
+    assert!(
+        span.start as usize >= source.find("let invalid").unwrap(),
+        "{:?}",
+        errors[0]
+    );
+}
+
+#[test]
+fn generic_type_equality_keeps_nominal_and_array_metadata_with_error_parts() {
+    let array = |elem, len, family, low| Ty::Array {
+        elem: Box::new(elem),
+        len,
+        family,
+        low,
+    };
+    let unknown = array(Ty::Error, 3, Some(DefId(1)), -2);
+    let known = array(Ty::Integer, 3, Some(DefId(1)), -2);
+    assert!(unknown.contains_error());
+    assert!(!known.contains_error());
+    assert!(unknown.same_known_type(&known));
+    assert!(known.same_known_type(&unknown));
+    for other in [
+        array(Ty::Integer, 4, Some(DefId(1)), -2),
+        array(Ty::Integer, 3, Some(DefId(2)), -2),
+        array(Ty::Integer, 3, None, -2),
+        array(Ty::Integer, 3, Some(DefId(1)), -1),
+    ] {
+        assert!(!unknown.same_known_type(&other), "{other:?}");
+        assert!(!other.same_known_type(&unknown), "{other:?}");
+    }
+    let partial = Ty::Tuple(vec![Ty::Error, Ty::named(DefId(1))]);
+    assert!(partial.contains_error());
+    assert!(partial.same_known_type(&Ty::Tuple(vec![Ty::Real, Ty::named(DefId(1))])));
+    assert!(!partial.same_known_type(&Ty::Tuple(vec![Ty::Real, Ty::named(DefId(2))])));
+    assert!(!partial.same_known_type(&Ty::Tuple(vec![Ty::Real])));
+    assert!(!partial.same_known_type(&Ty::Void));
+}
+
+#[test]
+fn generic_type_bindings_select_parameter_identity_not_its_spelling() {
+    for reversed in [false, true] {
+        let mut sink = DiagnosticSink::default();
+        let mut modules: Vec<_> = [
+            "module left;
+             pub fn select<T>(value: T) -> T { return value; }
+             pub fn element<T>(value: (T, [T; 2])) -> T { return value.0; }",
+            "module right;
+             pub fn select<T>(value: T) -> T { return value; }
+             pub struct Holder<T> { pub value: T }",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, source)| crate::syntax::parse_module(FileId(index as u32), source, &mut sink))
+        .collect();
+        if reversed {
+            modules.reverse();
+        }
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let functions: Vec<_> = modules
+            .iter()
+            .flat_map(|module| &module.items)
+            .filter_map(|item| match item {
+                Item::Fn(function) if function.name.text == "select" => Some(function),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(functions.len(), 2);
+        let parameter = |function: &crate::syntax::ast::FnDecl| {
+            resolved
+                .declared(function.generics.params[0].name.span)
+                .unwrap()
+        };
+        let first = parameter(functions[0]);
+        let second = parameter(functions[1]);
+        assert_ne!(first, second);
+        let first_type = functions[0].params[0].ty.as_ref().unwrap();
+        let second_type = functions[1].params[0].ty.as_ref().unwrap();
+        let checker = Checker::new(&mut sink, &resolved, &modules);
+        let plain_root = checker.push_generic_scope(&Params::default());
+        assert!(!plain_root);
+        assert!(!checker.in_generic_scope.get());
+        checker.in_generic_scope.set(plain_root);
+        let outer_scope = checker.push_generic_scope(&functions[0].generics);
+        assert!(!outer_scope);
+        assert!(checker.in_generic_scope.get());
+        let plain_scope = checker.push_generic_scope(&Params::default());
+        assert!(plain_scope);
+        assert!(checker.in_generic_scope.get());
+        checker.in_generic_scope.set(plain_scope);
+        let shadow_scope = checker.push_generic_scope(&functions[1].generics);
+        assert!(shadow_scope);
+        checker.in_generic_scope.set(shadow_scope);
+        checker.in_generic_scope.set(outer_scope);
+        assert!(!checker.in_generic_scope.get());
+        checker
+            .type_bindings
+            .borrow_mut()
+            .insert(first, Ty::Integer);
+        assert_eq!(checker.ast_ty(first_type), Ty::Integer);
+        assert_eq!(checker.ast_ty(second_type), Ty::Error);
+        assert_eq!(
+            checker.bind_type_param(first_type, &Ty::Natural, first),
+            Some(Ty::Natural)
+        );
+        assert_eq!(
+            checker.bind_type_param(first_type, &Ty::Natural, second),
+            None
+        );
+        let mut unresolved = first_type.clone();
+        let Type::Path(path) = &mut unresolved else {
+            panic!("fixture parameter must be a path");
+        };
+        path.span = Span::new(FileId(99), 0..1);
+        assert_eq!(
+            checker.bind_type_param(&unresolved, &Ty::Natural, first),
+            None
+        );
+        assert_eq!(checker.ast_ty(&unresolved), Ty::Error);
+        checker.type_bindings.borrow_mut().insert(second, Ty::Real);
+        assert_eq!(checker.ast_ty(first_type), Ty::Integer);
+        assert_eq!(checker.ast_ty(second_type), Ty::Real);
+
+        for item in modules.iter().flat_map(|module| &module.items) {
+            match item {
+                Item::Fn(function) if function.name.text == "element" => {
+                    let ty = function.params[0].ty.as_ref().unwrap();
+                    let argument = Ty::Tuple(vec![
+                        Ty::Natural,
+                        Ty::Array {
+                            elem: Box::new(Ty::Natural),
+                            family: None,
+                            len: 2,
+                            low: 0,
+                        },
+                    ]);
+                    assert_eq!(
+                        checker.bind_type_param(ty, &argument, parameter(function)),
+                        Some(Ty::Natural)
+                    );
+                    assert_eq!(checker.bind_type_param(ty, &argument, first), None);
+                    let Type::Tuple { elems, .. } = ty else {
+                        panic!("fixture parameter must be a tuple");
+                    };
+                    let Ty::Tuple(arguments) = argument else {
+                        unreachable!();
+                    };
+                    assert_eq!(
+                        checker.bind_type_param(&elems[1], &arguments[1], parameter(function)),
+                        Some(Ty::Natural)
+                    );
+                    assert_eq!(
+                        checker.bind_type_param(&elems[1], &arguments[1], second),
+                        None
+                    );
+                }
+                Item::Struct(structure) => {
+                    assert_eq!(checker.ast_ty(&structure.fields[0].ty), Ty::Error);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn generic_static_rejection_does_not_leak_into_plain_implementations() {
+    let generic = "struct Generic<T> { value: T }
+        impl<T> Generic<T> {
+            fn state() { static let generic_state: integer = 0; }
+        }";
+    let concrete = "struct Concrete { value: integer }
+        impl Concrete {
+            fn state() { static let concrete_state: integer = 0; }
+        }";
+    for declarations in [[generic, concrete], [concrete, generic]] {
+        let source = format!("module scope; {} {}", declarations[0], declarations[1]);
+        let sink = check_modules(&[(&source, FileId(0))]);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::UNSUPPORTED_EXPR));
+        assert_eq!(
+            errors[0].message,
+            "`static let` in a generic function is not supported yet"
+        );
+        let span = errors[0].primary.unwrap();
+        assert!(source[span.start as usize..span.end as usize].contains("generic_state"));
+    }
+}
+
+#[test]
+fn missing_generic_binder_identity_disables_caching_not_other_body_checks() {
+    let mut sink = DiagnosticSink::default();
+    let mut modules = vec![crate::syntax::parse_module(
+        FileId(0),
+        "module caller;
+         fn inspect<T, U>(left: T, right: U) -> integer { return right.no_such_method(); }
+         fn check(a: integer, b: real) { inspect(a, b); inspect(a, b); }",
+        &mut sink,
+    )];
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let Item::Fn(function) = &mut modules[0].items[0] else {
+        panic!("fixture must begin with the generic function");
+    };
+    function.generics.params[0].name.span = Span::new(FileId(99), 0..1);
+    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    checker.collect(&modules);
+    checker.check_item(&modules[0].items[1]);
+    assert!(checker.instantiated.borrow().is_empty());
+    assert!(checker.type_bindings.borrow().is_empty());
+    drop(checker);
+    let errors: Vec<_> = sink
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+    assert!(errors.iter().all(|diagnostic| diagnostic
+        .message
+        .contains("has no method `no_such_method`")));
+}
+
+#[test]
+fn nested_generic_calls_keep_caller_types_and_recursive_binders_isolated() {
+    let mut sources = [
+        (
+            "module left; pub fn select<T>(value: T) -> T { return value; }",
+            FileId(0),
+        ),
+        (
+            "module right; pub fn select<T>(value: T) -> T { return value; }",
+            FileId(1),
+        ),
+        (
+            "module caller;
+          fn nested<T>(value: T) -> T { return left::select(right::select(value)); }
+          fn recursive<T>(value: T) { recursive((value, value)); }
+          fn check(a: integer, b: real) {
+              let integer_value: integer = nested(a);
+              let real_value: real = nested(b);
+              recursive(a);
+              recursive(b);
+              let wrong: integer = nested(b);
+          }",
+            FileId(2),
+        ),
+    ];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::TYPE_MISMATCH));
+        assert!(
+            errors[0].message.contains("integer") && errors[0].message.contains("real"),
+            "{:?}",
+            errors[0]
+        );
+        sources.reverse();
+    }
+}
+
+#[test]
+fn borrowed_generic_signatures_keep_inferred_returns_scoped_to_the_selected_function() {
+    let mut sources = [
+        (
+            "module left;
+          pub fn select<T>(value: T) -> T { return value; }
+          pub fn pair<T>(value: T) -> (T, T) { return (value, value); }",
+            FileId(0),
+        ),
+        (
+            "module right;
+          pub fn select<T>(value: T) -> [T; 2] { return [value, value]; }",
+            FileId(1),
+        ),
+        (
+            "module caller;
+          fn check(a: integer, b: real) {
+              let scalar: integer = left::select(a);
+              let pair: (integer, integer) = left::pair(a);
+              let array: [real; 2] = right::select(b);
+              let wrong: integer = right::select(b)[0];
+          }",
+            FileId(2),
+        ),
+    ];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::TYPE_MISMATCH));
+        assert!(
+            errors[0].message.contains("integer") && errors[0].message.contains("real"),
+            "{:?}",
+            errors[0]
+        );
+        sources.reverse();
+    }
+}
+
+#[test]
+fn generic_instantiation_cache_keeps_nominal_arguments_distinct() {
+    for arrays in [false, true] {
+        let declarations = if arrays {
+            "pub enum Cell { Low, High } #[vector] pub struct Token<N: integer>([Cell; N]);"
+        } else {
+            "pub struct Token {}"
+        };
+        let implementation = if arrays {
+            "impl<N: integer> Token<N> { pub fn value() -> integer { return 1; } }"
+        } else {
+            "impl Token { pub fn value() -> integer { return 1; } }"
+        };
+        let left = format!(
+            "module left; {declarations}
+            {implementation}"
+        );
+        let right = format!("module right; {declarations}");
+        let shape = if arrays { "<2>" } else { "" };
+        let alias = if arrays {
+            "type Again = Bad<2>;"
+        } else {
+            "type Again = Bad;"
+        };
+        for bad_first in [false, true] {
+            let calls = if bad_first {
+                "inspect(bad); inspect(good); inspect(again);"
+            } else {
+                "inspect(good); inspect(bad); inspect(again);"
+            };
+            let caller = format!(
+                "module caller;
+                use Good = left::Token; use Bad = right::Token;
+                {alias}
+                fn inspect<T>(value: T) -> integer {{ return value.value(); }}
+                fn check(good: Good{shape}, bad: Bad{shape}, again: Again) {{ {calls} }}"
+            );
+            for reversed in [false, true] {
+                let mut sources = [
+                    (caller.as_str(), FileId(0)),
+                    (left.as_str(), FileId(1)),
+                    (right.as_str(), FileId(2)),
+                ];
+                if reversed {
+                    sources.reverse();
+                }
+                let sink = check_modules(&sources);
+                let errors: Vec<_> = sink
+                    .diagnostics()
+                    .iter()
+                    .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+                    .collect();
+                assert_eq!(
+                    errors.len(),
+                    1,
+                    "arrays={arrays} bad_first={bad_first} reversed={reversed}: {:?}",
+                    sink.diagnostics()
+                );
+                assert!(
+                    errors[0].message.contains("has no method `value`"),
+                    "{:?}",
+                    errors[0]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn aliased_enum_conversions_check_the_selected_domain() {
+    let provider = "module model;
+        pub enum Base { Low = 3, High = 9 }
+        pub enum Derived(Base);
+        pub type Alias = Derived;";
+    let unrelated = "module other; pub enum Base { Low = 3, High = 9 }";
+    let caller = "module caller;
+        use Local = model::Alias;
+        use Original = model::Base;
+        use Remote = other::Base;
+        fn up(value: Local) -> Original { return Original(value); }
+        fn down(value: Original) -> Local { return Local(value); }
+        fn invalid(value: Remote) -> Local { return Local(value); }";
+    for sources in [
+        [
+            (provider, FileId(0)),
+            (unrelated, FileId(1)),
+            (caller, FileId(2)),
+        ],
+        [
+            (caller, FileId(2)),
+            (unrelated, FileId(1)),
+            (provider, FileId(0)),
+        ],
+    ] {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::TYPE_MISMATCH));
+        assert!(
+            errors[0].message.contains("no conversion from"),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn composite_conversion_routes_do_not_match_namesakes_or_array_elements() {
+    let mut sources = [
+        (
+            "module left;
+          pub struct Packet { pub payload: integer }
+          impl From<Packet> for integer {
+              static fn from(value: Packet) -> integer { return value.payload; }
+          }",
+            FileId(0),
+        ),
+        (
+            "module right; pub struct Packet { pub payload: integer }",
+            FileId(1),
+        ),
+        (
+            "module use_packets;
+          type Local = left::Packet;
+          fn accepted(packet: Local) -> integer { return integer(packet); }
+          fn wrong_owner(packet: right::Packet) -> integer { return integer(packet); }
+          fn wrong_shape(packets: [left::Packet; 2]) -> integer { return integer(packets); }",
+            FileId(2),
+        ),
+    ];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+        assert!(
+            errors.iter().all(|diagnostic| {
+                diagnostic.code == Some(codes::TYPE_MISMATCH)
+                    && diagnostic.message.contains("no conversion from")
+            }),
+            "{errors:?}"
+        );
+        sources.reverse();
+    }
+}
+
+#[test]
+fn enum_defaults_and_declared_new_constructors_are_distinct() {
+    let sink = check_modules(&[(
+        "module m;
+        enum DefaultMode { Low = 9, High = 17 }
+        enum CustomMode { Low = 3, High = 4 }
+        impl CustomMode {
+            pub static fn new(value: integer) -> CustomMode { return CustomMode::High; }
+            pub static fn forwarded(value: integer) -> Self { return Self::new(value); }
+        }
+        type Alias = CustomMode;
+        fn default_value() -> DefaultMode { return DefaultMode::default(); }
+        fn custom_value() -> CustomMode { return CustomMode::new(42); }
+        fn alias_value() -> Alias { return Alias::new(42); }
+        fn forwarded_value() -> Alias { return Alias::forwarded(42); }",
+        FileId(0),
+    )]);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    for args in ["", "42"] {
+        let sink = check_modules(&[(
+            &format!(
+                "module m;
+             enum Mode {{ Low = 9, High = 17 }}
+             fn invalid() -> Mode {{ return Mode::new({args}); }}"
+            ),
+            FileId(0),
+        )]);
+        let errors = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::UNKNOWN_NAME));
+        assert!(errors[0].message.contains("has no function `new`"));
+    }
+}
+
 /// A call to a function nothing declares passed every stage and failed in
 /// the backend as "unsupported call `abs` in testbench expression",
 /// blaming the emitter for a missing `use`.
@@ -141,10 +843,51 @@ fn associated_and_instance_method_call_forms_are_distinct() {
 }
 
 #[test]
+fn ambiguous_trait_methods_keep_same_leaf_traits_distinct() {
+    let mut sources = [
+        (
+            "module left; pub trait Contract { fn read() -> integer; }",
+            FileId(0),
+        ),
+        (
+            "module right; pub trait Contract { fn read() -> integer; }",
+            FileId(1),
+        ),
+        (
+            "module consumer;
+          struct Token { pub value: integer }
+          impl left::Contract for Token { fn read() -> integer { return 1; } }
+          impl right::Contract for Token { fn read() -> integer { return 2; } }
+          fn ambiguous(token: Token) -> integer { return token.read(); }",
+            FileId(2),
+        ),
+    ];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let ambiguous: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.code == Some(codes::UNKNOWN_NAME)
+                    && diagnostic
+                        .message
+                        .contains("defined by more than one trait")
+            })
+            .collect();
+        assert_eq!(ambiguous.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(
+            ambiguous[0].help.as_deref(),
+            Some("name the trait: `left::Contract::read(..)` or `right::Contract::read(..)`")
+        );
+        sources.reverse();
+    }
+}
+
+#[test]
 /// A function with a declared result must return on every path, including
 /// through matches and numeric domains.
 fn value_returning_functions_return_on_every_path() {
-    let missing = check_src(
+    let missing = check_numeric_src(
         "module m;\n\
              fn empty() -> unsigned<8> {}\n\
              fn partial(flag: Bool) -> unsigned<8> {\n\
@@ -162,7 +905,7 @@ fn value_returning_functions_return_on_every_path() {
         "empty, one-sided, non-exhaustive numeric, and generic bodies fall through"
     );
 
-    let complete = check_src(
+    let complete = check_numeric_src(
         "module m;\n\
              enum State { A, B, C }\n\
              fn branch(flag: Bool) -> unsigned<8> {\n\
@@ -593,5 +1336,60 @@ fn every_formatted_macro_checks_arity() {
         check_src(&fixture("warn!(true, \"{}\", 1)")),
         0,
         "a matching warning format argument is valid"
+    );
+}
+
+#[test]
+fn aggregate_default_constructors_are_not_array_conversions() {
+    let fixture = |expression: &str, ty: &str| {
+        let source = format!(
+            "module defaults; type Row<N: integer> = [integer; N];\n\
+             type Grid<N: integer> = [[integer; N]; 2];\n\
+             type Pair = (integer, real);\n\
+             fn sample() {{ let value: {ty} = {expression}; }}"
+        );
+        let mut sink = DiagnosticSink::new();
+        let module = crate::syntax::parse_module(FileId(0), &source, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        crate::resolve::normalize_aliases(&mut modules, &resolved, &mut sink);
+        check(&modules, &resolved, &mut sink);
+        sink
+    };
+    for (expression, ty) in [
+        ("Row<3>()", "[integer; 3]"),
+        ("[integer; 3]()", "[integer; 3]"),
+        ("Grid<3>()", "[[integer; 3]; 2]"),
+        ("[[integer; 3]; 2]()", "[[integer; 3]; 2]"),
+        ("Pair()", "Pair"),
+    ] {
+        let sink = fixture(expression, ty);
+        assert_eq!(
+            sink.error_count(),
+            0,
+            "{expression}: {:?}",
+            sink.diagnostics()
+        );
+    }
+    for (expression, ty) in [
+        ("[integer; 3]([1, 2, 3])", "[integer; 3]"),
+        (
+            "[[integer; 3]; 2]([[1, 2, 3], [4, 5, 6]])",
+            "[[integer; 3]; 2]",
+        ),
+        ("Pair((1, 2.0))", "Pair"),
+    ] {
+        let sink = fixture(expression, ty);
+        assert_eq!(
+            sink.error_count(),
+            1,
+            "{expression}: {:?}",
+            sink.diagnostics()
+        );
+    }
+    assert_eq!(
+        check_src("module defaults; fn f() { let value: [real; 2] = [integer; 2](); }"),
+        1,
+        "a default constructor retains its element type"
     );
 }

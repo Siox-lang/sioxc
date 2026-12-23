@@ -16,8 +16,6 @@ use inkwell::OptimizationLevel;
 use siox::diag::SourceMap;
 use siox::ir::Design;
 
-use super::emit::build_module;
-
 /// The `(cpu, features)` the target machine is built for. With the `simd`
 /// feature it is the host's own CPU and native feature set — so the backend may
 /// use the widest vector registers the machine has (AVX / AVX-512 → 256 / 512-
@@ -77,7 +75,18 @@ fn target_machine(level: OptimizationLevel) -> Result<TargetMachine, String> {
 /// Emit `design` as a native object file at `path` (`.o`). The object exports
 /// `sx_reset`/`sx_set`/`sx_read`/`sx_settle`.
 pub fn emit_object(design: &Design, path: &Path) -> Result<(), String> {
-    emit_object_module(design, None, path, false, false)
+    emit_object_module(design, None, None, path, false, false)
+}
+
+/// [`emit_object`] for a compiled source: process code with no native
+/// lowering is an error at its location in `sources`. The object is the one
+/// [`emit_object`] writes; no source text reaches it.
+pub fn emit_object_checked(
+    design: &Design,
+    sources: &SourceMap,
+    path: &Path,
+) -> Result<(), String> {
+    emit_object_module(design, Some(sources), None, path, false, false)
 }
 
 /// Emit an object with the source locations needed by its fixed runtime.
@@ -86,7 +95,7 @@ pub fn emit_object_with_sources(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, false, false)
+    emit_object_module(design, Some(sources), Some(sources), path, false, false)
 }
 
 /// Emit source DWARF directly from Process IR, without LLVM optimization.
@@ -95,22 +104,23 @@ pub fn emit_object_with_debug(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, true, false)
+    emit_object_module(design, Some(sources), Some(sources), path, true, false)
 }
 
 /// Emit a `--test` executable's design object: the module without the
-/// object ABI that only C harnesses call (see `build_test_module`).
+/// object ABI that only C harnesses call (see `build_module_guarded`).
 pub fn emit_test_object(
     design: &Design,
     sources: &SourceMap,
     path: &Path,
     debug: bool,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, debug, true)
+    emit_object_module(design, Some(sources), Some(sources), path, debug, true)
 }
 
 fn emit_object_module(
     design: &Design,
+    guard: Option<&SourceMap>,
     sources: Option<&SourceMap>,
     path: &Path,
     debug: bool,
@@ -122,13 +132,8 @@ fn emit_object_module(
         OptimizationLevel::Default
     })?;
     let ctx = Context::create();
-    let module = match sources {
-        Some(sources) if test_executable => {
-            super::emit::build_test_module(&ctx, design, Some(sources), debug)?
-        }
-        Some(sources) => super::emit::build_module_with_debug(&ctx, design, Some(sources), debug)?,
-        None => build_module(&ctx, design)?,
-    };
+    let module =
+        super::emit::build_module_guarded(&ctx, design, guard, sources, debug, test_executable)?;
     if debug {
         module.set_triple(&tm.get_triple());
         module.set_data_layout(&tm.get_target_data().get_data_layout());
@@ -388,6 +393,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -739,8 +746,11 @@ signed main(void) {
                 width: 8,
                 field: 1,
                 family: "unsigned".into(),
+                owner: None,
+                signed: false,
                 range: None,
                 element_enum: None,
+                element_owner: None,
             },
         };
         let values = vec![
@@ -974,6 +984,7 @@ signed main(void) {
                 width: 8,
                 domain: ScalarDomain::Bits,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };
@@ -982,6 +993,8 @@ signed main(void) {
             kind: LayoutKind::Struct {
                 name: "Pair".into(),
                 view: None,
+                owner: None,
+                overlay: false,
                 fields: vec![
                     LayoutField {
                         name: "a".into(),
@@ -1001,6 +1014,8 @@ signed main(void) {
             kind: LayoutKind::Struct {
                 name: "Envelope".into(),
                 view: None,
+                owner: None,
+                overlay: false,
                 fields: vec![
                     LayoutField {
                         name: "pad".into(),
@@ -1015,7 +1030,7 @@ signed main(void) {
                 ],
             },
         };
-        let pair_ty = siox::types::Ty::Named(siox::resolve::DefId(41), Vec::new());
+        let pair_ty = siox::types::Ty::named(siox::resolve::DefId(41));
         let number = |value| ProcessValue {
             span,
             ty: None,
@@ -1337,8 +1352,11 @@ signed main(void) {
                 width: 8,
                 field: 1,
                 family: "unsigned".into(),
+                owner: None,
+                signed: false,
                 range: None,
                 element_enum: None,
+                element_owner: None,
             },
         };
         let number = |width, value| ProcessValue {
@@ -1809,6 +1827,8 @@ signed main(void) {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),

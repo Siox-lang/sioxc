@@ -2,7 +2,48 @@
 
 use super::*;
 
-/// `p::old.valid` -> `p.valid::old`, `xs::old[0]` -> `xs[0]::old`. Only the two
+/// The source record supplied to an indexing contract for a complete range.
+pub(in crate::ir) fn source_index_argument(
+    index: &ast::Expr,
+    resolved: &crate::resolve::Resolved,
+) -> Option<ast::Expr> {
+    let ast::Expr::Range { lo, hi, span } = index else {
+        return (!matches!(index, ast::Expr::PartialRange { .. })).then(|| index.clone());
+    };
+    let owner = resolved.lang("range")?;
+    let definition = resolved.def(owner)?;
+    if definition.kind != crate::resolve::DefKind::Struct {
+        return None;
+    }
+    // Internal type paths retain the declaration identity, not caller scope.
+    let declaration = definition.span?;
+    let path = ast::Path {
+        segments: vec![ast::Ident {
+            text: definition.name.clone(),
+            span: declaration,
+        }],
+        span: declaration,
+    };
+    let field = |name: &str, value: ast::Expr| ast::ConnectArg {
+        field: Some(ast::Ident {
+            text: name.to_string(),
+            span: *span,
+        }),
+        value: Some(value),
+        span: *span,
+    };
+    Some(ast::Expr::Construct {
+        ty: Some(ast::Type::Path(path)),
+        args: vec![
+            field("left", lo.as_ref().clone()),
+            field("right", hi.as_ref().clone()),
+        ],
+        spread: None,
+        span: *span,
+    })
+}
+
+/// `p'old.valid` -> `p.valid'old`, `xs'old[0]` -> `xs[0]'old`. Only the two
 /// value primitives move: `'length` and the range bounds describe the whole
 /// aggregate, so pushing them at a leaf would change what is asked.
 pub(in crate::ir) fn sunk_sysattr(e: &ast::Expr) -> Option<ast::Expr> {
@@ -66,13 +107,11 @@ pub(in crate::ir) fn expr_path(e: &ast::Expr) -> Option<String> {
 /// Split a flattened aggregate access into its root name and ordered field /
 /// index suffixes. Unlike `expr_path`, indices remain as expressions so a
 /// runtime access can be expanded over the concrete leaf paths.
-pub(in crate::ir) fn access_steps(e: &ast::Expr) -> Option<(String, Vec<AccessStep<'_>>)> {
+pub(in crate::ir) fn access_path(e: &ast::Expr) -> Option<(&ast::Path, Vec<AccessStep<'_>>)> {
     /// Walk a nested access into its ordered steps, returning the base path.
-    fn walk<'e>(e: &'e ast::Expr, steps: &mut Vec<AccessStep<'e>>) -> Option<String> {
+    fn walk<'e>(e: &'e ast::Expr, steps: &mut Vec<AccessStep<'e>>) -> Option<&'e ast::Path> {
         match e {
-            ast::Expr::Path(path) if path.segments.len() == 1 => {
-                Some(path.segments[0].text.clone())
-            }
+            ast::Expr::Path(path) if !path.segments.is_empty() => Some(path),
             ast::Expr::Field { base, field, .. } => {
                 let root = walk(base, steps)?;
                 steps.push(AccessStep::Field(&field.text));
@@ -92,17 +131,27 @@ pub(in crate::ir) fn access_steps(e: &ast::Expr) -> Option<(String, Vec<AccessSt
     Some((root, steps))
 }
 
+pub(in crate::ir) fn access_steps(e: &ast::Expr) -> Option<(String, Vec<AccessStep<'_>>)> {
+    let (path, steps) = access_path(e)?;
+    let root = path
+        .segments
+        .iter()
+        .map(|segment| segment.text.as_str())
+        .collect::<Vec<_>>()
+        .join("::");
+    Some((root, steps))
+}
+
 /// The `(element type, length)` if `ty` is an ordinary indexed array rather
 /// than the first constraint on a nominal array family (`unsigned<8>`).
 /// The element type and **ordered element indices** of an array type.
 /// A width-only index (`[Bit; 4]`) is ascending `0..=3`; a range keeps its
-/// written direction (`[Logic; 7..0]` yields 7,6,...,0). A single-segment path
-/// as the index may name a range constant.
+/// written direction (`[Logic; 7..0]` yields 7,6,...,0), including bounds
+/// obtained from a named constant or a constant call.
 pub(in crate::ir) fn array_of<'t>(
     ty: &'t ast::Type,
     env: &HashMap<String, i64>,
-    const_ranges: &HashMap<String, (i64, i64)>,
-    families: &std::collections::HashSet<String>,
+    families: &std::collections::HashSet<DefId>,
     fns: &FunctionIndex<'_>,
 ) -> Option<(&'t ast::Type, Vec<i64>)> {
     let ast::Type::Indexed {
@@ -119,84 +168,19 @@ pub(in crate::ir) fn array_of<'t>(
     let base_is_family = *vector
         && matches!(base.as_ref(), ast::Type::Path(_))
         && fns
-            .type_head_key(base)
+            .type_head_id(base)
             .is_some_and(|head| families.contains(&head));
     if base_is_family {
         return None;
     }
-    let bounds = match index.as_ref() {
-        ast::Expr::Range { lo, hi, .. } => Some((
-            eval_const_fns(lo, env, fns, 0)?,
-            eval_const_fns(hi, env, fns, 0)?,
-        )),
-        ast::Expr::Path(path) => fns
-            .constant_path_key(path)
-            .and_then(|key| const_ranges.get(&key).copied()),
-        _ => None,
-    };
-    let indices = match bounds {
-        Some((a, b)) if a <= b => (a..=b).collect(),
-        Some((a, b)) => (b..=a).rev().collect(),
-        None => (0..eval_const_fns(index, env, fns, 0).unwrap_or(0).max(0)).collect(),
+    let indices = match eval_index_fns(index, env, fns) {
+        Some(EvaluatedIndex::Range(a, b)) if a <= b => (a..=b).collect(),
+        Some(EvaluatedIndex::Range(a, b)) => (b..=a).rev().collect(),
+        Some(EvaluatedIndex::Scalar(width)) => (0..width.max(0)).collect(),
+        None if matches!(index.as_ref(), ast::Expr::Range { .. }) => return None,
+        None => Vec::new(),
     };
     Some((base, indices))
-}
-
-/// Build `enum name -> bit width`: the `repr` width if given (`enum S: unsigned<2>`),
-/// else the bits needed for the variant count.
-pub(in crate::ir) fn enum_reprs(
-    modules: &[Module],
-    fns: &FunctionIndex<'_>,
-) -> HashMap<String, u32> {
-    let empty = HashMap::new();
-    let enums = enum_index(modules, fns);
-    let constants = discriminant_constants(modules, fns);
-    let mut out = HashMap::new();
-    for (name, e) in &enums {
-        // A numeric `: repr` sets the width explicitly; otherwise the width is
-        // derived, and must hold every *value* the enum can take — not just
-        // one code per variant. An explicit discriminant can sit far above the
-        // ordinal range (`enum Code { Lo = 1, Hi = 9 }` is two variants but
-        // needs four bits), so the larger of the two bounds wins.
-        let w = if let Some(repr) = e
-            .repr
-            .as_ref()
-            .filter(|_| enum_base_name(e, &enums, fns).is_none())
-        {
-            type_width(repr, &empty, fns, &HashMap::new(), &HashMap::new())
-        } else {
-            let variants = effective_variants(name, &enums, fns, &mut Vec::new(), &constants);
-            let n = variants.len().max(1) as u32;
-            let count_bits = if n <= 1 {
-                1
-            } else {
-                u32::BITS - (n - 1).leading_zeros()
-            };
-            // Implicit variants count on from the last value: `A = 15, B`
-            // makes `B` 16.
-            // Discriminants are unsigned 64-bit values, as
-            // `enum_discriminants` stores them: `0x8000_..` read as an `i64`
-            // was negative and left the enum one bit wide (#421).
-            let mut next = 0u64;
-            let max_disc = variants
-                .iter()
-                .map(|(_, d)| {
-                    let value = d.map(|d| d as u64).unwrap_or(next);
-                    next = value.wrapping_add(1);
-                    value
-                })
-                .max()
-                .unwrap_or(0);
-            let disc_bits = if max_disc == 0 {
-                1
-            } else {
-                u64::BITS - max_disc.leading_zeros()
-            };
-            count_bits.max(disc_bits)
-        };
-        out.insert(name.clone(), w);
-    }
-    out
 }
 
 /// Whether an entity carries the built-in `#[test]` directive.
@@ -240,46 +224,6 @@ pub(in crate::ir) fn is_blanket_array_impl(im: &ast::ImplDecl) -> bool {
         return false;
     };
     im.params.params.iter().any(|param| param.name.text == head)
-}
-
-/// The trait a blanket array impl requires of its element type.
-pub(in crate::ir) fn blanket_requirement(
-    im: &ast::ImplDecl,
-    fns: &FunctionIndex<'_>,
-) -> Option<String> {
-    let ast::Type::Indexed { base, .. } = &im.target else {
-        return None;
-    };
-    let parameter = type_head_name(base)?;
-    let bound = im
-        .params
-        .params
-        .iter()
-        .find(|candidate| candidate.name.text == parameter)?
-        .bound
-        .as_ref()?;
-    let trait_key = match bound {
-        ast::Type::Path(path) => fns.trait_path_key(path),
-        ast::Type::Generic { base, .. } => match base.as_ref() {
-            ast::Type::Path(path) => fns.trait_path_key(path),
-            _ => None,
-        },
-        _ => None,
-    }?;
-    if let Some(symbol) = crate::syntax::ast::operator_trait_symbol(&trait_key) {
-        return Some(symbol.to_string());
-    }
-    match bound {
-        ast::Type::Generic { args, .. }
-            if trait_key == "BinaryOperator" || trait_key == "UnaryOperator" =>
-        {
-            args.first().and_then(|argument| match argument {
-                ast::GenericArg::Positional(ast::Expr::StrLit { text, .. }) => Some(text.clone()),
-                _ => None,
-            })
-        }
-        _ => Some(trait_key),
-    }
 }
 
 /// Pack one little-endian file integer into the compiler's ABI-word vector.

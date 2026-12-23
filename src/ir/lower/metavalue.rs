@@ -3,7 +3,8 @@
 use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
-use crate::ir::storage::{bits_for, counted_codes, field_bits, logic_codes, stored_as};
+use crate::ir::storage::{counted_codes, logic_codes, stored_as};
+use crate::types::enum_values::EnumValues;
 
 /// A guarded companion graph larger than this binds to a temporary. Lower
 /// limits bind many large but unchained companions (aggregate writes), whose
@@ -15,73 +16,114 @@ const BIND_COMPANION_ABOVE: usize = 8192;
 impl<'a> Lowering<'a> {
     /// Read the logic encodings and store each enum as codes: a logic enum as
     /// those [`logic_codes`] gives it, any other as [`counted_codes`]. From
-    /// here on a variant's value is its code; [`Design::enum_numbers`] keeps
-    /// the way back to the source's number.
+    /// here on a lowered variant is its code ([`Self::code_of`]);
+    /// [`Design::enum_numbers`] keeps the way back to the source's number.
     ///
     /// An enum and its newtypes (`Logic` over `ULogic`) convert as they are,
-    /// so the base's codes are theirs too.
+    /// so the base's codes are theirs too. One with an unknown number was
+    /// reported and keeps its numbers.
     pub(super) fn store_codes(&mut self) {
         let mut encodings = self.compute_logic_encodings();
-        let numbers: HashMap<String, Vec<u64>> = (self.enum_variants.iter())
-            .map(|(name, variants)| (name.clone(), variants.values().copied().collect()))
-            .collect();
-        for (name, variants) in &mut self.enum_variants {
-            let mut root = name;
-            let mut seen = std::collections::HashSet::new();
-            while let Some(base) = self.enum_bases.get(root).filter(|_| seen.insert(root)) {
+        let mut stored = HashMap::new();
+        for (owner, _) in self.free_fns.declarations().enumerations() {
+            let mut root = owner;
+            let mut seen = std::collections::HashSet::from([owner]);
+            while let Some(base) = self.free_fns.declarations().enum_base(root) {
+                if !seen.insert(base) {
+                    break;
+                }
                 root = base;
             }
-            let codes = encodings.get(root).and_then(logic_codes);
-            let codes = codes.unwrap_or_else(|| {
-                let numbers = numbers.get(root).into_iter().flatten();
-                counted_codes(numbers.copied())
-            });
-            for value in variants.values_mut() {
-                *value = codes[value];
+            let numbers = |owner| -> Option<Vec<u64>> {
+                let members = self.free_fns.enum_members(owner)?.iter();
+                members
+                    .map(|(_, number)| EnumValues::word((*number)?))
+                    .collect()
+            };
+            let (Some(own), Some(base)) = (numbers(owner), numbers(root)) else {
+                continue;
+            };
+            let codes = encodings.get(&root).and_then(logic_codes);
+            let codes = codes.unwrap_or_else(|| counted_codes(base));
+            if own.iter().all(|number| codes.contains_key(number)) {
+                stored.insert(owner, codes);
+            } else {
+                stored.insert(owner, counted_codes(own));
             }
-            if let Some(first) = self.enum_first_disc.get_mut(name) {
-                *first = codes[first];
+        }
+        for (&owner, codes) in &stored {
+            if let Some(encoding) = encodings.get_mut(&owner) {
+                *encoding = stored_as(encoding, codes);
             }
-            // As wide as its codes, however large its numbers are.
-            let highest = codes.values().copied().max().unwrap_or(0);
-            (self.enum_reprs).insert(name.clone(), field_bits(bits_for(highest)));
             if codes.iter().any(|(number, code)| number != code) {
-                let numbers = codes.iter().map(|(&number, &code)| (code, number));
-                self.out
-                    .enum_numbers
-                    .insert(name.clone(), numbers.collect());
+                if let Some(name) = self.free_fns.enum_id_key(owner) {
+                    let numbers = codes.iter().map(|(&number, &code)| (code, number));
+                    self.out.enum_numbers.insert(name, numbers.collect());
+                }
             }
         }
-        for (name, encoding) in &mut encodings {
-            if let Some(numbers) = self.out.enum_numbers.get(name) {
-                let codes = numbers.iter().map(|(&code, &number)| (number, code));
-                *encoding = stored_as(encoding, &codes.collect());
-            }
-        }
-        self.logic_encodings = encodings;
+        self.free_fns.set_enum_codes(stored);
+        self.encoded_enum_owners = encodings.keys().copied().collect();
+        self.default_logic_key = self
+            .default_logic()
+            .and_then(|owner| self.free_fns.enum_id_key(owner));
+        self.out.logic_encodings = encodings
+            .into_iter()
+            .filter_map(|(owner, encoding)| Some((self.free_fns.enum_id_key(owner)?, encoding)))
+            .collect();
+    }
+
+    /// The code the variant of `owner` that the source numbers `number` is
+    /// stored as; `None` when no variant has that number.
+    pub(super) fn code_of(&self, owner: DefId, number: u64) -> Option<u64> {
+        self.free_fns.enum_code(owner, number)
+    }
+
+    /// The source's number of the variant of `owner` stored as `code`.
+    pub(super) fn number_of(&self, owner: DefId, code: u64) -> u64 {
+        self.free_fns.enum_number(owner, code)
     }
 
     /// Elaborate the std-owned `LogicEncoding` behaviour and ordinary logic
     /// operator implementations into data. VHDL's `std_logic_1164` keeps its
     /// value normalization and truth tables in the package; SIOX follows that
     /// dependency direction instead of teaching IR passes the enum order.
-    fn compute_logic_encodings(&self) -> HashMap<String, LogicEncoding> {
+    ///
+    /// The tables are over the source's numbers, as the evaluator computes
+    /// them; [`Self::store_codes`] turns them into codes.
+    fn compute_logic_encodings(&self) -> HashMap<DefId, LogicEncoding> {
         // A compiler hook trait keeps its short key (`is_compiler_trait`).
         const CONTRACT: &str = "LogicEncoding";
+        let constants = super::constant_values::EnumConstants::new(self);
         let mut out = HashMap::new();
         let mut contracts = (self.op_impls.iter())
             .filter(|(name, ..)| *name == CONTRACT)
             .map(|(_, ty, methods)| (ty, methods))
             .collect::<Vec<_>>();
-        contracts.sort_by_key(|(ty, _)| *ty);
+        contracts.sort_by_key(|(ty, _)| (ty.0 .0, ty.1.map(|backing| backing.0)));
         for (ty, methods) in contracts {
-            let Some(variants) = self.enum_variants.get(ty) else {
+            let Some(owner) = methods.iter().find_map(|(_, _, implementation)| {
+                let hook = self
+                    .resolved
+                    .resolved(implementation.trait_.as_ref()?.span)?;
+                (self.resolved.lang_of(hook) == Some("logic_encoding")).then(|| {
+                    self.free_fns
+                        .declarations()
+                        .scalar_type_id(&implementation.target)
+                })?
+            }) else {
                 continue;
             };
+            let Some(members) = self.free_fns.enum_members(owner) else {
+                continue;
+            };
+            let variants = members
+                .iter()
+                .filter_map(|(_, disc)| EnumValues::word((*disc)?));
             let method = |name: &str| {
                 methods
                     .iter()
-                    .find_map(|(function, _)| (function.name.text == name).then_some(*function))
+                    .find_map(|(function, _, _)| (function.name.text == name).then_some(*function))
             };
             let (Some(to_bool), Some(is_binary), Some(is_high_impedance), Some(to_x01)) = (
                 method("to_bool"),
@@ -92,37 +134,28 @@ impl<'a> Lowering<'a> {
                 continue;
             };
             let mut encoding = LogicEncoding::default();
-            for &disc in variants.values() {
-                let env = HashMap::from([("self".to_string(), disc)]);
-                let Some(bit) = eval_logic_function(to_bool, &env, variants) else {
+            for disc in variants.clone() {
+                let (Some(bit), Some(binary), Some(high_impedance), Some(x01)) = (
+                    constants.predicate(to_bool, owner, disc),
+                    constants.predicate(is_binary, owner, disc),
+                    constants.predicate(is_high_impedance, owner, disc),
+                    constants.enumeration(to_x01, owner, disc, None),
+                ) else {
                     continue;
                 };
-                let Some(binary) = eval_logic_function(is_binary, &env, variants) else {
-                    continue;
-                };
-                let Some(high_impedance) = eval_logic_function(is_high_impedance, &env, variants)
-                else {
-                    continue;
-                };
-                let Some(x01) = eval_logic_function(to_x01, &env, variants) else {
-                    continue;
-                };
-                encoding.value_bits.insert(disc, bit != 0);
-                if binary != 0 {
+                encoding.value_bits.insert(disc, bit);
+                if binary {
                     encoding.binary.insert(disc);
                 }
-                if high_impedance != 0 {
+                if high_impedance {
                     encoding.high_impedance.insert(disc);
                 }
                 encoding.x01.insert(disc, x01);
             }
-            // A partial table is unsafe: packed lowering must be able to
-            // classify every member of the enum. Do not publish malformed
-            // metadata and let the ordinary unsupported-expression paths
-            // reject uses that require it.
+            // A partial table cannot safely classify packed enum values.
             if variants
-                .values()
-                .any(|disc| !encoding.value_bits.contains_key(disc))
+                .clone()
+                .any(|disc| !encoding.value_bits.contains_key(&disc))
                 || encoding
                     .binary
                     .iter()
@@ -144,100 +177,48 @@ impl<'a> Lowering<'a> {
                     (!encoding.binary.contains(normalized)).then_some(disc)
                 }));
 
-            // Logical behaviour remains ordinary operator-impl source. Fold it
-            // for every pair now, once, rather than rediscovering a second
-            // truth table in each backend.
-            for op in ["and", "or", "xor", "nand", "nor", "xnor"] {
-                let Some((function, _)) = self
-                    .op_impls
-                    .get(op, ty)
-                    .and_then(|functions| functions.first())
-                else {
-                    continue;
-                };
-                let Some(rhs_name) = function
-                    .params
-                    .iter()
-                    .find(|parameter| !parameter.is_self)
-                    .and_then(|parameter| parameter.name.as_ref())
-                    .map(|name| name.text.clone())
-                else {
+            for op in ["and", "or", "xor", "nand", "nor", "xnor", "resolve"] {
+                let hook = if op == "resolve" { "Resolve" } else { op };
+                let Some(functions) = self.op_impls.get(hook, ty) else {
                     continue;
                 };
                 let mut table = HashMap::new();
-                for &left in variants.values() {
-                    for &right in variants.values() {
-                        let env =
-                            HashMap::from([("self".to_string(), left), (rhs_name.clone(), right)]);
-                        if let Some(result) = eval_logic_function(function, &env, variants) {
+                for left in variants.clone() {
+                    for right in variants.clone() {
+                        if let Some(result) = constants.binary(functions, owner, left, right) {
                             table.insert((left, right), result);
                         }
                     }
                 }
                 encoding.binary_ops.insert(op.to_string(), table);
             }
-            // Parallel-driver resolution is source-defined by the ordinary
-            // `Resolve` trait too. Keep its complete enum table beside the
-            // logical operator tables so repeated drivers lower to a compact
-            // lookup instead of repeatedly cloning the implementation's
-            // branch tree.
-            if let Some((function, _)) = self
-                .op_impls
-                .get("Resolve", ty)
-                .and_then(|functions| functions.first())
-            {
-                if let Some(rhs_name) = function
-                    .params
-                    .iter()
-                    .find(|parameter| !parameter.is_self)
-                    .and_then(|parameter| parameter.name.as_ref())
-                    .map(|name| name.text.clone())
-                {
-                    let mut table = HashMap::new();
-                    for &left in variants.values() {
-                        for &right in variants.values() {
-                            let env = HashMap::from([
-                                ("self".to_string(), left),
-                                (rhs_name.clone(), right),
-                            ]);
-                            if let Some(result) = eval_logic_function(function, &env, variants) {
-                                table.insert((left, right), result);
-                            }
-                        }
-                    }
-                    encoding.binary_ops.insert("resolve".to_string(), table);
-                }
-            }
-            if let Some((function, _)) = self
+            if let Some((function, _, _)) = self
                 .op_impls
                 .get("not", ty)
                 .and_then(|functions| functions.first())
             {
                 let mut table = HashMap::new();
-                for &disc in variants.values() {
-                    let env = HashMap::from([("self".to_string(), disc)]);
-                    if let Some(result) = eval_logic_function(function, &env, variants) {
+                for disc in variants.clone() {
+                    if let Some(result) = constants.enumeration(function, owner, disc, None) {
                         table.insert(disc, result);
                     }
                 }
                 encoding.unary_ops.insert("not".to_string(), table);
             }
 
-            // A derived enum has the same representation and variants. Make
-            // the contract available under both `Logic` and its ULogic base so
-            // literals, scalar signals, and packed family elements agree.
-            out.insert(ty.to_owned(), encoding.clone());
-            let mut current = ty;
+            // Derived enums share representation, not source expression identities.
+            out.insert(owner, encoding.clone());
+            let mut current = owner;
             let mut seen = std::collections::HashSet::new();
-            while seen.insert(current.to_string()) {
-                let Some(base) = self.enum_bases.get(current) else {
+            while seen.insert(current) {
+                let Some(base) = self.free_fns.declarations().enum_base(current) else {
                     break;
                 };
                 // Its own contract is the base's, whichever is read first.
-                if self.op_impls.contains(CONTRACT, base) {
+                if self.op_impls.get(CONTRACT, (base, None)).is_some() {
                     break;
                 }
-                out.entry(base.clone()).or_insert_with(|| encoding.clone());
+                out.entry(base).or_insert_with(|| encoding.clone());
                 current = base;
             }
         }
@@ -248,19 +229,23 @@ impl<'a> Lowering<'a> {
         // has no metavalues, so nothing is unknown (#561). One of a single
         // variant or more than 16 is reported instead
         // (`report_unpackable_enum_families`, #775).
-        let families: Vec<String> = self.array_families.iter().cloned().collect();
+        let families: Vec<DefId> = self.array_families.iter().copied().collect();
         for family in families {
-            let Some(element) = self.array_element_enum(&family) else {
+            let Some(owner) = self.free_fns.family_element_enum(family) else {
                 continue;
             };
-            if out.contains_key(&element) {
+            if out.contains_key(&owner) {
                 continue;
             }
-            let Some(variants) = self.enum_variants.get(&element) else {
+            let Some(variants) = self.free_fns.enum_members(owner) else {
                 continue;
             };
-            let mut discriminants: Vec<u64> = variants.values().copied().collect();
-            discriminants.sort_unstable();
+            let mut discriminants: Vec<u64> = variants
+                .iter()
+                .filter_map(|(_, value)| EnumValues::word((*value)?))
+                .collect();
+            // As `counted_codes` orders them: negative ones first.
+            discriminants.sort_unstable_by_key(|&number| number as i64);
             if discriminants.len() < 2 || discriminants.len() > 16 {
                 continue;
             }
@@ -271,7 +256,7 @@ impl<'a> Lowering<'a> {
             }
             encoding.binary.insert(discriminants[0]);
             encoding.binary.insert(discriminants[1]);
-            out.insert(element, encoding);
+            out.insert(owner, encoding);
         }
         out
     }
@@ -282,19 +267,28 @@ impl<'a> Lowering<'a> {
     /// elements were silently truncated to their value bit, or a testbench
     /// write aborted the run (#775).
     pub(super) fn report_unpackable_enum_families(&mut self) {
-        let mut families: Vec<String> = self.array_families.iter().cloned().collect();
-        families.sort();
-        for family in families {
-            let Some(element) = self.array_element_enum(&family) else {
+        let mut families: Vec<(String, DefId)> = self
+            .array_families
+            .iter()
+            .filter_map(|&owner| Some((self.free_fns.nominal_type_key(owner)?, owner)))
+            .collect();
+        families.sort_by(|left, right| left.0.cmp(&right.0));
+        for (family, owner) in families {
+            let Some(element_enum) = self.free_fns.family_element_enum(owner) else {
                 continue;
             };
-            if self.logic_encodings.contains_key(&element) {
+            // The encoding table is keyed by the element's output name.
+            let Some(element) = self.free_fns.enum_id_key(element_enum) else {
+                continue;
+            };
+            if self.logic_encoding(&element).is_some() {
                 continue;
             }
-            let Some(count) = self.enum_variants.get(&element).map(|v| v.len()) else {
+            let Some(members) = self.free_fns.enum_members(element_enum) else {
                 continue;
             };
-            let Some(declaration) = self.structs.get(&family) else {
+            let count = members.len();
+            let Some(declaration) = self.free_fns.declarations().structure(owner) else {
                 continue;
             };
             if (2..=16).contains(&count) {
@@ -432,7 +426,7 @@ impl<'a> Lowering<'a> {
         let mut inputs = std::collections::BTreeSet::new();
         for &root in &hierarchy.roots {
             let entity = hierarchy.instance(root).entity_id;
-            let Some(declaration) = self.entities.get(&entity) else {
+            let Some(declaration) = self.free_fns.entity(entity) else {
                 continue;
             };
             if !is_test_entity(declaration, self.resolved) {
@@ -471,8 +465,7 @@ impl<'a> Lowering<'a> {
                             .array_element_enums
                             .get(&binding.signal.0)
                             .is_some_and(|element| {
-                                self.logic_encodings
-                                    .get(element)
+                                self.logic_encoding(element)
                                     // Any value the value bit alone does
                                     // not hold: a metavalue, or a plain
                                     // enum's third variant (#561).
@@ -645,11 +638,7 @@ impl<'a> Lowering<'a> {
                     && self.out.signals[id.0 as usize]
                         .enum_type
                         .as_deref()
-                        .is_some_and(|ty| {
-                            self.logic_encodings
-                                .keys()
-                                .any(|key| key.rsplit("::").next() == ty.rsplit("::").next())
-                        });
+                        .is_some_and(|ty| self.logic_encoding(ty).is_some());
                 logic.then(|| e.clone())
             }
             Expr::Current(id) => self
@@ -672,7 +661,7 @@ impl<'a> Lowering<'a> {
                 ]
                 .into_iter()
                 .filter_map(|(meta, operand_width)| {
-                    let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+                    let encoding = self.default_logic_encoding()?;
                     // `any_unknown` reads the operand once per element, so an
                     // inline operand is deep-copied `operand_width` times.
                     // Bind it once and let the unroll read a leaf.
@@ -990,7 +979,7 @@ impl<'a> Lowering<'a> {
     /// The companion of a bitwise expression, each element the one std's
     /// tables give for its operands' (`0 and X = 0`, `1 or X = 1`).
     fn elementwise_meta(&self, e: &Expr, width: u32, temps: &mut MetaTemps) -> Option<Expr> {
-        let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
+        let encoding = self.default_logic_encoding()?;
         let expression = self.elementwise(e, width, encoding)?;
         let mut clean = true;
         let inputs = expression
@@ -1436,13 +1425,12 @@ impl<'a> Lowering<'a> {
             .iter()
             .filter_map(|(&base, &companion)| {
                 let element = self.out.array_element_enums.get(&base)?;
-                self.logic_encodings
-                    .get(element)
+                self.logic_encoding(element)
                     .cloned()
                     .map(|encoding| (companion, encoding))
             })
             .collect();
-        let default_encoding = self.logic_encodings.get(DEFAULT_LOGIC_TYPE).cloned();
+        let default_encoding = self.default_logic_encoding().cloned();
         let mut elems = elems;
         let mut encodings = encodings;
         for &(companion, width) in self.compare_companions.values() {
