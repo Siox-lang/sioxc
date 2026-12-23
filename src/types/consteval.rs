@@ -685,11 +685,12 @@ impl<'a> Interpreter<'a> {
             }
             // A slice of a named table, family pattern or packed word, or of
             // an element or field of one (`TABLE[1..2]`, `W[2..1]`,
-            // `T[1][2..1]`, `P.a[2..1]`), as IR's constant tables are sliced.
+            // `T[1][2..1]`, `P.a[2..1]`, `wd()[2..1]`), as IR's constant
+            // tables are sliced.
             Expr::Index { base, index, .. }
                 if matches!(
                     base.as_ref(),
-                    Expr::Path(_) | Expr::Index { .. } | Expr::Field { .. }
+                    Expr::Path(_) | Expr::Index { .. } | Expr::Field { .. } | Expr::Call { .. }
                 ) && matches!(
                     index.as_ref(),
                     Expr::Range { .. } | Expr::PartialRange { .. }

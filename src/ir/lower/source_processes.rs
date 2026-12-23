@@ -406,6 +406,19 @@ fn process_declared_type(
     declared_source_type(ty, &process_declared_types(context))
 }
 
+/// Whether an expression indexes or slices a call's result anywhere in it.
+fn indexes_call(expression: &ast::Expr) -> bool {
+    let mut found = false;
+    crate::syntax::visit::read::expr(expression, &mut |_| {}, &mut |e| {
+        let mut root = e;
+        while let ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } = root {
+            root = base;
+        }
+        found |= !std::ptr::eq(root, e) && matches!(root, ast::Expr::Call { .. });
+    });
+    found
+}
+
 fn process_declared_types<'q, 'a>(context: &'q LoweringContext<'a>) -> DeclaredTypes<'q, 'a> {
     DeclaredTypes {
         resolved: context.resolved,
@@ -16323,6 +16336,24 @@ fn value_ref_with_type_inner(
                         {
                             return None;
                         }
+                        constants::materialize(&value, target, Some(&declaration.ty), span, context)
+                    }) {
+                        context.constant_stack.remove(&definition);
+                        return value;
+                    }
+                    // A concatenation, or an element or slice of a call's
+                    // result (`wd()[0]`), is the evaluator's value, as
+                    // hardware reads it: the inliner below computes a call
+                    // as a bare number, with no bits to index, and slices a
+                    // constant part of a concatenation from the wrong end.
+                    if let Some(value) = constant_type.as_ref().and_then(|target| {
+                        if !matches!(declaration.value, ast::Expr::Concat { .. })
+                            && !indexes_call(&declaration.value)
+                        {
+                            return None;
+                        }
+                        let value = process_declared_types(context)
+                            .constant(&declaration.value, Some(&declaration.ty))?;
                         constants::materialize(&value, target, Some(&declaration.ty), span, context)
                     }) {
                         context.constant_stack.remove(&definition);

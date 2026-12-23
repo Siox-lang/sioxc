@@ -848,6 +848,13 @@ impl<'i, 'a> Source<'i, 'a> {
                 active.remove(&owner);
                 closed
             }
+            // A concatenation of such patterns and of packed words' numbers
+            // (`{ U, "1X" }`), each part at its own width.
+            Expr::Concat { parts, .. } => parts.iter().all(|part| {
+                matches!(part, Expr::CharLit { .. })
+                    || self.bits_literal(part, active)
+                    || self.closed_word(part, true, active)
+            }),
             // A part of a constant whose patterns are all written: `T[1]`
             // of a table, `W[2..1]`, `T[1][2..1]`, a struct's field at any
             // depth (`P.a`, `P.a[2..1]`, `T[1].inner.a[0]`).
