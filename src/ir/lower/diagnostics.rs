@@ -235,6 +235,29 @@ impl<'a> Lowering<'a> {
                 .is_some_and(|declaration| self.unfolded_constants.contains(&declaration))
         });
         for (name, span) in names {
+            // A constant the checker accepted but hardware holds no value
+            // for is no unknown name: say so at the constant, once.
+            if let Some(constant) = self
+                .resolved
+                .resolved(span)
+                .and_then(|id| self.free_fns.declarations().constant(id))
+            {
+                if self.unfolded_constants.insert(constant.name.span) {
+                    self.sink.emit(
+                        crate::diag::Diagnostic::error(format!(
+                            "the value of `{name}` has no hardware form",
+                        ))
+                        .with_code(crate::diag::codes::NON_CONSTANT_INITIALIZER)
+                        .at(ast::expr_span(&constant.value))
+                        .label(span, "hardware reads it here")
+                        .help(
+                            "hardware reads a constant's value folded when the design \
+                             is built, and this initializer does not fold to one",
+                        ),
+                    );
+                }
+                continue;
+            }
             self.sink.emit(
                 crate::diag::Diagnostic::error(format!("no value named `{name}` is in scope"))
                     .with_code(crate::diag::codes::UNKNOWN_NAME)

@@ -190,6 +190,11 @@ impl<'a> Interpreter<'a> {
         };
         let ty = self.instantiated_type(ty).ok_or_else(fail)?;
         let ty = ty.as_ref();
+        if let Expr::Concat { parts, span } = expression {
+            if let Some(value) = self.concatenation(parts, ty, depth, *span)? {
+                return Ok(value);
+            }
+        }
         if let Some(bits) = self.family_bits(expression, ty, depth)? {
             return Ok(bits);
         }
@@ -349,6 +354,146 @@ impl<'a> Interpreter<'a> {
         let text = bits_text(expression, width).ok_or_else(fail)?;
         self.bits_record(family, &text, left, descending, span)
             .map(Some)
+    }
+
+    /// A concatenation into a sized vector family (language.md 3.9): its
+    /// parts' elements, the first part the most significant, at the
+    /// declared width. A packed word whose elements are all `0`/`1` is its
+    /// number, anything else the family's bit pattern, metavalues included.
+    /// `None` when `ty` is no vector family (a struct's positional literal).
+    fn concatenation(
+        &mut self,
+        parts: &[Expr],
+        ty: &Type,
+        depth: u32,
+        span: Span,
+    ) -> Result<Option<Value>, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let Some((family, index)) = source.vector_family_index(ty) else {
+            return Ok(None);
+        };
+        let element = source.family_element(family).ok_or_else(fail)?;
+        let mut values = Vec::new();
+        for part in parts {
+            self.concat_part(part, element, &mut values, depth + 1)?;
+        }
+        let (width, left, descending) =
+            self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        if values.len() != width as usize {
+            return Err(fail());
+        }
+        let clean = values
+            .iter()
+            .all(|value| matches!(source.element_character(value), Some('0' | '1')));
+        let array = Value::Array {
+            element: Arc::new(Ty::named(element)),
+            values: values.into(),
+            left,
+            descending,
+        };
+        match source.packed_word_index(ty) {
+            Some((_, signed)) if clean => {
+                let number = self
+                    .rejoin_elements(Elements::Number, array, span)?
+                    .exact()
+                    .ok_or_else(fail)?;
+                Ok(Some(Value::from_exact(wrap_word(
+                    &number,
+                    Word { width, signed },
+                ))))
+            }
+            _ => Ok(Some(Value::Record {
+                owner: family,
+                fields: Arc::from([array]),
+            })),
+        }
+    }
+
+    /// One part's elements of `element`, MSB first, onto `values`: a literal
+    /// as written, a character one element, a nested concatenation its
+    /// parts, an element of a pattern one element, and any other value its
+    /// `elements` (a pattern, a packed word's bits at its declared width).
+    fn concat_part(
+        &mut self,
+        part: &Expr,
+        element: DefId,
+        values: &mut Vec<Value>,
+        depth: u32,
+    ) -> Result<(), NotConstant> {
+        let span = expr_span(part);
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        if depth > 64 {
+            return Err(NotConstant {
+                span,
+                reason: Reason::RecursionLimit,
+            });
+        }
+        let environment = self.environment;
+        if let Expr::Concat { parts, .. } = part {
+            for part in parts {
+                self.concat_part(part, element, values, depth + 1)?;
+            }
+            return Ok(());
+        }
+        if let Expr::CharLit { ch, .. } = part {
+            values.push(environment.enum_literal(*ch, element).ok_or_else(fail)?);
+            return Ok(());
+        }
+        if let Some(text) = literal_bits(part) {
+            for character in text.chars() {
+                values.push(
+                    environment
+                        .enum_literal(character, element)
+                        .ok_or_else(fail)?,
+                );
+            }
+            return Ok(());
+        }
+        let array = match part {
+            // A slice's elements, whatever its base's form (`U[3..2]` of a
+            // packed word is no word of its own).
+            Expr::Index { base, index, .. }
+                if matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) =>
+            {
+                let value = self.expression(base, None, depth + 1)?;
+                let (value, _) = self.elements(base, value, depth + 1)?;
+                self.slice(value, index, depth + 1)?
+            }
+            _ => {
+                let value = self.expression(part, Some(element), depth + 1)?;
+                if value.enum_owner() == Some(element) {
+                    values.push(value);
+                    return Ok(());
+                }
+                self.elements(part, value, depth + 1)?.0
+            }
+        };
+        let Value::Array {
+            values: elements, ..
+        } = array
+        else {
+            return Err(fail());
+        };
+        if elements
+            .iter()
+            .any(|value| value.enum_owner() != Some(element))
+        {
+            return Err(fail());
+        }
+        values.extend(elements.iter().cloned());
+        Ok(())
     }
 
     /// A family's bit pattern from its element characters, MSB first.
@@ -723,6 +868,14 @@ impl<'a> Interpreter<'a> {
                     .position(|declared| declared.name.text == field.text)?;
                 types.into_iter().nth(position)
             }
+            // A call's value is its function's declared return type's,
+            // a family constructor's its family's (`wd()[0]`).
+            Expr::Call {
+                callee, type_args, ..
+            } => match self.environment.function(callee) {
+                Some(function) => function.ret.clone(),
+                None => source.family_constructor(callee, type_args),
+            },
             Expr::Index { base, .. } => {
                 let ty = self.declared_type(base)?;
                 match source.normalized_type(&ty)?.as_ref() {
