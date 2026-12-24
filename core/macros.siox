@@ -18,7 +18,8 @@ module core::macros;
 //                                   counted while the test still passes
 //   print!("fmt {}", args)          print one formatted line
 //   format!("fmt {}", args)         the same text, as a `String`
-//   write!(f, "fmt {}", args)       append to the output, in Display::fmt
+//   write!(f, "fmt {}", args)       append to the output, in Display::fmt, or
+//                                   to a `String`
 //   error!("message")               fail unconditionally, like Rust's panic!
 //   unreachable!()                  fail: control cannot come here
 //   todo!()                         fail: not written yet; both also take a
@@ -50,7 +51,8 @@ pub macro print($args: expr...) { builtin # print($args) }
 // (testbench only).
 pub macro format($args: expr...) { builtin # format($args) }
 
-// `write!(f, "fmt {}", args)` appends to the output inside a `Display::fmt`.
+// `write!(f, "fmt {}", args)` appends to the output inside a `Display::fmt`,
+// and to any `String` elsewhere (testbench only).
 pub macro write($f: expr, $rest: expr...) { builtin # write($f, $rest) }
 
 pub macro error($rest: expr...) { builtin # assert(false, $rest) }

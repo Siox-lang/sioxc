@@ -232,7 +232,8 @@ pub enum Item {
     /// callable from siox: `real` maps to `double`, integer-shaped types to
     /// 64-bit words. Native binaries resolve the named symbols while linking.
     ExternBlock {
-        /// The ABI string after `extern`; only `"C"` is accepted in Phase 1.
+        /// The ABI string after `extern`: `"C"`, or `"intrinsic"` in `core`
+        /// and `"runtime"` in `std`.
         abi: String,
         /// Bodiless signatures declared in the block.
         fns: Vec<FnDecl>,
@@ -1748,6 +1749,20 @@ pub const BUILTIN_MACROS: [&str; 7] = [
 pub fn is_builtin_macro(callee: &Expr) -> bool {
     matches!(callee, Expr::Path(p) if p.segments.len() == 1
         && BUILTIN_MACROS.contains(&p.segments[0].text.as_str()))
+}
+
+/// What the statement `write!(place, "..", args);` appends to: the output of a
+/// `Display::fmt`, or a `String`, which it assigns.
+pub fn write_target(statement: &Expr) -> Option<&Expr> {
+    match statement {
+        Expr::Call {
+            callee,
+            args,
+            bang: true,
+            ..
+        } if matches!(callee.as_ref(), Expr::Path(p) if p.is_name("write")) => args.first(),
+        _ => None,
+    }
 }
 
 /// The directives of a test entity: `#[test]` makes it one, `#[should_fail]`

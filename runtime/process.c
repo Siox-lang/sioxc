@@ -2360,6 +2360,15 @@ uint64_t sx_runtime_fs_append(uint64_t path, uint64_t text, uint64_t source,
     return sx_write_file("append", "ab", path, text, source, offset);
 }
 
+uint64_t sx_runtime_sim_print_error(uint64_t text, uint64_t source,
+                                    uint64_t offset) {
+    (void)source;
+    (void)offset;
+    if (sx_design_failed()) return 1;
+    fprintf(stderr, "%s\n", sx_runtime_string_utf8(text));
+    return 0;
+}
+
 /* The value of test argument `name`, or null when it was not given. The last
  * one given counts. */
 static const char *sx_argument(uint64_t name_handle) {

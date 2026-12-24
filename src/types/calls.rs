@@ -1388,13 +1388,13 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            "print" => {
+            "print" | "format" => {
                 let Some(format) = args.first() else { return };
                 if !matches!(format, Expr::StrLit { .. }) {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(format),
-                        "`print!` needs a string-literal format".to_string(),
+                        format!("`{function}!` needs a string-literal format"),
                     );
                 }
             }
@@ -1403,13 +1403,13 @@ impl<'a> Checker<'a> {
                 let formatter = self.type_of(&args[0], sym);
                 let is_formatter = matches!(&formatter, Ty::Named(id, _)
                     if self.resolved.lang("formatter") == Some(*id));
-                if !is_formatter {
+                if !is_formatter && !self.is_string(&formatter) && !matches!(formatter, Ty::Error) {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         expr_span(&args[0]),
-                        "`write!` writes to a `Formatter`".to_string(),
+                        "`write!` writes to a `Formatter` or a `String`".to_string(),
                         "use it in `impl Display for T { fn fmt(f: Formatter) { write!(f, ..); } }`, \
-                         or print with `print!`"
+                         append to a `String`, or print with `print!`"
                             .to_string(),
                     );
                 }
@@ -1417,7 +1417,8 @@ impl<'a> Checker<'a> {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(args.get(1).unwrap_or(&args[0])),
-                        "`write!` needs a string-literal format after the formatter".to_string(),
+                        "`write!` needs a string-literal format after what it writes to"
+                            .to_string(),
                     );
                 }
             }

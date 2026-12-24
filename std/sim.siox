@@ -86,7 +86,12 @@ impl Neg<time> for time {
 // only.
 extern "runtime" {
     pub fn now() -> time;
+    pub fn print_error(text: String);
 }
+
+// `eprint!("fmt {}", args)` writes the line `print!` would, to standard error:
+// for a note that is no part of what the test prints. Testbench only.
+pub macro eprint($args: expr...) { print_error(format!($args)); }
 
 pub struct frequency(real);
 

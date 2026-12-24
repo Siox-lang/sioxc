@@ -1,6 +1,6 @@
 //! What std and the test runner give a testbench of the simulation around it:
 //! the time (`std::sim::now`), files (`std::fs::write`, `append`), arguments
-//! (`std::env::arg`), and the directives `#[should_fail]` and `#[ignore]`.
+//! (`std::env::arg`), standard error (`eprint!`), and the directives `#[should_fail]` and `#[ignore]`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::path::PathBuf;
@@ -303,6 +303,45 @@ fn an_ignored_test_runs_only_when_asked_for() {
     assert_eq!(out, "m::Plain\nm::Fails\nm::Holds\nm::Slow\n");
     let (_, out, _) = built.run(&["--list", "--ignored"]);
     assert_eq!(out, "m::Slow\n");
+}
+
+#[test]
+fn eprint_writes_to_standard_error() {
+    let built = build(
+        "eprint",
+        r#"module m;
+#[test] entity Tb {}
+impl Tb { process {
+    eprint!("note {} {:?}", 3, "x");
+    print!("out");
+    let store: Vec<integer> = [1];
+    let at: integer = 5;
+    eprint!("value {}", store[at]);
+    print!("went on");
+} }
+"#,
+    );
+    let (code, out, err) = built.run(&[]);
+    assert!(
+        code == Some(1) && out.contains("\nout\n") && !out.contains("\nwent on"),
+        "{out}"
+    );
+    // The line of a failing argument is not written.
+    assert_eq!(err, "note 3 \"x\"\n");
+    let refused = build(
+        "eprint_hardware",
+        "module m;\nentity E { a: Bit in }\nimpl E { process { eprint!(\"x\"); } }\n",
+    );
+    assert!(
+        refused
+            .diagnostics
+            .contains("is only available in a testbench")
+            && refused
+                .diagnostics
+                .contains("in this invocation of `eprint!`"),
+        "{}",
+        refused.diagnostics
+    );
 }
 
 /// Nothing changes in the output of tests without the directives.

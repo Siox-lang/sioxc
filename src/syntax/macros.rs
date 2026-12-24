@@ -256,6 +256,11 @@ impl Index {
                             imports.leaves.insert(binding, (full, *is_pub));
                         }
                     }
+                    Item::ExternBlock { fns, .. } => {
+                        let names = fns.iter().map(|function| function.name.text.clone());
+                        let items = index.items.entry(here.clone()).or_default();
+                        items.extend(names);
+                    }
                     other => {
                         if let Some(name) = item_name(other) {
                             index.items.entry(here.clone()).or_default().insert(name);
