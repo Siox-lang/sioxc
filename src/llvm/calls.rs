@@ -6,11 +6,15 @@
 //! the hardware read. Only the native code has a choice, so it is made here,
 //! on the finished design and after everything else has read it.
 //!
-//! A call is possible where the shared copy gives what the expansion gives
-//! ([`callable`]). Of those, a function with one call is run in place, as a
-//! function of its own saves nothing; the others are called. What nothing
-//! reads any more, which is most of what was expanded, is dropped, so the
-//! analyses and the emitter only see what is run.
+//! Functions with equal bodies are one first ([`merge`]). A call is possible
+//! where the shared copy gives what the expansion gives ([`callable`]). Of
+//! those, a function is called where one copy and its calls are less code than
+//! its expansions ([`Sizes`]). What nothing reads any more, which is
+//! most of what was expanded, is dropped, so the analyses and the emitter only
+//! see what is run.
+
+mod bodies;
+mod merge;
 
 use super::process::{
     arithmetic_can_fail, body_ignores_parameter_metadata, failing_call, meta_free_process_values,
@@ -20,14 +24,20 @@ use crate::ir::process::{
     remap_process_value_bindings, remap_process_value_dependencies, remap_process_values,
 };
 use siox::ir::{
-    Calls, Design, ProcessCall, ProcessFunctionId, ProcessIr, ProcessValueId, ProcessValueKind,
+    Calls, Design, ProcessBinaryOp, ProcessCall, ProcessFunctionId, ProcessIr, ProcessValueId,
+    ProcessValueKind,
 };
 
 /// Choose for each call of `design` whether it is made or run in place, and
 /// keep only the values that are then read. A debugger steps into a function
 /// as it is written and shows what it was given, so with `debug` a function
-/// called once is called too, and what is only shown is kept.
+/// of some size is called however often it is, and what is only shown is kept.
 pub(crate) fn choose_calls(design: &mut Design, calls: Calls, debug: bool) {
+    bodies::choose_bodies(design, calls);
+    // A debugger shows each copy with the names and types of its call.
+    if !debug {
+        merge::merge_equal_functions(design);
+    }
     let callable = callable(design);
     let ir = &design.process_ir;
     // The value of a function's call of itself has no expansion: it is a
@@ -47,28 +57,76 @@ pub(crate) fn choose_calls(design: &mut Design, calls: Calls, debug: bool) {
             callable && (calls != Calls::InPlace || recursive[call.function.0 as usize])
         })
         .collect();
-    // Running a function in place moves the calls in its body to where it
-    // is run, which may leave another with one call.
+    if calls == Calls::Chosen && debug {
+        // What is worth a frame of its own, with all it calls in place.
+        const FRAME: usize = 16;
+        let mut sizes = Sizes::new(ir, &vec![false; made.len()]);
+        let framed: Vec<bool> = (ir.functions.iter())
+            .map(|function| {
+                function.never_inline
+                    || recursive[function.id.0 as usize]
+                    || sizes.size(function.result, &[]) > FRAME
+            })
+            .collect();
+        for (call, made) in ir.calls.iter().zip(&mut made) {
+            *made &= framed[call.function.0 as usize];
+        }
+    } else if calls == Calls::Chosen {
+        // In place, one over constants only is a constant.
+        let folds = Sizes::new(ir, &fixed_calls(ir, &made, &recursive)).folds;
+        for (call, made) in ir.calls.iter().zip(&mut made) {
+            let function = &ir.functions[call.function.0 as usize];
+            *made &= function.never_inline || !folds[call.value.0 as usize];
+        }
+        choose_functions(ir, &mut made, &recursive);
+    }
+    let read = read(ir, &made, debug);
+    keep(design, read, &made, &recursive);
+    mark_failing(design);
+}
+
+/// Leave in `made` the calls of the functions that are less code called.
+///
+/// Each choice changes the others: in place, the calls in a function's body are
+/// made where it was called. So one function turns at a time, the one that
+/// saves most.
+fn choose_functions(ir: &ProcessIr, made: &mut [bool], recursive: &[bool]) {
+    let possible = made.to_vec();
+    // The sizes are an estimate; a function that keeps turning stays as it is.
+    const TURNS: u32 = 3;
+    let mut turns = vec![0; ir.functions.len()];
+    let mut called = vec![true; ir.functions.len()];
     loop {
-        let read = read(ir, &made, debug);
+        let computed = computed(ir, made);
         let mut sites = vec![Vec::new(); ir.functions.len()];
         for (index, call) in ir.calls.iter().enumerate() {
-            if made[index] && read.values[call.value.0 as usize] {
-                sites[call.function.0 as usize].push(index);
+            let times = computed[call.value.0 as usize];
+            if possible[index] && times > 0 {
+                sites[call.function.0 as usize].push((index, times));
             }
         }
-        let mut changed = false;
-        for (function, sites) in ir.functions.iter().zip(sites) {
-            let fixed = function.never_inline || recursive[function.id.0 as usize];
-            if let ([only], Calls::Chosen, false) = (&sites[..], calls, fixed || debug) {
-                made[*only] = false;
-                changed = true;
-            }
-        }
-        if !changed {
-            keep(design, read, &made, &recursive);
-            mark_failing(design);
+        let mut sizes = Sizes::new(ir, made);
+        let turned = (ir.functions.iter().zip(&sites))
+            .filter(|(function, sites)| {
+                let function_index = function.id.0 as usize;
+                let fixed = function.never_inline || recursive[function_index];
+                !fixed && !sites.is_empty() && turns[function_index] < TURNS
+            })
+            .filter_map(|(function, sites)| {
+                let saved = sizes.saved(function, sites);
+                let index = function.id.0 as usize;
+                ((saved > 0) != called[index]).then_some((saved.abs(), index))
+            })
+            .max_by_key(|(saved, _)| *saved);
+        let Some((_, turned)) = turned else {
             return;
+        };
+        turns[turned] += 1;
+        called[turned] = !called[turned];
+        for (index, call) in ir.calls.iter().enumerate() {
+            if call.function.0 as usize == turned {
+                made[index] = possible[index] && called[turned];
+            }
         }
     }
 }
@@ -85,12 +143,200 @@ fn callable(design: &Design) -> Vec<bool> {
     (ir.calls.iter())
         .map(|call| {
             let function = call.function.0 as usize;
-            free[call.value.0 as usize]
+            let in_parts = |value: &ProcessValueId| in_parts(ir, *value);
+            !in_parts(&call.value)
+                && !call.arguments.iter().any(in_parts)
+                && free[call.value.0 as usize]
                 && free[ir.functions[function].result.0 as usize]
                 && (ignores[function]
                     || (call.arguments.iter()).all(|argument| free[argument.0 as usize]))
         })
         .collect()
+}
+
+/// In how many blocks and called functions each value is computed: one computes
+/// a value once, and not what another has computed.
+fn computed(ir: &ProcessIr, made: &[bool]) -> Vec<usize> {
+    let mut calls = vec![None; ir.values.len()];
+    for (call, _) in ir.calls.iter().zip(made).filter(|(_, made)| **made) {
+        calls[call.value.0 as usize] = Some(call);
+    }
+    let mut times = vec![0; ir.values.len()];
+    let mut seen = vec![0; ir.values.len()];
+    let mut called = vec![false; ir.functions.len()];
+    let mut functions: Vec<usize> = Vec::new();
+    let mut initializers = Some(
+        (ir.storages.iter())
+            .filter_map(|storage| storage.initializer)
+            .collect(),
+    );
+    let mut blocks = (ir.processes.iter()).flat_map(|process| &process.blocks);
+    let mut place = 0;
+    loop {
+        let mut pending: Vec<ProcessValueId> = if let Some(values) = initializers.take() {
+            values
+        } else if let Some(block) = blocks.next() {
+            (block.instructions.iter())
+                .flat_map(process_instruction_values)
+                .chain(process_terminator_values(&block.terminator))
+                .collect()
+        } else if let Some(function) = functions.pop() {
+            vec![ir.functions[function].result]
+        } else {
+            return times;
+        };
+        place += 1;
+        while let Some(value) = pending.pop() {
+            let index = value.0 as usize;
+            if index >= seen.len() || std::mem::replace(&mut seen[index], place) == place {
+                continue;
+            }
+            times[index] += 1;
+            let Some(call) = calls[index] else {
+                for_each_process_value_dependency(&ir.values[index].kind, |operand| {
+                    pending.push(operand)
+                });
+                continue;
+            };
+            pending.extend(&call.arguments);
+            let function = call.function.0 as usize;
+            if !std::mem::replace(&mut called[function], true) {
+                functions.push(function);
+            }
+        }
+    }
+}
+
+/// Those of `made` that are made whatever they save.
+fn fixed_calls(ir: &ProcessIr, made: &[bool], recursive: &[bool]) -> Vec<bool> {
+    (ir.calls.iter().zip(made))
+        .map(|(call, made)| {
+            let function = call.function.0 as usize;
+            *made && (ir.functions[function].never_inline || recursive[function])
+        })
+        .collect()
+}
+
+/// Whether `value` is an aggregate built from its parts, which its readers take
+/// as they are: a call would pack them for nothing.
+fn in_parts(ir: &ProcessIr, value: ProcessValueId) -> bool {
+    match &ir.values[value.0 as usize].kind {
+        ProcessValueKind::Construct { .. } | ProcessValueKind::Array(_) => true,
+        ProcessValueKind::InlineCall { operand, .. } => in_parts(ir, *operand),
+        ProcessValueKind::Select {
+            then_value,
+            else_value,
+            ..
+        } => in_parts(ir, *then_value) || in_parts(ir, *else_value),
+        _ => false,
+    }
+}
+
+/// How much code a value is, counted in values that are computed at run time.
+struct Sizes<'a> {
+    ir: &'a ProcessIr,
+    /// Of each value, the call that is made for it.
+    made: Vec<Option<usize>>,
+    /// The builder folds what depends on constants only, but no call.
+    folds: Vec<bool>,
+    /// The last count that passed each value.
+    seen: Vec<u32>,
+    count: u32,
+}
+
+impl<'a> Sizes<'a> {
+    /// What a function has around its body.
+    const FUNCTION: usize = 4;
+
+    fn new(ir: &'a ProcessIr, made: &[bool]) -> Self {
+        let mut calls = vec![None; ir.values.len()];
+        for (index, call) in ir
+            .calls
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| made[*index])
+        {
+            calls[call.value.0 as usize] = Some(index);
+        }
+        let mut folds = vec![false; ir.values.len()];
+        for (index, value) in ir.values.iter().enumerate() {
+            let mut fixed = !matches!(
+                value.kind,
+                ProcessValueKind::Local { .. }
+                    | ProcessValueKind::Storage(_)
+                    | ProcessValueKind::StorageState { .. }
+                    | ProcessValueKind::Signal { .. }
+                    | ProcessValueKind::Parameter { .. }
+                    | ProcessValueKind::Call { .. }
+                    | ProcessValueKind::ForeignCall { .. }
+                    | ProcessValueKind::HostCall { .. }
+            );
+            for_each_process_value_dependency(&value.kind, |operand| {
+                let operand = operand.0 as usize;
+                fixed &= folds.get(operand) == Some(&true) && calls[operand].is_none();
+            });
+            folds[index] = fixed;
+        }
+        Self {
+            ir,
+            made: calls,
+            folds,
+            seen: vec![0; ir.values.len()],
+            count: 0,
+        }
+    }
+
+    /// How much less code `function` and its calls at `sites` are than running
+    /// it in place at each, which is computed so many times.
+    fn saved(&mut self, function: &siox::ir::ProcessFunction, sites: &[(usize, usize)]) -> isize {
+        let ir = self.ir;
+        let mut called = Self::FUNCTION + self.size(function.result, &[]);
+        let mut in_place = 0;
+        for (site, times) in sites {
+            let call = &ir.calls[*site];
+            called += times * (1 + call.arguments.len());
+            in_place += times * self.size(call.value, &call.arguments);
+        }
+        in_place as isize - called as isize
+    }
+
+    /// The size of `result` given `known`, with the calls made in it as calls.
+    fn size(&mut self, result: ProcessValueId, known: &[ProcessValueId]) -> usize {
+        self.count += 1;
+        for value in known {
+            self.seen[value.0 as usize] = self.count;
+        }
+        let mut size = 0;
+        let mut pending = vec![result];
+        while let Some(value) = pending.pop() {
+            let index = value.0 as usize;
+            let call = self.made[index].filter(|_| value != result);
+            if self.seen[index] == self.count || self.folds[index] && call.is_none() {
+                continue;
+            }
+            self.seen[index] = self.count;
+            if let Some(call) = call {
+                let arguments = &self.ir.calls[call].arguments;
+                size += 1 + arguments.len();
+                pending.extend(arguments);
+                continue;
+            }
+            let kind = &self.ir.values[index].kind;
+            size += match kind {
+                ProcessValueKind::InlineCall { .. } | ProcessValueKind::Parameter { .. } => 0,
+                // An amount past the width is a case of its own.
+                ProcessValueKind::Binary {
+                    operation:
+                        ProcessBinaryOp::Shl | ProcessBinaryOp::Shr | ProcessBinaryOp::ArithmeticShr,
+                    right,
+                    ..
+                } if !self.folds[right.0 as usize] => 6,
+                _ => 1,
+            };
+            for_each_process_value_dependency(kind, |operand| pending.push(operand));
+        }
+        size
+    }
 }
 
 /// Mark the functions that may fail.

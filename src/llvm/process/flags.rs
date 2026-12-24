@@ -163,8 +163,8 @@ pub(super) fn emit_state_helpers<'ctx>(
         )
         .unwrap();
     for process in &design.process_ir.processes {
-        // A shared body keeps its own, and hands nothing on.
-        if bodies.contains(process.id) {
+        // Its body keeps its own, and hands nothing on.
+        if bodies.keeps_state(process) {
             continue;
         }
         for (name, width) in process_state(design, process) {

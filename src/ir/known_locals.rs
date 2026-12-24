@@ -8,8 +8,8 @@
 //! written to an element), the codes it would keep are always zero, so the
 //! local keeps none: its reads are known in turn, which lets more locals be.
 //!
-//! A local is written by a declaration, an assignment to it or into it, and
-//! a `for` over the elements of something; one handed to C or the runtime
+//! A local is written by a declaration, an assignment to it or into it, a
+//! `for` over the elements of something, and as a parameter by every call; one handed to C or the runtime
 //! may be written there.
 //!
 //! The values counted as known are those the emitter builds with no codes
@@ -80,6 +80,21 @@ pub(crate) fn mark_known_locals(design: &mut Design) {
                 }
             }
         }
+        // A body's parameter is what each call of it passes.
+        for (body, arguments) in calls_of_bodies(design) {
+            let ProcessActivation::Called { parameters, .. } =
+                &design.process_ir.processes[body.0 as usize].activation
+            else {
+                continue;
+            };
+            for (parameter, argument) in parameters.iter().zip(arguments) {
+                let known = &mut known[body.0 as usize][parameter.0 as usize];
+                if *known && !facts[argument.0 as usize] {
+                    *known = false;
+                    changed = true;
+                }
+            }
+        }
         // A local handed to C or the runtime may be written by it. A shared
         // value function (`Call`) takes its arguments as values.
         for value in &design.process_ir.values {
@@ -117,6 +132,15 @@ pub(crate) fn mark_known_locals(design: &mut Design) {
     }
 }
 
+/// Every call of a body that is made, with what it passes.
+fn calls_of_bodies(design: &Design) -> impl Iterator<Item = (ProcessId, &[ProcessValueId])> {
+    let ir = &design.process_ir;
+    (ir.processes.iter())
+        .flat_map(|process| &process.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| ir.body_call(instruction))
+}
+
 /// The encoding of the elements of a vector of a logic enum laid out as
 /// `layout`, which would keep their codes beside it.
 fn element_encoding<'a>(
@@ -140,6 +164,20 @@ fn element_encoding<'a>(
 /// Whether each value has no codes, the locals in `known` holding none.
 fn known_values(design: &Design, known: &[Vec<bool>]) -> Vec<bool> {
     let ir = &design.process_ir;
+    let holds_none = |process: ProcessId, local: ProcessLocalId| {
+        let declared =
+            (ir.processes.get(process.0 as usize)).and_then(|cfg| cfg.locals.get(local.0 as usize));
+        (known.get(process.0 as usize))
+            .and_then(|locals| locals.get(local.0 as usize))
+            .copied()
+            .unwrap_or(false)
+            || declared.is_some_and(|declared| {
+                matches!(
+                    declared.layout.as_ref().map(|layout| &layout.kind),
+                    Some(LayoutKind::Scalar { .. })
+                )
+            })
+    };
     let mut facts: Vec<bool> = Vec::with_capacity(ir.values.len());
     for (id, value) in ir.values.iter().enumerate() {
         let free = |id: ProcessValueId| facts.get(id.0 as usize).copied().unwrap_or(false);
@@ -162,20 +200,7 @@ fn known_values(design: &Design, known: &[Vec<bool>]) -> Vec<bool> {
                 !matches!(state, ProcessSignalState::Event)
                     && (signals.iter()).all(|signal| !design.meta_of.contains_key(&signal.0))
             }
-            ProcessValueKind::Local { process, local } => {
-                let declared = (ir.processes.get(process.0 as usize))
-                    .and_then(|cfg| cfg.locals.get(local.0 as usize));
-                (known.get(process.0 as usize))
-                    .and_then(|locals| locals.get(local.0 as usize))
-                    .copied()
-                    .unwrap_or(false)
-                    || declared.is_some_and(|declared| {
-                        matches!(
-                            declared.layout.as_ref().map(|layout| &layout.kind),
-                            Some(LayoutKind::Scalar { .. })
-                        )
-                    })
-            }
+            ProcessValueKind::Local { process, local } => holds_none(*process, *local),
             ProcessValueKind::RawResize { .. }
                 if matches!(value.ty, Some(crate::types::Ty::Integer)) =>
             {
@@ -204,6 +229,11 @@ fn known_values(design: &Design, known: &[Vec<bool>]) -> Vec<bool> {
             ProcessValueKind::Index { base, index } => {
                 free(*base) && free(*index) && plain_vector(*base)
             }
+            // One no process makes any more may name a body that is gone.
+            ProcessValueKind::BodyCall { body, .. } => matches!(
+                ir.processes.get(body.0 as usize).map(|body| &body.activation),
+                Some(ProcessActivation::Called { result, .. }) if holds_none(*body, *result)
+            ),
             _ => false,
         };
         debug_assert_eq!(facts.len(), id);

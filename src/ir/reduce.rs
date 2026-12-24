@@ -97,6 +97,16 @@ pub(crate) fn reduce_processes(ir: &mut ProcessIr) {
     ir.processes = processes;
 }
 
+/// Reduce those of `ir`'s processes that were given other blocks since.
+#[cfg(feature = "llvm")]
+pub(crate) fn reduce_changed_processes(ir: &mut ProcessIr, changed: &[usize]) {
+    let mut processes = std::mem::take(&mut ir.processes);
+    for index in changed {
+        Reducer::new(ir, &mut processes[*index]).run();
+    }
+    ir.processes = processes;
+}
+
 struct Reducer<'a> {
     ir: &'a mut ProcessIr,
     process: &'a mut ProcessCfg,
@@ -1621,7 +1631,10 @@ fn own_flags(node: &ProcessValue, process: ProcessId) -> u8 {
         Kind::Local { process: owner, .. } if *owner == process => flag::LOCAL,
         Kind::Signal { .. } => flag::STATE,
         Kind::Storage(_) | Kind::StorageState { .. } => flag::STATE | flag::STORAGE,
-        Kind::HostCall { .. } | Kind::ForeignCall { .. } | Kind::Call { .. } => flag::EFFECT,
+        Kind::HostCall { .. }
+        | Kind::ForeignCall { .. }
+        | Kind::BodyCall { .. }
+        | Kind::Call { .. } => flag::EFFECT,
         Kind::Format { .. } | Kind::Invalid => flag::OPAQUE,
         Kind::CheckedIndex { .. } => flag::FAIL,
         Kind::Binary { operation, .. } => match operation {
@@ -1789,7 +1802,7 @@ fn matches(pattern: &ProcessPattern, value: i128) -> Option<bool> {
 }
 
 /// Send each edge of `terminator` where `map` says.
-fn retarget(
+pub(crate) fn retarget(
     terminator: &mut ProcessTerminator,
     mut map: impl FnMut(ProcessBlockId) -> ProcessBlockId,
 ) {

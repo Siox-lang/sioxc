@@ -830,6 +830,9 @@ pub(super) fn emit_runtime_instruction<'ctx>(
                 runtime
             });
             builder.build_call(runtime, arguments, "").ok()?;
+            if is_called(&design.process_ir.processes[process.0 as usize]) {
+                stop_process(context, module, builder)?;
+            }
             builder.build_unconditional_branch(failed_block).ok()?;
         }
         ProcessRuntimeOp::Warn => {

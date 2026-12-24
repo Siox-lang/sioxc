@@ -24,6 +24,7 @@ use crate::syntax::Module;
 use crate::testbench::TestPlan;
 use crate::types::Typed;
 
+mod bodies;
 mod cfg_calls;
 mod constants;
 mod ranges;
@@ -129,6 +130,26 @@ enum SuffixDomain {
 
 type GenericArguments = Vec<(crate::resolve::DefId, crate::types::TypeArgument)>;
 
+/// Where the bodies of called functions wait, by id, until every process has
+/// its number: they come after all of them.
+const BODIES: u32 = 1 << 29;
+
+/// The bodies built so far, and which of them a signature calls: `None` for one
+/// whose function is expanded where it is called.
+#[derive(Default)]
+struct CalledBodies {
+    /// Only a test's processes call them.
+    enabled: bool,
+    /// The body being built is for calls from a test's own process.
+    warns: bool,
+    bodies: Vec<bodies::Built>,
+    /// How long the value arena was when each was complete.
+    ends: Vec<usize>,
+    known: std::collections::HashMap<String, Option<u32>>,
+    /// Those being built, the innermost last: a call of one calls itself.
+    building: Vec<bodies::Building>,
+}
+
 struct LoweringContext<'a> {
     /// A debug build keeps each source call a call: a debugger stops in it,
     /// even where its arguments are constants.
@@ -190,6 +211,13 @@ struct LoweringContext<'a> {
     /// Exact source contracts for operator calls that need CFG expansion.
     /// Entries are ordered by call ID and live only while lowering.
     selected_operator_calls: Vec<(ProcessValueId, FunctionInstance<'a>)>,
+    /// The bodies of functions that are called, across every process of a test.
+    called_bodies: &'a std::cell::RefCell<CalledBodies>,
+    /// The next call expands: it is the one a body is built from.
+    building_body: bool,
+    /// The next call, of this function, runs a body or is left alone: a
+    /// statement, which has an expansion of its own.
+    only_body: Option<crate::diag::Span>,
     /// Shared function bodies by signature, across every process lowered.
     shared_functions: &'a std::cell::RefCell<SharedFunctions>,
     /// Functions found calling themselves, with a call that does: reported
@@ -214,6 +242,8 @@ struct LoweringContext<'a> {
     /// Functions to expand with a frame stack: a plain expansion found them
     /// recursive.
     frame_functions: std::collections::HashSet<crate::diag::Span>,
+    /// Functions a debug build calls by a body too: no frame can run them.
+    body_functions: std::collections::HashSet<crate::diag::Span>,
 }
 
 /// What lowering notes of the source for a report made from a process: a
@@ -247,11 +277,6 @@ impl LoweringContext<'_> {
 /// A shared value-function body per signature; `None` marks a signature whose
 /// body cannot be shared (it reads state, has effects or uses caller values).
 type SharedFunctions = std::collections::HashMap<String, Option<crate::ir::ProcessFunctionId>>;
-
-/// An expansion larger than this many arena values calls one shared copy of
-/// its function unless `#[inline]` says otherwise. Small helpers (`abs`,
-/// `word`) stay inline; arithmetic like `std::float`'s is shared.
-const SHARE_ABOVE_VALUES: usize = 32;
 
 /// Functions whose bodies may be evaluated while their arguments are constant
 /// or inlined symbolically into a caller's Process value graph.
@@ -1466,6 +1491,7 @@ pub(crate) struct Procedures<'a> {
     functions: &'a crate::ir::FunctionIndex<'a>,
     shared_functions: std::cell::RefCell<SharedFunctions>,
     #[allow(clippy::type_complexity)]
+    called_bodies: std::cell::RefCell<CalledBodies>,
     recursive_calls: std::cell::RefCell<Vec<(String, crate::diag::Span, crate::diag::Span, bool)>>,
     rejected: std::cell::RefCell<Vec<crate::diag::Diagnostic>>,
     self_calls: std::cell::RefCell<std::collections::HashSet<ProcessValueId>>,
@@ -1494,6 +1520,7 @@ impl<'a> Procedures<'a> {
             suffixes: constant_suffixes(modules, functions),
             functions,
             shared_functions: Default::default(),
+            called_bodies: Default::default(),
             recursive_calls: Default::default(),
             rejected: Default::default(),
             self_calls: Default::default(),
@@ -1561,12 +1588,16 @@ impl<'a> Procedures<'a> {
             shown_calls: Vec::new(),
             selected_operator_calls: Vec::new(),
             shared_functions: &self.shared_functions,
+            called_bodies: &self.called_bodies,
+            building_body: false,
+            only_body: None,
             recursive_calls: &self.recursive_calls,
             rejected: &self.rejected,
             self_calls: &self.self_calls,
             notes: &self.notes,
             frames: Vec::new(),
             frame_functions: Default::default(),
+            body_functions: Default::default(),
         }
     }
 
@@ -1722,6 +1753,7 @@ impl<'a> Procedures<'a> {
         // from a scheduler view. Procedural entries stay before hardware entries
         // to preserve the runtime's foreground/clock dispatch order.
         let parameters = std::collections::HashMap::new();
+        self.called_bodies.borrow_mut().enabled = true;
         let mut process_ir = std::mem::take(&mut design.process_ir);
         let hardware_processes = std::mem::take(&mut process_ir.processes);
         // The hardware's locals name their processes, which move behind the
@@ -2023,6 +2055,22 @@ impl<'a> Procedures<'a> {
         for value in &mut process_ir.values[..hardware_values] {
             if let ProcessValueKind::Local { process, .. } = &mut value.kind {
                 process.0 = process.0 - PARKED + hardware_offset;
+            }
+        }
+        let first_body = process_ir.processes.len() as u32;
+        for bodies::Built { mut body, .. } in
+            std::mem::take(&mut *self.called_bodies.borrow_mut()).bodies
+        {
+            body.id.0 = body.id.0 - BODIES + first_body;
+            process_ir.processes.push(body);
+        }
+        for value in &mut process_ir.values[hardware_values..] {
+            if let ProcessValueKind::Local { process, .. }
+            | ProcessValueKind::BodyCall { body: process, .. } = &mut value.kind
+            {
+                if process.0 >= BODIES {
+                    process.0 = process.0 - BODIES + first_body;
+                }
             }
         }
 
@@ -4754,7 +4802,7 @@ fn lower_call(
         {
             let first = context.process_ir.values.len();
             let handle = value_ref(base, process, context);
-            let laid_out = store_field_layout(handle, process, context.process_ir)
+            let laid_out = store_layout(handle, process, context.process_ir)
                 .and_then(|layout| process_type_from_layout(layout, context.functions));
             truncate_process_values(context, first);
             if let Some(laid_out) = laid_out.filter(|ty| runtime_array_element(Some(ty)).is_some())
@@ -5101,6 +5149,11 @@ fn inline_process_procedure_call(
         return None;
     }
 
+    if let Some(after) = cfg_calls::run_procedure_body(
+        function, callee, arguments, call_span, block, process, context,
+    ) {
+        return Some(after);
+    }
     let mut bindings = Vec::new();
     let receiver_types = receiver
         .and_then(|receiver| process_value_type(receiver, context))
@@ -5188,7 +5241,12 @@ fn inline_process_procedure_call(
         *value = converted;
         let written = function_writes_parameter(function, parameter) || owned;
         if !written {
-            *value = ranges::declared(*value, parameter.and_then(|p| p.ty.as_ref()), context);
+            *value = ranges::declared(
+                *value,
+                parameter.and_then(|p| p.ty.as_ref()),
+                process,
+                context,
+            );
         }
         *value = capture_parameter_argument(*value, written, context, process, block);
     }
@@ -5784,7 +5842,7 @@ fn assign_construct_fields(
                 }
             }
         }
-        let value = ranges::laid_out(value, &field_layout, context);
+        let value = ranges::laid_out(value, &field_layout, process, context);
         let semantics = process_place_assignment(place, context.process_ir)?;
         process.blocks[block.0 as usize]
             .instructions
@@ -6714,20 +6772,22 @@ fn field_layout<'a>(
         .map(|candidate| &candidate.layout)
 }
 
-/// The layout of a `Vec` or `String` field read (`q.items`): its runtime
-/// handle, an unranged array. A field typed as an unsized array but laid out
-/// with a length (`payload: unsigned<8>[N]` at `N = 3`) is not one.
-fn store_field_layout<'a>(
+/// The layout of a `Vec` or `String` read from a field (`q.items`) or a local:
+/// its runtime handle, an unranged array. A field typed as an unsized array but
+/// laid out with a length (`payload: unsigned<8>[N]` at `N = 3`) is not one.
+fn store_layout<'a>(
     value: ProcessValueId,
     process: &'a ProcessCfg,
     process_ir: &'a ProcessIr,
 ) -> Option<&'a crate::ir::SourceLayout> {
-    let ProcessValueKind::Field { base, field } = &process_ir.values.get(value.0 as usize)?.kind
-    else {
-        return None;
+    let layout = match &process_ir.values.get(value.0 as usize)?.kind {
+        ProcessValueKind::Field { base, field } => field_layout(*base, field, process, process_ir),
+        ProcessValueKind::Local { process: of, local } if *of == process.id => {
+            process.locals.get(local.0 as usize)?.layout.as_ref()
+        }
+        _ => None,
     };
-    field_layout(*base, field, process, process_ir)
-        .filter(|layout| matches!(layout.kind, LayoutKind::Array { range: None, .. }))
+    layout.filter(|layout| matches!(layout.kind, LayoutKind::Array { range: None, .. }))
 }
 
 fn process_value_source_layout(
@@ -7014,7 +7074,7 @@ fn checked_range(
         let bound = label(bound, context);
         push_value(
             span,
-            None,
+            bool_type(context.resolved),
             Some(1),
             ProcessValueKind::Binary {
                 operation,
@@ -7030,7 +7090,7 @@ fn checked_range(
     let valid = match (above, below) {
         (Some(above), Some(below)) => push_value(
             span,
-            None,
+            bool_type(context.resolved),
             Some(1),
             ProcessValueKind::Binary {
                 operation: ProcessBinaryOp::And,
@@ -7232,7 +7292,7 @@ fn same_constant(ir: &ProcessIr, value: ProcessValueId, other: ProcessValueId) -
 /// How far lowering has filled each table that holds what it built: an
 /// expression whose lowering moved only the first, the values, left nothing
 /// behind that refers to them.
-fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 14] {
+fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 15] {
     let ir = &*context.process_ir;
     [
         ir.values.len(),
@@ -7249,6 +7309,7 @@ fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 14] {
         context.self_formats.len(),
         context.inline_value_locals.iter().map(Vec::len).sum(),
         context.inline_value_branches.iter().map(Vec::len).sum(),
+        context.called_bodies.borrow().bodies.len(),
     ]
 }
 
@@ -7258,7 +7319,7 @@ fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 14] {
 fn repeated_literal(
     value: ProcessValueId,
     earlier: &[ProcessValueId],
-    before: [usize; 14],
+    before: [usize; 15],
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
     let after = lowering_marks(context);
@@ -9649,7 +9710,7 @@ fn match_metavalue_warning(
     context: &mut LoweringContext<'_>,
     block: ProcessBlockId,
 ) -> Option<()> {
-    if !matches!(process.activation, ProcessActivation::TimeZero) {
+    if !bodies::warns(process, context) {
         return None;
     }
     let _ = scrutinee_type;
@@ -10945,7 +11006,7 @@ fn store_element_type(
     let store = process_value_type(receiver, context)
         .filter(concrete)
         .or_else(|| {
-            let layout = store_field_layout(receiver, process, context.process_ir)?;
+            let layout = store_layout(receiver, process, context.process_ir)?;
             process_type_from_layout(layout, context.functions).filter(concrete)
         })?;
     runtime_array_element(Some(&store)).cloned()
@@ -11416,7 +11477,7 @@ fn process_method_owner(
         .or_else(|| {
             // A runtime store in a generic body can still have an open
             // element type in the checker. Its storage supplies that shape.
-            let layout = store_field_layout(receiver, process, context.process_ir)?;
+            let layout = store_layout(receiver, process, context.process_ir)?;
             process_impl_owner(
                 &process_type_from_layout(layout, context.functions)?,
                 context,
@@ -13572,6 +13633,7 @@ fn lower_process_host_call(
         | ProcessHostValueOp::ArrayStore
         | ProcessHostValueOp::ArrayCopy
         | ProcessHostValueOp::ArraySlice
+        | ProcessHostValueOp::ArrayInRange
         | ProcessHostValueOp::ArrayPush
         | ProcessHostValueOp::ReadSymbols
         | ProcessHostValueOp::ArrayFrom
@@ -14412,6 +14474,7 @@ fn runtime_array_copy(
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayInRange
                 | ProcessHostValueOp::ArrayFrom,
             ..
         }
@@ -14638,9 +14701,7 @@ fn process_value_is_runtime_string(
             process_value_is_runtime_string(*operand, process, context)
         }
         // A `Vec` or `String` field (`q.items`) is its handle.
-        ProcessValueKind::Field { .. } => {
-            store_field_layout(id, process, context.process_ir).is_some()
-        }
+        ProcessValueKind::Field { .. } => store_layout(id, process, context.process_ir).is_some(),
         // So is an element of a fixed array of them, `sa[0]` of a
         // `[String; 2]` (#871).
         ProcessValueKind::Index { base, index } => holds_handles(*base, *index, context),
@@ -14667,6 +14728,7 @@ fn process_value_is_runtime_string(
                 | ProcessHostValueOp::ReadArray
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayInRange
                 | ProcessHostValueOp::ArrayPush
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayFrom
@@ -15227,7 +15289,7 @@ fn inline_selected_function(
     let mut arguments = arguments.to_vec();
     let declared = (function.params.iter()).filter(|parameter| !parameter.is_self);
     for (argument, parameter) in arguments.iter_mut().zip(declared) {
-        *argument = ranges::declared(*argument, parameter.ty.as_ref(), context);
+        *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
     }
     let result = selected_function_value(
         selected,
@@ -15238,7 +15300,12 @@ fn inline_selected_function(
         context,
         return_type,
     )?;
-    Some(ranges::declared(result, function.ret.as_ref(), context))
+    Some(ranges::declared(
+        result,
+        function.ret.as_ref(),
+        process,
+        context,
+    ))
 }
 
 /// The body of `selected` over arguments its parameters take, and the call of
@@ -15295,16 +15362,20 @@ fn selected_function_value(
         ));
         return None;
     }
-    let share = !recursive.is_empty()
-        || match function.inline {
-            ast::Inline::Always | ast::Inline::Hint => false,
-            ast::Inline::Never => true,
-            ast::Inline::Auto => context.process_ir.values.len() - first_value > SHARE_ABOVE_VALUES,
-        };
     let operands = receiver
         .into_iter()
         .chain(arguments.iter().copied())
         .collect::<Vec<_>>();
+    // Which of the others are worth making is decided on the finished design.
+    // One that expands to no more values than a call has never is.
+    let expanded = context.process_ir.values.len() - first_value;
+    let share = !recursive.is_empty()
+        || match function.inline {
+            ast::Inline::Always | ast::Inline::Hint => false,
+            ast::Inline::Never => true,
+            // The result, and the call that shows where it is from.
+            ast::Inline::Auto => expanded > operands.len() + 2,
+        };
     // Only a value the expansion built can stand for the call.
     if !share
         || (result.0 as usize) < first_value
@@ -15452,7 +15523,13 @@ fn shared_process_function(
     for (index, operand) in operands.iter().enumerate() {
         let value = &context.process_ir.values[operand.0 as usize];
         let (span, ty, width) = (value.span, value.ty.clone(), Some(widths[index]));
-        let layout = layouts[index].clone();
+        let mut layout = layouts[index].clone();
+        // A storage keeps an `integer<0..9>` in 4 bits; passed, it is whole.
+        if let Some(LayoutKind::Scalar { width, .. }) =
+            layout.as_mut().map(|layout| &mut layout.kind)
+        {
+            *width = widths[index];
+        }
         let parameter = push_value(
             span,
             ty,
@@ -15480,7 +15557,7 @@ fn shared_process_function(
         context,
         return_type,
     )
-    .filter(|result| standalone_body(function, first_value, *result, context));
+    .filter(|result| standalone_body(function, first_value, *result, process, context));
     let shared = match result {
         Some(result) => {
             // A shared function its body called was pushed while it expanded
@@ -15647,6 +15724,7 @@ fn standalone_body(
     function: &ast::FnDecl,
     first: usize,
     result: ProcessValueId,
+    process: &ProcessCfg,
     context: &LoweringContext<'_>,
 ) -> bool {
     // Its own recursive calls become calls of the shared copy being built.
@@ -15659,22 +15737,33 @@ fn standalone_body(
             .iter()
             .enumerate()
             .all(|(offset, value)| {
+                // A parameter is a value: `self::event` is of the signal passed.
+                let signal_state = matches!(
+                    &value.kind,
+                    ProcessValueKind::Attribute { attribute, .. } if attribute != "length"
+                );
+                // A parameter of a view's type may not say where its fields are.
+                let lost_field = matches!(&value.kind, ProcessValueKind::Field { base, field }
+                    if field_layout(*base, field, process, context.process_ir).is_none());
                 recursive.contains(&(first + offset))
-                    || !matches!(
-                        value.kind,
-                        ProcessValueKind::Signal { .. }
-                            | ProcessValueKind::Storage(_)
-                            | ProcessValueKind::StorageState { .. }
-                            | ProcessValueKind::Local { .. }
-                            | ProcessValueKind::ForeignCall { .. }
-                            | ProcessValueKind::HostCall { .. }
-                            | ProcessValueKind::Call { .. }
-                            | ProcessValueKind::CheckedIndex { .. }
-                            | ProcessValueKind::Invalid
-                    ) && !crate::ir::process::any_process_value_dependency(
-                        &value.kind,
-                        |dependency| (dependency.0 as usize) < first,
-                    )
+                    || !signal_state
+                        && !lost_field
+                        && !matches!(
+                            value.kind,
+                            ProcessValueKind::Signal { .. }
+                                | ProcessValueKind::Storage(_)
+                                | ProcessValueKind::StorageState { .. }
+                                | ProcessValueKind::Local { .. }
+                                | ProcessValueKind::ForeignCall { .. }
+                                | ProcessValueKind::HostCall { .. }
+                                | ProcessValueKind::Call { .. }
+                                | ProcessValueKind::CheckedIndex { .. }
+                                | ProcessValueKind::Invalid
+                        )
+                        && !crate::ir::process::any_process_value_dependency(
+                            &value.kind,
+                            |dependency| (dependency.0 as usize) < first,
+                        )
             })
 }
 
@@ -17769,7 +17858,7 @@ fn inline_value_statements(
             } else {
                 value
             };
-            let value = ranges::declared(value, declaration.ty.as_ref(), context);
+            let value = ranges::declared(value, declaration.ty.as_ref(), process, context);
             let definition = context.resolved.declared(declaration.name.span)?;
             context.value_bindings.last_mut()?.insert(definition, value);
             let layout = process_binding_layout(
@@ -19528,7 +19617,8 @@ fn value_ref_with_type_inner(
                             ty.clone()
                                 .filter(|ty| !matches!(ty, crate::types::Ty::Error))
                         });
-                        return push_value(
+                        let layout = operand_source_layout(base, process, context);
+                        let slice = push_value(
                             span,
                             sliced,
                             Some(64),
@@ -19538,6 +19628,8 @@ fn value_ref_with_type_inner(
                             },
                             context,
                         );
+                        context.process_ir.value_layouts[slice.0 as usize] = layout;
+                        return slice;
                     }
                     let index_span = ast::expr_span(index);
                     let index = value_ref_with_type(
@@ -20110,7 +20202,20 @@ fn value_ref_with_type_inner(
                     .map(|argument| context.typed.expr_type(ast::expr_span(argument)).cloned())
                     .collect(),
             };
-            let arguments = lower_call_arguments(args, &declared, receiver, process, context);
+            let mut arguments = lower_call_arguments(args, &declared, receiver, process, context);
+            // A call of a function in itself stays one: what it passes is
+            // checked here, where any other is as it is expanded.
+            if let Some(function) = function.filter(|function| {
+                (context.inline_functions.iter()).any(|active| active.declaration == function.span)
+            }) {
+                let parameters = (function.params.iter()).filter(|parameter| !parameter.is_self);
+                for (argument, parameter) in arguments.iter_mut().zip(parameters) {
+                    if !function_writes_parameter(function, Some(parameter)) {
+                        let ty = parameter.ty.as_ref();
+                        *argument = ranges::declared(*argument, ty, process, context);
+                    }
+                }
+            }
             // A deferred call must own the result shape even if no value
             // inlining occurred (for example, recursive fixed-array returns).
             let bare = match ty.as_ref() {
@@ -20747,6 +20852,12 @@ fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
     context.shared_calls.retain(|_, value| kept(value));
     context.process_ir.values.truncate(length);
     context.process_ir.value_layouts.truncate(length);
+    let mut called = context.called_bodies.borrow_mut();
+    let bodies = called.ends.partition_point(|end| *end <= length);
+    called.ends.truncate(bodies);
+    called.bodies.truncate(bodies);
+    (called.known).retain(|_, body| body.is_none_or(|body| (body as usize) < bodies));
+    drop(called);
     // Shared bodies and recorded calls built in the removed range go too.
     // Bodies are appended as they complete, so only a tail is ever removed.
     let process_ir = &mut *context.process_ir;
@@ -21592,8 +21703,8 @@ fn source_value_width(
         | ProcessValueKind::ForeignCall { .. }
         | ProcessValueKind::HostCall { .. }
         | ProcessValueKind::Format { .. } => Some(64),
-        // Made by the native backend, of a value that has its width.
-        ProcessValueKind::SharedCall { .. } => None,
+        // Made of a value that has its width.
+        ProcessValueKind::BodyCall { .. } | ProcessValueKind::SharedCall { .. } => None,
         ProcessValueKind::Suffixed { number, .. } => match number {
             ProcessNumber::Integer(_) | ProcessNumber::Real(_) => Some(64),
         },
@@ -22318,12 +22429,16 @@ mod tests {
             shown_calls: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
+            called_bodies: &Default::default(),
+            building_body: false,
+            only_body: None,
             recursive_calls: &std::cell::RefCell::new(vec![]),
             rejected: &std::cell::RefCell::new(vec![]),
             self_calls: &std::cell::RefCell::new(Default::default()),
             notes: &Default::default(),
             frames: vec![],
             frame_functions: Default::default(),
+            body_functions: Default::default(),
         };
         let ast::Item::Fn(function) = modules[0].items.last().unwrap() else {
             panic!("expected shape parameters");
@@ -22990,12 +23105,16 @@ mod tests {
             shown_calls: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
+            called_bodies: &Default::default(),
+            building_body: false,
+            only_body: None,
             recursive_calls: &std::cell::RefCell::new(Vec::new()),
             rejected: &std::cell::RefCell::new(Vec::new()),
             self_calls: &std::cell::RefCell::new(std::collections::HashSet::new()),
             notes: &std::cell::RefCell::new(SourceNotes::default()),
             frames: Vec::new(),
             frame_functions: Default::default(),
+            body_functions: Default::default(),
         };
 
         let result = inherit_receiver_layout(ProcessValueId(1), ProcessValueId(0), &mut context);

@@ -1256,16 +1256,7 @@ pub(super) fn latch_place_range_failure<'ctx>(
         .ok()?;
     // Whatever range failure was latched first, this write stops its
     // process.
-    let stop = match module.get_global(RANGE_STOP) {
-        Some(stop) => stop,
-        None => {
-            let stop = module.add_global(i32, None, RANGE_STOP);
-            stop.set_initializer(&i32.const_zero());
-            stop.set_linkage(inkwell::module::Linkage::Internal);
-            stop
-        }
-    }
-    .as_pointer_value();
+    let stop = process_stop(module);
     let stopped = builder
         .build_load(i32, stop, "pv.range.stopped")
         .ok()?

@@ -618,6 +618,36 @@ uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right) 
     return sx_runtime_string_register(bytes, values, length, "<string>");
 }
 
+/* `handle`, each of whose integers must lie in `low..high`; the integers of
+ * the arrays it holds, `depth` levels down. */
+uint64_t sx_runtime_array_in_range(uint64_t handle, uint64_t low, uint64_t high,
+                                   uint64_t depth, uint64_t offset, uint64_t width) {
+    if (!handle) return 0;
+    sx_runtime_string *string = sx_runtime_array_for(handle);
+    if (!string || !string->elements) return handle;
+    for (size_t element = 0; element < string->length; ++element) {
+        const uint64_t *words = &string->elements[element * string->element_words];
+        if (depth) {
+            sx_runtime_array_in_range(words[0], low, high, depth - 1, offset, width);
+            continue;
+        }
+        size_t word = (size_t)(offset / 64);
+        uint32_t shift = (uint32_t)(offset % 64);
+        uint32_t spare = (uint32_t)(64 - width);
+        uint64_t value = words[word] >> shift;
+        if (shift + width > 64) value |= words[word + 1] << (64 - shift);
+        /* A range below zero is of a signed field. */
+        value = (int64_t)low < 0 ? (uint64_t)((int64_t)(value << spare) >> spare)
+                                 : value << spare >> spare;
+        if ((int64_t)value < (int64_t)low || (int64_t)value > (int64_t)high) {
+            sx_set_error("value %lld is outside declared range %lld..%lld",
+                         (long long)value, (long long)low, (long long)high);
+            break;
+        }
+    }
+    return handle;
+}
+
 /* A runtime array from a fixed array's packed bits: `count` elements of
  * `width` bits each, element 0 in the lowest bits. */
 uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
@@ -2292,21 +2322,20 @@ static void sx_clear_frames(void) {
     sx_frame_stack_count = 0;
 }
 
+/* What the commit runs, the wiring, has the last stack together: none of it
+ * waits with a frame in use. */
 static sx_frame_stack *sx_current_frames(void) {
-    if (sx_current_process >= sx_process_count) {
-        sx_set_error("a frame stack is used outside a process");
-        return 0;
-    }
+    const size_t own = sx_current_process < sx_process_count ? sx_current_process
+                                                             : sx_process_count;
     if (!sx_frame_stacks) {
-        sx_frame_stacks = calloc(sx_process_count ? sx_process_count : 1,
-                                 sizeof(sx_frame_stack));
+        sx_frame_stacks = calloc((size_t)sx_process_count + 1, sizeof(sx_frame_stack));
         if (!sx_frame_stacks) {
             sx_set_error("cannot allocate frame stacks");
             return 0;
         }
-        sx_frame_stack_count = sx_process_count;
+        sx_frame_stack_count = (size_t)sx_process_count + 1;
     }
-    return &sx_frame_stacks[sx_current_process];
+    return &sx_frame_stacks[own];
 }
 
 uint64_t sx_runtime_frame_push(const uint64_t *words, uint32_t count) {

@@ -142,3 +142,33 @@ impl T {
         "{text}"
     );
 }
+
+/// The stop is the test's own. It stayed set for the next one, which ended at
+/// its first check and passed whatever came after it. A run of NVC or GHDL
+/// has one top, so nothing of a failed run reaches another there either.
+#[test]
+fn a_stop_does_not_reach_the_next_test() {
+    if !have_clang() {
+        return;
+    }
+    let text = run(
+        "next",
+        "module m;
+#[test] entity A {}
+impl A { process { let k: integer<0..3> = 0; for i in 1..9 { k = i; } } }
+#[test] entity B {}
+impl B {
+    process {
+        for i in 2..4 { print!(\"{}\", 12 / i); }
+        assert!(1 == 2, \"B ran to its end\");
+    }
+}
+",
+    );
+    assert!(
+        text.contains("`k` left its range 0..3 (it was 4)"),
+        "{text}"
+    );
+    assert!(text.contains("6\n4\n3\n"), "{text}");
+    assert!(text.contains("B ran to its end"), "{text}");
+}

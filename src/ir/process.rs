@@ -296,6 +296,14 @@ pub enum ProcessActivation {
         /// Storage objects or signals whose change wakes the process.
         sensitivity: Vec<ProcessSensitivity>,
     },
+    /// Never by the scheduler: this is the body of a function, which each
+    /// [`ProcessValueKind::BodyCall`] of it runs to its `return`.
+    Called {
+        /// The locals a call gives their values, in signature order.
+        parameters: Vec<ProcessLocalId>,
+        /// The local whose value its `return` gives.
+        result: ProcessLocalId,
+    },
 }
 
 /// What a process is of the source.
@@ -499,7 +507,7 @@ pub enum ProcessRuntimeOp {
 }
 
 /// A value returned by a design-independent simulation host service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessHostValueOp {
     /// One raw deterministic 64-bit random word.
     Random,
@@ -560,6 +568,11 @@ pub enum ProcessHostValueOp {
     /// `xs[left..right]` of a runtime string or array, as a new one: the
     /// handle and the inclusive bounds; a descending range reverses.
     ArraySlice,
+    /// A runtime array whose elements lie in a range, or a failure: the
+    /// handle, which is the result, the range's bounds, how many levels of
+    /// runtime arrays it holds, whose elements are the ones checked, and the
+    /// first bit and the width of the integer in each.
+    ArrayInRange,
     /// A runtime array's text, `[a, b]`, as a runtime string: the handle,
     /// how each element reads (0 signed, 1 unsigned, 2 `real`, 3 `Char`, 4 a
     /// runtime string, 5 `Bool`), its width in bits, and 1 for `{:?}`.
@@ -567,7 +580,7 @@ pub enum ProcessHostValueOp {
 }
 
 /// One normalized piece of a runtime message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessFormatPart {
     /// Literal text, with escaped braces already reduced.
     Text(String),
@@ -599,7 +612,7 @@ pub enum ProcessFormatPart {
 }
 
 /// How a Process value is presented by the simulation runtime.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessDisplayKind {
     /// Unsigned arbitrary-width decimal.
     Unsigned,
@@ -630,7 +643,7 @@ pub struct ProcessMatchArm {
 }
 
 /// A match pattern, lowered to the shapes the CFG needs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessPattern {
     /// `_` — matches anything.
     Wildcard,
@@ -801,7 +814,7 @@ pub struct ProcessValue {
 
 /// Non-executable source bindings retained by a value-shaped inline call.
 /// A pruned binding has no value; inspection must not make it executable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessValueBinding {
     /// Source spelling.
     pub name: String,
@@ -828,7 +841,7 @@ impl ProcessValueBinding {
 }
 
 /// Source identity of one expansion, including calls returning an existing value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessValueInline {
     /// Qualified function spelling.
     pub name: String,
@@ -865,7 +878,7 @@ pub enum ProcessSignalState {
 }
 
 /// A numeric literal's source-independent magnitude.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessNumber {
     /// An arbitrary-width unsigned magnitude, least-significant word first.
     Integer(Vec<u64>),
@@ -874,7 +887,7 @@ pub enum ProcessNumber {
 }
 
 /// A unary operation after parsing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessUnaryOp {
     /// Arithmetic negation.
     Neg,
@@ -897,7 +910,7 @@ pub enum ProcessUnaryOp {
 }
 
 /// A binary operation after precedence has already shaped the expression tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessBinaryOp {
     /// Addition.
     Add,
@@ -984,7 +997,7 @@ pub enum ProcessBinaryOp {
 }
 
 /// A value-producing match arm.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessValueMatchArm {
     /// Pattern selecting this value.
     pub pattern: ProcessPattern,
@@ -995,7 +1008,7 @@ pub struct ProcessValueMatchArm {
 }
 
 /// One field or positional element of a constructed aggregate.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessAggregateField {
     /// Explicit field name, or `None` for a positional connection.
     pub name: Option<String>,
@@ -1006,7 +1019,7 @@ pub struct ProcessAggregateField {
 }
 
 /// Executable value forms used by process CFGs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessValueKind {
     /// A numeric literal without a language width ceiling.
     Number(ProcessNumber),
@@ -1234,6 +1247,15 @@ pub enum ProcessValueKind {
         arguments: Vec<ProcessValueId>,
         /// Whether macro-shaped lazy syntax was used.
         bang: bool,
+    },
+    /// A call that runs the body of a function with control flow of its own,
+    /// each activation with its own locals. Only ever the initializer of a
+    /// local, so it runs once, where it is written.
+    BodyCall {
+        /// The body, activated as [`ProcessActivation::Called`].
+        body: ProcessId,
+        /// The values of its parameters, in order.
+        arguments: Vec<ProcessValueId>,
     },
     /// A normalized foreign C call with its scalar ABI made explicit.
     ForeignCall {
@@ -1514,6 +1536,45 @@ pub(crate) fn arena_constant_integer_with_layouts(
 }
 
 impl ProcessIr {
+    /// Whether the body `id` calls itself, by itself or through others.
+    #[cfg(feature = "llvm")]
+    pub(crate) fn body_recurs(&self, id: ProcessId) -> bool {
+        let mut seen = vec![false; self.processes.len()];
+        let mut pending = vec![id];
+        while let Some(at) = pending.pop() {
+            let blocks = &self.processes[at.0 as usize].blocks;
+            for instruction in blocks.iter().flat_map(|block| &block.instructions) {
+                match self.body_call(instruction) {
+                    Some((body, _)) if body == id => return true,
+                    Some((body, _)) if !std::mem::replace(&mut seen[body.0 as usize], true) => {
+                        pending.push(body);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// The body `instruction` calls, and with what: a call is only ever what
+    /// a declaration starts with, so it is made once, where it is written.
+    pub(crate) fn body_call(
+        &self,
+        instruction: &ProcessInstruction,
+    ) -> Option<(ProcessId, &[ProcessValueId])> {
+        let ProcessInstruction::Declare {
+            initializer: Some(call),
+            ..
+        } = instruction
+        else {
+            return None;
+        };
+        match &self.values.get(call.0 as usize)?.kind {
+            ProcessValueKind::BodyCall { body, arguments } => Some((*body, arguments)),
+            _ => None,
+        }
+    }
+
     /// First-seen distinct signal reads of one canonical value graph. Walk
     /// arena identities once rather than recursively expanding a shared DAG.
     /// Malformed dependencies fail closed even before Design validation.
@@ -2158,6 +2219,17 @@ impl ProcessIr {
                         )),
                     }
                 }
+                ProcessValueKind::BodyCall { body, arguments } => {
+                    let called = self.processes.get(body.0 as usize);
+                    if !called.is_some_and(|called| {
+                        matches!(&called.activation, ProcessActivation::Called { parameters, .. }
+                            if parameters.len() == arguments.len())
+                    }) {
+                        issues.push(format!(
+                            "process value {id:?} calls {body:?}, which takes no such call"
+                        ));
+                    }
+                }
                 ProcessValueKind::BitSlice { high, low, .. } if low > high => {
                     issues.push(format!(
                         "process value {:?} has slice bounds low {} above high {}",
@@ -2224,6 +2296,7 @@ impl ProcessIr {
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArraySlice => 3,
                         ProcessHostValueOp::ArrayText => 4,
+                        ProcessHostValueOp::ArrayInRange => 6,
                     } =>
                 {
                     issues.push(format!(
@@ -2651,6 +2724,7 @@ fn try_for_each_process_value_dependency(
         }
         ProcessValueKind::ForeignCall { arguments, .. }
         | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::BodyCall { arguments, .. }
         | ProcessValueKind::SharedCall { arguments, .. } => {
             arguments.iter().try_for_each(|id| visit(*id))
         }
@@ -2744,6 +2818,7 @@ pub(crate) fn remap_process_value_dependencies(
         }
         ProcessValueKind::ForeignCall { arguments, .. }
         | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::BodyCall { arguments, .. }
         | ProcessValueKind::SharedCall { arguments, .. } => arguments.iter_mut().for_each(remap),
         ProcessValueKind::Format { parts } => {
             for part in parts {

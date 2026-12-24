@@ -30,7 +30,9 @@ pub(super) fn normalized_value_width(
         | ProcessValueKind::HostCall { .. }
         | ProcessValueKind::Format { .. } => Some(64),
         ProcessValueKind::BitString { width, .. } => Some(*width),
-        ProcessValueKind::Parameter { .. } | ProcessValueKind::SharedCall { .. } => value.bit_width,
+        ProcessValueKind::Parameter { .. }
+        | ProcessValueKind::BodyCall { .. }
+        | ProcessValueKind::SharedCall { .. } => value.bit_width,
         ProcessValueKind::Char(_) => Some(1),
         ProcessValueKind::Signal {
             state: ProcessSignalState::Event,
