@@ -731,15 +731,8 @@ impl<'a> Lowering<'a> {
                         Some(ast::Direction::Out) => (parent, child),
                         _ => (child, parent),
                     };
-                    let ctx = self.next_ctx_at(span);
-                    self.hardware.drivers.push(Driver {
-                        span: self.cur_span,
-                        target,
-                        cond: None,
-                        expr: Expr::Current(source),
-                        ctx,
-                        part: Vec::new(),
-                    });
+                    self.next_ctx_at(span);
+                    self.connect_whole(target, source);
                 }
             }
         }

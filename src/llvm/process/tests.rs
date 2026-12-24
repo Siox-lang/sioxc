@@ -2128,7 +2128,6 @@ fn guarded_writes_share_pure_values_through_dominators() {
         else_block: ProcessBlockId(else_block),
     };
     let mut process = scheduled_process(0, &[]);
-    process.region = ProcessRegion::Combinational;
     process.blocks = vec![
         block(0, Vec::new(), branch(1, 2)),
         block(

@@ -1,6 +1,5 @@
 //! Canonical companion-plane construction from source-owned logic encodings.
 
-use super::super::element_order::bits_of;
 use super::*;
 use crate::ir::storage::{group_mask, group_parts, CODE_BITS, CODE_GROUPS, GROUPS};
 
@@ -690,6 +689,25 @@ fn low_bits(bits: u32) -> Vec<u64> {
         *words.last_mut().expect("a word") = (1 << (bits % 64)) - 1;
     }
     words
+}
+
+/// The bits `hi..=lo` of little-endian words.
+fn bits_of(words: &[u64], hi: u32, lo: u32) -> Vec<u64> {
+    let word = |at: usize| words.get(at).copied().unwrap_or(0);
+    let width = hi - lo + 1;
+    (0..width.div_ceil(64))
+        .map(|index| {
+            let (at, shift) = ((lo / 64 + index) as usize, lo % 64);
+            let mut bits = word(at) >> shift;
+            if shift != 0 {
+                bits |= word(at + 1) << (64 - shift);
+            }
+            match width - index * 64 {
+                left @ 1..=63 => bits & ((1 << left) - 1),
+                _ => bits,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -3,180 +3,65 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
-    /// Combinational-loop lint (W-P010): a combinational signal whose value
-    /// depends on itself through only combinational drivers is a zero-delay
-    /// cycle with no register to break it — it has no well-defined settled
-    /// value (the engines stop it at an arbitrary point). Event-block
-    /// (sequential) targets break a cycle, so only comb→comb edges count.
+    /// Combinational-loop lint (W-P010): what a write gives a signal depends
+    /// on itself through continuous writes only, a zero-delay cycle with no
+    /// register to break it, so it has no settled value. A clocked write
+    /// holds: no loop runs through it.
+    ///
+    /// Judged element by element: a write depends on the writes of the bits it
+    /// reads, so `x[i] = x[i - 1] xor a[i]` is a chain, not a loop. Of a loop
+    /// through logic the connections on it are not named beside that logic; one
+    /// of connections alone is theirs.
     pub(super) fn lint_combinational_loops(&mut self) {
-        use std::collections::{BTreeSet, HashMap, HashSet};
-        // Signals driven combinationally, and for each its comb dependencies
-        // (reads that are themselves combinational targets).
-        let comb_targets: HashSet<u32> = self
-            .hardware
-            .drivers
-            .iter()
-            .map(|write| write.target.0)
-            .collect();
-        let parts = self.partly_driven();
-        let mut deps: HashMap<u32, Vec<u32>> = HashMap::new();
-        for write in &self.hardware.drivers {
-            let mut reads = Vec::new();
-            for value in write.cond.iter().chain([&write.expr]) {
-                self.continuous_reads(value, &parts, &mut reads);
-            }
-            reads.retain(|read| comb_targets.contains(read));
-            deps.entry(write.target.0).or_default().extend(reads);
+        use std::collections::BTreeSet;
+        struct Node<'f> {
+            write: &'f crate::ir::item_facts::ItemWrite,
+            copy: bool,
         }
-        // A signal on a cycle can reach itself. Report each such signal once.
-        let reaches_self = |start: u32| -> bool {
-            let mut stack = deps.get(&start).cloned().unwrap_or_default();
-            let mut seen: HashSet<u32> = HashSet::new();
-            while let Some(n) = stack.pop() {
-                if n == start {
-                    return true;
-                }
-                if seen.insert(n) {
-                    if let Some(next) = deps.get(&n) {
-                        stack.extend(next.iter().copied());
-                    }
-                }
-            }
-            false
-        };
-        let mut looped: BTreeSet<u32> = BTreeSet::new();
-        for &t in &comb_targets {
-            if reaches_self(t) {
-                looped.insert(self.element_of.get(&t).copied().unwrap_or(t));
-            }
-        }
-        for t in looped {
-            let signal = &self.out.signals[t as usize];
-            let path = signal.path.clone();
-            self.sink.emit(
-                crate::diag::Diagnostic::warning(format!(
-                    "`{path}` is in a combinational loop — its value depends on itself \
-                     with no register in the path, so it has no settled value"
-                ))
-                .with_code(crate::diag::codes::COMBINATIONAL_LOOP)
-                .at(signal.declaration_span)
-                .help("break the loop with a clocked register, or an unconditional default"),
-            );
-        }
-    }
-
-    /// The combinational-loop lint (W-P010) for loops through what the
-    /// procedural items write, which the design does not run as drivers.
-    /// They are judged element by element: a write depends on the writes of
-    /// the bits it reads, so `x[i] = x[i - 1] xor a[i]` is a chain, not a
-    /// loop, as the drivers' separated elements are.
-    pub(super) fn lint_procedural_loops(&mut self) {
-        use std::collections::{BTreeSet, HashSet};
-        // A clocked write holds: no loop runs through it.
-        let items: Vec<item_writes::Written> = (self.item_written().into_iter())
-            .filter(|write| !write.clocked)
-            .collect();
-        if items.is_empty() {
-            return;
-        }
-        // The design's drivers, with combined elements apart and without
-        // the stand-ins for procedural items, then the items' own writes.
-        let standing = |driver: &&Driver| {
-            !self.standin_contexts.contains(&driver.ctx)
-                && !self.combined_contexts.contains(&driver.ctx)
-        };
-        let drivers: Vec<&Driver> = (self.hardware.drivers.iter())
-            .chain(&self.combined.drivers)
-            .filter(standing)
-            .collect();
-        let live = drivers.len();
-        let width = |signal: u32| self.out.signals[signal as usize].width.max(1);
-        let whole = |target: SignalId, part: &[(u32, u32)]| match part {
-            [] => vec![(width(target.0) - 1, 0)],
-            part => part.to_vec(),
-        };
-        let writes: Vec<(u32, Vec<(u32, u32)>)> = (drivers.iter())
-            .map(|driver| (driver.target.0, whole(driver.target, &driver.part)))
-            .chain((items.iter()).map(|write| (write.target.0, whole(write.target, &write.part))))
+        let writes: Vec<Node<'_>> = (self.item_facts.iter())
+            .zip(&self.out.procedural_items)
+            .flat_map(|(facts, item)| {
+                let copy = matches!(item.body, ItemBody::Copy { .. });
+                (facts.writes.iter()).map(move |write| Node { write, copy })
+            })
+            .filter(|node| !node.write.clocked)
             .collect();
         let mut writers: HashMap<u32, Vec<usize>> = HashMap::new();
-        for (index, (target, _)) in writes.iter().enumerate() {
-            writers.entry(*target).or_default().push(index);
+        for (index, node) in writes.iter().enumerate() {
+            writers.entry(node.write.signal.0).or_default().push(index);
         }
-        // What each write reads continuously, by bits: not what a signal
-        // holds, and not an event's history.
-        let arena = self.source_values.borrow();
-        let reads = |driver: &Driver| {
-            let mut parts = Vec::new();
-            let mut pending: Vec<ProcessValueId> = (driver.cond.iter())
-                .chain([&driver.expr])
-                .map(element_order::canonical)
-                .collect();
-            let mut seen = HashSet::new();
-            while let Some(id) = pending.pop() {
-                if arena.holds.contains(&id) || !seen.insert(id) {
-                    continue;
-                }
-                if let Some(part) = element_order::signal_part(&arena.ir, id) {
-                    parts.push(part);
-                    continue;
-                }
-                let kind = &arena.ir.values[id.0 as usize].kind;
-                if let ProcessValueKind::Signal {
-                    signals,
-                    state: ProcessSignalState::Current,
-                } = kind
-                {
-                    parts.extend(signals.iter().map(|s| (s.0, width(s.0) - 1, 0)));
-                }
-                for_each_process_value_dependency(kind, |child| pending.push(child));
-            }
-            parts
-        };
-        // An item's writes, in the order of `items`: each with what its
-        // process found it to read.
-        let item_reads = (self.item_facts.iter())
-            .flat_map(|facts| facts.writes.iter())
-            .filter(|write| !write.clocked)
-            .map(|write| write.reads.clone());
-        let read: Vec<Vec<(u32, u32, u32)>> = (drivers.iter())
-            .map(|driver| reads(driver))
-            .chain(item_reads)
-            .collect();
-        let edges: Vec<Vec<usize>> = (read.iter())
-            .map(|read| {
+        let edges: Vec<BTreeSet<usize>> = (writes.iter())
+            .map(|node| {
                 let mut next = BTreeSet::new();
-                for &(signal, hi, lo) in read {
-                    for &writer in writers.get(&signal).into_iter().flatten() {
-                        if (writes[writer].1.iter()).any(|&(h, l)| l <= hi && lo <= h) {
-                            next.insert(writer);
-                        }
-                    }
+                for &(signal, hi, lo) in &node.write.reads {
+                    next.extend(
+                        (writers.get(&signal).into_iter().flatten()).filter(|&&writer| {
+                            let (h, l) = writes[writer].write.bits;
+                            l <= hi && lo <= h
+                        }),
+                    );
                 }
-                next.into_iter().collect()
+                next
             })
             .collect();
-        drop(arena);
-        // A write on a cycle reaches itself; one through a procedural item's
-        // writes is this lint's to report.
         let reaches_self = |start: usize| {
-            let (mut stack, mut seen) = (edges[start].clone(), HashSet::new());
+            let (mut stack, mut seen) = (vec![start], HashSet::new());
             while let Some(at) = stack.pop() {
-                if at == start {
-                    return true;
-                }
-                if seen.insert(at) {
-                    stack.extend(&edges[at]);
+                for &next in &edges[at] {
+                    if next == start {
+                        return true;
+                    }
+                    if (writes[next].copy || !writes[start].copy) && seen.insert(next) {
+                        stack.push(next);
+                    }
                 }
             }
             false
         };
-        let mut looped = BTreeSet::new();
-        for (index, (target, _)) in writes.iter().enumerate().skip(live) {
-            if reaches_self(index) {
-                looped.insert(self.element_of.get(target).copied().unwrap_or(*target));
-            }
-        }
+        let looped: BTreeSet<u32> = (writes.iter().enumerate())
+            .filter(|(index, _)| reaches_self(*index))
+            .map(|(_, node)| node.write.signal.0)
+            .collect();
         for signal in looped {
             let signal = &self.out.signals[signal as usize];
             let path = signal.path.clone();
@@ -193,18 +78,9 @@ impl<'a> Lowering<'a> {
     }
 
     /// Undriven-output lint (W-P011): a plain `out` port (non-bus, non-`inout`,
-    /// non-extern) with no combinational driver and no event-block update is
-    /// never driven inside its entity — its value is stuck at the reset default.
+    /// non-extern) that no item writes, continuously or clocked, is never driven inside its entity — its value is stuck at the reset default.
     pub(super) fn lint_undriven_outputs(&mut self) {
-        let mut driven: std::collections::HashSet<u32> = self.procedural_driven.clone();
-        for d in &self.hardware.drivers {
-            driven.insert(d.target.0);
-        }
-        for eb in &self.hardware.event_blocks {
-            for u in &eb.updates {
-                driven.insert(u.target.0);
-            }
-        }
+        let driven = std::mem::take(&mut self.procedural_driven);
         let ports = std::mem::take(&mut self.plain_out_ports);
         let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for sig in ports {
@@ -239,25 +115,8 @@ impl<'a> Lowering<'a> {
     /// behavior. Root locals are excluded because an external harness
     /// reads them outside the hardware IR.
     pub(super) fn lint_unused_signals(&mut self) {
-        let mut reads = Vec::new();
-        for write in &self.hardware.drivers {
-            if let Some(condition) = &write.cond {
-                read_set(condition, &mut reads);
-            }
-            read_set(&write.expr, &mut reads);
-        }
-        for event in &self.hardware.event_blocks {
-            read_set(&event.condition, &mut reads);
-            for write in &event.updates {
-                if let Some(condition) = &write.cond {
-                    read_set(condition, &mut reads);
-                }
-                read_set(&write.expr, &mut reads);
-            }
-        }
-        // What a procedural item reads and writes is found from its process.
-        let read: std::collections::HashSet<u32> = (reads.into_iter().map(|id| id.0))
-            .chain((self.item_facts.iter()).flat_map(|facts| facts.reads.iter().copied()))
+        let read: std::collections::HashSet<u32> = (self.item_facts.iter())
+            .flat_map(|facts| facts.reads.iter().copied())
             .collect();
         let driven: std::collections::HashSet<u32> = (self.written().iter())
             .map(|write| write.target.0)
@@ -961,7 +820,7 @@ impl<'a> Lowering<'a> {
         {
             return;
         }
-        self.push_item(span, None, label, bindings, instances);
+        self.push_item(span, ItemBody::Source, label, bindings, instances);
     }
 
     /// Hand the assignment of `value` to `target` that a port connection is
@@ -981,23 +840,36 @@ impl<'a> Lowering<'a> {
         };
         match self.test_wiring {
             true => {
-                let item = self.item(span, Some(assignment), None, Vec::new(), Vec::new());
+                let body = ItemBody::Connection(Box::new(assignment));
+                let item = self.item(span, body, None, Vec::new(), Vec::new());
                 self.out.test_connections.push(item);
             }
-            false => self.push_item(span, Some(assignment), None, Vec::new(), Vec::new()),
+            false => {
+                let body = ItemBody::Connection(Box::new(assignment));
+                self.push_item(span, body, None, Vec::new(), Vec::new());
+            }
         }
         self.cur_ctx = saved;
+    }
+
+    /// Connect a whole port to a whole signal: `to` has the value of `from`,
+    /// in the current driver context.
+    pub(super) fn connect_whole(&mut self, to: SignalId, from: SignalId) {
+        let span = (self.ctx_span.get(&self.cur_ctx).copied())
+            .unwrap_or(self.out.signals[to.0 as usize].declaration_span);
+        let body = ItemBody::Copy { to, from };
+        self.push_item(span, body, None, Vec::new(), Vec::new());
     }
 
     fn push_item(
         &mut self,
         span: crate::diag::Span,
-        connection: Option<ast::Stmt>,
+        body: ItemBody,
         label: Option<String>,
         bindings: Vec<(String, i64)>,
         instances: Vec<(String, String)>,
     ) {
-        let item = self.item(span, connection, label, bindings, instances);
+        let item = self.item(span, body, label, bindings, instances);
         self.out.procedural_items.push(item);
         self.item_contexts.push(self.cur_ctx);
     }
@@ -1005,7 +877,7 @@ impl<'a> Lowering<'a> {
     fn item(
         &self,
         span: crate::diag::Span,
-        connection: Option<ast::Stmt>,
+        body: ItemBody,
         label: Option<String>,
         bindings: Vec<(String, i64)>,
         instances: Vec<(String, String)>,
@@ -1015,7 +887,7 @@ impl<'a> Lowering<'a> {
         crate::ir::ProceduralItem {
             path,
             span,
-            connection,
+            body,
             label,
             bindings,
             instances,

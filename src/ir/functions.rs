@@ -435,7 +435,7 @@ impl<'a> FunctionIndex<'a> {
             ("[]".to_string(), "index")
         } else if trait_key == "IndexAssign" {
             ("[]=".to_string(), "index_assign")
-        } else if trait_key == "Resolve" && blanket {
+        } else if trait_key == "Resolve" {
             ("Resolve".to_string(), "resolve")
         } else {
             match (

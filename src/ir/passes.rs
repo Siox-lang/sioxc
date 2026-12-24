@@ -77,53 +77,6 @@ pub(super) fn logic_binary_table_result(
     }
 }
 
-/// Replace packed-constant dynamic shifts with shared constant lookup tables.
-///
-/// Std operator bodies deliberately lower through ordinary expressions. That
-/// keeps their semantics visible to the frontend, but a logic truth table used
-/// to become a 300+-bit integer shifted at runtime at every call site. LLVM can
-/// eventually rediscover that this is a lookup, but only after constructing
-/// and optimizing a very large amount of wide-integer IR. This final lowering
-/// pass recognizes the representation-independent expression shape and gives
-/// every backend the compact operation directly.
-#[cfg(test)]
-pub(super) fn compact_lookup_writes(
-    drivers: &mut [Driver],
-    event_blocks: &mut [EventBlock],
-    lookup_tables: &mut Vec<LookupTable>,
-) {
-    let mut tables = std::mem::take(lookup_tables);
-    let mut intern: HashMap<LookupTable, LookupTableId> = tables
-        .iter()
-        .cloned()
-        .enumerate()
-        .map(|(id, table)| (table, LookupTableId(id)))
-        .collect();
-
-    {
-        let mut compact = |expr: &mut Expr| {
-            let owned = std::mem::replace(expr, Expr::Unknown);
-            *expr = compact_lookup_expr(owned, &mut tables, &mut intern);
-        };
-        for driver in drivers {
-            if let Some(cond) = &mut driver.cond {
-                compact(cond);
-            }
-            compact(&mut driver.expr);
-        }
-        for block in event_blocks {
-            compact(&mut block.condition);
-            for update in &mut block.updates {
-                if let Some(cond) = &mut update.cond {
-                    compact(cond);
-                }
-                compact(&mut update.expr);
-            }
-        }
-    }
-    *lookup_tables = tables;
-}
-
 /// Replace an unrolled table expression with a shared [`LookupTable`],
 /// interning identical tables so one is emitted per distinct table.
 #[cfg(test)]

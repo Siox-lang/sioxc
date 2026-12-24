@@ -60,14 +60,11 @@ mod bitpack_tests {
         };
         let design = Design {
             signals: (0..65).map(signal).collect(),
-            drivers: vec![],
-            event_blocks: vec![],
             process_ir: Default::default(),
             process_labels: Default::default(),
             procedural_items: Vec::new(),
             test_connections: Vec::new(),
             parametric: false,
-            resolved_process_labels: Default::default(),
             enum_syms: Default::default(),
             enum_bases: Default::default(),
             new_defaults: Default::default(),

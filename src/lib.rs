@@ -60,6 +60,9 @@
 //! `cargo doc --document-private-items` to include the internal helpers that
 //! make up most of each stage.
 
+// The evaluator under `ir::lower` has no caller left. It goes in the next
+// commit, and this with it.
+#![allow(dead_code, unused_imports)]
 // Every public item carries documentation. CI runs clippy with `-D warnings`,
 // so this is a hard gate there while staying a warning locally.
 #![warn(missing_docs)]

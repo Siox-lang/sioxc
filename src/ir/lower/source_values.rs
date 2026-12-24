@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 mod build;
 mod metadata;
+mod node;
+#[cfg(test)]
+pub(crate) use node::digital_expression;
 mod planes;
 mod reconstruct;
 
@@ -298,15 +301,13 @@ impl SourceValues {
             ProcessValueKind::Number(_)
             | ProcessValueKind::Char(_)
             | ProcessValueKind::Signal { .. }
-            | ProcessValueKind::Invalid => {
-                super::super::derive::digital_node(&self.ir, id, |_| unreachable!())
-            }
+            | ProcessValueKind::Invalid => node::digital_node(&self.ir, id, |_| unreachable!()),
             _ => Ok(self.reference(id)),
         }
     }
 
     pub(super) fn node(&self, id: ProcessValueId) -> Expr {
-        super::super::derive::digital_node(&self.ir, id, |child| self.child(child))
+        node::digital_node(&self.ir, id, |child| self.child(child))
             .expect("source hardware values use digital arena operations")
     }
 
@@ -776,77 +777,6 @@ impl SourceValues {
     pub(super) fn remap_expression(&self, expression: &mut Expr, mapped: &[ProcessValueId]) {
         visit_references(expression, &mut |id| self.reference(mapped[id.0 as usize]));
     }
-
-    /// Drop unused source aliases and failed speculative overload values.
-    /// Compaction copies live arena nodes once, retaining dependency identity.
-    pub(super) fn retain_reachable(&mut self, draft: &mut HardwareDraft) {
-        let mut pending = Vec::new();
-        for expression in draft.expressions_mut() {
-            visit_references(expression, &mut |id| {
-                pending.push(id);
-                self.reference(id)
-            });
-        }
-        let mut live = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if live.insert(id) {
-                if let Some(explicit) = self.explicit_meta.get(&id) {
-                    visit_references(&mut explicit.meta.clone(), &mut |id| {
-                        pending.push(id);
-                        self.reference(id)
-                    });
-                }
-                if let Some(merge) = self.merge_meta.get(&id) {
-                    for expression in [&merge.base, &merge.element] {
-                        visit_references(&mut expression.clone(), &mut |id| {
-                            pending.push(id);
-                            self.reference(id)
-                        });
-                    }
-                }
-                super::super::process::for_each_process_value_dependency(
-                    &self.ir.values[id.0 as usize].kind,
-                    |id| pending.push(id),
-                );
-            }
-        }
-        let mut old = std::mem::take(self);
-        let mut mapped = vec![ProcessValueId(0); old.ir.values.len()];
-        for (index, mut value) in old.ir.values.into_iter().enumerate() {
-            let id = ProcessValueId(index as u32);
-            if !live.contains(&id) {
-                continue;
-            }
-            super::super::process::remap_process_value_dependencies(&mut value.kind, |child| {
-                assert!(child.0 < id.0, "source operands precede their users");
-                mapped[child.0 as usize]
-            });
-            super::super::process::remap_process_value_bindings(&mut value.kind, |child| {
-                live.contains(&child).then(|| mapped[child.0 as usize])
-            });
-            let layout = old.ir.value_layouts.get_mut(index).and_then(Option::take);
-            mapped[index] = self.push_node(value, layout);
-            if old.raw_bits.contains(&id) {
-                self.raw_bits.insert(mapped[index]);
-            }
-        }
-        for expression in draft.expressions_mut() {
-            self.remap_expression(expression, &mapped);
-        }
-        for (value, mut explicit) in old.explicit_meta {
-            if live.contains(&value) {
-                self.remap_expression(&mut explicit.meta, &mapped);
-                self.set_explicit_meta(mapped[value.0 as usize], explicit);
-            }
-        }
-        for (value, mut merge) in old.merge_meta {
-            if live.contains(&value) {
-                self.remap_expression(&mut merge.base, &mapped);
-                self.remap_expression(&mut merge.element, &mapped);
-                self.set_merge_meta(mapped[value.0 as usize], merge);
-            }
-        }
-    }
 }
 
 /// A plain array of an enum in a layout.
@@ -963,29 +893,6 @@ fn visit_references(expression: &mut Expr, visit: &mut impl FnMut(ProcessValueId
 
 /// The width an operation has of its operands' widths.
 type OwnWidth<'a> = &'a dyn Fn(&ProcessIr, ProcessValueId) -> Option<u32>;
-
-impl HardwareDraft {
-    pub(super) fn expressions_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.drivers
-            .iter_mut()
-            .flat_map(|write| {
-                write
-                    .cond
-                    .iter_mut()
-                    .chain(std::iter::once(&mut write.expr))
-            })
-            .chain(self.event_blocks.iter_mut().flat_map(|block| {
-                std::iter::once(&mut block.condition).chain(block.updates.iter_mut().flat_map(
-                    |write| {
-                        write
-                            .cond
-                            .iter_mut()
-                            .chain(std::iter::once(&mut write.expr))
-                    },
-                ))
-            }))
-    }
-}
 
 impl Lowering<'_> {
     pub(super) fn source_evaluated_width(&self, expression: &Expr) -> Option<u32> {
@@ -1404,22 +1311,6 @@ impl Lowering<'_> {
     pub(super) fn source_node(&self, id: ProcessValueId) -> Expr {
         self.source_values.borrow().node(id)
     }
-
-    pub(super) fn compact_source_lookups(&mut self) {
-        let arena = self.source_values.get_mut();
-        let mut tables = std::mem::take(&mut self.out.lookup_tables);
-        let mut intern = tables
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, table)| (table, LookupTableId(index)))
-            .collect();
-        let out = &self.out;
-        arena.compact_lookups(&mut tables, &mut intern, &|ir, id| {
-            super::hardware::normalized_value_width(ir, id, out)
-        });
-        self.out.lookup_tables = tables;
-    }
 }
 
 #[cfg(test)]
@@ -1647,85 +1538,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_projection_compacts_without_expression_roundtrips() {
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 4..9);
-        let layout = SourceLayout {
-            span,
-            kind: LayoutKind::Scalar {
-                width: 4,
-                domain: ScalarDomain::Enum("Logic".into()),
-                nominal: Some("Logic".into()),
-                owner: None,
-                value_range: None,
-            },
-        };
-        let mut arena = SourceValues::default();
-        arena.import_test_fragment(&Expr::Const(99), span, None);
-        let base = arena.import_test_fragment(&Expr::Current(SignalId(0)), span, None);
-        let index = arena.import_test_fragment(&Expr::Const(2), span, None);
-        let selected = arena.push_node(
-            ProcessValue {
-                span,
-                ty: None,
-                bit_width: Some(4),
-                kind: ProcessValueKind::Index { base, index },
-            },
-            Some(layout.clone()),
-        );
-        let condition = arena.import_test_fragment(&Expr::Const(1), span, None);
-        let root = arena.push_node(
-            ProcessValue {
-                span,
-                ty: None,
-                bit_width: Some(4),
-                kind: ProcessValueKind::Select {
-                    condition,
-                    then_value: selected,
-                    else_value: selected,
-                },
-            },
-            Some(layout.clone()),
-        );
-        let mut draft = HardwareDraft::default();
-        draft.drivers.push(Driver {
-            target: SignalId(0),
-            cond: None,
-            expr: arena.reference(root),
-            ctx: 0,
-            span: Some(span),
-            part: Vec::new(),
-        });
-        arena.retain_reachable(&mut draft);
-        assert_eq!(arena.ir.values.len(), 5);
-        assert!(matches!(
-            arena.ir.values[2].kind,
-            ProcessValueKind::Index {
-                base: ProcessValueId(0),
-                index: ProcessValueId(1)
-            }
-        ));
-        assert!(matches!(
-            arena.ir.values[4].kind,
-            ProcessValueKind::Select {
-                condition: ProcessValueId(3),
-                then_value: ProcessValueId(2),
-                else_value: ProcessValueId(2)
-            }
-        ));
-        for node in [2, 4] {
-            assert_eq!(arena.ir.values[node].span, span);
-            assert_eq!(arena.ir.values[node].bit_width, Some(4));
-            assert_eq!(arena.ir.value_layouts[node], Some(layout.clone()));
-            assert_eq!(arena.reads[node].as_ref(), &[SignalId(0)]);
-        }
-        assert!(
-            arena.ir.validate(1).is_empty(),
-            "{:?}",
-            arena.ir.validate(1)
-        );
-    }
-
-    #[test]
     fn binding_an_already_typed_alias_does_not_resize_for_a_new_source_span() {
         let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
         let layout = SourceLayout {
@@ -1864,55 +1676,6 @@ mod tests {
     }
 
     #[test]
-    fn concrete_local_formats_survive_reconstruction_and_reachability_compaction() {
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
-        let layout = SourceLayout {
-            span,
-            kind: LayoutKind::Scalar {
-                width: 4,
-                domain: ScalarDomain::Integer,
-                nominal: Some("integer".to_owned()),
-                owner: None,
-                value_range: Some((-8, 7)),
-            },
-        };
-        let mut arena = SourceValues::default();
-        arena.import_test_fragment(&Expr::Const(99), span, None); // deliberately unreachable
-        let local = arena.bind_layout(&Expr::Current(SignalId(0)), layout.clone(), span);
-        let scalar = arena.bind_scalar(local, Some(crate::types::Ty::Integer), span);
-        assert_eq!(arena.ir.value_layouts.len(), arena.ir.values.len());
-        let mapped = arena.reconstruct_metavalues(
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        );
-        let mut draft = HardwareDraft::default();
-        draft.drivers.push(Driver {
-            target: SignalId(1),
-            cond: None,
-            expr: arena.reference(mapped[scalar.0 as usize]),
-            ctx: 0,
-            span: Some(span),
-            part: Vec::new(),
-        });
-        arena.retain_reachable(&mut draft);
-        assert_eq!(arena.ir.values.len(), 3);
-        assert_eq!(arena.ir.value_layouts.len(), 3);
-        assert_eq!(arena.ir.values[1].bit_width, Some(4));
-        assert_eq!(arena.ir.value_layouts[1], Some(layout));
-        assert_eq!(arena.reads[2].as_ref(), &[SignalId(0)]);
-        assert!(matches!(
-            arena.ir.values[2].kind,
-            ProcessValueKind::RawResize {
-                operand: ProcessValueId(1)
-            }
-        ));
-    }
-
-    #[test]
     fn table_recognition_preserves_a_typed_stride_boundary() {
         let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
         let mut arena = SourceValues::default();
@@ -1948,208 +1711,5 @@ mod tests {
             ProcessValueKind::TableLookup { .. }
         ));
         assert_eq!(arena.ir.values[bound_id.0 as usize], bound_node);
-    }
-
-    #[test]
-    fn inline_source_bindings_remap_without_retaining_discarded_effects() {
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..10);
-        let mut arena = SourceValues::default();
-        let unused = arena.push_node(
-            ProcessValue {
-                span,
-                ty: Some(crate::types::Ty::Integer),
-                bit_width: Some(64),
-                kind: ProcessValueKind::ForeignCall {
-                    name: "must_not_run".into(),
-                    arguments: Vec::new(),
-                    float_arguments: Vec::new(),
-                    integer_arguments: Vec::new(),
-                    float_result: false,
-                    integer_result: true,
-                    void_result: false,
-                    c_arguments: Vec::new(),
-                    c_result: None,
-                    pointer_arguments: Vec::new(),
-                    aggregate_result: false,
-                },
-            },
-            None,
-        );
-        let input = arena.import_test_fragment(&Expr::Current(SignalId(0)), span, None);
-        let unused_selection = arena.push_node(
-            ProcessValue {
-                span,
-                ty: None,
-                bit_width: Some(1),
-                kind: ProcessValueKind::Select {
-                    condition: input,
-                    then_value: unused,
-                    else_value: input,
-                },
-            },
-            None,
-        );
-        let root = arena.push_node(
-            ProcessValue {
-                span,
-                ty: None,
-                bit_width: Some(1),
-                kind: ProcessValueKind::InlineCall {
-                    operand: input,
-                    source: Box::new(crate::ir::ProcessValueInline {
-                        name: "identity".into(),
-                        function: span,
-                        call: span,
-                        result_span: span,
-                        result_layout: None,
-                        aggregate: Some((1234, "payload.tag".into())),
-                        branches: vec![(unused_selection, [span; 2])],
-                        parameters: vec![
-                            crate::ir::ProcessValueBinding {
-                                name: "unused".into(),
-                                span,
-                                scope: None,
-                                layout: None,
-                                value: Some(unused),
-                                fields: Vec::new(),
-                            },
-                            crate::ir::ProcessValueBinding {
-                                name: "used".into(),
-                                span,
-                                scope: None,
-                                layout: None,
-                                value: Some(input),
-                                fields: Vec::new(),
-                            },
-                            crate::ir::ProcessValueBinding {
-                                name: "aggregate".into(),
-                                span,
-                                scope: None,
-                                layout: None,
-                                value: None,
-                                fields: vec![
-                                    ("discarded".into(), Some(unused)),
-                                    ("retained".into(), Some(input)),
-                                ],
-                            },
-                        ],
-                        locals: Vec::new(),
-                    }),
-                },
-            },
-            None,
-        );
-        assert_eq!(
-            crate::ir::process_value_dependencies(&arena.ir.values[root.0 as usize].kind),
-            vec![input]
-        );
-        let mapped = arena.reconstruct_metavalues(
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        );
-        let mut draft = HardwareDraft::default();
-        draft.drivers.push(Driver {
-            target: SignalId(0),
-            cond: None,
-            expr: arena.reference(mapped[root.0 as usize]),
-            ctx: 0,
-            span: Some(span),
-            part: Vec::new(),
-        });
-        arena.retain_reachable(&mut draft);
-        assert_eq!(
-            arena.ir.values.len(),
-            2,
-            "debug bindings are not executable roots"
-        );
-        let ProcessValueKind::InlineCall { operand, source } = &mut arena.ir.values[1].kind else {
-            panic!("inline boundary lost")
-        };
-        assert_eq!(*operand, ProcessValueId(0));
-        assert_eq!(
-            source
-                .aggregate
-                .as_ref()
-                .map(|(identity, path)| (*identity, path.as_str())),
-            Some((1234, "payload.tag")),
-            "aggregate identity/path survive arena reconstruction and pruning"
-        );
-        assert_eq!(source.parameters[0].value, None);
-        assert_eq!(source.parameters[1].value, Some(ProcessValueId(0)));
-        assert_eq!(
-            source.parameters[2].fields,
-            vec![
-                ("discarded".into(), None),
-                ("retained".into(), Some(ProcessValueId(0))),
-            ],
-            "pruned debug leaves retain their source path but never retain effects"
-        );
-        assert!(
-            source.branches.is_empty(),
-            "discarded source selections are not roots"
-        );
-        assert!(arena.ir.validate(1).is_empty());
-        let ProcessValueKind::InlineCall { source, .. } = &mut arena.ir.values[1].kind else {
-            unreachable!()
-        };
-        source.parameters[2].fields[1].1 = Some(ProcessValueId(99));
-        assert!(arena
-            .ir
-            .validate(1)
-            .iter()
-            .any(|issue| issue.contains("invalid source binding aggregate")));
-    }
-
-    #[test]
-    fn captured_literal_planes_survive_reconstruction_and_compaction() {
-        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
-        let mut arena = SourceValues::default();
-        arena.import_test_fragment(&Expr::Const(99), span, None);
-        let value = arena.import_test_fragment(&Expr::Const(8), span, None);
-        let metadata = arena.import_test_fragment(&Expr::Const(0x120), span, None);
-        arena.set_explicit_meta(
-            value,
-            ExplicitMeta {
-                elements: 1,
-                meta: arena.reference(metadata),
-            },
-        );
-        assert!(arena.may_have_meta(value, &HashMap::new()));
-        let mapped = arena.reconstruct_metavalues(
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        );
-        let value = mapped[value.0 as usize];
-        assert!(arena.may_have_meta(value, &HashMap::new()));
-        let mut draft = HardwareDraft::default();
-        draft.drivers.push(Driver {
-            span: Some(span),
-            target: SignalId(0),
-            cond: None,
-            expr: arena.reference(value),
-            ctx: 0,
-            part: Vec::new(),
-        });
-        arena.retain_reachable(&mut draft);
-        assert_eq!(arena.ir.values.len(), 2);
-        let Expr::Canonical { value, .. } = draft.drivers[0].expr else {
-            panic!("canonical value expected");
-        };
-        assert!(arena.may_have_meta(value, &HashMap::new()));
-        let Expr::Canonical {
-            value: metadata, ..
-        } = arena.explicit_meta[&value].meta
-        else {
-            panic!("canonical plane expected");
-        };
-        assert!(matches!(arena.node(metadata), Expr::Const(0x120)));
     }
 }

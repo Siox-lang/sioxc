@@ -38,10 +38,8 @@ pub struct ProcessValueId(pub u32);
 /// [`Design`](super::Design).
 ///
 /// Source hardware and typed procedural/test CFGs lower directly under
-/// `ir::lower`. The representation and its invariants live here so no backend
-/// needs a second process product. Finalized [`Driver`](super::Driver) /
-/// [`EventBlock`](super::EventBlock) compatibility forms are derived from this
-/// arena; scheduler decomposition is never input to source CFG construction.
+/// `ir::lower`, and so do connections and resolved signals. The representation
+/// and its invariants live here so no backend needs a second process product.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessIr {
     /// Every process control-flow graph, indexed by [`ProcessId`].
@@ -200,10 +198,7 @@ pub struct ProcessCfg {
     pub span: crate::diag::Span,
     /// When the process runs.
     pub activation: ProcessActivation,
-    /// Which simulation region owns the process's writes. This is independent
-    /// of activation: procedural test stimulus and hardware logic can both be
-    /// reactive, but only hardware regions participate in the derived
-    /// `Driver`/`EventBlock` scheduler view.
+    /// Whether the process is one of the source or the wiring between them.
     pub region: ProcessRegion,
     /// The block execution starts in.
     pub entry: ProcessBlockId,
@@ -303,32 +298,14 @@ pub enum ProcessActivation {
     },
 }
 
-/// The semantic simulation region of one canonical process.
-///
-/// This metadata is intentionally explicit. Inferring it from sensitivity or
-/// from an `Event` operand would misclassify reactive testbench clocks as
-/// hardware, and would make scheduler derivation depend on expression shape.
+/// What a process is of the source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessRegion {
-    /// Ordinary procedural behavior: test stimulus, clocks, and resumable
-    /// source processes. It executes only through the Process runtime.
+    /// Behavior: a process, a concurrent statement, a computed connection.
     Procedural,
-    /// Continuously settled hardware behavior. Its staged writes derive
-    /// combinational [`Driver`](super::Driver) compatibility entries.
-    Combinational,
-    /// Edge/event-controlled hardware behavior. `condition` is evaluated once
-    /// for the event block, while `body` contains its conditionally guarded
-    /// staged writes.
-    Event {
-        /// The event condition in the shared Process value arena.
-        condition: ProcessValueId,
-        /// The first block containing event-controlled writes.
-        body: ProcessBlockId,
-        /// Source driver identity shared by this event block's writes. This is
-        /// retained while compatibility scheduler forms exist; source-first
-        /// lowering can allocate it from the owning process.
-        driver_context: u32,
-    },
+    /// What VHDL has in a net rather than in a process: a port that is
+    /// connected to a signal, or the resolution of several drivers.
+    Wiring,
 }
 
 /// One value whose committed change activates a reactive process.
@@ -923,6 +900,9 @@ pub enum ProcessBinaryOp {
     Or,
     /// Bitwise exclusive-or after std operator lowering.
     Xor,
+    /// What a vector has where both drive it: each element what the `Resolve`
+    /// of its enum gives.
+    Resolve,
     /// A user/library-defined operator. Precedence is absent because it has
     /// already done its only job during parsing.
     Custom(String),
@@ -1480,6 +1460,7 @@ pub(crate) fn arena_constant_integer_with_layouts(
                 | ProcessBinaryOp::FloatLe
                 | ProcessBinaryOp::FloatGt
                 | ProcessBinaryOp::FloatGe
+                | ProcessBinaryOp::Resolve
                 | ProcessBinaryOp::Custom(_) => None,
             }?;
             // A `natural` result outside 0..2^64 is an error, not a value:
@@ -1801,52 +1782,6 @@ impl ProcessIr {
                     "process {:?} has an invalid entry block",
                     process.id
                 ));
-            }
-            match process.region {
-                ProcessRegion::Procedural => {}
-                ProcessRegion::Combinational => {
-                    if !matches!(process.activation, ProcessActivation::Reactive { .. }) {
-                        issues.push(format!(
-                            "combinational process {:?} is not reactively activated",
-                            process.id
-                        ));
-                    }
-                }
-                ProcessRegion::Event {
-                    condition, body, ..
-                } => {
-                    if condition.0 >= value_count {
-                        issues.push(format!(
-                            "event process {:?} references invalid condition {:?}",
-                            process.id, condition
-                        ));
-                    }
-                    if process.blocks.get(body.0 as usize).map(|block| block.id) != Some(body) {
-                        issues.push(format!(
-                            "event process {:?} references invalid body block {:?}",
-                            process.id, body
-                        ));
-                    }
-                    if !matches!(process.activation, ProcessActivation::Reactive { .. }) {
-                        issues.push(format!(
-                            "event process {:?} is not reactively activated",
-                            process.id
-                        ));
-                    }
-                    if !matches!(
-                        process.blocks.get(process.entry.0 as usize).map(|block| &block.terminator),
-                        Some(ProcessTerminator::Branch {
-                            condition: entry_condition,
-                            then_block,
-                            ..
-                        }) if *entry_condition == condition && *then_block == body
-                    ) {
-                        issues.push(format!(
-                            "event process {:?} entry does not branch through its declared condition and body",
-                            process.id
-                        ));
-                    }
-                }
             }
             if let ProcessActivation::Reactive { sensitivity } = &process.activation {
                 for item in sensitivity {

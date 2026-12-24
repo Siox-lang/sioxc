@@ -764,8 +764,7 @@ mod tests {
                 raw,
                 "only a reconstructed element selection outgrows its one-bit binding"
             );
-            let expression =
-                crate::ir::derive::materialize_digital_expression(&arena.ir, root).unwrap();
+            let expression = super::super::digital_expression(&arena.ir, root).unwrap();
             for left in [0, 1, 10, 13] {
                 for right in [0, 1, 10, 13] {
                     let (value, companion) = encoding.packed(&[left, right]);

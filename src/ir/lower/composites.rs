@@ -322,84 +322,6 @@ impl Lowering<'_> {
         value
     }
 
-    /// Give the leaves read from arrays of vectors that something can write
-    /// a metavalue to their codes; whether it can is found as companions are,
-    /// so this is one step of [`Self::discover_companions`]. An array holds
-    /// one if a write of it stores a vector that has one, or copies an array
-    /// that holds one. Whether any read was given its codes.
-    pub(super) fn find_composite_codes(&self) -> bool {
-        let mut presence = HashMap::new();
-        // What each write of an array, and each leaf read, depends on: the
-        // arrays it reads and whether a vector it stores can hold metavalues.
-        let mut sources = |expression: &Expr| -> (Vec<u32>, bool) {
-            let (signals, written, known) = {
-                let arena = self.source_values.borrow();
-                let mut signals = Vec::new();
-                let mut written = Vec::new();
-                let mut known = false;
-                for id in arena.reachable(expression) {
-                    known |= arena.leaf_known.contains(&id);
-                    match &arena.ir.values[id.0 as usize].kind {
-                        ProcessValueKind::Signal { signals: read, .. } => signals.extend(
-                            (read.iter().map(|signal| signal.0))
-                                .filter(|signal| self.composite_elements.contains_key(signal)),
-                        ),
-                        _ => written
-                            .extend(arena.leaf_codes.get(&id).map(|(value, ..)| value.clone())),
-                    }
-                }
-                (signals, written, known)
-            };
-            let dirty = known
-                || (written.iter()).any(|value| self.source_meta_exists(value, &mut presence));
-            (signals, dirty)
-        };
-        let writes: Vec<(u32, (Vec<u32>, bool))> = (self.hardware.drivers.iter())
-            .map(|driver| (driver.target, &driver.expr))
-            .chain(self.hardware.event_blocks.iter().flat_map(|block| {
-                (block.updates.iter()).map(|update| (update.target, &update.expr))
-            }))
-            .filter(|(target, _)| self.composite_elements.contains_key(&target.0))
-            .map(|(target, expression)| (target.0, sources(expression)))
-            .collect();
-        let mut holding: HashSet<u32> = self.composite_inputs.clone();
-        loop {
-            let before = holding.len();
-            for (target, (signals, dirty)) in &writes {
-                if *dirty || signals.iter().any(|signal| holding.contains(signal)) {
-                    holding.insert(*target);
-                }
-            }
-            if holding.len() == before {
-                break;
-            }
-        }
-        let reads: Vec<ProcessValueId> = {
-            let mut reads: Vec<_> = self
-                .source_values
-                .borrow()
-                .leaf_reads
-                .keys()
-                .copied()
-                .collect();
-            reads.sort_unstable_by_key(|id| id.0);
-            reads
-        };
-        let mut given = false;
-        for read in reads {
-            let reference = self.source_values.borrow().reference(read);
-            let (signals, dirty) = sources(&reference);
-            if dirty || signals.iter().any(|signal| holding.contains(signal)) {
-                let mut arena = self.source_values.borrow_mut();
-                let meta = arena.leaf_reads.remove(&read).expect("a leaf read");
-                arena.set_explicit_meta(read, meta);
-                arena.leaf_given.push(read);
-                given = true;
-            }
-        }
-        given
-    }
-
     /// Put the codes of each vector written into a value of an array of
     /// vectors, a local's rather than a signal's, where a leaf read of it
     /// reads them: in its order, so a read of one written from another reads
@@ -789,26 +711,17 @@ impl Lowering<'_> {
         Some((whole.then_some(values), words))
     }
 
-    /// Seed the array of vectors `id` with `words`, its stored bits. A
-    /// metavalue it starts with is read as one written would be.
+    /// Seed the array of vectors `id` with `words`, its stored bits.
     pub(super) fn seed_composite_stored(&mut self, id: SignalId, words: Vec<u64>) {
-        let Some(element) = self.signal_composite(id) else {
-            return;
-        };
-        if self.stored_codes(element, &words, self.signal_field(id)) {
-            self.composite_inputs.insert(id.0);
+        if self.signal_composite(id).is_some() {
+            self.out.signals[id.0 as usize].init = words;
         }
-        self.out.signals[id.0 as usize].init = words;
     }
 
-    /// Put each element's stored bits in the field at its position. A
-    /// metavalue the array starts with is read as one written would be.
+    /// Put each element's stored bits in the field at its position.
     fn seed_composite_words(&mut self, id: SignalId, elements: &[(u32, Vec<u64>)]) {
-        let Some(element) = self.signal_composite(id) else {
+        if self.signal_composite(id).is_none() {
             return;
-        };
-        if (elements.iter()).any(|(_, stored)| self.stored_codes(element, stored, 0)) {
-            self.composite_inputs.insert(id.0);
         }
         let field = self.signal_field(id);
         let signal = &mut self.out.signals[id.0 as usize];

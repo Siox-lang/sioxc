@@ -1493,3 +1493,23 @@ pointer was to a temporary. `normalize_value` now passes a copy and stores it
 after the call (`element_for_c`).
 
 `print!("{}", t == u)` of tuples printed `1`; it is a `Bool`.
+
+## 2026-12-24 - Bob (wiring): connections and resolution are processes from the start
+
+Lowering made a list of `Driver`s for whole-signal connections and resolved
+signals, and `ir/derive.rs` turned it into processes. Nothing else came from
+it: `event_blocks` was never filled. `source_processes/wiring.rs` now builds
+those processes itself, from `ItemBody::Copy` and `ItemBody::Resolution`, and
+the lints read `ItemFacts`, which every item has. Gone are `Design::drivers`,
+`event_blocks`, `processes()`, `ir/derive.rs`, `element_loops` and
+`element_order`. A vector resolves in one step on its planes
+(`ProcessBinaryOp::Resolve`), a scalar through a table, a type's own `Resolve`
+by its body.
+
+The evaluator (the expression side of `Lowering`: `calls.rs`,
+`expressions.rs`, `values.rs`, `writes.rs`, `source_operators.rs`,
+`source_array_ops.rs`, `source_values/reconstruct.rs` and more) has no caller
+after this. It goes in the next commit. For the RTL conversion
+(`docs/proposals/one-pipeline.md`): `6f96a75b` is the last commit where it
+runs, driver list included; this one, "Build connections and resolved signals
+as processes", is the last that still has its code.

@@ -1,18 +1,9 @@
 //! Unified execution and digital simulation IR for siox Phase 1 (spec Stage 6).
 //!
-//! [`Design::process_ir`] owns independently scheduled process CFGs, locals,
-//! suspension, activation, and test descriptors. Source hardware lowers into
-//! this same canonical product before scheduler decomposition. Explicit event
-//! dependencies, combinational drivers, and sequential next-state updates in
-//! the `Driver`/`EventBlock` view are derived compatibility optimizations.
-//! `'event` and `'old` are explicit IR operations.
-//!
-//! Current compatibility forms:
-//! ```text
-//! Driver(signal, expression, condition)              // combinational
-//! OnEvent(event_condition): next(signal) = expression // sequential
-//! ```
-//! and `Rising(clk)` lowers to
+//! [`Design::process_ir`] owns the processes: their CFGs, locals, suspension,
+//! activation, and test descriptors. The hardware of the source, the ports it
+//! connects and the signals several processes drive are all processes there.
+//! `'event` and `'old` are explicit IR operations: `Rising(clk)` lowers to
 //! `Event(clk) && Old(clk) == '0' && Current(clk) == '1'`.
 //!
 //! The IR data types are deliberately **language-neutral** — they use their own
@@ -33,9 +24,7 @@ use crate::syntax::ast::{self, BinOp as AstBinOp};
 use crate::syntax::Module;
 
 mod companions;
-pub(crate) mod derive;
 pub(crate) mod design;
-mod element_loops;
 pub(crate) mod expr;
 mod functions;
 pub(crate) mod item_facts;
@@ -51,9 +40,7 @@ pub(crate) mod query;
 mod reduce;
 pub(crate) mod storage;
 
-pub(crate) use derive::derive_scheduler_forms;
 pub use design::*;
-pub(crate) use element_loops::merge_element_loops;
 pub use expr::*;
 pub(crate) use functions::{ConstMember, SelectedOperator};
 pub use functions::{FunctionIndex, Intrinsic};
@@ -70,7 +57,7 @@ pub use passes::call_fn_key;
 use passes::*;
 pub(crate) use ports::share_connected_signals;
 pub use process::*;
-pub use query::{read_set, IndexSite, Process, ProcessKind};
+pub use query::IndexSite;
 pub(crate) use reduce::reduce_processes;
 pub use storage::companion_width;
 

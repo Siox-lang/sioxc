@@ -90,7 +90,7 @@ type Env = HashMap<Key, Known>;
 pub(crate) fn reduce_processes(ir: &mut ProcessIr) {
     let mut processes = std::mem::take(&mut ir.processes);
     for process in &mut processes {
-        if process.region == ProcessRegion::Procedural && !process.locals.is_empty() {
+        if !process.locals.is_empty() {
             Reducer::new(ir, process).run();
         }
     }

@@ -15,7 +15,6 @@
 use super::process::{
     arithmetic_can_fail, body_ignores_parameter_metadata, failing_call, meta_free_process_values,
 };
-use crate::ir::derive::SchedulerError;
 use crate::ir::process::{
     for_each_process_value_dependency, process_instruction_values, process_terminator_values,
     remap_process_value_bindings, remap_process_value_dependencies, remap_process_values,
@@ -28,11 +27,7 @@ use siox::ir::{
 /// keep only the values that are then read. A debugger steps into a function
 /// as it is written and shows what it was given, so with `debug` a function
 /// called once is called too, and what is only shown is kept.
-pub(crate) fn choose_calls(
-    design: &mut Design,
-    calls: Calls,
-    debug: bool,
-) -> Result<(), SchedulerError> {
+pub(crate) fn choose_calls(design: &mut Design, calls: Calls, debug: bool) {
     let callable = callable(design);
     let ir = &design.process_ir;
     // The value of a function's call of itself has no expansion: it is a
@@ -73,8 +68,7 @@ pub(crate) fn choose_calls(
         if !changed {
             keep(design, read, &made, &recursive);
             mark_failing(design);
-            // The scheduler's view names values by number.
-            return crate::ir::derive_scheduler_forms(design);
+            return;
         }
     }
 }

@@ -8,14 +8,15 @@
 
 use crate::elab::Hierarchy;
 use crate::ir::{
-    arena_constant_integer, integer_words_width, shifted_arena_width, Design, LayoutDirection,
-    LayoutKind, ProcessActivation, ProcessAggregateField, ProcessAssignment, ProcessBinaryOp,
-    ProcessBlock, ProcessBlockId, ProcessCfg, ProcessDisplayKind, ProcessFormatPart,
-    ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessIr, ProcessLocal, ProcessLocalId,
-    ProcessMatchArm, ProcessNumber, ProcessPattern, ProcessRegion, ProcessRuntimeOp,
-    ProcessSensitivity, ProcessSignalState, ProcessStorage, ProcessStorageBinding,
-    ProcessStorageId, ProcessSuspendOp, ProcessTerminator, ProcessTest, ProcessUnaryOp,
-    ProcessValue, ProcessValueId, ProcessValueKind, ProcessValueMatchArm, SignalId, SourceLayout,
+    arena_constant_integer, integer_words_width, shifted_arena_width, Design, ItemBody,
+    LayoutDirection, LayoutKind, ProcessActivation, ProcessAggregateField, ProcessAssignment,
+    ProcessBinaryOp, ProcessBlock, ProcessBlockId, ProcessCfg, ProcessDisplayKind,
+    ProcessFormatPart, ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessIr, ProcessLocal,
+    ProcessLocalId, ProcessMatchArm, ProcessNumber, ProcessPattern, ProcessRegion,
+    ProcessRuntimeOp, ProcessSensitivity, ProcessSignalState, ProcessStorage,
+    ProcessStorageBinding, ProcessStorageId, ProcessSuspendOp, ProcessTerminator, ProcessTest,
+    ProcessUnaryOp, ProcessValue, ProcessValueId, ProcessValueKind, ProcessValueMatchArm, SignalId,
+    SourceLayout,
 };
 use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::{self, ElseBranch, ImplItem, Stmt};
@@ -26,6 +27,7 @@ use crate::types::Typed;
 mod cfg_calls;
 mod constants;
 mod ranges;
+mod wiring;
 
 #[derive(Clone, Copy)]
 struct FunctionInstance<'a> {
@@ -1588,12 +1590,17 @@ impl<'a> Procedures<'a> {
         );
         let mut lowered = Vec::new();
         for (index, item) in design.procedural_items.iter().enumerate() {
+            let connection = match &item.body {
+                ItemBody::Source => None,
+                ItemBody::Connection(statement) => Some(vec![statement.as_ref().clone()]),
+                // Lowered once it is known what else drives them.
+                ItemBody::Copy { .. } | ItemBody::Resolution(_) => continue,
+            };
             let Some((root, owner)) = instance_at(hierarchy, &item.path) else {
                 continue;
             };
             let entity = hierarchy.instance(owner).entity_id;
             let items = crate::testbench::implementation_items(modules, resolved, entity);
-            let connection = item.connection.clone().map(|statement| vec![statement]);
             let statements = connection.or_else(|| {
                 items.iter().find_map(|candidate| match candidate {
                     ImplItem::Process(process) if process.span == item.span => {
@@ -1704,7 +1711,7 @@ impl<'a> Procedures<'a> {
         plan: Option<&TestPlan>,
         design: &mut Design,
         sink: &mut crate::diag::DiagnosticSink,
-    ) -> Result<(), String> {
+    ) {
         let (modules, resolved, hierarchy) = (self.modules, self.resolved, self.hierarchy);
         let functions = self.functions;
         // Hardware CFGs already exist from source hardware lowering. Retain their
@@ -1835,6 +1842,9 @@ impl<'a> Procedures<'a> {
             // The computed connections of its instances: concurrent
             // assignments, as an entity's are.
             for item in (design.test_connections.iter()).filter(|item| item.path == root_path) {
+                let ItemBody::Connection(connection) = &item.body else {
+                    continue;
+                };
                 let id = ProcessId(process_ir.processes.len() as u32);
                 let mut process = lower_process(
                     id,
@@ -1844,7 +1854,7 @@ impl<'a> Procedures<'a> {
                     ProcessActivation::Reactive {
                         sensitivity: Vec::new(),
                     },
-                    item.connection.as_slice(),
+                    std::slice::from_ref(connection),
                     &mut self.context(design, &mut process_ir, &root_path, &item.parameters),
                 );
                 process.activation = ProcessActivation::Reactive {
@@ -2066,24 +2076,17 @@ impl<'a> Procedures<'a> {
             crate::ir::mark_known_locals(design);
         }
         crate::ir::companions::settle_procedural_companions(design);
-        crate::ir::derive_scheduler_forms(design).map_err(|error| error.message)
     }
 }
 
-/// Finish the item processes of `design` in `process_ir`, the processes from
-/// `first` on, each of the item `items` names: point its writes of a resolved
+/// Finish the processes of `design`'s items in `process_ir`, each of the item
+/// `items` names: point its writes of a resolved
 /// signal at its contribution, start it from the neutral value, name it for
 /// what it writes, and wake it on what it reads. Needs what resolution made
 /// of the items' writes, so it runs after it.
-pub(crate) fn finish_items(
-    design: &Design,
-    process_ir: &mut ProcessIr,
-    first: usize,
-    items: &[usize],
-) {
+pub(crate) fn finish_items(design: &Design, process_ir: &mut ProcessIr, items: &[usize]) {
     for (at, &index) in items.iter().enumerate() {
         let item = &design.procedural_items[index];
-        let at = first + at;
         // Out of the arena while it is rewritten, as it was while lowered.
         let empty = ProcessCfg {
             blocks: Vec::new(),
@@ -22583,7 +22586,7 @@ mod tests {
             let typed = crate::types::check(&modules, &resolved, &mut sink);
             let (hierarchy, plan) =
                 crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-            let (design, lowered) = crate::ir::lower_in(
+            let design = crate::ir::lower_in(
                 &modules,
                 &resolved,
                 &typed,
@@ -22593,7 +22596,6 @@ mod tests {
                 std::path::Path::new(""),
                 false,
             );
-            lowered.expect("constant source layouts must lower");
             assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
             assert!(design.process_ir.validate(0).is_empty());
             let mut records = 0;
@@ -22720,7 +22722,7 @@ mod tests {
             let typed = crate::types::check(&modules, &resolved, &mut sink);
             let (hierarchy, plan) =
                 crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-            let (design, lowered) = crate::ir::lower_in(
+            let design = crate::ir::lower_in(
                 &modules,
                 &resolved,
                 &typed,
@@ -22730,7 +22732,6 @@ mod tests {
                 std::path::Path::new(""),
                 false,
             );
-            lowered.expect("scalar constant bindings must lower");
             assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
             let errors = design
                 .process_ir
@@ -22803,7 +22804,7 @@ mod tests {
             let typed = crate::types::check(&modules, &resolved, &mut sink);
             let (hierarchy, plan) =
                 crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-            let (design, lowered) = crate::ir::lower_in(
+            let design = crate::ir::lower_in(
                 &modules,
                 &resolved,
                 &typed,
@@ -22813,7 +22814,6 @@ mod tests {
                 std::path::Path::new(""),
                 false,
             );
-            lowered.expect("range constant declarations must lower");
             assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
             let errors = design
                 .process_ir
@@ -23068,7 +23068,7 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let (design, lowered) = crate::ir::lower_in(
+        let design = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
@@ -23080,7 +23080,6 @@ mod tests {
         );
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
 
-        lowered.expect("hardware scheduler view derives from Process IR");
         assert!(design
             .process_ir
             .validate(design.signals.len() as u32)
@@ -23465,7 +23464,7 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let (design, lowered) = crate::ir::lower_in(
+        let design = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
@@ -23476,8 +23475,6 @@ mod tests {
             false,
         );
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lowered.expect("hardware scheduler view derives from Process IR");
 
         let formatted = design
             .process_ir
@@ -23570,7 +23567,7 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let (design, lowered) = crate::ir::lower_in(
+        let design = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
@@ -23582,7 +23579,6 @@ mod tests {
         );
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
 
-        lowered.expect("hardware scheduler view derives from Process IR");
         let link = design
             .process_ir
             .storages
@@ -23629,7 +23625,7 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-        let (design, lowered) = crate::ir::lower_in(
+        let design = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
@@ -23643,7 +23639,6 @@ mod tests {
         // The item is simulated as a process: the CFG lowering builds it,
         // with or without a test plan.
         assert_eq!(design.procedural_items.len(), 1);
-        lowered.expect("hardware scheduler view derives from Process IR");
         assert!(design.process_ir.tests.is_empty());
         assert_eq!(design.process_ir.processes.len(), 1);
         let process = &design.process_ir.processes[0];
@@ -23701,7 +23696,7 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let (design, lowered) = crate::ir::lower_in(
+        let design = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
@@ -23712,8 +23707,6 @@ mod tests {
             false,
         );
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lowered.expect("hardware scheduler view derives from Process IR");
 
         assert!(design.process_ir.values.iter().any(|value| matches!(
             value.kind,
@@ -23844,7 +23837,7 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let (hierarchy, plan) = crate::testbench::elaborate(&modules, &resolved, &typed, &mut sink);
-        let (design, lowered) = crate::ir::lower_in(
+        let design = crate::ir::lower_in(
             &modules,
             &resolved,
             &typed,
@@ -23855,8 +23848,6 @@ mod tests {
             false,
         );
         assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
-
-        lowered.expect("hardware scheduler view derives from Process IR");
 
         assert_eq!(
             design.process_ir.value_layouts.len(),

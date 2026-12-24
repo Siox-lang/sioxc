@@ -64,7 +64,6 @@ impl<'a> Lowering<'a> {
             meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
             code_elements: HashMap::new(),
             composite_elements: HashMap::new(),
-            composite_inputs: std::collections::HashSet::new(),
             compare_companions: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
             depth_exceeded: std::cell::RefCell::new(Vec::new()),
@@ -72,9 +71,6 @@ impl<'a> Lowering<'a> {
             procedural_driven: HashSet::new(),
             item_contexts: Vec::new(),
             item_facts: Vec::new(),
-            standin_contexts: HashSet::new(),
-            combined: HardwareDraft::default(),
-            combined_contexts: HashSet::new(),
             port_aliases: HashMap::new(),
             procedural_bounds: HashSet::new(),
             endless_calls: HashSet::new(),
@@ -103,10 +99,8 @@ impl<'a> Lowering<'a> {
             plain_out_ports: Vec::new(),
             undriven_lets: Vec::new(),
             unbuilt: std::collections::HashSet::new(),
-            element_of: HashMap::new(),
             unused_lets: Vec::new(),
             out: Design::default(),
-            hardware: HardwareDraft::default(),
             locals: HashMap::new(),
             local_enum: HashMap::new(),
             local_struct: HashMap::new(),
@@ -705,6 +699,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        let path = std::mem::replace(&mut self.cur_instance_path, name.into());
         for (tbname, ports) in &bindings {
             // A tristate net needs one shared node that folds each driver's
             // *expression*; the entity path builds one, this path has no
@@ -756,29 +751,10 @@ impl<'a> Lowering<'a> {
                     path: path.clone(),
                     ..template
                 });
-                // Its type, which decides how its drivers resolve.
-                if let Some(ty) = self.sig_type.get(&outs[0].0).cloned() {
-                    self.sig_type.insert(net.0, ty);
-                }
-                if let Some(element) = self.out.array_element_enums.get(&outs[0].0).cloned() {
-                    self.out.array_element_enums.insert(net.0, element);
-                }
-                if let Some(elements) = self.code_elements.get(&outs[0].0).cloned() {
-                    self.code_elements.insert(net.0, elements);
-                }
-                if let Some(elements) = self.composite_elements.get(&outs[0].0).cloned() {
-                    self.composite_elements.insert(net.0, elements);
-                }
+                self.type_like(net, outs[0]);
                 for &out in &outs {
-                    let ctx = self.next_ctx();
-                    self.hardware.drivers.push(Driver {
-                        span: self.cur_span,
-                        target: net,
-                        cond: None,
-                        expr: Expr::Current(out),
-                        ctx,
-                        part: Vec::new(),
-                    });
+                    self.next_ctx();
+                    self.connect_whole(net, out);
                 }
                 self.out.testbench_nets.insert(path, net);
             }
@@ -789,19 +765,13 @@ impl<'a> Lowering<'a> {
             // name then fold through the type's Resolve (or error), exactly
             // like parallel drivers anywhere else.
             for &o in &outs {
-                let ctx = self.next_ctx();
+                self.next_ctx();
                 for &i in &ins {
-                    self.hardware.drivers.push(Driver {
-                        span: self.cur_span,
-                        target: i,
-                        cond: None,
-                        expr: Expr::Current(o),
-                        ctx,
-                        part: Vec::new(),
-                    });
+                    self.connect_whole(i, o);
                 }
             }
         }
+        self.cur_instance_path = path;
     }
 
     /// Lower entity `ename`'s body, naming signals under `path` (the instance

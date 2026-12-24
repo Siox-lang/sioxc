@@ -15,7 +15,6 @@ mod control;
 #[cfg(test)]
 mod conversion_identity_tests;
 mod diagnostics;
-mod element_order;
 mod element_writers;
 #[cfg(test)]
 mod enum_facts_tests;
@@ -35,10 +34,11 @@ mod source_operators;
 mod source_places;
 mod source_processes;
 mod source_values;
+#[cfg(test)]
+pub(super) use source_values::digital_expression;
 mod values;
 mod writes;
 
-/// A design ready to simulate: signals, combinational drivers, and event blocks.
 /// `(operator, left type, right type, span)` for an unmatched operator.
 type BadOperator = (String, String, Option<String>, crate::diag::Span);
 
@@ -54,7 +54,7 @@ pub fn lower(
     sink: &mut DiagnosticSink,
 ) -> Design {
     let base = std::path::Path::new("");
-    lower_in(modules, resolved, typed, hier, None, sink, base, false).0
+    lower_in(modules, resolved, typed, hier, None, sink, base, false)
 }
 
 /// Lower the design, its hardware and then the tests of `plan`, with
@@ -65,8 +65,7 @@ pub fn lower(
 ///
 /// Every process is lowered one way, to a CFG: the hardware's items first,
 /// since what each writes decides how its signals resolve, then the
-/// testbench's. The second result is why the scheduler's view of the
-/// processes could not be built, if it could not.
+/// testbench's.
 #[allow(clippy::too_many_arguments)]
 pub fn lower_in(
     modules: &[Module],
@@ -77,13 +76,13 @@ pub fn lower_in(
     sink: &mut DiagnosticSink,
     base_dir: &std::path::Path,
     keep_calls: bool,
-) -> (Design, Result<(), String>) {
+) -> Design {
     let functions = source_processes::process_functions(modules, resolved, typed);
     let procedures =
         source_processes::Procedures::new(modules, resolved, typed, hier, &functions, keep_calls);
     let mut design = lower_hardware(modules, resolved, hier, &procedures, sink, base_dir);
-    let tests = procedures.lower_tests(plan, &mut design, sink);
-    (design, tests)
+    procedures.lower_tests(plan, &mut design, sink);
+    design
 }
 
 /// The hardware of the design: its signals, its wiring and its items.
@@ -251,10 +250,8 @@ fn lower_hardware(
     for (entity, path) in &roots {
         l.lower_entity(*entity, path);
     }
-    // The items as processes, in an arena of their own until the wiring
-    // they are resolved with is lowered.
     let mut item_ir = ProcessIr::default();
-    let items = procedures.lower_items(&l.out, &mut item_ir);
+    let mut items = procedures.lower_items(&l.out, &mut item_ir);
     l.read_item_facts(&item_ir, &items, procedures);
     l.report_depth_exceeded();
     l.report_bad_operators();
@@ -262,65 +259,27 @@ fn lower_hardware(
     l.report_unresolved_names();
     l.report_unsupported_exprs();
     l.lint_possible_latches();
-    l.split_procedural_contributions();
     l.prepare_test_input_metavalues(modules, hier);
-    l.combine_element_writers();
     l.report_clocked_conflicts();
-    l.report_item_conflicts();
-    l.resolve_driver_contexts();
-    l.propagate_metavalues();
-    // Finalized write/guard roots join their operands before representation
-    // passes. Reconstruction, literal resolution and lookup recognition all
-    // operate on the same dependency-ordered canonical arena.
-    hardware::canonicalize_draft(hier, &l.out, &mut l.hardware, l.source_values.get_mut());
-    hardware::canonicalize_draft(hier, &l.out, &mut l.combined, l.source_values.get_mut());
-    l.reconstruct_reads();
-    l.separate_fed_elements();
+    let conflicts = l.report_conflicts();
+    let absorbed = l.resolve_writers(&conflicts);
     l.lint_combinational_loops();
-    l.lint_procedural_loops();
     l.lint_undriven_outputs();
     l.lint_unused_signals();
-    // What the lints read of the elements apart is read.
-    l.combined = HardwareDraft::default();
-    // Resolve any logic literal that no typed context claimed to its position
-    // in std's default logic type, so the IR the backends consume carries only
-    // `Const`s — no raw chars, no compiler-side value table.
-    l.normalize_logic_literals();
     l.start_ranges_in_range();
-    l.compact_source_lookups();
-    l.source_values.get_mut().retain_reachable(&mut l.hardware);
-    let mut process_ir = hardware::lower(
-        hier,
-        &l.out,
-        &l.hardware,
-        l.source_values.into_inner().ir,
-        l.sink,
-    );
-    // The items' processes follow the wiring's.
-    let (_, _, first) = process_ir.append(item_ir);
-    source_processes::finish_items(&l.out, &mut process_ir, first as usize, &items);
-    l.out.process_ir = process_ir;
+    let mut tables = std::mem::take(&mut l.out.lookup_tables);
+    let unresolved =
+        procedures.lower_wiring(&l.out, &absorbed, &mut tables, &mut item_ir, &mut items);
+    l.out.lookup_tables = tables;
+    for signal in unresolved {
+        l.report_no_resolve(signal);
+    }
+    source_processes::finish_items(&l.out, &mut item_ir, &items);
+    l.out.process_ir = item_ir;
     l.out.connected = (l.port_aliases.values().flatten())
         .map(|(port, net)| (port.0, net.0))
         .collect();
-    // Values and CFGs now own every normalized write. Release source trees
-    // before allocating the derived compatibility view, rather than holding
-    // three complete behavior representations at the projection peak.
-    drop(l.hardware);
-    // Backend compatibility forms are always a projection of canonical CFGs,
-    // not the source normalization draft. Failed source expressions remain in
-    // Process IR for validation; the compiler reports projection failure.
     l.out.parametric = l.parametric_unknown.get();
-    if let Err(error) = derive_scheduler_forms(&mut l.out) {
-        if !l.sink.has_errors() && !l.out.parametric {
-            let diagnostic = crate::diag::Diagnostic::error(format!(
-                "cannot construct the hardware scheduler view from canonical source CFGs: {error}"
-            ))
-            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-            .at(error.span);
-            l.sink.emit(diagnostic);
-        }
-    }
     l.out
 }
 
@@ -358,18 +317,6 @@ impl ConstArray {
             .enumerate()
             .filter_map(|(offset, value)| Some((self.range?.label_at(offset)?, value)))
     }
-}
-
-/// Source normalization state, confined to this lowering pass. Resolution and
-/// metavalue lowering need ordered guarded writes before constructing CFGs;
-/// these drafts are never executable products or published in `Design`.
-#[derive(Default)]
-struct HardwareDraft {
-    drivers: Vec<Driver>,
-    event_blocks: Vec<EventBlock>,
-    /// Source scope for context-owned implementation temporaries, including
-    /// constant helpers that have neither a hierarchical path nor signal reads.
-    context_paths: HashMap<u32, String>,
 }
 
 /// Stored bits folded from source values, by value and width: what
@@ -455,17 +402,8 @@ struct Lowering<'a> {
     /// `Design::procedural_items` has them.
     item_contexts: Vec<u32>,
     /// What each procedural item writes and reads, found from its process
-    /// (`read_item_facts`): the lints read it beside the drivers.
+    /// (`read_item_facts`), for the lints.
     item_facts: Vec<crate::ir::item_facts::ItemFacts>,
-    /// The contexts of the drivers that stand for a procedural item's
-    /// contribution to a resolved signal: the lints read the item's own
-    /// writes.
-    standin_contexts: HashSet<u32>,
-    /// The drivers of elements that were combined into one driver of their
-    /// signal, moved aside, and the contexts of the combinations: the loop
-    /// lint reads elements apart.
-    combined: HardwareDraft,
-    combined_contexts: HashSet<u32>,
     /// Each instance's `inout` ports that share a parent net, as the port's
     /// own signal and that net's: its procedural items write and read the
     /// net, as its drivers do.
@@ -495,9 +433,6 @@ struct Lowering<'a> {
     /// for an array of vectors or structs, each element in a field as
     /// `storage::stored_leaves` lays it out. It has no companion either.
     composite_elements: HashMap<u32, (SourceLayout, u32)>,
-    /// Such signals whose vectors hold metavalues no hardware write gives
-    /// them: a testbench writes them, or they start with one.
-    composite_inputs: std::collections::HashSet<u32>,
     /// A computed comparison operand's codes (`(a or b) != a`), by the
     /// operand's canonical value.
     compare_companions: HashMap<ProcessValueId, source_values::ComputedCodes>,
@@ -600,16 +535,11 @@ struct Lowering<'a> {
     /// a signal of that branch (`tap.seen`, `syntax::generate`) exists but is
     /// never built, so it is not a forgotten assignment.
     unbuilt: std::collections::HashSet<u32>,
-    /// The vector each signal of [`Self::separate_fed_elements`] is part of.
-    element_of: HashMap<u32, u32>,
     /// Internal component locals eligible for W-P003. Test/top locals are
     /// externally observed by the runner and deliberately excluded.
     unused_lets: Vec<SignalId>,
     /// The design being built; returned once the walk completes.
     out: Design,
-    /// Private, non-executable source writes while their representation is
-    /// being normalized. Finalization lowers these once into canonical CFGs.
-    hardware: HardwareDraft,
     /// Signal name -> id, valid while lowering a single entity.
     locals: HashMap<String, SignalId>,
     /// Local name -> its enum type (operator-impl operands).

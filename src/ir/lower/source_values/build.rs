@@ -605,16 +605,6 @@ mod tests {
             unreachable!()
         };
         assert_eq!(reads.as_ref(), &[SignalId(1), SignalId(0)]);
-        let mut draft = HardwareDraft::default();
-        draft.drivers.push(Driver {
-            target: SignalId(0),
-            cond: None,
-            expr: root,
-            ctx: 0,
-            span: Some(index_span),
-            part: Vec::new(),
-        });
-        values.retain_reachable(&mut draft);
         assert_eq!(values.ir.value_layouts[base.0 as usize], Some(layout));
         assert_eq!(
             values
