@@ -4154,6 +4154,8 @@ impl<'a> Parser<'a> {
         self.parse_applied_args(bounds)
             .into_iter()
             .map(|arg| match arg {
+                // An indexed name is a width: `unsigned<WIDTHS[0]>(x)`.
+                GenericArg::Positional(Expr::Index { .. }) if bounds => arg,
                 GenericArg::Positional(_) => match arg.as_type() {
                     Some(ty) => GenericArg::PositionalType(ty),
                     None => arg,
@@ -4815,10 +4817,10 @@ impl<'a> Parser<'a> {
                     let value = self.parse_generic_value();
                     args.push(GenericArg::Named { name, value });
                 }
+            } else if bounds && !self.generic_arg_is_applied_type() {
+                args.push(GenericArg::Positional(self.parse_bound_value()));
             } else if self.generic_arg_starts_nested_type() {
                 args.push(GenericArg::PositionalType(self.parse_type()));
-            } else if bounds {
-                args.push(GenericArg::Positional(self.parse_bound_value()));
             } else {
                 args.push(GenericArg::Positional(self.parse_generic_value()));
             }
@@ -4877,6 +4879,31 @@ impl<'a> Parser<'a> {
             cursor += 1;
         }
         self.kind_at(position) == &TokenKind::Lt
+    }
+
+    /// Whether the whole argument is an applied, tuple or array type, where a
+    /// width could stand as well: `unsigned<Box<3>>` of a program's own
+    /// `unsigned`. `WIDTHS[0]`, `f<8>(1)` and `Word<4>::length` are widths.
+    fn generic_arg_is_applied_type(&self) -> bool {
+        let Some(end) = self.type_shape_end(self.pos) else {
+            return false;
+        };
+        let angles = (self.pos..end).fold(0i32, |open, i| match self.kind_at(i) {
+            TokenKind::Lt => open + 1,
+            TokenKind::Shl => open + 2,
+            TokenKind::Gt => open - 1,
+            TokenKind::Shr => open - 2,
+            _ => open,
+        });
+        // A last `>>` that closes the surrounding list too, or that list's
+        // own end or comma.
+        let whole = angles < 0
+            || matches!(
+                self.kind_at(end),
+                TokenKind::Comma | TokenKind::Gt | TokenKind::Shr
+            );
+        let applied = matches!(self.kind_at(end - 1), TokenKind::Gt | TokenKind::Shr);
+        whole && (applied || !self.at(TokenKind::Ident))
     }
 
     /// The token index just past a type-shaped run starting at `i`, or `None`
@@ -5239,24 +5266,30 @@ impl<'a> Parser<'a> {
     /// angle list never spans a `;` or a brace, so the search stops there:
     /// otherwise `return a < b;` paired its `<` with a `>` lines later. A
     /// `;` inside brackets is an array type's (`read<[Char; 4]>`).
+    /// Inside parentheses only what opens there closes there, so
+    /// `unsigned<(N << 1)>` and `unsigned<(N >> 1)>` end at their last `>`.
     fn matched_angle_end(&self, mut i: usize) -> Option<usize> {
         let mut depth = 0u32;
         let mut brackets = 0u32;
+        // The depth at each `(` still open.
+        let mut parens: Vec<u32> = Vec::new();
         loop {
+            let closes = match self.kind_at(i) {
+                TokenKind::Gt => 1,
+                TokenKind::Shr => 2,
+                _ => 0,
+            };
             match self.kind_at(i) {
                 TokenKind::LBracket => brackets += 1,
                 TokenKind::RBracket => brackets = brackets.saturating_sub(1),
                 TokenKind::Semi if brackets > 0 => {}
+                TokenKind::LParen => parens.push(depth),
+                // The parenthesis around the `<` itself: a comparison.
+                TokenKind::RParen => depth = parens.pop()?,
                 TokenKind::Lt => depth += 1,
-                TokenKind::Shl => depth += 2,
-                TokenKind::Gt => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return Some(i + 1);
-                    }
-                }
-                TokenKind::Shr => {
-                    depth = depth.saturating_sub(2);
+                TokenKind::Gt | TokenKind::Shr => {
+                    let outer = parens.last().copied().unwrap_or(0);
+                    depth = depth.saturating_sub(closes).max(outer);
                     if depth == 0 {
                         return Some(i + 1);
                     }

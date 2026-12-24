@@ -83,3 +83,62 @@ impl T {
         ["4 8 8 5 9", "10 7 4", "true"]
     );
 }
+
+/// A width is any constant expression: an element, a field, a call, or a
+/// shift in parentheses, in a type, a conversion and an attribute read. A
+/// program's own `unsigned<T>` still takes a type there.
+#[test]
+fn every_spelling_of_a_width_is_read() {
+    let mut body = String::new();
+    let mut expected = Vec::new();
+    for (width, value) in [
+        ("W[0]", 8),
+        ("W[0] + 1", 9),
+        ("W[0] - 1..0", 8),
+        ("M[1][0]", 5),
+        ("(W[0])", 8),
+        ("dbl(W[0])", 16),
+        ("C.w - 1", 8),
+        ("(N << 1)", 8),
+        ("(N >> 1)", 2),
+        ("(W[0] >> 1) + 1", 5),
+        ("input::N", 4),
+    ] {
+        let n = expected.len();
+        body += &format!(
+            "let a{n}: unsigned<{width}> = 1; let b{n}: H<unsigned<{width}>> = {{ .t = 1 }};\n\
+             let c{n}: unsigned<{width}> = unsigned<{width}>(v);\n\
+             print!(\"{{}} {{}} {{}} {{}}\", a{n}::length, b{n}.t::length, c{n}::length, unsigned<{width}>::length);\n"
+        );
+        expected.push(format!("{value} {value} {value} {value}"));
+    }
+    let source = format!(
+        "module input;
+const W: [integer; 2] = [8, 16];
+const M: [[integer; 2]; 2] = [[3, 4], [5, 6]];
+struct Cfg {{ pub w: integer }}
+const C: Cfg = {{ .w = 9 }};
+const N: integer = 4;
+fn dbl(x: integer) -> integer {{ return 2 * x; }}
+struct H<T> {{ pub t: T }}
+#[test]
+entity T {{}}
+impl T {{ process {{ await 1ns; let v: unsigned<2> = 1;
+{body}}} }}
+"
+    );
+    assert_eq!(printed("width_spellings", &[], &source), expected);
+
+    let own = r#"module input;
+struct Box<T> { pub v: T }
+struct unsigned<T> { pub t: T }
+#[test]
+entity T {}
+impl T { process { await 1ns;
+  let a: unsigned<Box<integer>> = { .t = { .v = 7 } };
+  let b: unsigned<[integer; 2]> = { .t = [1, 2] };
+  print!("{} {}", a.t.v, b.t[1]);
+} }
+"#;
+    assert_eq!(printed("own_unsigned", &[], own), ["7 2"]);
+}
