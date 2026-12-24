@@ -6380,6 +6380,10 @@ fn is_composite_layout(
     layout: &crate::ir::SourceLayout,
     functions: &crate::ir::FunctionIndex<'_>,
 ) -> bool {
+    // An array of vectors or structs prints as its elements, one signal or not.
+    if layout.composite_element().is_some() {
+        return true;
+    }
     match &layout.kind {
         // A `Char` array is a string, printed as text.
         LayoutKind::Array { element, .. } => !matches!(
@@ -6618,7 +6622,12 @@ fn lower_format_composite(
                 });
             }
         }
-        LayoutKind::Array { range, element } => {
+        LayoutKind::Array { range, element }
+        | LayoutKind::Packed {
+            range,
+            element: Some(element),
+            ..
+        } => {
             lower_format_list(value, (*range)?, element, spec, parts, process, context)?;
         }
         LayoutKind::Packed {

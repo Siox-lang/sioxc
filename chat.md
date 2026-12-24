@@ -1315,3 +1315,12 @@ owner approves a push. A process alone on a vector released it to `Z` whenever
 its condition was false, where main and VHDL hold it. Now it drives every
 element it writes anywhere, and only the elements it writes nowhere are `Z`,
 from the signal's initial value.
+
+### 2026-12-24 — Claude — elements of a packed array shown by their types
+
+`fix/array-elements-shown`, on top of `feat/enum-backend`, local until the owner
+approves a push. Since an array of vectors or structs is one signal, `{:?}` of
+one whose elements are tuples or structs printed one number, and a waveform
+showed an enum, a `Logic`, a `real` or an array of an enum in an element as the
+bits of its code. Both go by `SourceLayout::composite_element` and the leaf's
+own layout again.

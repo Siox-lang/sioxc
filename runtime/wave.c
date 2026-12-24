@@ -367,7 +367,7 @@ static void sx_wave_render_vcd(uint32_t descriptor) {
     uint8_t kind = sx_wave_signal_kinds[descriptor];
     uint32_t base = sx_wave_base_bit(sx_wave_signal_fields[descriptor]);
     if (kind == SX_WAVE_REAL) {
-        uint64_t bits = sx_read_word(signal, 0);
+        uint64_t bits = sx_wave_value(descriptor);
         double value;
         memcpy(&value, &bits, sizeof value);
         fprintf(sx_vcd, "r%.17g ", value);
@@ -420,7 +420,7 @@ static void sx_wave_render_fst(uint32_t descriptor) {
     uint8_t kind = sx_wave_signal_kinds[descriptor];
     uint32_t base = sx_wave_base_bit(sx_wave_signal_fields[descriptor]);
     if (kind == SX_WAVE_REAL) {
-        uint64_t bits = sx_read_word(signal, 0);
+        uint64_t bits = sx_wave_value(descriptor);
         double value;
         memcpy(&value, &bits, sizeof value);
         fstWriterEmitValueChange(sx_fst, sx_fst_handles[descriptor], &value);

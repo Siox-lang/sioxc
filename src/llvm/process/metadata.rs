@@ -22,6 +22,14 @@ fn wave_elements<'d>(
     design: &'d Design,
     signal: &siox::ir::Signal,
 ) -> Option<(&'d str, Vec<WaveElement>)> {
+    enum_elements(design, design.source_layouts.get(&signal.path)?)
+}
+
+/// The same of an array with this layout, from the array's lowest bit.
+fn enum_elements<'d>(
+    design: &Design,
+    layout: &'d SourceLayout,
+) -> Option<(&'d str, Vec<WaveElement>)> {
     let LayoutKind::Packed {
         width,
         field,
@@ -29,7 +37,7 @@ fn wave_elements<'d>(
         range: Some(range),
         element_enum: Some(name),
         ..
-    } = &design.source_layouts.get(&signal.path)?.kind
+    } = &layout.kind
     else {
         return None;
     };
@@ -45,12 +53,15 @@ fn wave_elements<'d>(
 
 /// A leaf of an element of an array of vectors or structs, as a waveform
 /// shows it: its name after the signal's, its lowest bit and its width, the
-/// lowest bit of its codes where it holds metavalues, and its enum.
+/// lowest bit of its codes where it holds metavalues, and the enum of its
+/// elements or, of a leaf that is one value, its own.
 struct WaveLeaf {
     name: String,
     bits: (u32, u32),
     codes: Option<u32>,
     element_enum: Option<String>,
+    enum_type: Option<String>,
+    real: bool,
 }
 
 /// The leaves of every element of an array of vectors or structs, the first
@@ -92,15 +103,41 @@ fn wave_composite_leaves(
             if wave_composite_leaves(design, &leaf.layout, &name, at, out).is_some() {
                 continue;
             }
-            let element_enum = match &leaf.layout.kind {
-                LayoutKind::Packed { element_enum, .. } => element_enum.clone(),
-                _ => None,
-            };
+            if let Some((enum_type, elements)) = enum_elements(design, &leaf.layout) {
+                out.extend(elements.into_iter().map(|(label, (low, width))| WaveLeaf {
+                    name: format!("{name}[{label}]"),
+                    bits: (at + low, width),
+                    codes: None,
+                    element_enum: None,
+                    enum_type: Some(enum_type.to_owned()),
+                    real: false,
+                }));
+                continue;
+            }
+            let (mut element_enum, mut enum_type, mut real) = (None, None, false);
+            match &leaf.layout.kind {
+                LayoutKind::Packed {
+                    element_enum: name, ..
+                } => element_enum = name.clone(),
+                LayoutKind::Scalar {
+                    domain: ScalarDomain::Enum(name),
+                    ..
+                } => {
+                    enum_type = Some(name.clone());
+                }
+                LayoutKind::Scalar {
+                    domain: ScalarDomain::Real,
+                    ..
+                } => real = true,
+                _ => {}
+            }
             out.push(WaveLeaf {
                 name,
                 bits: (at, leaf.value),
                 codes: leaf.codes.then_some(at + leaf.value),
                 element_enum,
+                enum_type,
+                real,
             });
         }
     }
@@ -136,8 +173,15 @@ pub(super) fn wave_logic_symbols_for_type(
     Some(values)
 }
 
+/// The leaves of arrays of vectors or structs, by the item each is.
+type WaveLeaves = HashMap<WaveItem, WaveLeaf>;
+
 /// The enum whose variants a waveform item takes.
-fn wave_enum(design: &Design, (id, field): WaveItem) -> Option<&str> {
+fn wave_enum<'d>(design: &'d Design, leaves: &'d WaveLeaves, item: WaveItem) -> Option<&'d str> {
+    if let Some(leaf) = leaves.get(&item) {
+        return leaf.enum_type.as_deref();
+    }
+    let (id, field) = item;
     let signal = &design.signals[id];
     match field {
         Some(_) => wave_elements(design, signal).map(|(name, _)| name),
@@ -145,19 +189,21 @@ fn wave_enum(design: &Design, (id, field): WaveItem) -> Option<&str> {
     }
 }
 
-pub(super) fn emit_wave_scope_header(
+fn emit_wave_scope_header(
     out: &mut String,
     name: &str,
     scope: &WaveScope,
     design: &Design,
     shown: &HashMap<WaveItem, WaveItem>,
+    leaves: &WaveLeaves,
 ) {
     out.push_str(&format!("$scope module {name} $end\n"));
     for &((id, field), ref signal_name) in &scope.signals {
         let signal = &design.signals[id];
-        let name = wave_enum(design, (id, field));
+        let name = wave_enum(design, leaves, (id, field));
         let logic = name.is_some_and(|name| wave_logic_symbols_for_type(design, name).is_some());
-        let kind = if signal.real {
+        let real = signal.real || leaves.get(&(id, field)).is_some_and(|leaf| leaf.real);
+        let kind = if real {
             "real"
         } else if name.is_some_and(|name| !logic && design.enum_syms.contains_key(name)) {
             "string"
@@ -177,7 +223,7 @@ pub(super) fn emit_wave_scope_header(
         ));
     }
     for (child_name, child) in &scope.children {
-        emit_wave_scope_header(out, child_name, child, design, shown);
+        emit_wave_scope_header(out, child_name, child, design, shown, leaves);
     }
     out.push_str("$upscope $end\n");
 }
@@ -230,8 +276,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
             }))
             .copied()
             .collect::<std::collections::HashSet<_>>();
-    // The leaves of arrays of vectors or structs, by the item each is.
-    let mut composite = HashMap::new();
+    let mut composite = WaveLeaves::new();
     let visible = design
         .signals
         .iter()
@@ -280,7 +325,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
     for (index, &(item, ..)) in (0u32..).zip(&visible) {
         let stored = design.stored(siox::ir::SignalId(item.0 as u32));
         let codes = composite.get(&item).and_then(|leaf| leaf.codes);
-        let key = (stored.0, item.1, codes, wave_enum(design, item));
+        let key = (stored.0, item.1, codes, wave_enum(design, &composite, item));
         let &mut (at, entry) = first.entry(key).or_insert((index, item));
         aliases.push(at);
         shown.insert(item, entry);
@@ -288,7 +333,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
     let mut header =
         String::from("$version siox native test executable $end\n$timescale 1fs $end\n");
     for (name, scope) in &root.children {
-        emit_wave_scope_header(&mut header, name, scope, design, &shown);
+        emit_wave_scope_header(&mut header, name, scope, design, &shown, &composite);
     }
     header.push_str("$enddefinitions $end\n");
 
@@ -329,7 +374,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
         // Scalar logic retains its full discriminant in the value frame.
         // An incidental IR companion cannot change its waveform shape or
         // cause extra change events; only packed values consume that plane.
-        let name = wave_enum(design, item);
+        let name = wave_enum(design, &composite, item);
         let scalar_symbols = name.and_then(|name| wave_logic_symbols_for_type(design, name));
         // A vector element of an array of them keeps its codes beside its
         // value plane, in the same signal.
@@ -347,7 +392,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
         companion_fields.push(codes.unwrap_or(u32::MAX));
         symbol_offsets.push(symbol_values.len() as u32);
 
-        let (kind, symbols) = if signal.real {
+        let (kind, symbols) = if signal.real || leaf.is_some_and(|leaf| leaf.real) {
             (1, Vec::new())
         } else if let Some(symbols) = scalar_symbols {
             (3, symbols)

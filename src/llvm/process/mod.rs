@@ -22,7 +22,8 @@ use siox::ir::{
     ProcessAssignment, ProcessBinaryOp, ProcessCfg, ProcessDisplayKind, ProcessFormatPart,
     ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessLocalId, ProcessNumber,
     ProcessPattern, ProcessRuntimeOp, ProcessSensitivity, ProcessSignalState, ProcessStorageId,
-    ProcessTerminator, ProcessUnaryOp, ProcessValueId, ProcessValueKind, SignalId, SourceLayout,
+    ProcessTerminator, ProcessUnaryOp, ProcessValueId, ProcessValueKind, ScalarDomain, SignalId,
+    SourceLayout,
 };
 
 mod activation_locals;
