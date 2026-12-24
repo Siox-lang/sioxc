@@ -665,6 +665,21 @@ impl<'a> Checker<'a> {
                 }
                 self.check_stimulus_context(e);
                 self.check_expr(e, sym);
+                // `write!(s, "..");` assigns the `String` it appends to
+                // (`lower_tuples` makes it that): `s` must be a place that
+                // takes one.
+                if let Some(target) = write_target(e) {
+                    if self.is_string(&self.type_of(target, sym)) {
+                        let appended = Stmt::Assign {
+                            label: None,
+                            target: target.clone(),
+                            value: format_call(expr_span(e), String::new(), Vec::new()),
+                            after: None,
+                            span: expr_span(e),
+                        };
+                        self.check_stmt(&appended, dirs, sym, ranged, expected_return);
+                    }
+                }
             }
             Stmt::Return { value, span } => {
                 if let Some(v) = value {
@@ -952,7 +967,15 @@ impl<'a> Checker<'a> {
         };
         if !matches!(
             name,
-            "await" | "wait" | "assert" | "print" | "warn" | "stop" | "finish"
+            "await"
+                | "wait"
+                | "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "print"
+                | "warn"
+                | "stop"
+                | "finish"
         ) {
             return;
         }

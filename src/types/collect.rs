@@ -16,6 +16,8 @@ impl<'a> Checker<'a> {
         let mut attr_targets = HashMap::new();
         for (name, targets) in [
             ("test", &["entity"][..]),
+            ("should_fail", &["entity"][..]),
+            ("ignore", &["entity"][..]),
             ("keep", &["let", "port"][..]),
             ("library", &["entity"][..]),
             ("name", &["entity"][..]),
@@ -38,6 +40,8 @@ impl<'a> Checker<'a> {
         let mut attr_value_kinds = HashMap::new();
         for (name, ty) in [
             ("test", AttrValueTy::Bool),
+            ("should_fail", AttrValueTy::Bool),
+            ("ignore", AttrValueTy::Bool),
             ("keep", AttrValueTy::Bool),
             ("library", AttrValueTy::Str),
             ("name", AttrValueTy::Str),
@@ -98,6 +102,7 @@ impl<'a> Checker<'a> {
             blanket_array_impls: HashMap::new(),
             void_extern_fns: HashSet::new(),
             aggregate_extern_fns: HashSet::new(),
+            runtime_fns: HashSet::new(),
             current_fn: std::cell::Cell::new(None),
             testbench_only_fns: Default::default(),
             fn_callees: Default::default(),
@@ -590,12 +595,14 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Item::ExternBlock { fns, .. } => {
+            Item::ExternBlock { abi, fns, .. } => {
                 for f in fns {
                     let Some(id) = self.resolved.declared(f.name.span) else {
                         continue;
                     };
-                    if f.ret.is_none() {
+                    if abi == "runtime" {
+                        self.runtime_fns.insert(id);
+                    } else if f.ret.is_none() {
                         self.void_extern_fns.insert(id);
                     }
                 }

@@ -17,7 +17,8 @@ static inline uint32_t sx_companion_bit(uint32_t total, uint32_t element,
     return index * total + element;
 }
 
-/* Run one immutable Process IR test descriptor. Zero means success. */
+/* Run one immutable Process IR test descriptor. Zero means success, 1 that the
+ * test failed, 2 that it could not run. */
 int sx_runtime_run_test(uint32_t test);
 
 /* Human-readable explanation for the most recent nonzero result. */
@@ -26,6 +27,10 @@ const char *sx_runtime_error(void);
 /* Fail a test whose design still changes after `limit` delta cycles at one
  * simulation time; zero lets it run on. The default is 10000. */
 void sx_runtime_stop_delta(uint64_t limit);
+
+/* The test arguments `std::env::arg` reads, each `name=value` or `name`; they
+ * must outlive the tests. */
+void sx_runtime_arguments(const char *const *arguments, int count);
 
 /* Current simulation time in femtoseconds. */
 uint64_t sx_runtime_now(void);

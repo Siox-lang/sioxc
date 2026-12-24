@@ -9,17 +9,39 @@ module core::macros;
 //
 //   assert!(cond)                   fail the test when `cond` is false
 //   assert!(cond, "fmt {}", args)   with a formatted message
+//   assert_eq!(a, b)                fail the test unless `a == b`, printing
+//                                   both: `left: 3, right: 4`
+//   assert_ne!(a, b)                the same for `a != b`; both also take a
+//                                   formatted message
+//   matches!(x, Option::Some(_))    whether `x` matches a pattern, as a `Bool`
 //   warn!(cond, "message")          the non-fatal sibling: reported and
 //                                   counted while the test still passes
 //   print!("fmt {}", args)          print one formatted line
 //   format!("fmt {}", args)         the same text, as a `String`
-//   write!(f, "fmt {}", args)       append to the output, in Display::fmt
+//   write!(f, "fmt {}", args)       append to the output, in Display::fmt, or
+//                                   to a `String`
 //   error!("message")               fail unconditionally, like Rust's panic!
+//   unreachable!()                  fail: control cannot come here
+//   todo!()                         fail: not written yet; both also take a
+//                                   formatted message
 //
 // This module also carries the severity ladder for when assertions grow a
 // severity argument (VHDL `severity_level`: note < warning < error < failure).
 
 pub macro assert($cond: expr, $rest: expr...) { builtin # assert($cond, $rest) }
+
+// Each operand is evaluated once.
+pub macro assert_eq($left: expr, $right: expr, $rest: expr...) {
+    builtin # assert_eq($left == $right, $rest)
+}
+
+pub macro assert_ne($left: expr, $right: expr, $rest: expr...) {
+    builtin # assert_ne($left != $right, $rest)
+}
+
+pub macro matches($value: expr, $pattern: tokens) {
+    match $value { $pattern => true, _ => false }
+}
 
 pub macro warn($cond: expr, $rest: expr...) { builtin # warn($cond, $rest) }
 
@@ -29,10 +51,23 @@ pub macro print($args: expr...) { builtin # print($args) }
 // (testbench only).
 pub macro format($args: expr...) { builtin # format($args) }
 
-// `write!(f, "fmt {}", args)` appends to the output inside a `Display::fmt`.
+// `write!(f, "fmt {}", args)` appends to the output inside a `Display::fmt`,
+// and to any `String` elsewhere (testbench only).
 pub macro write($f: expr, $rest: expr...) { builtin # write($f, $rest) }
 
 pub macro error($rest: expr...) { builtin # assert(false, $rest) }
+
+pub macro unreachable() { builtin # assert(false, "internal error: entered unreachable code") }
+
+pub macro unreachable($message: expr, $args: expr...) {
+    builtin # assert(false, builtin # concat("internal error: entered unreachable code: ", $message), $args)
+}
+
+pub macro todo() { builtin # assert(false, "not yet implemented") }
+
+pub macro todo($message: expr, $args: expr...) {
+    builtin # assert(false, builtin # concat("not yet implemented: ", $message), $args)
+}
 
 pub enum Severity {
     Note,

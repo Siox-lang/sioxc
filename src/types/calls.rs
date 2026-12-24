@@ -476,7 +476,7 @@ impl<'a> Checker<'a> {
         // put the format string second.
         let fmt_at = match name {
             "print" | "format" => 0,
-            "assert" | "warn" | "write" => 1,
+            "assert" | "assert_eq" | "assert_ne" | "warn" | "write" => 1,
             _ => return,
         };
         let Some(Expr::StrLit { text, span }) = args.get(fmt_at) else {
@@ -919,8 +919,8 @@ impl<'a> Checker<'a> {
             "rand" | "randint" => Ty::Integer,
             "uniform" => Ty::Real,
             "exists" => self.bool_ty(),
-            "seed" | "print" | "assert" | "warn" | "write" | "await" | "wait" | "tick"
-            | "clock" | "stop" | "finish" => Ty::Void,
+            "seed" | "print" | "assert" | "assert_eq" | "assert_ne" | "warn" | "write"
+            | "await" | "wait" | "tick" | "clock" | "stop" | "finish" => Ty::Void,
             "read" | "resize" => Ty::Error,
             // `format!`: a `String` (alloc proposal).
             "format" => self.resolved.lang("String").map_or(Ty::Error, Ty::named),
@@ -1306,8 +1306,10 @@ impl<'a> Checker<'a> {
                 );
                 return;
             }
-        } else if matches!(function, "print" | "assert" | "warn" | "write" | "format")
-            && args.is_empty()
+        } else if matches!(
+            function,
+            "print" | "assert" | "assert_eq" | "assert_ne" | "warn" | "write" | "format"
+        ) && args.is_empty()
         {
             self.error(
                 codes::TYPE_MISMATCH,
@@ -1320,6 +1322,8 @@ impl<'a> Checker<'a> {
             "print"
                 | "format"
                 | "assert"
+                | "assert_eq"
+                | "assert_ne"
                 | "warn"
                 | "write"
                 | "rand"
@@ -1336,7 +1340,11 @@ impl<'a> Checker<'a> {
             return;
         }
 
-        if matches!(function, "print" | "assert" | "warn" | "write") && !bang {
+        if matches!(
+            function,
+            "print" | "assert" | "assert_eq" | "assert_ne" | "warn" | "write"
+        ) && !bang
+        {
             self.error_with_help(
                 codes::TYPE_MISMATCH,
                 expr_span(callee),
@@ -1380,13 +1388,13 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            "print" => {
+            "print" | "format" => {
                 let Some(format) = args.first() else { return };
                 if !matches!(format, Expr::StrLit { .. }) {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(format),
-                        "`print!` needs a string-literal format".to_string(),
+                        format!("`{function}!` needs a string-literal format"),
                     );
                 }
             }
@@ -1395,13 +1403,13 @@ impl<'a> Checker<'a> {
                 let formatter = self.type_of(&args[0], sym);
                 let is_formatter = matches!(&formatter, Ty::Named(id, _)
                     if self.resolved.lang("formatter") == Some(*id));
-                if !is_formatter {
+                if !is_formatter && !self.is_string(&formatter) && !matches!(formatter, Ty::Error) {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         expr_span(&args[0]),
-                        "`write!` writes to a `Formatter`".to_string(),
+                        "`write!` writes to a `Formatter` or a `String`".to_string(),
                         "use it in `impl Display for T { fn fmt(f: Formatter) { write!(f, ..); } }`, \
-                         or print with `print!`"
+                         append to a `String`, or print with `print!`"
                             .to_string(),
                     );
                 }
@@ -1409,7 +1417,8 @@ impl<'a> Checker<'a> {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(args.get(1).unwrap_or(&args[0])),
-                        "`write!` needs a string-literal format after the formatter".to_string(),
+                        "`write!` needs a string-literal format after what it writes to"
+                            .to_string(),
                     );
                 }
             }
@@ -1459,7 +1468,7 @@ impl<'a> Checker<'a> {
                     self.check_condition(argument, sym);
                 }
             }
-            "assert" | "warn" => {
+            "assert" | "assert_eq" | "assert_ne" | "warn" => {
                 let Some(condition) = args.first() else {
                     return;
                 };
@@ -1518,6 +1527,8 @@ impl<'a> Checker<'a> {
             name,
             "print"
                 | "assert"
+                | "assert_eq"
+                | "assert_ne"
                 | "warn"
                 | "write"
                 | "await"

@@ -532,6 +532,10 @@ pub(super) fn emit_source_locations<'ctx>(
                         | ProcessHostValueOp::ReadUtf8Fixed
                         | ProcessHostValueOp::ReadBinary,
                     ..
+                } | ProcessValueKind::ForeignCall {
+                    runtime: true,
+                    void_result: true,
+                    ..
                 }
             ) {
                 if let Some(location) = sources.location(value.span) {
@@ -779,6 +783,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     let (scheduled, _) = scheduled_processes(design);
     u32_global(context, module, "sx_process_count", scheduled.len() as u32);
     test_name_table(context, module, design);
+    source_directory(context, module, design);
     process_entry_table(
         context,
         module,
@@ -790,6 +795,12 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     );
     reset_process_stop(context, module);
 
+    let test_flags = process_ir
+        .tests
+        .iter()
+        .map(|test| u32::from(test.directives.should_fail) | u32::from(test.directives.ignore) << 1)
+        .collect::<Vec<_>>();
+    u32_table(context, module, "sx_test_flags", &test_flags);
     let test_roots = process_ir
         .tests
         .iter()

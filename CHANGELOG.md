@@ -20,6 +20,13 @@ assertions, and VCD export — predates this changelog. See
   objects stay one unit. Output is unchanged. Designs of 50 to 400 distinct
   entities compile 17 to 26% faster; the corpus's programs are too small to
   divide and take the same time.
+- **Test environment.** `std::sim::now()` is the time of the current cycle;
+  `std::fs::write` and `append` write files; `std::env::arg("seed")` reads
+  `--arg seed=5` of the test executable; `eprint!` writes to standard error.
+  `#[should_fail]` has a test pass exactly when it fails, and `#[ignore]` leaves
+  one out until `--ignored` or `--include-ignored` asks for it.
+- **`assert_eq!`, `assert_ne!`, `matches!`, `unreachable!`, `todo!`**, and
+  `write!` on a `String`. `assert_eq!` prints both values when it fails.
 - **Connected ports share their signal.** A port connected to a whole signal
   of its type is that signal, as in VHDL, instead of a copy one delta cycle
   later, so a clock reaches every level of the hierarchy in the same delta.

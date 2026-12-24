@@ -166,6 +166,8 @@ pub struct ProcessTest {
     pub qualified_name: String,
     /// The entity declaration site, for selection diagnostics.
     pub span: crate::diag::Span,
+    /// `#[should_fail]` and `#[ignore]`, for the runner.
+    pub directives: crate::resolve::TestDirectives,
     /// Stimulus, clocks, and nested DUT hardware processes the test runs.
     pub processes: Vec<ProcessId>,
 }
@@ -1286,6 +1288,11 @@ pub enum ProcessValueKind {
         /// Whether the result is a struct, array or wide packed value,
         /// returned by the platform's struct-return rules.
         aggregate_result: bool,
+        /// Whether the simulation runtime implements it (`extern "runtime"`):
+        /// each argument and the result is a word, a `String` its handle. One
+        /// without a result is also given where it is called, and says
+        /// whether it failed, which stops the process.
+        runtime: bool,
     },
     /// A value-producing operation owned by the fixed simulation runtime.
     HostCall {
@@ -1743,6 +1750,7 @@ impl ProcessIr {
                 c_result: *c_ret,
                 pointer_arguments: Vec::new(),
                 aggregate_result: false,
+                runtime: false,
             },
             Expr::Unknown => ProcessValueKind::Invalid,
         };
@@ -2509,8 +2517,15 @@ impl ProcessIr {
                 .map(|process| format!("%p{}", process.0))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let mut directives = String::new();
+            if test.directives.should_fail {
+                directives.push_str(" should_fail");
+            }
+            if test.directives.ignore {
+                directives.push_str(" ignore");
+            }
             output.push_str(&format!(
-                "test @{} root {} processes [{}]\n",
+                "test @{} root {} processes [{}]{directives}\n",
                 test.qualified_name, test.root.0, processes
             ));
         }

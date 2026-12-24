@@ -77,6 +77,9 @@ pub struct FunctionIndex<'a> {
     /// Functions of an `extern "intrinsic"` block (`core::intrinsics`): the
     /// compiler emits them natively instead of calling a foreign symbol.
     intrinsics: std::collections::HashSet<DefId>,
+    /// Functions of an `extern "runtime"` block, which the simulation
+    /// runtime implements, with their linker symbols.
+    runtime: HashMap<DefId, String>,
     /// The modules declaring each struct, enum and view name, built on first
     /// use: a nominal key looked for namesakes by scanning every definition,
     /// std's included, on each call.
@@ -115,6 +118,7 @@ impl<'a> FunctionIndex<'a> {
             blanket_array_operators: HashMap::new(),
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
+            runtime: HashMap::new(),
             namesakes: std::sync::OnceLock::new(),
             enum_codes: std::cell::OnceCell::new(),
             constant_words: HashMap::new(),
@@ -226,12 +230,29 @@ impl<'a> FunctionIndex<'a> {
     pub fn insert_extern(&mut self, abi: &str, functions: &'a [ast::FnDecl]) {
         for function in functions {
             self.insert_free(function);
-            if abi == "intrinsic" {
-                if let Some(id) = self.resolved.declared(function.name.span) {
+            let Some(id) = self.resolved.declared(function.name.span) else {
+                continue;
+            };
+            match abi {
+                "intrinsic" => {
                     self.intrinsics.insert(id);
                 }
+                // `std::fs`'s `write` is `sx_runtime_fs_write`.
+                "runtime" => {
+                    let path = self.resolved.qualified_name(id).unwrap_or_default();
+                    let path = path.strip_prefix("std::").unwrap_or(&path);
+                    let symbol = format!("sx_runtime_{}", path.replace("::", "_"));
+                    self.runtime.insert(id, symbol);
+                }
+                _ => {}
             }
         }
+    }
+
+    /// The runtime's symbol for `function`, declared `extern "runtime"`.
+    pub fn runtime_symbol(&self, function: &ast::FnDecl) -> Option<&str> {
+        let id = self.resolved.declared(function.name.span)?;
+        self.runtime.get(&id).map(String::as_str)
     }
 
     /// The built-in operation `function` is, when it is an intrinsic.

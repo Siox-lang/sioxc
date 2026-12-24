@@ -30,3 +30,16 @@ module std::fs;
 // string computed when the test runs (a string local, an element of a string
 // array, a string read from a fixture); a hardware/top read happens at
 // compile time and takes a literal.
+
+// `write` makes the file, or replaces what it held; `append` adds to its end,
+// and makes it first when there is none. The text is written as UTF-8, as it
+// is: a line ends where the text has `\n`. A file that cannot be written stops
+// the test, naming the path. Testbench only.
+//
+//   use std::fs;
+//   fs::write("result.csv", "cycle,value\n");
+//   fs::append("result.csv", format!("{},{}\n", cycle, value));
+extern "runtime" {
+    pub fn write(path: String, text: String);
+    pub fn append(path: String, text: String);
+}

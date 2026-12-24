@@ -1,6 +1,7 @@
 #include "process.h"
 #include "wave.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 24,
+    SX_PROCESS_ABI = 25,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -29,6 +30,8 @@ typedef uint8_t (*sx_process_entry)(uint32_t resume_block);
 extern const uint32_t sx_process_abi_version;
 extern const uint32_t sx_test_count;
 extern const uint32_t sx_test_roots[];
+/* What a relative file path in a test is relative to. */
+extern const char sx_source_directory[];
 extern const uint32_t sx_test_process_offsets[];
 extern const uint32_t sx_test_process_ids[];
 extern const uint32_t sx_process_count;
@@ -142,6 +145,10 @@ static sx_runtime_string *sx_strings;
 static size_t sx_string_count;
 static size_t sx_string_capacity;
 
+/* The test arguments, `name=value` or `name`. */
+static const char *const *sx_arguments;
+static int sx_argument_count;
+
 /* How many delta cycles one simulation time may take before the design counts
  * as one that never settles; zero is no limit. The default is NVC's. */
 static uint64_t sx_delta_limit = 10000;
@@ -153,6 +160,10 @@ static uint64_t sx_runtime_string_register(char *bytes, uint32_t *values,
 const char *sx_runtime_error(void) { return sx_error; }
 uint64_t sx_runtime_now(void) { return sx_now; }
 void sx_runtime_stop_delta(uint64_t limit) { sx_delta_limit = limit; }
+void sx_runtime_arguments(const char *const *arguments, int count) {
+    sx_arguments = arguments;
+    sx_argument_count = count;
+}
 uint32_t sx_runtime_warning_count(void) { return sx_warnings; }
 
 void sx_runtime_seed(uint64_t seed) { sx_random_state = seed ? seed : 1; }
@@ -2300,6 +2311,87 @@ static int sx_apply_due_events(const sx_schedule *schedule, uint64_t *ready) {
     return 0;
 }
 
+/* `extern "runtime"` functions of `std`: every argument and result is a word,
+ * a `String` its handle. One without a siox result is also given the source
+ * file and offset of the call, and says whether it failed. */
+
+/* `std::sim::now()`: the time of the current cycle, as VHDL's `now`. */
+uint64_t sx_runtime_sim_now(void) { return sx_now; }
+
+/* `std::fs::write` and `append`: nothing is written once the test has failed,
+ * as computing what to write may be what failed. */
+static uint64_t sx_write_file(const char *operation, const char *mode,
+                              uint64_t path_handle, uint64_t text_handle,
+                              uint64_t source, uint64_t offset) {
+    if (sx_design_failed()) return 1;
+    const char *text = sx_runtime_string_utf8(text_handle);
+    size_t length = text_handle
+        ? (size_t)sx_strings[text_handle - 1].byte_length : 0;
+    const char *path = sx_runtime_source_path(
+        sx_source_directory, sx_runtime_string_utf8(path_handle));
+    if (sx_error) return 1;
+    FILE *file = fopen(path, mode);
+    if (!file) {
+        sx_set_error("%s(\"%s\"): cannot open file: %s", operation, path,
+                     strerror(errno));
+        sx_append_error_location(
+            sx_source_location((uint32_t)source, (uint32_t)offset));
+        return 1;
+    }
+    errno = 0;
+    int written = fwrite(text, 1, length, file) == length;
+    if (fclose(file) || !written) {
+        sx_set_error("%s(\"%s\"): cannot write file: %s", operation, path,
+                     strerror(errno));
+        sx_append_error_location(
+            sx_source_location((uint32_t)source, (uint32_t)offset));
+        return 1;
+    }
+    return 0;
+}
+
+uint64_t sx_runtime_fs_write(uint64_t path, uint64_t text, uint64_t source,
+                             uint64_t offset) {
+    return sx_write_file("write", "wb", path, text, source, offset);
+}
+
+uint64_t sx_runtime_fs_append(uint64_t path, uint64_t text, uint64_t source,
+                             uint64_t offset) {
+    return sx_write_file("append", "ab", path, text, source, offset);
+}
+
+uint64_t sx_runtime_sim_print_error(uint64_t text, uint64_t source,
+                                    uint64_t offset) {
+    (void)source;
+    (void)offset;
+    if (sx_design_failed()) return 1;
+    fprintf(stderr, "%s\n", sx_runtime_string_utf8(text));
+    return 0;
+}
+
+/* The value of test argument `name`, or null when it was not given. The last
+ * one given counts. */
+static const char *sx_argument(uint64_t name_handle) {
+    const char *name = sx_runtime_string_utf8(name_handle);
+    size_t length = strlen(name);
+    for (int index = sx_argument_count; index-- > 0;) {
+        const char *argument = sx_arguments[index];
+        if (strncmp(argument, name, length)) continue;
+        if (argument[length] == '=') return argument + length + 1;
+        if (!argument[length]) return argument + length;
+    }
+    return 0;
+}
+
+uint64_t sx_runtime_env_has_arg(uint64_t name) {
+    return sx_argument(name) != 0;
+}
+
+uint64_t sx_runtime_env_arg_text(uint64_t name) {
+    const char *value = sx_argument(name);
+    return value ? sx_runtime_string_from_utf8(value) : 0;
+}
+
 /* Per-process stacks of saved activations for recursive testbench
  * functions expanded with a frame (see the compiler's cfg_calls). */
 typedef struct {
@@ -2391,6 +2483,9 @@ uint8_t sx_runtime_frame_room(const char *function) {
     return 0;
 }
 
+/* The failure of a test which could not run, unlike one a test may expect. */
+static int sx_not_run(int failed) { return 2 * failed; }
+
 int sx_runtime_run_test(uint32_t test) {
     char stack_base;
     struct rlimit stack_limit;
@@ -2422,8 +2517,8 @@ int sx_runtime_run_test(uint32_t test) {
     sx_condition_recheck_block = 0;
 
     if (sx_process_abi_version != SX_PROCESS_ABI)
-        return sx_fail("unsupported Process IR runtime ABI");
-    if (test >= sx_test_count) return sx_fail_id("invalid test descriptor", test);
+        return sx_not_run(sx_fail("unsupported Process IR runtime ABI"));
+    if (test >= sx_test_count) return sx_not_run(sx_fail_id("invalid test descriptor", test));
     sx_running = 1;
 
     size_t bytes = sx_process_count ? (size_t)sx_process_count : 1;
@@ -2439,7 +2534,7 @@ int sx_runtime_run_test(uint32_t test) {
         !schedule.selected || !schedule.stopped ||
         !schedule.suspended || !schedule.timed_ready ||
         !schedule.resume_blocks) {
-        result = sx_fail("cannot allocate Process IR ready queue");
+        result = sx_not_run(sx_fail("cannot allocate Process IR ready queue"));
         goto done;
     }
     uint8_t *selected = schedule.selected;
@@ -2467,7 +2562,7 @@ int sx_runtime_run_test(uint32_t test) {
     for (uint32_t item = begin; item < end; ++item) {
         uint32_t process = sx_test_process_ids[item];
         if (process >= sx_process_count) {
-            result = sx_fail_id("test references invalid process", process);
+            result = sx_not_run(sx_fail_id("test references invalid process", process));
             goto done;
         }
         selected[process] = 1;
@@ -2513,7 +2608,7 @@ int sx_runtime_run_test(uint32_t test) {
             sx_suspension_kind = SX_SUSPENSION_NONE;
             sx_process_entry entry = sx_process_entries[process];
             if (!entry) {
-                result = sx_fail_id("missing Process IR entry", process);
+                result = sx_not_run(sx_fail_id("missing Process IR entry", process));
                 goto done;
             }
             uint8_t status = entry(resume_blocks[process]);
@@ -2524,8 +2619,8 @@ int sx_runtime_run_test(uint32_t test) {
             }
             if (status != SX_PROCESS_SUSPENDED && status != SX_PROCESS_SETTLING &&
                 sx_suspension_kind != SX_SUSPENSION_NONE) {
-                result = sx_fail_id(
-                    "process registered a suspension but returned status", process);
+                result = sx_not_run(sx_fail_id(
+                    "process registered a suspension but returned status", process));
                 goto done;
             }
             if (status == SX_PROCESS_COMPLETED) {
@@ -2544,9 +2639,9 @@ int sx_runtime_run_test(uint32_t test) {
             } else if (status == SX_PROCESS_SUSPENDED) {
                 if (sx_suspension_kind != SX_SUSPENSION_TIME &&
                     sx_suspension_kind != SX_SUSPENSION_CONDITION) {
-                    result = sx_fail_id(
+                    result = sx_not_run(sx_fail_id(
                         "process suspended without a runtime resume record",
-                        process);
+                        process));
                     goto done;
                 }
                 suspended[process] = sx_suspension_kind;
@@ -2555,20 +2650,20 @@ int sx_runtime_run_test(uint32_t test) {
                 }
             } else if (status == SX_PROCESS_SETTLING) {
                 if (sx_suspension_kind != SX_SUSPENSION_SETTLE) {
-                    result = sx_fail_id(
+                    result = sx_not_run(sx_fail_id(
                         "process settling without a settle runtime resume record",
-                        process);
+                        process));
                     goto done;
                 }
                 sx_set_add(schedule.settling, process);
                 resume_blocks[process] = sx_settle_resume_block;
             } else if (status == SX_PROCESS_UNSUPPORTED) {
-                result = sx_fail_process_block(
+                result = sx_not_run(sx_fail_process_block(
                     "direct Process IR lowering is incomplete for process",
-                    process, resume_blocks[process]);
+                    process, resume_blocks[process]));
                 goto done;
             } else {
-                result = sx_fail_id("invalid Process IR entry status from process", process);
+                result = sx_not_run(sx_fail_id("invalid Process IR entry status from process", process));
                 goto done;
             }
             if (stopped[process] && sx_process_activations[process] == 0)
