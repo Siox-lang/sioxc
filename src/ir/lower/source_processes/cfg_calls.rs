@@ -1076,6 +1076,9 @@ pub(super) fn inline_call_once(
         let mut passed = operands.clone();
         for (argument, parameter) in passed[count..].iter_mut().zip(&parameters) {
             *argument = fixed_text(*argument, parameter.ty.as_ref(), context);
+            *argument = text_for_string_parameter(
+                function, parameter, *argument, receiver, process, context,
+            );
             if !function_writes_parameter(function, Some(parameter)) {
                 *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
             }
@@ -1228,6 +1231,10 @@ pub(super) fn inline_call_once(
         // body): the store's element.
         .or_else(|| store_element_type(receiver?, process, context));
     node.ty = with_applied_arguments(node.ty, function, receiver, arguments, process, context);
+    // `-> Result<unsigned, E>` of `Self::f(x)`: `Self`'s width.
+    if let Some(applied) = self_format.and_then(|format| process_value_type(format, context)) {
+        node.ty = node.ty.map(|ty| crate::types::sized_as(ty, &applied));
+    }
     let result = result_local(&node, call, process, context);
     // `Ty` retains element count, not the source labels/direction. A return
     // frame must keep the function's declared shape, including nested ranges.
@@ -2223,8 +2230,8 @@ fn fixed_text(
     push_value(span, Some(ty), Some(32 * len), kind, context)
 }
 
-/// `argument` as a runtime string when `parameter` is written as a type
-/// parameter the receiver binds to `String` and the argument is fixed text.
+/// `argument` as a runtime string when it is fixed text and `parameter` is a
+/// `String`, or written as a type parameter the receiver binds to one.
 pub(super) fn text_for_string_parameter(
     function: &ast::FnDecl,
     parameter: &ast::FnParam,
@@ -2242,14 +2249,13 @@ pub(super) fn text_for_string_parameter(
     let Some(ast::Type::Path(path)) = parameter.ty.as_ref() else {
         return argument;
     };
-    // A type parameter only (`K`); a written type (`text: String`) is its
-    // own, and its argument converts where any argument does.
-    if context
-        .resolved
-        .resolved(path.span)
-        .and_then(|id| context.resolved.parameter_kind(id))
-        != Some(crate::resolve::ParameterKind::Type)
-    {
+    let string = context.resolved.lang("String");
+    let written = context.resolved.resolved(path.span);
+    // Any other written type is its own.
+    if written.is_none_or(|id| {
+        Some(id) != string
+            && context.resolved.parameter_kind(id) != Some(crate::resolve::ParameterKind::Type)
+    }) {
         return argument;
     }
     let fixed = process_value_is_string_literal(argument, context)
@@ -2258,8 +2264,8 @@ pub(super) fn text_for_string_parameter(
                 if len > 0 && matches!(elem.as_ref(), crate::types::Ty::Char));
     let bound = receiver
         .and_then(|receiver| receiver_type_argument(receiver, path, function, process, context));
-    let string = context.resolved.lang("String");
     let is_string = match &bound {
+        _ if written == string => true,
         Some(crate::types::Ty::Named(definition, _)) => Some(*definition) == string,
         Some(ty) => *ty == runtime,
         None => false,

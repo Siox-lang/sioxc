@@ -38,6 +38,7 @@ mod helpers;
 mod impls;
 mod indexing;
 mod inference;
+pub(crate) use inference::sized_as;
 mod items;
 mod keys;
 mod layout_cycles;

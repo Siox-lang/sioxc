@@ -1,5 +1,7 @@
 module std::alloc::string;
 
+use std::str::FromStr;
+
 // `String`: growable text, as Rust's `alloc::string::String`. Fixed text is
 // `Char[N]` (a literal `"abc"` is a `Char[3]`); a `Char[N]` assigns into a
 // `String`, never the reverse. Its characters live in the simulator, so a
@@ -50,6 +52,13 @@ impl String {
     // Removes every character.
     pub fn clear() {
         self = "";
+    }
+
+    // The value it writes, of the type the result is taken as, or why it is
+    // none:
+    //   let n: Result<integer, ParseIntError> = text.parse();
+    pub fn parse<F: FromStr>() -> Result<F, F::Err> {
+        return F::from_str(self);
     }
 
     // Whether `pattern` occurs at character `at`.

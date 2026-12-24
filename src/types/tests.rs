@@ -23,7 +23,14 @@ mod visibility;
 mod writes;
 
 const CORE_OPS: &str = include_str!("../../core/ops.siox");
-const CORE_CONVERT: &str = include_str!("../../core/convert.siox");
+/// `From` and `Into` as `core::convert` declares them, without the fallible
+/// conversions after them, which name other modules.
+fn core_convert() -> String {
+    let source = include_str!("../../core/convert.siox");
+    let start = source.find("// Explicit conversion").unwrap();
+    let end = source.find("// A conversion that can fail").unwrap();
+    format!("module core::convert;\n{}", &source[start..end])
+}
 
 const VEC: &str = "\n\
         enum Bit { '0', '1' }\n\

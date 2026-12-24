@@ -8178,10 +8178,13 @@ fn applied_self_type(
     let ast::Expr::Path(path) = callee else {
         return None;
     };
+    // `Self` reads as the impl's own target, the bare `unsigned`.
     let own = || {
         let format = *context.self_formats.last()?;
-        let named = matches!(path.segments.as_slice(), [owner, _] if owner.text == "Self");
-        (context.process_ir.values[format.0 as usize].ty.clone()).filter(|_| named)
+        let ty = context.process_ir.values[format.0 as usize].ty.clone()?;
+        let named = context.functions.associated_path_owner(path);
+        matches!(ty, crate::types::Ty::Array { family, .. } if family.is_some() && family == named)
+            .then_some(ty)
     };
     let applied = match qualifier {
         Some(qualifier) => process_declared_type(qualifier, context),
@@ -10969,37 +10972,73 @@ fn sized_by_value(
         });
         return Some(sized);
     }
-    let Some(ast::Type::Indexed {
-        base,
-        index: Some(index),
-        vector,
-        span,
-    }) = declaration.ty.as_ref()
-    else {
-        return None;
-    };
-    if matches!(
-        index.as_ref(),
-        ast::Expr::Int { .. } | ast::Expr::Range { .. }
-    ) || crate::ir::eval_const_fns(index, context.parameters, context.functions, 0).is_some()
-    {
-        return None;
-    }
-    let first = context.process_ir.values.len();
-    let value = value_ref_with_type(index, process, context, Some(&crate::types::Ty::Integer));
-    let width = arena_constant_integer(value, &context.process_ir.values);
-    truncate_process_values(context, first);
     let mut sized = declaration.clone();
-    sized.ty = Some(ast::Type::Indexed {
-        base: base.clone(),
-        index: Some(Box::new(ast::Expr::Int {
-            text: width?.to_string(),
-            span: ast::expr_span(index),
-        })),
-        vector: *vector,
-        span: *span,
-    });
+    sized.ty = Some(with_known_lengths(
+        declaration.ty.as_ref()?,
+        process,
+        context,
+    )?);
     Some(sized)
+}
+
+/// `ty` with the lengths that read a bound value as the numbers they are, in
+/// the types it holds too (`(unsigned<x::length>, Bool)`); `None` when it has
+/// no such length.
+fn with_known_lengths(
+    ty: &ast::Type,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ast::Type> {
+    match ty {
+        ast::Type::Indexed {
+            base,
+            index: Some(index),
+            vector,
+            span,
+        } => {
+            if matches!(
+                index.as_ref(),
+                ast::Expr::Int { .. } | ast::Expr::Range { .. }
+            ) || crate::ir::eval_const_fns(index, context.parameters, context.functions, 0)
+                .is_some()
+            {
+                return None;
+            }
+            let first = context.process_ir.values.len();
+            let integer = Some(&crate::types::Ty::Integer);
+            let value = value_ref_with_type(index, process, context, integer);
+            let width = arena_constant_integer(value, &context.process_ir.values);
+            truncate_process_values(context, first);
+            Some(ast::Type::Indexed {
+                base: base.clone(),
+                index: Some(Box::new(ast::Expr::Int {
+                    text: width?.to_string(),
+                    span: ast::expr_span(index),
+                })),
+                vector: *vector,
+                span: *span,
+            })
+        }
+        ast::Type::Generic { base, args, span } => {
+            let mut args = args.clone();
+            let mut known = false;
+            for argument in &mut args {
+                let held = argument
+                    .as_type()
+                    .and_then(|ty| with_known_lengths(&ty, process, context));
+                if let Some(held) = held {
+                    *argument = ast::GenericArg::PositionalType(held);
+                    known = true;
+                }
+            }
+            known.then(|| ast::Type::Generic {
+                base: base.clone(),
+                args,
+                span: *span,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether `layout` is a runtime array other than text, which a copy of the
@@ -13303,13 +13342,24 @@ fn inline_with_self_format(
     return_type: Option<&crate::types::Ty>,
     conversion: Option<crate::resolve::DefId>,
 ) -> Option<ProcessValueId> {
-    let eval = |bound: &ast::Expr| {
-        crate::ir::eval_const_fns(bound, context.parameters, context.functions, 0)
+    // `signed<2 * x::length>` in a body being expanded reads the length its
+    // parameter has there. Without it the caller fell back to the raw resize,
+    // and a widened negative value lost its sign.
+    let mut eval = |bound: &ast::Expr| {
+        crate::ir::eval_const_fns(bound, context.parameters, context.functions, 0).or_else(|| {
+            let first = context.process_ir.values.len();
+            let integer = Some(&crate::types::Ty::Integer);
+            let value = value_ref_with_type(bound, process, context, integer);
+            let known = arena_constant_integer(value, &context.process_ir.values);
+            truncate_process_values(context, first);
+            known.and_then(|known| i64::try_from(known).ok())
+        })
     };
-    let Some((left, right)) = (match index {
+    let bounds = match index {
         ast::Expr::Range { lo, hi, .. } => eval(lo).zip(eval(hi)),
         width => eval(width).map(|width| (width - 1, 0)),
-    }) else {
+    };
+    let Some((left, right)) = bounds else {
         truncate_process_values(context, first_value);
         return None;
     };
@@ -15168,7 +15218,6 @@ fn inline_process_call(
                         value_ref_with_type(argument, process, context, checked.as_ref())
                     })
                     .collect();
-                let low = i64::from(low);
                 return inline_with_self_bounds(
                     function,
                     family,
@@ -16451,6 +16500,18 @@ fn applied_return_layout(
 ) -> Option<crate::ir::SourceLayout> {
     let applied = applied_return_type(function, receiver, arguments, process, context)?;
     struct_layout_with_arguments(&applied, span, context)
+}
+
+/// Whether a packed word anywhere in `layout` has no width: the `unsigned` of
+/// a written `-> Option<unsigned>`, which only the call's type sizes.
+fn holds_unsized(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Packed { width, .. } => *width == 0,
+        LayoutKind::Struct { fields, .. } => {
+            fields.iter().any(|field| holds_unsized(&field.layout))
+        }
+        _ => false,
+    }
 }
 
 /// A call's written `-> Option<T>` as a type, its parameters bound as
@@ -17988,6 +18049,37 @@ fn narrow_to_type(
     narrowed
 }
 
+/// A computed word of an unsized family truncated to `layout`'s width: the
+/// `let sum: signed<x::length> = x + y` of an inlined body, which a wider
+/// reader (`sum < 0`) would otherwise compute again without the wrap.
+fn narrow_to_layout(
+    value: ProcessValueId,
+    layout: Option<&SourceLayout>,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let node = &context.process_ir.values[value.0 as usize];
+    let (Some(crate::types::Ty::Array { len: 0, .. }), Some(layout)) = (&node.ty, layout) else {
+        return value;
+    };
+    let LayoutKind::Packed { width, field, .. } = layout.kind else {
+        return value;
+    };
+    let mut ty = node.ty.clone();
+    if let Some(crate::types::Ty::Array {
+        family: Some(_),
+        len,
+        ..
+    }) = &mut ty
+    {
+        *len = width / field.max(1);
+    }
+    let narrowed = narrow_to_type(value, ty.as_ref(), context);
+    if narrowed != value {
+        context.process_ir.value_layouts[narrowed.0 as usize].get_or_insert_with(|| layout.clone());
+    }
+    narrowed
+}
+
 /// An operator that returns its receiver's own type keeps the receiver's
 /// format: `a + b` on `ufixed<8, 4>` is a `ufixed<8, 4>`, so a body applied
 /// to that result (`(a + b) * c`, reading `self'low`) still finds its index
@@ -18054,6 +18146,30 @@ fn inherit_receiver_layout(
             }
             _ => result,
         };
+        // `x + y` of an `x: signed` parameter is a word of `x`'s length, so
+        // that `x + y < 0` and `(x + y) >> 1` read it after it wrapped, as
+        // they do for a sized `x`.
+        let own = match layout.kind {
+            LayoutKind::Packed { width, field, .. } => width / field.max(1),
+            _ => 0,
+        };
+        let mut computed = Some(result);
+        while let Some(id) = computed {
+            let node = &mut context.process_ir.values[id.0 as usize];
+            computed = match node.kind {
+                ProcessValueKind::InlineCall { operand, .. } => Some(operand),
+                ProcessValueKind::Binary { .. } | ProcessValueKind::Unary { .. } => None,
+                _ => break,
+            };
+            match &mut node.ty {
+                Some(crate::types::Ty::Array { len: len @ 0, .. })
+                    if node.bit_width == layout.packed_width() =>
+                {
+                    *len = own;
+                }
+                _ => break,
+            }
+        }
         if let Some(slot) = context.process_ir.value_layouts.get_mut(result.0 as usize) {
             *slot = Some(layout);
         }
@@ -18151,13 +18267,25 @@ fn inline_value_statements(
             ) {
                 return None;
             }
+            // `return "abc";` of a `-> String`.
+            let text = return_type
+                .as_ref()
+                .filter(|ty| is_runtime_string_ty(ty, context))
+                .filter(|_| !process_value_is_runtime_string(value, process, context));
+            let value = match text {
+                Some(ty) => runtime_array_copy(value, Some(ty), context),
+                None => value,
+            };
             Some((value, span))
         }
         Stmt::Let(declaration) => {
-            let declared = declaration
+            // `let max: unsigned<x::length> = 0;`: the length `x` has here.
+            let sized = declaration
                 .ty
                 .as_ref()
-                .and_then(|ty| process_declared_type(ty, context));
+                .and_then(|ty| with_known_lengths(ty, process, context));
+            let written = sized.as_ref().or(declaration.ty.as_ref());
+            let declared = written.and_then(|ty| process_declared_type(ty, context));
             let value = value_ref_with_type(
                 declaration.value.as_ref()?,
                 process,
@@ -18182,7 +18310,12 @@ fn inline_value_statements(
             }
             // A runtime-array declaration materializes a handle even if the
             // body expands as values rather than a statement CFG.
-            let value = if runtime_array_element(declared.as_ref()).is_some() {
+            // Fixed text becomes one where a `String` is declared.
+            let text = declared
+                .as_ref()
+                .is_some_and(|ty| is_runtime_string_ty(ty, context))
+                && !process_value_is_runtime_string(value, process, context);
+            let value = if text || runtime_array_element(declared.as_ref()).is_some() {
                 runtime_array_copy(value, declared.as_ref(), context)
             } else {
                 value
@@ -18211,16 +18344,11 @@ fn inline_value_statements(
                 }
                 _ => value,
             };
-            let value = ranges::declared(value, declaration.ty.as_ref(), process, context);
+            let value = ranges::declared(value, written, process, context);
+            let layout = process_binding_layout(written, declaration.span, value, process, context);
+            let value = narrow_to_layout(value, layout.as_ref(), context);
             let definition = context.resolved.declared(declaration.name.span)?;
             context.value_bindings.last_mut()?.insert(definition, value);
-            let layout = process_binding_layout(
-                declaration.ty.as_ref(),
-                declaration.span,
-                value,
-                process,
-                context,
-            );
             if let Some(locals) = context.inline_value_locals.last_mut() {
                 locals.push(crate::ir::ProcessValueBinding {
                     name: declaration.name.text.clone(),
@@ -20517,6 +20645,9 @@ fn value_ref_with_type_inner(
             let callee_expression = callee.as_ref();
             let callee = value_ref(callee, process, context);
             let applied = applied_self_type(callee_expression, qualifier.as_deref(), context);
+            if let Some(applied) = &applied {
+                ty = ty.map(|ty| crate::types::sized_as(ty, applied));
+            }
             if let ProcessValueKind::Associated { self_type, .. } =
                 &mut context.process_ir.values[callee.0 as usize].kind
             {
@@ -20911,7 +21042,10 @@ fn value_ref_with_type_inner(
         ast::Expr::Construct {
             ty: Some(written @ ast::Type::Generic { .. }),
             ..
-        } => generic_struct_layout(written, span, context),
+        } => generic_struct_layout(written, span, context)
+            // `Some(r)` of an `r: unsigned<x::length>` in a body being
+            // expanded: its fields say how wide it is.
+            .filter(|layout| !holds_unsized(layout)),
         _ => None,
     };
     let local_layout = match &kind {
@@ -20978,6 +21112,7 @@ fn value_ref_with_type_inner(
                                     process,
                                     context,
                                 )
+                                .filter(|layout| !holds_unsized(layout))
                             })
                         }
                     })
@@ -20993,6 +21128,7 @@ fn value_ref_with_type_inner(
                     )
                     .or_else(|| {
                         applied_return_layout(function, None, arguments, span, process, context)
+                            .filter(|layout| !holds_unsized(layout))
                     })
                 }),
             },
@@ -22007,6 +22143,17 @@ fn source_value_width(
     }
     if let ProcessValueKind::Number(ProcessNumber::Integer(words)) = kind {
         let natural = integer_words_width(words)?;
+        // Of a `signed` with no length (a local of an inlined body), a literal
+        // keeps a sign bit: `1` in one bit read as -1, so `m - 1` added one
+        // and `m < 2` compared with -2.
+        let natural = match ty {
+            Some(crate::types::Ty::Array {
+                family: Some(family),
+                len: 0,
+                ..
+            }) if crate::types::is_signed_word(context.resolved, *family) => natural + 1,
+            _ => natural,
+        };
         return Some(
             ty.and_then(&typed_width)
                 .map_or(natural, |contextual| natural.max(contextual)),

@@ -1,5 +1,6 @@
 module core::convert;
 
+use core::char::CharTryFromError;
 use core::num::{IntErrorKind, TryFromIntError};
 
 // Conversions, as rustc's `core::convert`.
@@ -63,5 +64,15 @@ impl TryFrom<natural> for integer {
             return Err(TryFromIntError::new(IntErrorKind::PosOverflow));
         }
         return Ok(integer(v));
+    }
+}
+
+impl TryFrom<integer> for Char {
+    type Error = CharTryFromError;
+    static fn try_from(v: integer) -> Result<Char, CharTryFromError> {
+        if v < 0 or v > 1114111 or (v >= 55296 and v <= 57343) {
+            return Err(CharTryFromError::OutOfRange);
+        }
+        return Ok(Char(v));
     }
 }

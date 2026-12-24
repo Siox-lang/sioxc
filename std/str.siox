@@ -1,0 +1,104 @@
+module std::str;
+
+use core::num::{IntErrorKind, ParseFloatError, ParseIntError};
+
+// Values read from text, as Rust's `std::str`. `text.parse()` is how a
+// testbench writes it; the target is the type the result is taken as:
+//
+//   let n: Result<integer, ParseIntError> = line.parse();
+
+// A type that text can be read as.
+pub trait FromStr {
+    type Err;
+    static fn from_str(s: String) -> Result<Self, Self::Err>;
+}
+
+fn malformed(reason: IntErrorKind) -> ParseIntError { return ParseIntError::new(reason); }
+
+// Where the digits of `src` start: after a sign, unless the sign is all there
+// is, which is then no digit.
+fn after_sign(src: String, signed_too: Bool) -> integer {
+    if src::length < 2 { return 0; }
+    if src[0] == '+' or (signed_too and src[0] == '-') { return 1; }
+    return 0;
+}
+
+impl integer {
+    // The number `src` writes in `radix` (2 to 36), after an optional sign.
+    pub static fn from_str_radix(src: String, radix: integer) -> Result<integer, ParseIntError> {
+        if radix < 2 or radix > 36 { error!("from_str_radix: radix must lie in the range 2..36"); }
+        if src::length == 0 { return Err(malformed(IntErrorKind::Empty)); }
+        let at: integer = after_sign(src, true);
+        let minus: Bool = at == 1 and src[0] == '-';
+        // Counted down from 0, as the range reaches one further below it.
+        let n: integer = 0;
+        let min: integer = -9223372036854775807 - 1;
+        while at < src::length {
+            let digit: integer = src[at].to_digit(radix).unwrap_or(-1);
+            if digit < 0 { return Err(malformed(IntErrorKind::InvalidDigit)); }
+            // Whether `n * radix - digit` is still in the range; the second
+            // part is read only where `n * radix` is.
+            let fits: Bool = n >= min / radix;
+            if fits { fits = n * radix - min >= digit; }
+            if not fits {
+                if minus { return Err(malformed(IntErrorKind::NegOverflow)); }
+                return Err(malformed(IntErrorKind::PosOverflow));
+            }
+            n = n * radix - digit;
+            at = at + 1;
+        }
+        if minus { return Ok(n); }
+        if n == min { return Err(malformed(IntErrorKind::PosOverflow)); }
+        return Ok(-n);
+    }
+}
+
+impl FromStr for integer {
+    type Err = ParseIntError;
+    static fn from_str(s: String) -> Result<integer, ParseIntError> {
+        return integer::from_str_radix(s, 10);
+    }
+}
+
+impl FromStr for unsigned {
+    type Err = ParseIntError;
+    static fn from_str(s: String) -> Result<unsigned, ParseIntError> {
+        return Self::from_str_radix(s, 10);
+    }
+}
+
+impl FromStr for signed {
+    type Err = ParseIntError;
+    static fn from_str(s: String) -> Result<signed, ParseIntError> {
+        return Self::from_str_radix(s, 10);
+    }
+}
+
+impl FromStr for natural {
+    type Err = ParseIntError;
+    static fn from_str(s: String) -> Result<natural, ParseIntError> {
+        let word: Result<unsigned<64>, ParseIntError> = unsigned<64>::from_str_radix(s, 10);
+        match word {
+            Ok(n) => { return Ok(natural(n)); }
+            Err(e) => { return Err(e); }
+        }
+    }
+}
+
+// Text that is neither `true` nor `false`.
+pub enum ParseBoolError { Invalid }
+
+impl Display for ParseBoolError {
+    fn fmt(f: Formatter) {
+        write!(f, "provided string was not `true` or `false`");
+    }
+}
+
+impl FromStr for Bool {
+    type Err = ParseBoolError;
+    static fn from_str(s: String) -> Result<Bool, ParseBoolError> {
+        if s == "true" { return Ok(true); }
+        if s == "false" { return Ok(false); }
+        return Err(ParseBoolError::Invalid);
+    }
+}

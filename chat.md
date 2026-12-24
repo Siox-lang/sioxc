@@ -1752,3 +1752,8 @@ Branch `feat/finish-std`. Owns `core/option.siox`, `core/result.siox`,
 `core/convert.siox` (`TryFrom`), `core/intrinsics.siox`, `std/bits.siox`,
 `std/math.siox`, `std/mem.siox`, `std/text.siox`, `std/alloc/string.siox`, and
 adds methods at the end of `Vec`'s impl. Array methods get a new `std` module.
+It also changes the compiler where the library showed a gap: `static_overload`
+in `src/types/members.rs`, `src/resolve.rs` (inherent impls on kernel types in
+core and std), and in `src/ir/lower/source_processes.rs` the width of an inlined
+`let` over a parameter's length, of an operator's result and of a literal beside
+an open `signed`.

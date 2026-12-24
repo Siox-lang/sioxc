@@ -184,22 +184,7 @@ impl<'a> FunctionIndex<'a> {
 
     /// Select the exact source/target conversion body.
     pub(crate) fn get_conversion(&self, target: &Ty, source: &Ty) -> Option<&'a ast::FnDecl> {
-        let target = match target {
-            Ty::Array {
-                elem,
-                len: 0,
-                family: None,
-                ..
-            } => {
-                let role = if matches!(elem.as_ref(), Ty::Char) {
-                    "String"
-                } else {
-                    "vec"
-                };
-                ConversionHead::Definition(self.resolved.lang(role)?)
-            }
-            _ => self.conversion_head(target)?,
-        };
+        let target = self.source_head(target)?;
         self.lookup_conversion(&target, source)
     }
 
@@ -219,6 +204,25 @@ impl<'a> FunctionIndex<'a> {
             .get(&source)
             .or_else(|| candidates.get(&ConversionHead::Any))
             .copied()
+    }
+
+    /// [`Self::conversion_head`], where a runtime array is the `String` or
+    /// `Vec` it is, not the fixed array of its elements.
+    fn source_head(&self, ty: &Ty) -> Option<ConversionHead> {
+        let Ty::Array {
+            elem,
+            len: 0,
+            family: None,
+            ..
+        } = ty
+        else {
+            return self.conversion_head(ty);
+        };
+        let role = match elem.as_ref() {
+            Ty::Char => "String",
+            _ => "vec",
+        };
+        Some(ConversionHead::Definition(self.resolved.lang(role)?))
     }
 
     /// The declaration of a kernel, nominal or packed type.
@@ -389,7 +393,7 @@ impl<'a> FunctionIndex<'a> {
         let taking = |wanted: &ConversionHead| {
             (candidates.iter()).find_map(|(head, function)| (head == wanted).then_some(*function))
         };
-        (self.conversion_head(argument).as_ref().and_then(taking))
+        (self.source_head(argument).as_ref().and_then(taking))
             .or_else(|| {
                 (*argument == Ty::Natural).then(|| taking(&self.conversion_head(&Ty::Integer)?))?
             })
@@ -1271,7 +1275,12 @@ impl<'a> FunctionIndex<'a> {
             )
             .then_some(id)
         };
+        // A kernel type's too, where an impl gives it the member
+        // (`integer::try_from(x)`).
+        let kernel =
+            (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Builtin)).then_some(id);
         nominal(id)
+            .or(kernel)
             .filter(|owner| {
                 self.associated_of(Some((*owner, None)), &function.text)
                     .is_some()
