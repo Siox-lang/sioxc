@@ -51,9 +51,10 @@ fn comparable_arrays_and_tuples_compare() {
     let run = Command::new(dir.join("t.bin")).output().unwrap();
     let out = String::from_utf8_lossy(&run.stdout);
     assert!(run.status.success(), "{out}");
-    // ponytail: a tuple comparison prints as 1/0, not true/false (its own
-    // display bug); the values are what this pins.
-    assert!(out.contains("a=true c=false tn=1 t=1 w=true"), "{out}");
+    assert!(
+        out.contains("a=true c=false tn=true t=true w=true"),
+        "{out}"
+    );
 }
 
 const ISSUE: &str = r#"module test_array_cmp_bugs;

@@ -53,6 +53,7 @@ impl<'a> FunctionInstance<'a> {
             declaration: self.function.span,
             // Local identity only: the AST is immutable for this lowering pass.
             implementation: self.implementation.map(std::ptr::from_ref),
+            store: None,
         }
     }
 }
@@ -61,15 +62,33 @@ impl<'a> FunctionInstance<'a> {
 struct InlineFunctionKey {
     declaration: crate::diag::Span,
     implementation: Option<*const ast::ImplDecl>,
+    /// The type of the runtime array it is a method of, hashed: `eq` of a
+    /// `Vec<Vec<integer>>` compares its elements by `eq` of a
+    /// `Vec<integer>`, which is another function.
+    store: Option<u64>,
 }
+
+/// How many instances of one method, each of another store, may be expanded
+/// inside each other. A type that grows with each call has no end.
+const MAX_STORE_INSTANCES: usize = 8;
 
 impl InlineFunctionKey {
     fn plain(function: &ast::FnDecl) -> Self {
         FunctionInstance::plain(function).key()
     }
 
+    /// This function as a method of `receiver`, when that is a runtime array.
+    fn of_store(self, receiver: Option<&crate::types::Ty>) -> Self {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let store = receiver
+            .filter(|ty| runtime_array_element(Some(ty)).is_some())
+            .map(|ty| BuildHasherDefault::<DefaultHasher>::default().hash_one(ty));
+        Self { store, ..self }
+    }
+
     fn conflicts(self, other: Self) -> bool {
         self.declaration == other.declaration
+            && (self.store.is_none() || other.store.is_none() || self.store == other.store)
             && (self.implementation.is_none()
                 || other.implementation.is_none()
                 || self.implementation == other.implementation)
@@ -212,6 +231,10 @@ impl LoweringContext<'_> {
         self.inline_functions
             .iter()
             .any(|active| active.conflicts(key))
+            || (self.inline_functions.iter())
+                .filter(|active| active.declaration == key.declaration)
+                .count()
+                >= MAX_STORE_INSTANCES
     }
 
     fn enter_function(&mut self, key: InlineFunctionKey) -> bool {
@@ -10719,8 +10742,36 @@ fn sized_by_value(
     Some(sized)
 }
 
-/// Give each `Vec` field of the struct at `place` (nested structs included)
-/// its own copy of the elements: a struct is a value, and `let r: Q = q;`
+/// Whether `layout` is a runtime array other than text, which a copy of the
+/// value holding it must copy too.
+fn is_store(layout: &SourceLayout) -> bool {
+    matches!(&layout.kind, LayoutKind::Array { range: None, element }
+    if !matches!(
+        element.kind,
+        LayoutKind::Scalar {
+            domain: crate::ir::ScalarDomain::Character,
+            ..
+        }
+    ))
+}
+
+/// Whether a value of `layout` is a store or holds one.
+fn holds_stores(layout: &SourceLayout) -> bool {
+    is_store(layout)
+        || match &layout.kind {
+            LayoutKind::Struct { fields, .. } => {
+                fields.iter().any(|field| holds_stores(&field.layout))
+            }
+            LayoutKind::Array {
+                range: Some(_),
+                element,
+            } => holds_stores(element),
+            _ => false,
+        }
+}
+
+/// Give each `Vec` held in the struct or fixed array at `place`, however
+/// deep, its own copy of the elements: both are values, and `let r: Q = q;`
 /// shared `q.items` with `r` (alloc proposal). A `String` field stays
 /// shared: runtime strings are never written in place.
 fn copy_store_fields(
@@ -10731,38 +10782,49 @@ fn copy_store_fields(
     block: ProcessBlockId,
     context: &mut LoweringContext<'_>,
 ) {
-    let LayoutKind::Struct { fields, .. } = &layout.kind else {
-        return;
+    let parts: Vec<(ProcessValueKind, &SourceLayout)> = match &layout.kind {
+        LayoutKind::Struct { fields, .. } => (fields.iter())
+            .map(|field| {
+                let kind = ProcessValueKind::Field {
+                    base: place,
+                    field: field.name.clone(),
+                };
+                (kind, &field.layout)
+            })
+            .collect(),
+        // A fixed array of stores, or of structs that hold them.
+        LayoutKind::Array {
+            range: Some(range),
+            element,
+        } if holds_stores(element) => crate::ir::loop_range(range.left, range.right)
+            .into_iter()
+            .map(|label| {
+                let index = push_value(
+                    span,
+                    Some(crate::types::Ty::Integer),
+                    Some(64),
+                    ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
+                    context,
+                );
+                (ProcessValueKind::Index { base: place, index }, &**element)
+            })
+            .collect(),
+        _ => return,
     };
-    for field in fields {
-        let store = match &field.layout.kind {
-            LayoutKind::Array {
-                range: None,
-                element,
-            } => !matches!(
-                element.kind,
-                LayoutKind::Scalar {
-                    domain: crate::ir::ScalarDomain::Character,
-                    ..
-                }
-            ),
-            LayoutKind::Struct { .. } => false,
-            _ => continue,
-        };
-        let kind = ProcessValueKind::Field {
-            base: place,
-            field: field.name.clone(),
-        };
-        let width = field.layout.field_width();
+    for (kind, layout) in parts {
+        if !holds_stores(layout) {
+            continue;
+        }
+        let width = layout.field_width();
         let projected = push_value(span, None, width, kind, context);
-        context.process_ir.value_layouts[projected.0 as usize] = Some(field.layout.clone());
-        if !store {
-            copy_store_fields(projected, &field.layout, span, process, block, context);
+        context.process_ir.value_layouts[projected.0 as usize] = Some(layout.clone());
+        if !is_store(layout) {
+            copy_store_fields(projected, layout, span, process, block, context);
             continue;
         }
         // Nested stores (`Vec<Vec<T>>`) are copied as deep as they go.
         let mut levels = 0u64;
-        let mut inner = &field.layout;
+        let mut inner = layout;
         while let LayoutKind::Array {
             range: None,
             element,
@@ -10791,7 +10853,7 @@ fn copy_store_fields(
             },
             context,
         );
-        context.process_ir.value_layouts[copy.0 as usize] = Some(field.layout.clone());
+        context.process_ir.value_layouts[copy.0 as usize] = Some(layout.clone());
         let Some(semantics) = process_place_assignment(projected, context.process_ir) else {
             continue;
         };
@@ -14478,17 +14540,26 @@ fn runtime_handle_width(layout: Option<&SourceLayout>) -> Option<u32> {
 }
 
 /// Whether `base` is a fixed array of runtime handles, `[String; 2]`, so
-/// its elements are handles (#871).
-fn holds_handles(base: ProcessValueId, context: &LoweringContext<'_>) -> bool {
-    context
-        .process_ir
-        .value_layouts
-        .get(base.0 as usize)
-        .and_then(Option::as_ref)
-        .is_some_and(|layout| {
-            matches!(&layout.kind, LayoutKind::Array { range: Some(_), element }
+/// that its element at `index` is one (#871). A slice of it is an array.
+fn holds_handles(
+    base: ProcessValueId,
+    index: ProcessValueId,
+    context: &LoweringContext<'_>,
+) -> bool {
+    let slice = matches!(
+        (context.process_ir.values.get(index.0 as usize)).map(|index| &index.kind),
+        Some(ProcessValueKind::Range { .. })
+    );
+    !slice
+        && context
+            .process_ir
+            .value_layouts
+            .get(base.0 as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|layout| {
+                matches!(&layout.kind, LayoutKind::Array { range: Some(_), element }
                 if matches!(element.kind, LayoutKind::Array { range: None, .. }))
-        })
+            })
 }
 
 fn process_value_is_runtime_string(
@@ -14509,7 +14580,7 @@ fn process_value_is_runtime_string(
         }
         // So is an element of a fixed array of them, `sa[0]` of a
         // `[String; 2]` (#871).
-        ProcessValueKind::Index { base, .. } => holds_handles(*base, context),
+        ProcessValueKind::Index { base, index } => holds_handles(*base, *index, context),
         // An element of `[[integer]]` is a runtime array itself.
         ProcessValueKind::HostCall {
             operation: ProcessHostValueOp::StringIndex,
@@ -16922,6 +16993,40 @@ fn needs_element_eq(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> boo
     }
 }
 
+/// `left == right` (`method` is `eq`) of two runtime arrays, as a call of
+/// their type's method: it loops, so it is no value, and the CFG expands it
+/// as it does `v.eq(w)`.
+fn store_comparison(
+    left: ProcessValueId,
+    right: ProcessValueId,
+    method: &str,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let callee = push_value(
+        span,
+        None,
+        None,
+        ProcessValueKind::Field {
+            base: left,
+            field: method.to_string(),
+        },
+        context,
+    );
+    push_value(
+        span,
+        bool_type(context.resolved),
+        Some(1),
+        ProcessValueKind::Call {
+            callee,
+            type_arguments: Vec::new(),
+            arguments: vec![right],
+            bang: false,
+        },
+        context,
+    )
+}
+
 /// Compare two already-lowered values of type `ty` for equality, dispatching
 /// element-by-element for tuples and fixed arrays containing `Eq` structs or
 /// `String`s (#852).
@@ -16945,6 +17050,9 @@ fn compare_values_eq(
             },
             context,
         ));
+    }
+    if runtime_array_element(Some(ty)).is_some() {
+        return Some(store_comparison(left, right, "eq", span, context));
     }
     match ty {
         crate::types::Ty::Tuple(elems) if !elems.is_empty() => {
@@ -17176,7 +17284,8 @@ fn inline_process_comparison(
     let selected = context
         .functions
         .select_binary_operator(symbol, owner, input.as_ref())?;
-    if context.active_function(FunctionInstance::operator(selected).key()) {
+    let store = runtime_array_element(Some(left_type)).is_some();
+    if !store && context.active_function(FunctionInstance::operator(selected).key()) {
         return None;
     }
     let first_value = context.process_ir.values.len();
@@ -17231,28 +17340,8 @@ fn inline_process_comparison(
             let span = ast::expr_span(lhs).to(ast::expr_span(rhs));
             let left = value_ref_with_type(lhs, process, context, Some(left_type));
             let right = value_ref_with_type(rhs, process, context, right_context);
-            let callee = push_value(
-                span,
-                None,
-                None,
-                ProcessValueKind::Field {
-                    base: left,
-                    field: selected.function.name.text.clone(),
-                },
-                context,
-            );
-            return Some(push_value(
-                span,
-                bool_type(context.resolved),
-                Some(1),
-                ProcessValueKind::Call {
-                    callee,
-                    type_arguments: Vec::new(),
-                    arguments: vec![right],
-                    bang: false,
-                },
-                context,
-            ));
+            let method = &selected.function.name.text;
+            return Some(store_comparison(left, right, method, span, context));
         }
     }
     // A numeric family compared against a metavalue is false (`!=` true),
@@ -20667,7 +20756,7 @@ fn element_array_concat(
             | LayoutKind::Packed { .. }
             | LayoutKind::Struct { .. }
             | LayoutKind::Array { .. },
-        ) => element_layout.as_ref()?.packed_width()?,
+        ) => element_layout.as_ref()?.field_width()?,
         _ => return None,
     };
     let range_of = |value: crate::ir::ProcessValueId, context: &mut LoweringContext<'_>| {
@@ -21354,7 +21443,7 @@ fn source_value_width(
             return Some(64);
         }
         // So is an element of a fixed array of them, `[String; 2]` (#871).
-        ProcessValueKind::Index { base, .. } if holds_handles(*base, context) => {
+        ProcessValueKind::Index { base, index } if holds_handles(*base, *index, context) => {
             return Some(64);
         }
         // A fixed array field is in its struct's frame: `xs` of `struct S {
