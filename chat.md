@@ -1367,3 +1367,13 @@ signals that nothing wrote with one test.
 
 The process ABI is 20: `sx_process_changed`, `sx_process_storage_changed` and
 the `sx_process_sensitivity_*` tables are gone.
+
+### 2026-12-24 — Claude — `sx_settle` runs the design's own processes
+
+`feat/settle-with-processes`, on top of `feat/wake-waiting`. An object for
+another program's use had a second simulator: `sx_settle` ordered the drivers
+derived from the processes and emitted their values again (`sx_comb_*`), beside
+the processes themselves. It now runs the processes that wait for a change
+until nothing changes, by the same tables as the runtime. The emitter's paths
+for driver expressions, their value caches and the capture of foreign calls
+across helpers are gone. `Design::drivers` stays for the checks that read it.

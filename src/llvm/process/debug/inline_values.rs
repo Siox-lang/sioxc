@@ -1625,7 +1625,6 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.hardware_calls = cache.hardware_calls;
         body_cache.plain_planes = cache.plain_planes;
         body_cache.debug_arguments = Some(ValueArguments::new(design, source));
         let returned = inline_body(

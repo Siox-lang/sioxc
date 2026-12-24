@@ -3,8 +3,8 @@
 //! Consumes the process-extracted [`siox::ir::Design`] and builds an LLVM
 //! module: exact-width signal/process state planes, the
 //! `sx_set`/`sx_read`/`sx_reset` accessors, direct Process IR entries, and an
-//! `sx_settle` compatibility path that evaluates combinational and event
-//! processes in dependency order.
+//! `sx_settle` that runs those until nothing changes, for an object without
+//! the runtime.
 //!
 //! LLVM is the permanent backend — building siox needs an LLVM toolchain (see
 //! `Cargo.toml` for the pinned version). Values use their semantic LLVM width

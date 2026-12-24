@@ -223,17 +223,11 @@ pub(super) fn process_entry<'ctx>(
 ) -> FunctionValue<'ctx> {
     let i8 = context.i8_type();
     let i32 = context.i32_type();
-    // `sx_settle` may have declared it, to call it.
-    let name = format!("sx.process.{}", process.id.0);
-    let function = (module.get_function(&name))
-        .filter(|declared| declared.count_basic_blocks() == 0)
-        .unwrap_or_else(|| {
-            module.add_function(
-                &name,
-                i8.fn_type(&[i32.into()], false),
-                Some(Linkage::Internal),
-            )
-        });
+    let function = module.add_function(
+        &format!("sx.process.{}", process.id.0),
+        i8.fn_type(&[i32.into()], false),
+        Some(Linkage::Internal),
+    );
     let builder = context.create_builder();
     let dispatch = context.append_basic_block(function, "dispatch");
     let invalid = context.append_basic_block(function, "invalid");

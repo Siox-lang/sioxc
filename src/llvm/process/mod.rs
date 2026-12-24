@@ -69,7 +69,7 @@ use flags::*;
 pub(super) use flags::{declare_changes, record_change};
 use frames::*;
 use functions::*;
-pub(super) use hardware::{HardwareValueCache, HardwareValueFacts};
+pub(super) use hardware::HardwareValueFacts;
 use instructions::*;
 use logic::*;
 use loops::*;

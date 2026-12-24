@@ -38,13 +38,9 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) elementwise: HashMap<(ProcessValueId, SourceLayout), Elementwise<ElementInput>>,
     pub(super) activity_sensitive: &'checks [bool],
     pub(super) meta_free: &'checks [bool],
-    /// Compatibility helpers exchange captured effects through object state,
-    /// not SSA values belonging to a different LLVM function.
-    pub(super) hardware_calls: bool,
     /// The value is one the IR wrote plane by plane, as for a signal: an
     /// operation on a vector is that operation on its bits.
     pub(super) plain_planes: bool,
-    pub(super) evaluating_hardware_call: Option<ProcessValueId>,
     pub(super) debug: Option<&'checks DebugInfo<'ctx, 'checks>>,
     /// Runtime-owned inspection views belong to the current test root.
     pub(super) debug_root: Option<u32>,
@@ -147,9 +143,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             elementwise: HashMap::new(),
             activity_sensitive,
             meta_free,
-            hardware_calls: false,
             plain_planes: false,
-            evaluating_hardware_call: None,
             debug: None,
             debug_root: None,
             value_frames: Vec::new(),

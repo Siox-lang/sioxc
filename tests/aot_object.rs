@@ -224,6 +224,100 @@ int main(void) {{
     );
 }
 
+/// `sx_settle` goes on until nothing changes: through a chain of statements
+/// written last first, and through a clock that a register divides. Each
+/// register sees each edge once.
+#[cfg(feature = "llvm")]
+#[test]
+fn object_settle_follows_chains_and_derived_clocks() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+    if Command::new("clang").arg("--version").output().is_err() {
+        eprintln!("skipping: clang not found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("siox_aot_cascade_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let object = dir.join("cascade.o");
+    let harness = dir.join("cascade.c");
+    let binary = dir.join("cascade");
+    let source = "module cascade;\n\
+        use std::bits::unsigned;\n\
+        entity Dut { clock: Bit in, a: unsigned<8> in, y: unsigned<8> out, \
+        fast: unsigned<8> out, slow: unsigned<8> out }\n\
+        impl Dut {\n\
+        let p: unsigned<8>; let q: unsigned<8>; let half: Bit = '0';\n\
+        y = q + 1; q = p + 1; p = a + 1;\n\
+        process { if clock.rising() { half = not half; fast = fast + 1; } }\n\
+        process { if half.rising() { slow = slow + 1; } }\n\
+        }\n";
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("cascade.siox"), source),
+            Emit::Object { top: None },
+        )
+        .with_output(&object),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    let design = compilation.design.unwrap();
+    let id = |name: &str| {
+        (design.signals.iter())
+            .position(|signal| signal.path.ends_with(name))
+            .unwrap()
+    };
+    let (clock, a, y) = (id(".clock"), id(".a"), id(".y"));
+    let (fast, slow) = (id(".fast"), id(".slow"));
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+#include <stdint.h>
+extern void sx_reset(void);
+extern void sx_set(uint32_t id, uint64_t value);
+extern uint64_t sx_read(uint32_t id);
+extern void sx_settle(void);
+int main(void) {{
+    for (int again = 0; again < 2; ++again) {{
+        sx_reset();
+        sx_settle();
+        if (sx_read({y}) != 3) return 1;
+        sx_set({a}, 40);
+        sx_settle();
+        if (sx_read({y}) != 43) return 2;
+        for (int cycle = 0; cycle < 10; ++cycle) {{
+            sx_set({clock}, 1); sx_settle(); sx_settle();
+            sx_set({clock}, 0); sx_settle();
+        }}
+        if (sx_read({fast}) != 10) return 3;
+        if (sx_read({slow}) != 5) return 4;
+    }}
+    return 0;
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let link = Command::new("clang")
+        .arg(&harness)
+        .arg(&object)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&binary).output().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(run.status.success(), "exit {:?}", run.status.code());
+}
+
 /// Signal ids are assigned in declaration order, which `--emit ir` prints:
 /// `Counter.clk`, `Counter.rst`, `Counter.n`.
 const HARNESS: &str = r#"
