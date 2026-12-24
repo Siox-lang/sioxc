@@ -196,6 +196,11 @@ impl Path {
         }
     }
 
+    /// Whether this is the single name `name`.
+    pub(crate) fn is_name(&self, name: &str) -> bool {
+        matches!(self.segments.as_slice(), [only] if only.text == name)
+    }
+
     /// A parser-created Boolean literal, not an equal-spelled user declaration.
     pub(crate) fn is_boolean_literal(&self) -> bool {
         matches!(self.segments.as_slice(), [owner, _] if owner.text == BOOLEAN_LITERAL)
@@ -1725,6 +1730,24 @@ pub(crate) fn duration_suffix_scale(s: &str) -> Option<u128> {
         "s" => 1_000_000_000_000_000,
         _ => return None,
     })
+}
+
+/// The compiler primitives `core`'s built-in macros are written over
+/// (`builtin # assert(..)`), which report where the outermost macro is called.
+pub const BUILTIN_MACROS: [&str; 7] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "format",
+    "print",
+    "warn",
+    "write",
+];
+
+/// Whether `callee` names one of the [`BUILTIN_MACROS`].
+pub fn is_builtin_macro(callee: &Expr) -> bool {
+    matches!(callee, Expr::Path(p) if p.segments.len() == 1
+        && BUILTIN_MACROS.contains(&p.segments[0].text.as_str()))
 }
 
 /// The directives of a test entity: `#[test]` makes it one, `#[should_fail]`

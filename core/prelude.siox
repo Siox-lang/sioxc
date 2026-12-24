@@ -12,7 +12,9 @@ pub use core::cmp::{Eq, Ord, Ordering, Match};
 pub use core::default::Default;
 pub use core::convert::{From, Into};
 pub use core::attrs::precedence;
-pub use core::macros::{assert, warn, print, error, write};
+pub use core::macros::{
+    assert, assert_eq, assert_ne, error, matches, print, todo, unreachable, warn, write
+};
 pub use core::fmt::{Display, Formatter};
 pub use core::option::{Option, Option__Tag};
 pub use core::result::{Result, Result__Tag};

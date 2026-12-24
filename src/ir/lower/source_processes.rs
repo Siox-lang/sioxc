@@ -187,6 +187,9 @@ struct LoweringContext<'a> {
     /// The value of each call a split tuple comparison reads more than once,
     /// in the statement being lowered: one evaluation (#917).
     shared_calls: std::collections::HashMap<crate::diag::Span, ProcessValueId>,
+    /// The operands an `assert_eq!` took into locals, by span: its comparison
+    /// and its message read those (`lower_equality_assertion`).
+    captured: std::collections::HashMap<crate::diag::Span, ProcessValueId>,
     /// A value carrying the format a family `From` impl is building, which
     /// its body reads as `Self'high` (`lower_process_family_from`).
     self_formats: Vec<ProcessValueId>,
@@ -1575,6 +1578,7 @@ impl<'a> Procedures<'a> {
             qualified_arguments: Vec::new(),
             family_locals: std::collections::HashMap::new(),
             shared_calls: std::collections::HashMap::new(),
+            captured: std::collections::HashMap::new(),
             self_formats: Vec::new(),
             widening: std::collections::HashSet::new(),
             inline_self_values: Vec::new(),
@@ -4872,6 +4876,10 @@ fn lower_call(
         }
     }
     let name = callee_name(callee);
+    if matches!(name.as_str(), "assert_eq" | "assert_ne") && context.functions.get(callee).is_none()
+    {
+        return lower_equality_assertion(arguments, span, context, process, block);
+    }
     let lowered_arguments = arguments
         .iter()
         .map(|argument| value_ref(argument, process, context))
@@ -5033,20 +5041,7 @@ fn lower_call(
             let lowered_arguments = lowered_arguments
                 .into_iter()
                 .map(|value| {
-                    let node = &context.process_ir.values[value.0 as usize];
-                    let pending = matches!(node.kind, ProcessValueKind::Call { .. });
-                    let call = pending || matches!(node.kind, ProcessValueKind::InlineCall { .. });
-                    if pending && context.process_ir.value_layouts[value.0 as usize].is_none() {
-                        let applied = node
-                            .ty
-                            .clone()
-                            .and_then(|ty| struct_layout_with_arguments(&ty, node.span, context));
-                        if let Some(applied) = applied {
-                            context.process_ir.values[value.0 as usize].bit_width =
-                                applied.packed_width();
-                            context.process_ir.value_layouts[value.0 as usize] = Some(applied);
-                        }
-                    }
+                    let call = lay_out_call(value, context);
                     let sum = process_value_source_layout(value, context.process_ir)
                         .is_some_and(SourceLayout::is_overlay);
                     if call && sum {
@@ -5068,6 +5063,213 @@ fn lower_call(
                 });
             Some(block)
         }
+    }
+}
+
+/// Whether `value` is a call. One left for the CFG (`v.pop()`, which writes
+/// `v`) is laid out from its checked type, which keeps the arguments
+/// (`Option<integer>`).
+fn lay_out_call(value: ProcessValueId, context: &mut LoweringContext<'_>) -> bool {
+    let node = &context.process_ir.values[value.0 as usize];
+    let pending = matches!(node.kind, ProcessValueKind::Call { .. });
+    let call = pending || matches!(node.kind, ProcessValueKind::InlineCall { .. });
+    if pending && context.process_ir.value_layouts[value.0 as usize].is_none() {
+        let applied = node
+            .ty
+            .clone()
+            .and_then(|ty| struct_layout_with_arguments(&ty, node.span, context));
+        if let Some(applied) = applied {
+            context.process_ir.values[value.0 as usize].bit_width = applied.packed_width();
+            context.process_ir.value_layouts[value.0 as usize] = Some(applied);
+        }
+    }
+    call
+}
+
+/// `assert_eq!(l, r, "..", args)`: the arguments are `l`, `r`, their
+/// comparison and the message (`lower_tuples` splits the comparison written).
+///
+/// Each operand that computes something is taken into a local first, so it is
+/// evaluated once and one that fails stops the process there. The arguments of
+/// the message are computed only when the comparison fails.
+fn lower_equality_assertion(
+    arguments: &[ast::Expr],
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) -> Option<ProcessBlockId> {
+    let [left, right, comparison, message @ ..] = arguments else {
+        return None;
+    };
+    let types = [left, right].map(|operand| operand_type(operand, process, context));
+    let enclosing = context.captured.clone();
+    // A call on the right may write what a place on the left reads.
+    let settled = [
+        is_plain_operand(left) && crate::types::call_spans(right).is_empty(),
+        is_plain_operand(right),
+    ];
+    let others = types.iter().rev();
+    for (((operand, own), other), settled) in [left, right]
+        .into_iter()
+        .zip(&types)
+        .zip(others)
+        .zip(settled)
+    {
+        if !settled {
+            // `{ .x = 1 }` has no type but what it is compared with.
+            let ty = own.as_ref().or(other.as_ref());
+            let mut value = value_ref_with_type_inner(operand, process, context, ty);
+            // `u + 1` wraps to its vector, as a `let` of it does.
+            if matches!(
+                ty,
+                Some(crate::types::Ty::Array {
+                    family: Some(_),
+                    ..
+                })
+            ) {
+                value = narrow_to_type(value, ty, context);
+            }
+            lay_out_call(value, context);
+            let value = capture_into_local(value, context, process, block);
+            context.captured.insert(ast::expr_span(operand), value);
+        }
+    }
+    let condition = value_ref(comparison, process, context);
+    let mut operands = Vec::new();
+    for ((operand, own), other) in [left, right]
+        .into_iter()
+        .zip(&types)
+        .zip(types.iter().rev())
+    {
+        // `3` beside an `unsigned<8>`, `'1'` beside a `Bit`: a literal has the
+        // type of what it is compared with.
+        let adopts = is_literal_operand(operand) && !matches!(operand, ast::Expr::SuffixLit { .. });
+        let ty = if adopts {
+            other.as_ref().or(own.as_ref())
+        } else {
+            own.as_ref()
+        };
+        let mut value = value_ref_with_type(operand, process, context, ty);
+        // Text beside a vector (`"10X0"`) is the vector's symbols once stored,
+        // and `5ns` a `time`.
+        let vector = matches!(ty, Some(crate::types::Ty::Array { elem, .. })
+            if !matches!(elem.as_ref(), crate::types::Ty::Char));
+        if vector && matches!(operand, ast::Expr::StrLit { .. })
+            || matches!(operand, ast::Expr::SuffixLit { .. })
+        {
+            value = capture_into_local(value, context, process, block);
+        }
+        operands.push((operand, Some(operand).filter(|_| !adopts), value));
+    }
+    context.captured = enclosing;
+
+    // The message fails the test in a block of its own when it computes
+    // something.
+    let computes = message
+        .iter()
+        .skip(1)
+        .any(|argument| !is_plain_operand(argument));
+    let mut report = block;
+    let mut checked = condition;
+    let mut resume = block;
+    if computes {
+        report = process.push_block();
+        resume = process.push_block();
+        process.blocks[block.0 as usize].terminator = ProcessTerminator::Branch {
+            condition,
+            then_block: resume,
+            else_block: report,
+        };
+        process.blocks[report.0 as usize].terminator = ProcessTerminator::Goto(resume);
+        checked = push_value(
+            span,
+            bool_type(context.resolved),
+            Some(1),
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![0])),
+            context,
+        );
+    }
+    let mut lowered = vec![ProcessValueId(u32::MAX); message.len().min(1)];
+    for argument in message.iter().skip(1) {
+        let mut value = value_ref(argument, process, context);
+        if !is_plain_operand(argument) {
+            lay_out_call(value, context);
+            value = capture_into_local(value, context, process, report);
+        }
+        lowered.push(value);
+    }
+    let mut format = Vec::new();
+    if message.is_empty() {
+        format.push(ProcessFormatPart::Text("assertion failed: ".into()));
+    } else {
+        let operation = ProcessRuntimeOp::Print;
+        let Some(text) = lower_process_format(&operation, message, &lowered, process, context)
+        else {
+            reject_unprintable(&message[0], "an argument of this message", context);
+            return Some(resume);
+        };
+        format.extend(text);
+        format.push(ProcessFormatPart::Text(" (".into()));
+    }
+    let debug = crate::syntax::format::FormatSpec {
+        kind: crate::syntax::format::FormatKind::Debug,
+        ..Default::default()
+    };
+    for ((written, operand, value), name) in operands.into_iter().zip(["left: ", ", right: "]) {
+        format.push(ProcessFormatPart::Text(name.into()));
+        if lower_format_value(operand, value, &debug, &mut format, process, context).is_none() {
+            reject_unprintable(written, "this operand", context);
+            return Some(resume);
+        }
+    }
+    if !message.is_empty() {
+        format.push(ProcessFormatPart::Text(")".into()));
+    }
+    process.blocks[report.0 as usize]
+        .instructions
+        .push(ProcessInstruction::Runtime {
+            operation: ProcessRuntimeOp::Assert,
+            arguments: vec![checked],
+            format: Some(format),
+            span,
+        });
+    Some(resume)
+}
+
+/// `assert_eq!` was given a value nothing can print.
+fn reject_unprintable(written: &ast::Expr, what: &str, context: &LoweringContext<'_>) {
+    context.rejected.borrow_mut().push(
+        crate::diag::Diagnostic::error(format!("{what} has no form to print"))
+            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+            .at(ast::expr_span(written))
+            .help("compare the values with `assert!`, which does not print them"),
+    );
+}
+
+/// A name, a field of one, or a literal: reading it computes nothing, and so
+/// cannot fail.
+fn is_plain_operand(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Path(_) => true,
+        ast::Expr::Field { base, .. } => is_plain_operand(base),
+        _ => is_literal_operand(expression),
+    }
+}
+
+/// A literal, which takes its type from where it stands.
+fn is_literal_operand(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Int { .. }
+        | ast::Expr::CharLit { .. }
+        | ast::Expr::StrLit { .. }
+        | ast::Expr::BitStrLit { .. }
+        | ast::Expr::SuffixLit { .. } => true,
+        ast::Expr::Unary { rhs, .. } => is_literal_operand(rhs),
+        ast::Expr::Array { elems, .. } | ast::Expr::Tuple { elems, .. } => {
+            elems.iter().all(is_literal_operand)
+        }
+        _ => false,
     }
 }
 
@@ -18849,6 +19051,11 @@ fn value_ref_with_type_inner(
     context: &mut LoweringContext<'_>,
     contextual_type: Option<&crate::types::Ty>,
 ) -> crate::ir::ProcessValueId {
+    if !context.captured.is_empty() {
+        if let Some(&value) = context.captured.get(&ast::expr_span(expression)) {
+            return value;
+        }
+    }
     if let ast::Expr::Call {
         callee,
         qualifier: Some(qualifier),
@@ -22493,6 +22700,7 @@ mod tests {
             constant_lets: Default::default(),
             family_locals: Default::default(),
             shared_calls: Default::default(),
+            captured: Default::default(),
             functions: &functions,
             parameters: &Default::default(),
             value_bindings: vec![],
@@ -23173,6 +23381,7 @@ mod tests {
             qualified_arguments: Vec::new(),
             family_locals: std::collections::HashMap::new(),
             shared_calls: std::collections::HashMap::new(),
+            captured: std::collections::HashMap::new(),
             self_formats: vec![],
 
             widening: std::collections::HashSet::new(),

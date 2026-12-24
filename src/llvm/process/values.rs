@@ -1006,7 +1006,11 @@ fn process_value_built<'ctx>(
     if let Some(active) = active.filter(|_| {
         matches!(
             value.kind,
-            ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
+            ProcessValueKind::ForeignCall { .. }
+                | ProcessValueKind::HostCall { .. }
+                // The text of one variant reads what only it holds: a
+                // `String` handle in the bits of another failed.
+                | ProcessValueKind::Format { .. }
         ) || selected_call(design, &value.kind)
     }) {
         if let Some(value) = cache.evaluated_calls.get(&(id, Some(active))).copied() {

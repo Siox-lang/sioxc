@@ -397,6 +397,7 @@ pub use expand::{
     fold_metadata_constants, fold_type_attributes, fold_value_lengths, inline_loop_ranges,
     type_instance_slots,
 };
+pub(crate) use tuples::call_spans;
 pub use tuples::{lower_tuples, tuple_struct_arity, tuple_struct_name};
 
 /// Type-check resolved modules.

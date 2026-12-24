@@ -952,7 +952,15 @@ impl<'a> Checker<'a> {
         };
         if !matches!(
             name,
-            "await" | "wait" | "assert" | "print" | "warn" | "stop" | "finish"
+            "await"
+                | "wait"
+                | "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "print"
+                | "warn"
+                | "stop"
+                | "finish"
         ) {
             return;
         }

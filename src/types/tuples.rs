@@ -517,8 +517,20 @@ impl Lower<'_, '_> {
                 type_args,
                 qualifier,
                 args,
+                bang,
                 ..
             } => {
+                // `assert_eq!(l, r)` holds its comparison; lowering also
+                // wants the operands, which a split comparison has lost.
+                if *bang
+                    && matches!(callee.as_ref(), Expr::Path(p)
+                        if p.is_name("assert_eq") || p.is_name("assert_ne"))
+                {
+                    if let Some(Expr::Binary { lhs, rhs, .. }) = args.first() {
+                        let operands = [lhs.as_ref().clone(), rhs.as_ref().clone()];
+                        args.splice(0..0, operands);
+                    }
+                }
                 // An alias-expanded tuple callee names a type, not tuple values.
                 if matches!(callee.as_ref(), Expr::Tuple { .. }) && args.is_empty() {
                     if let Some(mut target) = type_from_expr(callee) {
@@ -644,7 +656,7 @@ fn tuple_equality(lhs: &Expr, rhs: &Expr, ty: &super::Ty, span: Span, offset: &m
 
 /// The spans of the calls in `e`, which a tuple comparison reads once per
 /// position (#917).
-fn call_spans(e: &Expr) -> Vec<Span> {
+pub(crate) fn call_spans(e: &Expr) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut e = e.clone();
     crate::syntax::walk::walk_expr(&mut e, &mut |inner| {
