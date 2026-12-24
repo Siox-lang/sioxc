@@ -1307,3 +1307,11 @@ signal that is stored, `Design::stored` reads it, and a backend table indexed by
 signal must go through it. The lints and the metavalue analysis run before and
 still see the connection. Connections to an element or a slice, with a
 conversion, or to a port whose range must be checked keep their copy.
+
+### 2026-12-24 — Claude — a process holds what it wrote under a condition
+
+`fix/held-writes-hw-default`, on top of `feat/hw-default`, local until the
+owner approves a push. A process alone on a vector released it to `Z` whenever
+its condition was false, where main and VHDL hold it. Now it drives every
+element it writes anywhere, and only the elements it writes nowhere are `Z`,
+from the signal's initial value.
