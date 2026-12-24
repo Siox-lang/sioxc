@@ -65,6 +65,7 @@ impl SourceValues {
                     left,
                     right,
                     span,
+                    value: false,
                 },
             },
             None,

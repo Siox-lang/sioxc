@@ -15,7 +15,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 20,
+    SX_PROCESS_ABI = 21,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -48,6 +48,8 @@ extern const char *const sx_source_location_texts[];
 extern const uint32_t sx_index_site_count;
 extern const int64_t sx_index_site_left[];
 extern const int64_t sx_index_site_right[];
+/* Whether the site checks a value of a ranged type, not an index. */
+extern const int64_t sx_index_site_value[];
 extern const char *const sx_index_site_locations[];
 extern const uint32_t sx_range_site_count;
 extern const char *const sx_range_site_locations[];
@@ -2009,7 +2011,8 @@ static int sx_design_failed(void) {
     if (index) {
         uint32_t site = index - 1;
         if (site < sx_index_site_count) {
-            sx_set_error("index %lld is outside declared range %lld..%lld",
+            sx_set_error("%s %lld is outside declared range %lld..%lld",
+                         sx_index_site_value[site] ? "value" : "index",
                          (long long)sx_index_value(),
                          (long long)sx_index_site_left[site],
                          (long long)sx_index_site_right[site]);

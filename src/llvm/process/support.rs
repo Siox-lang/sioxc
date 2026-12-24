@@ -255,7 +255,12 @@ impl InLayout<'_> {
                     return false;
                 };
                 field_slice(base_layout, field).is_some_and(|selected| {
-                    selected.width == width && self.check(*base, base_layout)
+                    if selected.width == width {
+                        return self.check(*base, base_layout);
+                    }
+                    // A narrow constrained integer field widens by its own
+                    // range, as a variable of it does.
+                    integer_scalar(layout) && integer_scalar(selected.layout) && has(id)
                 })
             }
             ProcessValueKind::Index { base, index } => {

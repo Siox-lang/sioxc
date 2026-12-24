@@ -496,12 +496,17 @@ pub(super) fn digital_node(
             table: *table,
             index: recurse(*index)?,
         },
+        // What a value may be is checked where it runs, not scheduled.
+        ProcessValueKind::CheckedIndex {
+            index, value: true, ..
+        } => child_expression(*index)?,
         ProcessValueKind::CheckedIndex {
             index,
             valid,
             left,
             right,
             span,
+            value: false,
         } => Expr::CheckedIndex {
             index: recurse(*index)?,
             valid: recurse(*valid)?,

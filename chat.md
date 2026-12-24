@@ -1450,3 +1450,20 @@ as a check of its own (`Check::Called`), under the activity that selects it.
 A guarded call would be rebuilt on every path that reaches it, which has no
 end for std's wide floats (#538). A check that is constantly false is no
 longer emitted.
+
+## 2026-12-24 - Bob: ranges are checked where a value is held in part or passed (#975)
+
+`integer<0..255>` was checked only where a whole local, storage or signal is
+written. A struct's field, an array's or tuple's element, a parameter, a
+result and a value function's `let` took any number: 300 was 44 in a packed
+field and 300 elsewhere. `src/ir/lower/source_processes/ranges.rs` now wraps
+such a value in a `CheckedIndex` with `value: true`, which reports a value
+rather than an index and is dropped where the range is known. Arguments and
+results are checked outside a shared body, so it stays shareable. The process
+ABI is 21: the runtime reads `sx_index_site_value`.
+
+A ranged field read into a wider integer (`c = h.b`) had no native lowering;
+it widens by its range, as a local does.
+
+Open: a type argument keeps no range, so `Vec<Byte>` and `Option<Byte>` take
+any integer. An argument of a recursive value call is not checked.

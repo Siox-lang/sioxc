@@ -25,6 +25,7 @@ use crate::types::Typed;
 
 mod cfg_calls;
 mod constants;
+mod ranges;
 
 #[derive(Clone, Copy)]
 struct FunctionInstance<'a> {
@@ -3835,6 +3836,9 @@ fn lower_statement_inner(
                     return Some(block);
                 }
             }
+            let place = cfg_calls::local_value(local, process, context);
+            let initializer =
+                initializer.map(|value| ranges::written(place, value, process, context));
             process.blocks[block.0 as usize]
                 .instructions
                 .push(ProcessInstruction::Declare {
@@ -3845,7 +3849,6 @@ fn lower_statement_inner(
             if let (Some(_), Some(layout)) =
                 (initializer, process.locals[local.0 as usize].layout.clone())
             {
-                let place = cfg_calls::local_value(local, process, context);
                 copy_store_fields(place, &layout, declaration.span, process, block, context);
             }
             Some(block)
@@ -5137,6 +5140,9 @@ fn inline_process_procedure_call(
         let owned = converted != *value;
         *value = converted;
         let written = function_writes_parameter(function, parameter) || owned;
+        if !written {
+            *value = ranges::declared(*value, parameter.and_then(|p| p.ty.as_ref()), context);
+        }
         *value = capture_parameter_argument(*value, written, context, process, block);
     }
     let bindings = bindings.into_iter().collect();
@@ -5665,6 +5671,7 @@ fn assign_construct_fields(
             },
             context,
         );
+        let checked_layout = field_layout.clone();
         context.process_ir.value_layouts[place.0 as usize] = Some(field_layout.clone());
         // A struct literal nested in one (`(Node { .data = [10, 20]
         // }, 3)` of `(Node<unsigned<8>, 2>, integer)`) is written
@@ -5723,6 +5730,7 @@ fn assign_construct_fields(
             context.process_ir.values[value.0 as usize].bit_width = field_layout.packed_width();
             context.process_ir.value_layouts[value.0 as usize] = Some(field_layout);
         }
+        let value = ranges::laid_out(value, &checked_layout, context);
         let semantics = process_place_assignment(place, context.process_ir)?;
         process.blocks[block.0 as usize]
             .instructions
@@ -6884,6 +6892,18 @@ fn checked_process_index(
     {
         return index;
     }
+    checked_range(index, span, range, false, context)
+}
+
+/// `index`, stopping the run where it lies outside `range`. `value`: it is a
+/// value of a ranged type, not an index.
+fn checked_range(
+    index: ProcessValueId,
+    span: crate::diag::Span,
+    range: crate::ir::LayoutRange,
+    value: bool,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
     let Some((ty, width)) = context
         .process_ir
         .values
@@ -6980,6 +7000,7 @@ fn checked_process_index(
             left: range.left,
             right: range.right,
             span,
+            value,
         },
         context,
     )
@@ -8614,6 +8635,7 @@ fn assign_process_value(
         }
     }
     let value = runtime_array_copy(value, target_type.as_ref(), context);
+    let value = ranges::written(target, value, process, context);
     let driver_context = matches!(
         semantics,
         ProcessAssignment::StagedSignal | ProcessAssignment::PerPlace
@@ -10420,7 +10442,9 @@ fn generic_struct_layout_inner(
     };
     if tuple_type_base(head).is_some() {
         let ty = process_declared_type(&declared, context)?;
-        return process_layout_for_type(&ty, span, context);
+        let mut layout = process_layout_for_type(&ty, span, context)?;
+        apply_process_declared_ranges(&mut layout, &declared, context, &mut Default::default())?;
+        return Some(layout);
     }
     let ast::Type::Path(path) = head else {
         return None;
@@ -15021,6 +15045,35 @@ fn inline_selected_function(
     if let Some(value) = constant_call(function, call, receiver, arguments, return_type, context) {
         return Some(value);
     }
+    let mut arguments = arguments.to_vec();
+    let declared = (function.params.iter()).filter(|parameter| !parameter.is_self);
+    for (argument, parameter) in arguments.iter_mut().zip(declared) {
+        *argument = ranges::declared(*argument, parameter.ty.as_ref(), context);
+    }
+    let result = selected_function_value(
+        selected,
+        call,
+        receiver,
+        &arguments,
+        process,
+        context,
+        return_type,
+    )?;
+    Some(ranges::declared(result, function.ret.as_ref(), context))
+}
+
+/// The body of `selected` over arguments its parameters take, and the call of
+/// its shared copy that may stand for it.
+fn selected_function_value(
+    selected: FunctionInstance<'_>,
+    call: crate::diag::Span,
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    return_type: Option<&crate::types::Ty>,
+) -> Option<ProcessValueId> {
+    let function = selected.function;
     let first_value = context.process_ir.values.len();
     let result = expand_process_function(
         selected,
@@ -17519,6 +17572,7 @@ fn inline_value_statements(
             } else {
                 value
             };
+            let value = ranges::declared(value, declaration.ty.as_ref(), context);
             let definition = context.resolved.declared(declaration.name.span)?;
             context.value_bindings.last_mut()?.insert(definition, value);
             let layout = process_binding_layout(

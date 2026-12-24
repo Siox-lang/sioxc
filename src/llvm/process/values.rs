@@ -122,7 +122,7 @@ fn plane_at<'ctx>(
     }
 }
 
-fn integer_scalar(layout: &SourceLayout) -> bool {
+pub(super) fn integer_scalar(layout: &SourceLayout) -> bool {
     matches!(
         layout.kind,
         LayoutKind::Scalar {
@@ -407,20 +407,37 @@ fn process_value_in_layout_built<'ctx>(
             let base_layout = process_value_layout(design, *base)?;
             let selected = field_slice(base_layout, field)?;
             if selected.width != width {
-                return None;
+                if !(integer_scalar(layout) && integer_scalar(selected.layout)) {
+                    return None;
+                }
+                // A narrow constrained integer field widens by its own
+                // range, as a variable of it does.
+                plane_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    (layout, width),
+                    true,
+                    active,
+                    index_sites,
+                    cache,
+                )?
+            } else {
+                let base = process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *base,
+                    base_layout,
+                    active,
+                    index_sites,
+                    cache,
+                )?;
+                extract_region(builder, base, selected.offset, selected.width)?
             }
-            let base = process_value_in_layout(
-                context,
-                module,
-                builder,
-                design,
-                *base,
-                base_layout,
-                active,
-                index_sites,
-                cache,
-            )?;
-            extract_region(builder, base, selected.offset, selected.width)?
         }
         ProcessValueKind::Index { base, index } => {
             let base_layout = process_value_layout(design, *base)?;
@@ -1335,6 +1352,7 @@ fn process_value_built<'ctx>(
             left,
             right,
             span,
+            value: of_value,
         } => {
             let index_value = process_value(
                 context,
@@ -1361,6 +1379,7 @@ fn process_value_built<'ctx>(
                 span: *span,
                 left: *left,
                 right: *right,
+                value: *of_value,
             })?;
             let offending = if process_value_is_signed(design, *index) {
                 fit_signed(builder, index_value, 64)?

@@ -1126,6 +1126,9 @@ pub enum ProcessValueKind {
         right: i64,
         /// Original access site used by diagnostics.
         span: crate::diag::Span,
+        /// Whether `index` is a value of a type with this range, not an
+        /// index into labels.
+        value: bool,
     },
     /// Read one elaboration-owned constant lookup table. An out-of-range index
     /// yields zero, matching the normalized digital expression.
@@ -1627,6 +1630,7 @@ impl ProcessIr {
                 left: *left,
                 right: *right,
                 span: *span,
+                value: false,
             },
             Expr::Select { cond, then, els } => ProcessValueKind::Select {
                 condition: self.import_test_fragment(cond, fallback_span),
