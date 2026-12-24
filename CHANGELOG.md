@@ -12,6 +12,14 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Parallel code generation** for native test executables, as rustc's
+  `-C codegen-units`: after the design module is optimized whole, its
+  functions are divided into partitions that LLVM compiles to objects on
+  separate threads. `--codegen-units N` sets the count (default: the host's
+  threads, at most 4; `1` is serial); small modules, `-g` builds and single
+  objects stay one unit. Output is unchanged. Designs of 50 to 400 distinct
+  entities compile 17 to 26% faster; the corpus's programs are too small to
+  divide and take the same time.
 - **Connected ports share their signal.** A port connected to a whole signal
   of its type is that signal, as in VHDL, instead of a copy one delta cycle
   later, so a clock reaches every level of the hierarchy in the same delta.
