@@ -653,8 +653,7 @@ fn result_local(
         ProcessValueKind::Match { ref arms, .. } => arms.iter().map(|arm| arm.value).collect(),
         _ => Vec::new(),
     };
-    let layout = process_value_source_layout(source, context.process_ir)
-        .cloned()
+    let layout = operand_source_layout(source, process, context)
         .or_else(|| {
             arms.iter().find_map(|arm| {
                 process_value_source_layout(*arm, context.process_ir)
@@ -841,6 +840,68 @@ fn inline_call(
     }
 }
 
+/// Run the statement `callee(arguments)`, a call of `procedure`, by its body:
+/// where the process goes on after it. `None`, with nothing done, when it is to
+/// be expanded.
+pub(super) fn run_procedure_body(
+    procedure: &ast::FnDecl,
+    callee: &ast::Expr,
+    arguments: &[ast::Expr],
+    span: crate::diag::Span,
+    block: ProcessBlockId,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessBlockId> {
+    if context.keep_calls || !context.called_bodies.borrow().enabled {
+        return None;
+    }
+    let original = process.blocks[block.0 as usize].clone();
+    let (blocks, locals, inline_calls) = (
+        process.blocks.len(),
+        process.locals.len(),
+        process.inline_calls.len(),
+    );
+    let values = context.process_ir.values.len();
+    let call = ast::Expr::Call {
+        callee: Box::new(callee.clone()),
+        type_args: Vec::new(),
+        qualifier: None,
+        args: arguments.to_vec(),
+        bang: false,
+        span,
+    };
+    let value = value_ref(&call, process, context);
+    let node = &mut context.process_ir.values[value.0 as usize];
+    node.ty = Some(crate::types::Ty::Integer);
+    node.bit_width = Some(64);
+    let mut after = block;
+    if let ProcessValueKind::Call {
+        callee, arguments, ..
+    } = node.kind.clone()
+    {
+        context.only_body = Some(procedure.span);
+        let run = inline_call_once(
+            value,
+            callee,
+            &arguments,
+            &mut after,
+            process,
+            context,
+            &mut HashMap::new(),
+        );
+        context.only_body = None;
+        if run.is_some() {
+            return Some(after);
+        }
+    }
+    process.blocks.truncate(blocks);
+    process.locals.truncate(locals);
+    process.inline_calls.truncate(inline_calls);
+    process.blocks[block.0 as usize] = original;
+    truncate_process_values(context, values);
+    None
+}
+
 pub(super) fn inline_call_once(
     call: ProcessValueId,
     callee: ProcessValueId,
@@ -955,9 +1016,12 @@ pub(super) fn inline_call_once(
     let mut arguments = std::borrow::Cow::Borrowed(arguments);
     let mut receiver = receiver;
     let expand = std::mem::take(&mut context.building_body);
+    let only_body = context.only_body.take();
+    if only_body.is_some_and(|procedure| procedure != function.span) {
+        return None;
+    }
     if complete
         && !expand
-        && !procedure
         && !context.frame_functions.contains(&function.span)
         && bodies::calls_bodies(key, process, context)
     {
@@ -992,6 +1056,9 @@ pub(super) fn inline_call_once(
         }
         arguments = operands.split_off(count).into();
         receiver = operands.pop();
+    }
+    if only_body.is_some() {
+        return None;
     }
     let arguments = arguments.as_ref();
     if context.active_function(key) {

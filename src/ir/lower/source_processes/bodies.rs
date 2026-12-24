@@ -9,12 +9,16 @@
 //! A function called while its body is being built calls that body: recursion
 //! is that of the native code.
 //!
+//! What a body writes of its parameters it returns with its result, and its
+//! caller writes that to the places it passed: VHDL's copy back of an `inout`
+//! parameter.
+//!
 //! Only a body that is all of the call is one: it reads and writes nothing but
-//! its own locals, never waits and drives nothing. Any other
-//! is expanded where it is called, as is every one in hardware, whose blocks
-//! the scheduler and an export read, and in a debug build, where the debugger
-//! shows the expansion as the calls it is written as. There only a recursion
-//! that no frame can keep runs by its body.
+//! its own locals and the runtime arrays they hold, never waits and drives
+//! nothing. Any other is expanded where it is called, as is every one in
+//! hardware, whose blocks the scheduler and an export read, and in a debug
+//! build, where the debugger shows the expansion as the calls it is written
+//! as. There only a recursion that no frame can keep runs by its body.
 
 use super::*;
 use std::collections::HashMap;
@@ -27,6 +31,20 @@ pub(super) struct BodyCall<'a> {
     pub(super) call: ProcessValueId,
     pub(super) callee: ProcessValueId,
     pub(super) receiver: Option<ProcessValueId>,
+}
+
+/// A body, and what a call of it does with what it returns.
+pub(super) struct Built {
+    pub(super) body: ProcessCfg,
+    /// The read of the local it returns.
+    returned: ProcessValueId,
+    /// The function has a result, which is what the body returns or, when it
+    /// writes parameters too, part of that.
+    result: Option<ProcessValueId>,
+    /// The parameters it writes.
+    written: Vec<usize>,
+    /// It writes to an array, which may be one a parameter holds.
+    stores: bool,
 }
 
 /// A body being built, which a call of its function in it calls again.
@@ -122,41 +140,55 @@ pub(super) fn call_body<'a>(
         .map(|(index, argument)| parameter_local(index, *argument, process, context))
         .collect::<Option<Vec<_>>>()?;
     let taken = taken(called, arguments, &parameters, process, context);
-    let (body, declared, result) = if context.active_function(called.key) {
+    let (body, declared, returned, result, written) = if context.active_function(called.key) {
         let bodies = context.called_bodies.borrow();
         let building = (bodies.building.iter().rev())
             .find(|building| building.key == called.key && building.signature == taken)?;
         let (declared, result) = building.result.clone()?;
-        (building.id, declared, result)
+        (building.id, declared, result, Some(result), Vec::new())
     } else {
         let body = known_body(called, parameters, taken, process, context)?;
         let bodies = context.called_bodies.borrow();
-        let (built, result) = &bodies.bodies[body as usize];
-        let ProcessActivation::Called { result: local, .. } = built.activation else {
+        let built = &bodies.bodies[body as usize];
+        if share_a_place(arguments, built, context.process_ir) {
+            return None;
+        }
+        let ProcessActivation::Called { result: local, .. } = built.body.activation else {
             unreachable!("built as one")
         };
-        let declared = built.locals[local.0 as usize].clone();
-        (ProcessId(BODIES + body), declared, *result)
+        let declared = built.body.locals[local.0 as usize].clone();
+        let id = ProcessId(BODIES + body);
+        let written = built.written.clone();
+        (id, declared, built.returned, built.result, written)
     };
-    let node = context.process_ir.values[result.0 as usize].clone();
-    let layout = context.process_ir.value_layouts[result.0 as usize].clone();
+    let mut arguments = arguments.to_vec();
+    // Where each written parameter goes, unless what is passed is no place.
+    let mut places = Vec::new();
+    for index in written {
+        let place = place_to_write(arguments[index], process, context)?;
+        if place {
+            arguments[index] = capture_process_argument(arguments[index], context, process, block);
+        }
+        places.push((index, place));
+    }
     let span = context.process_ir.values[called.call.0 as usize].span;
-    let push = |kind, context: &mut LoweringContext<'_>| {
-        let value = push_value(span, node.ty.clone(), node.bit_width, kind, context);
-        context.process_ir.value_layouts[value.0 as usize] = layout.clone();
-        value
+    let like = |value: ProcessValueId, kind, context: &mut LoweringContext<'_>| {
+        let node = context.process_ir.values[value.0 as usize].clone();
+        let layout = context.process_ir.value_layouts[value.0 as usize].clone();
+        let made = push_value(span, node.ty, node.bit_width, kind, context);
+        context.process_ir.value_layouts[made.0 as usize] = layout;
+        made
     };
-    let run = push(
-        ProcessValueKind::BodyCall {
-            body,
-            arguments: arguments.to_vec(),
-        },
-        context,
-    );
+    let run = ProcessValueKind::BodyCall {
+        body,
+        arguments: arguments.clone(),
+    };
+    let run = like(returned, run, context);
     let local = ProcessLocalId(process.locals.len() as u32);
     process.locals.push(ProcessLocal {
         id: local,
         name: format!("<return:{}>", local.0),
+        source: None,
         span,
         ..declared
     });
@@ -167,11 +199,140 @@ pub(super) fn call_body<'a>(
             initializer: Some(run),
             span,
         });
-    let kind = ProcessValueKind::Local {
+    let read = ProcessValueKind::Local {
         process: process.id,
         local,
     };
-    Some(push(kind, context))
+    let read = like(returned, read, context);
+    let whole = places.len() + result.iter().len() == 1;
+    let part = |of: ProcessValueId, name: String, context: &mut LoweringContext<'_>| match whole {
+        true => read,
+        false => {
+            let field = ProcessValueKind::Field {
+                base: read,
+                field: name,
+            };
+            like(of, field, context)
+        }
+    };
+    for (index, place) in places {
+        if !place {
+            continue;
+        }
+        let target = arguments[index];
+        let value = part(target, written_name(index), context);
+        let semantics = process_place_assignment(target, context.process_ir)?;
+        process.blocks[block.0 as usize]
+            .instructions
+            .push(ProcessInstruction::Assign {
+                semantics,
+                driver_context: None,
+                target,
+                value,
+                span,
+            });
+    }
+    // A procedure's is not read.
+    let Some(result) = result.filter(|_| !whole) else {
+        return Some(read);
+    };
+    // Taken here: the caller may read it anywhere after.
+    let value = part(result, RESULT.into(), context);
+    Some(cfg_calls::frame_copy(value, process, context, block))
+}
+
+const RESULT: &str = "result";
+
+fn written_name(parameter: usize) -> String {
+    format!("written.{parameter}")
+}
+
+/// Whether `argument`, given to a parameter that is written, is a place to
+/// write it to; one that is not is the call's own. `None` for a place whose
+/// writes a copy at the end does not stand for: a signal, whose value stays
+/// while it is written, an element of a runtime array, and one with a range,
+/// checked at each write.
+fn place_to_write(
+    argument: ProcessValueId,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<bool> {
+    let ranged =
+        operand_source_layout(argument, process, context).is_some_and(|layout| has_range(&layout));
+    let ir = &*context.process_ir;
+    match process_place_assignment(argument, ir) {
+        None => runtime_element_place(argument, context)
+            .is_none()
+            .then_some(false),
+        Some(ProcessAssignment::ImmediateLocal | ProcessAssignment::ImmediateStorage) => {
+            (!ranged && !assignment_drives_design_value(argument, ir)).then_some(true)
+        }
+        Some(_) => None,
+    }
+}
+
+fn has_range(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Scalar { value_range, .. } => value_range.is_some(),
+        LayoutKind::Array { element, .. } => has_range(element),
+        LayoutKind::Struct { fields, .. } => fields.iter().any(|field| has_range(&field.layout)),
+        _ => false,
+    }
+}
+
+/// Whether a place that `built` changes for one of `arguments` is read by
+/// another, which would see the write in the expansion only.
+fn share_a_place(arguments: &[ProcessValueId], built: &Built, ir: &ProcessIr) -> bool {
+    let places: Vec<_> = (arguments.iter())
+        .map(|argument| places_read(*argument, ir))
+        .collect();
+    let changed = |index: usize| {
+        let layout = &built.body.locals[index].layout;
+        built.written.contains(&index)
+            || built.stores && layout.as_ref().is_some_and(holds_an_array)
+    };
+    (0..places.len())
+        .filter(|index| changed(*index))
+        .any(|index| {
+            (places.iter().enumerate())
+                .any(|(other, read)| other != index && !read.is_disjoint(&places[index]))
+        })
+}
+
+/// The locals and storages `value` reads.
+fn places_read(value: ProcessValueId, ir: &ProcessIr) -> std::collections::HashSet<(bool, u32)> {
+    let mut places = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        match &ir.values[value.0 as usize].kind {
+            ProcessValueKind::Local { local, .. } => {
+                places.insert((true, local.0));
+            }
+            ProcessValueKind::Storage(storage) => {
+                places.insert((false, storage.0));
+            }
+            kind => crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                pending.push(operand)
+            }),
+        }
+    }
+    places
+}
+
+/// Whether a value laid out so names an array that lives apart from it.
+fn holds_an_array(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Array { range: None, .. } => true,
+        LayoutKind::Array { element, .. } => holds_an_array(element),
+        LayoutKind::Struct { fields, .. } => {
+            fields.iter().any(|field| holds_an_array(&field.layout))
+        }
+        _ => false,
+    }
 }
 
 /// The body `called` runs, built if it is the first of its signature. `None`
@@ -184,12 +345,16 @@ fn known_body<'a>(
     context: &mut LoweringContext<'a>,
 ) -> Option<u32> {
     let call = called.call.0 as usize;
+    // A function around this one that has no type arguments adds nothing.
+    let generic: Vec<_> = (context.generic_arguments.iter())
+        .filter(|arguments| !arguments.is_empty())
+        .collect();
     let signature = format!(
         "{:?}{:?}->{:?}{:?}{taken}",
         called.key,
-        context.generic_arguments,
+        generic,
         context.process_ir.values[call].ty,
-        (context.process_ir.value_layouts[call].as_ref()).map(|layout| &layout.kind),
+        (context.process_ir.value_layouts[call].as_ref()).map(shape),
     );
     let known = (context.called_bodies.borrow().known)
         .get(&signature)
@@ -233,10 +398,32 @@ fn taken(
     types.sort_by_key(|(parameter, _)| parameter.0);
     let mut taken = format!("{types:?}");
     for parameter in parameters {
-        let shape = parameter.layout.as_ref().map(|layout| &layout.kind);
+        let shape = parameter.layout.as_ref().map(shape);
         taken.push_str(&format!("|{:?}/{shape:?}", parameter.ty));
     }
     taken
+}
+
+/// `layout` without the places its types are written at: each call may write
+/// the same one.
+fn shape(layout: &SourceLayout) -> LayoutKind {
+    fn clear(layout: &mut SourceLayout) {
+        layout.span = crate::diag::Span::new(crate::diag::FileId(0), 0..0);
+        match &mut layout.kind {
+            LayoutKind::Array { element, .. } => clear(element),
+            LayoutKind::Packed {
+                element: Some(element),
+                ..
+            } => clear(element),
+            LayoutKind::Struct { fields, .. } => {
+                fields.iter_mut().for_each(|field| clear(&mut field.layout));
+            }
+            _ => {}
+        }
+    }
+    let mut layout = layout.clone();
+    clear(&mut layout);
+    layout.kind
 }
 
 /// Expand `called` into a body of its own, over `parameters`.
@@ -336,16 +523,27 @@ fn build_body<'a>(
     context.inline_return_blocks = returns;
     context.inline_scope = scope;
     let result = result?;
+    let written = written_parameters(&body, context.process_ir)?;
+    let stores = stores(first, context.process_ir);
+    // Its own calls were made before what it writes was known.
+    let recurs = (context.process_ir.values[first..].iter()).any(
+        |value| matches!(value.kind, ProcessValueKind::BodyCall { body, .. } if body == building),
+    );
+    if recurs && (stores || !written.is_empty()) {
+        return None;
+    }
+    let result = (called.function.ret.is_some() || written.is_empty()).then_some(result);
+    let returned = returned(result, &written, block, &mut body, context)?;
     body.blocks[block.0 as usize].terminator = ProcessTerminator::Return {
-        value: Some(result),
+        value: Some(returned),
         span: None,
     };
-    let returned = match context.process_ir.values[result.0 as usize].kind {
+    let local = match context.process_ir.values[returned.0 as usize].kind {
         ProcessValueKind::Local { process, local } if process == building => local,
         _ => return None,
     };
     if let ProcessActivation::Called { result, .. } = &mut body.activation {
-        *result = returned;
+        *result = local;
     }
     stands_alone(&body, context.process_ir).then_some(())?;
     let mut called = context.called_bodies.borrow_mut();
@@ -360,30 +558,160 @@ fn build_body<'a>(
             }
         }
     }
-    called.bodies.push((body, result));
+    called.bodies.push(Built {
+        body,
+        returned,
+        result,
+        written,
+        stores,
+    });
     called.ends.push(context.process_ir.values.len());
     Some(index)
 }
 
-/// Whether `body` is all of the call: what it does stays in its own locals,
-/// other than its parameters, which a function writes in its caller's place.
-fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
-    let ProcessActivation::Called { parameters, .. } = &body.activation else {
-        return false;
+/// What a body returns: its `result`, or with the parameters it has `written`
+/// a struct of them all, made at the end of `block`.
+fn returned(
+    result: Option<ProcessValueId>,
+    written: &[usize],
+    block: ProcessBlockId,
+    body: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let mut parts: Vec<_> = (result.iter())
+        .map(|result| (RESULT.to_string(), *result))
+        .collect();
+    for &parameter in written {
+        let read = cfg_calls::local_value(ProcessLocalId(parameter as u32), body, context);
+        let node = &mut context.process_ir.values[read.0 as usize];
+        node.bit_width = node.bit_width.or(Some(64));
+        parts.push((written_name(parameter), read));
+    }
+    if let [(_, only)] = parts.as_slice() {
+        return Some(*only);
+    }
+    let span = body.span;
+    let mut fields = Vec::new();
+    for (name, value) in &parts {
+        let ty = process_value_type(*value, context);
+        let layout = operand_source_layout(*value, body, context)
+            .or_else(|| process_layout_for_type(ty.as_ref()?, span, context))?;
+        if has_range(&layout) {
+            return None;
+        }
+        fields.push(crate::ir::LayoutField {
+            name: name.clone(),
+            direction: None,
+            layout,
+        });
+    }
+    let layout = SourceLayout {
+        span,
+        kind: LayoutKind::Struct {
+            name: "<returned>".into(),
+            view: None,
+            owner: None,
+            fields,
+            overlay: false,
+        },
     };
-    let kind = |value: ProcessValueId| &ir.values[value.0 as usize].kind;
-    let own_place = |mut target: ProcessValueId| loop {
-        match kind(target) {
+    let width = cfg_calls::layout_storage_width(&layout)?;
+    let fields = (parts.into_iter())
+        .map(|(name, value)| ProcessAggregateField {
+            name: Some(name),
+            value: Some(value),
+            span,
+        })
+        .collect();
+    let mut push = |kind| {
+        let value = push_value(span, None, Some(width), kind, context);
+        context.process_ir.value_layouts[value.0 as usize] = Some(layout.clone());
+        value
+    };
+    let whole = push(ProcessValueKind::Construct {
+        ty: None,
+        fields,
+        spread: None,
+    });
+    let local = ProcessLocalId(body.locals.len() as u32);
+    let read = push(ProcessValueKind::Local {
+        process: body.id,
+        local,
+    });
+    body.locals.push(ProcessLocal {
+        id: local,
+        name: "<returned>".into(),
+        source: None,
+        span,
+        scope: None,
+        ty: None,
+        layout: Some(layout),
+        known: false,
+    });
+    body.blocks[block.0 as usize]
+        .instructions
+        .push(ProcessInstruction::Declare {
+            local,
+            initializer: Some(whole),
+            span,
+        });
+    Some(read)
+}
+
+/// The local of `body` that `target` is a place in.
+fn own_local(
+    body: &ProcessCfg,
+    mut target: ProcessValueId,
+    ir: &ProcessIr,
+) -> Option<ProcessLocalId> {
+    loop {
+        match &ir.values[target.0 as usize].kind {
             ProcessValueKind::Local { process, local } => {
-                break *process == body.id && !parameters.contains(local)
+                return (*process == body.id).then_some(*local);
             }
             ProcessValueKind::Field { base, .. }
             | ProcessValueKind::Index { base, .. }
             | ProcessValueKind::BitSlice { base, .. }
             | ProcessValueKind::PackedSlice { base, .. } => target = *base,
-            _ => break false,
+            _ => return None,
         }
+    }
+}
+
+/// The parameters `body` writes. `None` when it writes more than locals.
+fn written_parameters(body: &ProcessCfg, ir: &ProcessIr) -> Option<Vec<usize>> {
+    let ProcessActivation::Called { parameters, .. } = &body.activation else {
+        return None;
     };
+    let mut written = std::collections::BTreeSet::new();
+    for instruction in (body.blocks.iter()).flat_map(|block| &block.instructions) {
+        if let ProcessInstruction::Assign { target, .. } = instruction {
+            let local = own_local(body, *target, ir)?.0 as usize;
+            if local < parameters.len() {
+                written.insert(local);
+            }
+        }
+    }
+    Some(written.into_iter().collect())
+}
+
+/// Whether a value from `first` on stores into a runtime array.
+fn stores(first: usize, ir: &ProcessIr) -> bool {
+    ir.values[first..].iter().any(|value| {
+        matches!(
+            value.kind,
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::ArrayStore | ProcessHostValueOp::ArrayPush,
+                ..
+            }
+        )
+    })
+}
+
+/// Whether `body` is all of the call: what it does stays in its own locals and
+/// the arrays they hold.
+fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
+    let kind = |value: ProcessValueId| &ir.values[value.0 as usize].kind;
     // A handle is one of them: what it names lives as long as the test.
     let plain = body.locals.iter().all(|local| match &local.layout {
         Some(layout) => cfg_calls::layout_storage_width(layout).is_some(),
@@ -401,7 +729,7 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
                     semantics: ProcessAssignment::ImmediateLocal,
                     target,
                     ..
-                } => own_place(*target),
+                } => own_local(body, *target, ir).is_some(),
                 ProcessInstruction::Runtime { operation, .. } => matches!(
                     operation,
                     ProcessRuntimeOp::Assert | ProcessRuntimeOp::Warn | ProcessRuntimeOp::Print
@@ -437,7 +765,7 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
             | ProcessValueKind::ForeignCall { .. }
             | ProcessValueKind::Format { .. }
             | ProcessValueKind::Invalid => return false,
-            // What a handle names is its caller's, to read only.
+            // What the runtime does for a value or to an array it holds.
             ProcessValueKind::HostCall { operation, .. }
                 if !matches!(
                     operation,
@@ -445,6 +773,13 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
                         | ProcessHostValueOp::StringIndex
                         | ProcessHostValueOp::StringEquals
                         | ProcessHostValueOp::StringEqualsUtf8
+                        | ProcessHostValueOp::StringFrom
+                        | ProcessHostValueOp::ArrayFrom
+                        | ProcessHostValueOp::ArrayCopy
+                        | ProcessHostValueOp::ArrayPush
+                        | ProcessHostValueOp::ArraySlice
+                        | ProcessHostValueOp::ArrayStore
+                        | ProcessHostValueOp::ArrayText
                 ) =>
             {
                 return false

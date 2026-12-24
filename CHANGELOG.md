@@ -26,10 +26,9 @@ assertions, and VCD export — predates this changelog. See
   own locals calls its body natively; any other recursive function keeps a
   frame per call on a per-process runtime stack, so effects and `await` work
   inside it. A type that holds itself through a `Vec` compares with its
-  derived `Eq`. Written parameters are copied
-  back to local arguments on return; writing a signal or storage argument is
-  `E-P038`. Runaway recursion fails the test with a message instead of
-  overflowing the stack.
+  derived `Eq`. Written parameters are copied back to local arguments on
+  return; writing a signal or storage argument is `E-P038`. Runaway recursion
+  fails the test with a message instead of overflowing the stack.
 - **Runtime-sized arrays in testbenches** (#87, #91, #95–#98, #100):
   `read<T[]>(path)` sizes an array to the file, for any packed element width
   and fixed-array elements; `xs[i] = v`, `xs.push(v)`, `'length`, iteration

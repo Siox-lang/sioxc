@@ -1645,3 +1645,16 @@ parameter, and for `-g`. There a body, without debug information, runs only
 what no frame can. Recursion with loops now ends at the native stack (about
 320000 deep for a small function, was 500000), and the message names the
 function.
+
+## 2026-12-24 - Bob (function calls): written receivers and parameters
+
+A called body may write its parameters and the arrays they hold. It returns
+what it leaves in each beside its result, as fields `result` and `written.N` of
+one struct, and the caller assigns those right after the call. No value hides a
+write that way: the reducer and the emitter see a call and assignments. Expanded
+are a call that writes a signal, a place with a range, an element of a runtime
+array, or a place another argument reads too, and a recursion that writes.
+
+A procedure without a result, called as a statement, runs its body too
+(`run_procedure_body`). Bodies are found by layouts without their spans
+(`shape`): each `let` writes its type anew.

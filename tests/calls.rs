@@ -400,3 +400,128 @@ impl T { process {
         assert!(text.contains("calls.siox:7:24"), "{name}: {text}");
     }
 }
+
+const WRITTEN: &str = r#"module written;
+use std::bits::unsigned;
+use std::logic::Logic;
+use std::alloc::collections::binary_heap::BinaryHeap;
+
+struct Meter { pub total: integer, pub seen: unsigned<8>, pub mark: Logic }
+impl Meter {
+    pub fn add(by: integer, times: integer) {
+        for i in 1..times { self.total = self.total + by * i; if self.total > 500 { return; } }
+        self.seen = self.seen + 1;
+    }
+    pub fn take(limit: integer) -> integer {
+        let taken: integer = 0;
+        for i in 1..limit { if self.total > 0 { self.total = self.total - 1; taken = taken + i; } }
+        self.mark = 'Z';
+        return taken;
+    }
+    pub fn twice(by: integer) { self.add(by, 2); self.add(by + 1, 3); }
+}
+fn swap(a: integer, b: integer, times: integer) {
+    for i in 1..times { let kept: integer = a; a = b; b = kept + i; }
+}
+fn smear(v: unsigned<8>, from: integer) -> integer {
+    let known: integer = 0;
+    for i in from..7 { if v[i] == '1' { known = known + 1; } else { v[i] = 'X'; } }
+    return known;
+}
+fn next(at: integer) -> integer { let was: integer = at; for i in 1..2 { at = at + 1; } return was; }
+fn fill(values: Vec<integer>, by: integer) -> integer {
+    let sum: integer = 0;
+    for i in 0..values.len() - 1 { values[i] = values[i] * by; sum = sum + values[i]; }
+    values.push(sum);
+    return sum;
+}
+fn bounded(x: integer<0..9>, by: integer) { for i in 1..by { x = (x + i) % 10; } }
+fn failing(n: integer, a: integer) -> integer {
+    for i in 1..n { a = a + i; assert!(a < 20, "too much"); }
+    return a;
+}
+
+#[test] entity Values {}
+impl Values {
+    let line: integer = 3;
+    process {
+        let m: Meter = { .total = 1, .seen = 0, .mark = '1' };
+        m.add(2, 3); m.add(5, 4);
+        print!("{} {} {}", m.total, m.seen, m.mark);
+        print!("{} {}", m.take(6), m.take(3));
+        print!("{} {} {}", m.total, m.seen, m.mark);
+        m.twice(4); m.twice(1);
+        print!("{} {}", m.total, m.seen);
+        let a: integer = 1; let b: integer = 2;
+        swap(a, b, 3); swap(b, a, 2);
+        print!("{} {}", a, b);
+        swap(a, a, 3);
+        print!("same place {}", a);
+        let rows: [integer; 4] = [1, 2, 3, 4];
+        swap(rows[0], rows[3], 1); swap(rows[1], rows[2], 5);
+        print!("{} {} {} {}", rows[0], rows[1], rows[2], rows[3]);
+        let at: integer = 0;
+        rows[next(at)] = 40 + next(at);
+        at = 2; swap(rows[at], at, 1);
+        print!("{} {} {} {} {}", rows[0], rows[1], rows[2], rows[3], at);
+        let v: unsigned<8> = 0b10110100;
+        print!("{} {} {} {}", smear(v, 4), v[7], v[6], v[0]);
+        print!("{} {} {} {}", smear(v, 0), v[7], v[6], v[0]);
+        at = 5;
+        let mixed: integer = at + next(at) * 10 + at * 100 + next(at) * 1000;
+        print!("{} {}", mixed, at);
+        let list: Vec<integer> = Vec::from([1, 2, 3]);
+        let held: Vec<integer> = list;
+        print!("{} {} {}", fill(list, 2), fill(list, 3), list.len());
+        print!("{} {} {} {}", held[0], held.len(), list[0], list[4]);
+        let r: integer<0..9> = 4;
+        bounded(r, 3); bounded(r, 4);
+        print!("{}", r);
+        swap(line, a, 2); swap(line, a, 3);
+        await 1ns;
+        print!("{} {}", line, a);
+        print!("{} {}", next(3), next(a + 1));
+        let heap: BinaryHeap<integer> = BinaryHeap::default();
+        for i in 1..3 { heap.push(i * 7 % 5); heap.push(i * 3 % 7); }
+        let first: Option<integer> = heap.pop();
+        let second: Option<integer> = heap.pop();
+        let third: Option<integer> = heap.pop();
+        print!("{} {} {} {}", first.unwrap(), second.unwrap(), third.unwrap(), heap.len());
+    }
+}
+#[test] entity Fails {}
+impl Fails { process { let a: integer = 1; let b: integer = failing(3, a); print!("{} {}", a, b); b = failing(6, a); print!("not reached"); } }
+"#;
+
+/// What a function writes of its receiver and parameters is in the place that
+/// was passed after the call, the codes with it, as with an `inout` parameter
+/// in VHDL. Two parameters that are one place, and a signal, whose value does
+/// not change under the call, are left to the expansion.
+#[test]
+fn what_a_called_function_writes_reaches_its_arguments() {
+    let (_, ir) = compile_source("ir", WRITTEN, Emit::LlvmIr, Calls::Called, false);
+    assert!(ir.matches("%pv.body").count() > 20);
+    // One body for the calls from the process and from another function.
+    let (_, ir) = compile_source("ir", WRITTEN, Emit::Ir, Calls::Called, false);
+    assert_eq!(ir.matches("[add] Called").count(), 1);
+    let run = |name: &str, calls, debug| {
+        let (binary, _) = compile_source(name, WRITTEN, Emit::TestExecutable, calls, debug);
+        let output = Command::new(&binary).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr)
+    };
+    let debug = run("written_debug", Calls::Chosen, true);
+    for part in [
+        "63 2 '1'\n21 6\n54 2 'Z'\n111 6\n6 6\nsame place 12\n4 9 11 2\n42 9 2 2 12\n",
+        "3 '1' 'X' '0'\n4 '1' 'X' 'X'\n7755 9\n12 72 5\n1 3 6 72\n0\n16 8\n3 9\n6 4 3 3\n",
+        "7 7\n",
+        "too much\n",
+        "1 passed; 1 failed",
+    ] {
+        assert!(debug.contains(part), "{part:?} in {debug}");
+    }
+    assert!(!debug.contains("not reached"), "{debug}");
+    assert_eq!(run("written_chosen", Calls::Chosen, false), debug);
+    assert_eq!(run("written_called", Calls::Called, false), debug);
+    assert_eq!(run("written_in_place", Calls::InPlace, false), debug);
+}

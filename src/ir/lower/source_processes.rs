@@ -138,8 +138,7 @@ const BODIES: u32 = 1 << 29;
 struct CalledBodies {
     /// Only a test's processes call them.
     enabled: bool,
-    /// Each with the read of its result it returns.
-    bodies: Vec<(ProcessCfg, ProcessValueId)>,
+    bodies: Vec<bodies::Built>,
     /// How long the value arena was when each was complete.
     ends: Vec<usize>,
     known: std::collections::HashMap<String, Option<u32>>,
@@ -212,6 +211,9 @@ struct LoweringContext<'a> {
     called_bodies: &'a std::cell::RefCell<CalledBodies>,
     /// The next call expands: it is the one a body is built from.
     building_body: bool,
+    /// The next call, of this function, runs a body or is left alone: a
+    /// statement, which has an expansion of its own.
+    only_body: Option<crate::diag::Span>,
     /// Shared function bodies by signature, across every process lowered.
     shared_functions: &'a std::cell::RefCell<SharedFunctions>,
     /// Functions found calling themselves, with a call that does: reported
@@ -1584,6 +1586,7 @@ impl<'a> Procedures<'a> {
             shared_functions: &self.shared_functions,
             called_bodies: &self.called_bodies,
             building_body: false,
+            only_body: None,
             recursive_calls: &self.recursive_calls,
             rejected: &self.rejected,
             self_calls: &self.self_calls,
@@ -2033,7 +2036,9 @@ impl<'a> Procedures<'a> {
             }
         }
         let first_body = process_ir.processes.len() as u32;
-        for (mut body, _) in std::mem::take(&mut *self.called_bodies.borrow_mut()).bodies {
+        for bodies::Built { mut body, .. } in
+            std::mem::take(&mut *self.called_bodies.borrow_mut()).bodies
+        {
             body.id.0 = body.id.0 - BODIES + first_body;
             process_ir.processes.push(body);
         }
@@ -5129,6 +5134,11 @@ fn inline_process_procedure_call(
         return None;
     }
 
+    if let Some(after) = cfg_calls::run_procedure_body(
+        function, callee, arguments, call_span, block, process, context,
+    ) {
+        return Some(after);
+    }
     let mut bindings = Vec::new();
     let receiver_types = receiver
         .and_then(|receiver| process_value_type(receiver, context))
@@ -19574,7 +19584,8 @@ fn value_ref_with_type_inner(
                             ty.clone()
                                 .filter(|ty| !matches!(ty, crate::types::Ty::Error))
                         });
-                        return push_value(
+                        let layout = operand_source_layout(base, process, context);
+                        let slice = push_value(
                             span,
                             sliced,
                             Some(64),
@@ -19584,6 +19595,8 @@ fn value_ref_with_type_inner(
                             },
                             context,
                         );
+                        context.process_ir.value_layouts[slice.0 as usize] = layout;
+                        return slice;
                     }
                     let index_span = ast::expr_span(index);
                     let index = value_ref_with_type(
@@ -22372,6 +22385,7 @@ mod tests {
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
             called_bodies: &Default::default(),
             building_body: false,
+            only_body: None,
             recursive_calls: &std::cell::RefCell::new(vec![]),
             rejected: &std::cell::RefCell::new(vec![]),
             self_calls: &std::cell::RefCell::new(Default::default()),
@@ -23050,6 +23064,7 @@ mod tests {
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
             called_bodies: &Default::default(),
             building_body: false,
+            only_body: None,
             recursive_calls: &std::cell::RefCell::new(Vec::new()),
             rejected: &std::cell::RefCell::new(Vec::new()),
             self_calls: &std::cell::RefCell::new(std::collections::HashSet::new()),
