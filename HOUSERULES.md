@@ -170,9 +170,12 @@ detail — don't "migrate" them.
   not a promise or substitute for the actual completion gate.
 - **Branches for features and big changes; small edits directly.** A
   feature, a behaviour change or a multi-file refactor goes on a branch and
-  lands through a PR whose CI passes. A small edit (a typo, a doc or comment
-  fix, a one-line correction, a log entry) may be committed straight to
-  `main`.
+  lands through a PR. A small edit (a typo, a doc or comment fix, a one-line
+  correction, a log entry) may be committed straight to `main`.
+- **A full local run is enough to merge.** Every step of
+  `scripts/ci-local.sh` must be green on exactly the tree that lands; do not
+  wait for GitHub's checks. They still run: one that turns red is looked at.
+  A **release** does require them to be green (owner, 2026-12-24).
 - **Amend freely while local**, never after pushing.
 - **Push is a separate, explicit decision.** Don't push another agent's
   unreviewed work.
