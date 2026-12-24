@@ -838,8 +838,7 @@ impl<'a> FunctionIndex<'a> {
     /// Look up an associated declaration after the caller has resolved the
     /// receiver/owner type, as Process lowering does for ordinary method
     /// syntax, whose callee is a field expression rather than a path.
-    /// `None` (an owner no declaration names, such as a fixed array) has the
-    /// blanket impls' only.
+    /// `None` (an owner no declaration names) has the blanket impls' only.
     pub(crate) fn get_associated_of(
         &self,
         owner: Option<ImplOwner>,

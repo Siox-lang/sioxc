@@ -426,6 +426,9 @@ impl<'a> Checker<'a> {
                     .is_some_and(|(_, head)| self.has_method(head, &field.text))
                 || matches!(recv, Ty::Array { family: None, .. })
                     && (self.array_methods.contains(&field.text)
+                        || self
+                            .array_owner()
+                            .is_some_and(|owner| self.has_method(owner, &field.text))
                         || matches!(recv, Ty::Array { len: 0, .. })
                             && self
                                 .vec_owner()

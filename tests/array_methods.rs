@@ -273,6 +273,26 @@ impl Tb { process {
     );
 }
 
+/// As in Rust, an array's own method comes before one every type has from a
+/// program's trait; the others stay.
+#[test]
+fn an_arrays_own_method_comes_first() {
+    let out = run(
+        "first",
+        r#"module first;
+trait Tally { fn count() -> integer; fn tally() -> integer; }
+impl<T> Tally for T { fn count() -> integer { return 99; } fn tally() -> integer { return 7; } }
+#[test] entity Tb {}
+impl Tb { process {
+    let xs: [integer; 2] = [1, 1]; print!("{} {}", xs.count(1), xs.tally());
+    let v: Vec<integer> = [1, 1]; print!("{} {}", v.count(1), v.tally());
+    let n: integer = 3; print!("{}", n.count());
+} }
+"#,
+    );
+    assert_eq!(out, ["2 7", "2 7", "99"]);
+}
+
 /// A method is there only for elements its impl's bound takes, and a fixed
 /// array still does not grow.
 #[test]

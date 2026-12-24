@@ -36,7 +36,10 @@ fn run(name: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
-const FUNCTIONS: [(&str, fn(f64) -> f64); 16] = [
+type Function = (&'static str, fn(f64) -> f64);
+type PairFunction = (&'static str, fn(f64, f64) -> f64);
+
+const FUNCTIONS: [Function; 16] = [
     ("tan", f64::tan),
     ("asin", f64::asin),
     ("acos", f64::acos),
@@ -54,7 +57,7 @@ const FUNCTIONS: [(&str, fn(f64) -> f64); 16] = [
     ("to_degrees", f64::to_degrees),
     ("to_radians", f64::to_radians),
 ];
-const PAIRS: [(&str, fn(f64, f64) -> f64); 2] = [("atan2", f64::atan2), ("hypot", f64::hypot)];
+const PAIRS: [PairFunction; 2] = [("atan2", f64::atan2), ("hypot", f64::hypot)];
 
 /// Zeros of both signs, the infinities, NaN, the ends of the domains of `asin`
 /// and `ln`, exact cubes and powers, and a value near the largest.
