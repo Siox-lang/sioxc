@@ -1040,6 +1040,10 @@ pub(super) fn inline_call_once(
             if shrinks {
                 value = elements::own_result(from, value, process, *block, context);
             }
+            let parameter = index.checked_sub(count).and_then(|at| parameters.get(at));
+            if let Some(parameter) = parameter {
+                value = empty_array(function, parameter, value, receiver, process, context);
+            }
             let later = (index + 1..operands.len()).any(|next| has_call(operands[next], context));
             operands[index] = match later {
                 true => capture_call_argument(value, context, process, *block),
@@ -2126,6 +2130,37 @@ pub(super) fn length_generics(
     bound
 }
 
+/// `argument` as a runtime array when it is `[]`, which has no element type of
+/// its own: the one `parameter` has, itself or as the type parameter that the
+/// receiver binds to an array.
+fn empty_array(
+    function: &ast::FnDecl,
+    parameter: &ast::FnParam,
+    argument: ProcessValueId,
+    receiver: Option<ProcessValueId>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let kind = &context.process_ir.values[argument.0 as usize].kind;
+    if !matches!(kind, ProcessValueKind::Array(elements) if elements.is_empty()) {
+        return argument;
+    }
+    let written = parameter.ty.as_ref();
+    let bound = match written {
+        Some(ast::Type::Path(path)) => receiver.and_then(|receiver| {
+            receiver_type_argument(receiver, path, function, process, context)
+        }),
+        _ => None,
+    };
+    let ty = bound
+        .or_else(|| process_declared_type(written?, context))
+        .map(|ty| match runtime_vec_element(&ty, context.resolved) {
+            Some(element) => runtime_array_of(element),
+            None => ty,
+        });
+    runtime_array_copy(argument, ty.as_ref(), context)
+}
+
 /// `argument` as a runtime string when `parameter` is written as a type
 /// parameter the receiver binds to `String` and the argument is fixed text.
 pub(super) fn text_for_string_parameter(
@@ -2142,6 +2177,7 @@ pub(super) fn text_for_string_parameter(
         family: None,
         low: 0,
     };
+    let argument = empty_array(function, parameter, argument, receiver, process, context);
     let Some(ast::Type::Path(path)) = parameter.ty.as_ref() else {
         return argument;
     };

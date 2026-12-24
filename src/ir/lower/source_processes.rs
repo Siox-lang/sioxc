@@ -745,6 +745,28 @@ fn packed_element_type(
     .map(crate::types::Ty::named)
 }
 
+/// The type of `base`'s `field` when `base` is of a generic struct whose
+/// arguments are known.
+fn applied_field_type(
+    base: ProcessValueId,
+    field: &str,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let crate::types::Ty::Named(owner, Some(arguments)) = process_value_type(base, context)? else {
+        return None;
+    };
+    let declaration = context.functions.declarations().structure(owner)?;
+    let field = (declaration.fields.iter()).find(|declared| declared.name.text == field)?;
+    let source = DeclaredTypes {
+        resolved: context.resolved,
+        functions: context.functions,
+        typed: context.typed,
+        parameters: context.parameters,
+        arguments: &arguments,
+    };
+    declared_source_type(&field.ty, &source).filter(|ty| !ty.contains_error())
+}
+
 /// Recover the checked value shape from the declaration-owned layout. This is
 /// more authoritative than an initializer expression for contextual literals:
 /// `let bits: Bit[3..0] = "1010"` has a string token on the right but an array
@@ -15042,6 +15064,15 @@ fn process_value_is_runtime_string(
         }
         // A `Vec` or `String` field (`q.items`) is its handle.
         ProcessValueKind::Field { .. } => store_layout(id, process, context.process_ir).is_some(),
+        // The empty array, handle zero.
+        ProcessValueKind::Number(_) => matches!(
+            value.ty,
+            Some(crate::types::Ty::Array {
+                len: 0,
+                family: None,
+                ..
+            })
+        ),
         // So is an element of a fixed array of them, `sa[0]` of a
         // `[String; 2]` (#871).
         ProcessValueKind::Index { base, index } => holds_handles(*base, *index, context),
@@ -15318,8 +15349,11 @@ fn inline_process_call(
         })
         .collect::<Vec<_>>();
     let mut arguments = lower_call_arguments(args, &parameter_types, receiver, process, context);
-    if !ret_bindings.is_empty() {
-        for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
+    for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
+        let kind = &context.process_ir.values[argument.0 as usize].kind;
+        // `[]` has no element type but the parameter's.
+        let empty = matches!(kind, ProcessValueKind::Array(elements) if elements.is_empty());
+        if empty || !ret_bindings.is_empty() {
             // A checked generic can carry Vec<T> by nominal identity. Its
             // runtime representation is the same as a directly declared Vec.
             let vec = expected
@@ -19629,7 +19663,11 @@ fn value_ref_with_type_inner(
             } else {
                 let base = value_ref(base, process, context);
                 // A field the checker left open (`self.v` of a `Box<T>`
-                // method) has the type its base's layout gives it.
+                // method) has the type declared of it, for its base's
+                // arguments, or the one its base's layout gives it.
+                if ty.as_ref().is_none_or(crate::types::Ty::contains_error) {
+                    ty = applied_field_type(base, &field.text, context).or(ty);
+                }
                 if ty.is_none() {
                     let layout = context
                         .process_ir
