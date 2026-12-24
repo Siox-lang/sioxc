@@ -162,6 +162,7 @@ pub(super) fn initializer_can_raise_host_error(
                 | ProcessHostValueOp::ReadArray
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayInRange
                 | ProcessHostValueOp::ArrayPush
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayFrom

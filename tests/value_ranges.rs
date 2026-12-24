@@ -209,3 +209,119 @@ fn an_array_signal_is_copied_into_another_range() {
         "{outside}"
     );
 }
+
+/// A whole value of a type without the range is checked where it is assigned
+/// or passed: a runtime array, one in another, and a struct (#975).
+#[test]
+fn a_whole_value_is_checked_against_the_ranges_of_its_place() {
+    let declarations = "fn first(v: Vec<Byte>) -> integer { return v[0]; }\n\
+                        fn field(p: Pair<Byte>) -> integer { return p.a; }\n\
+                        fn element(a: [Byte; 2]) -> integer { return a[0]; }\n\
+                        fn result(a: Vec<integer>) -> Vec<Byte> { return a; }\n";
+    let run = |name: &str, body: &str| {
+        run_source(
+            name,
+            format!(
+                "{DECLARATIONS}{declarations}#[test] entity T {{}}\nimpl T {{ process {{ \
+                 let x: integer = 300; let y: integer = 7; let i: Vec<integer> = [y, x]; \
+                 let q: Pair<integer> = Pair<integer> {{ .a = x, .n = x }}; {body} }} }}\n"
+            ),
+        )
+    };
+    for (name, body) in [
+        (
+            "whole_vec",
+            "let b: Vec<Byte> = [2]; b = i; let r: integer = b[0];",
+        ),
+        (
+            "whole_vec_let",
+            "let b: Vec<Byte> = i; let r: integer = b[0];",
+        ),
+        (
+            "whole_nested",
+            "let o: Vec<Vec<integer>> = [i]; let b: Vec<Vec<Byte>> = o; let r: integer = b[0][0];",
+        ),
+        (
+            "whole_struct",
+            "let b: Pair<Byte> = q; let r: integer = b.a;",
+        ),
+        ("vec_argument", "let r: integer = first(i);"),
+        ("struct_argument", "let r: integer = field(q);"),
+        (
+            "array_argument",
+            "let a: [integer; 2] = [x, 1]; let r: integer = element(a);",
+        ),
+        ("vec_result", "let r: integer = result(i)[0];"),
+        (
+            "vec_field",
+            "let p: Parts = Parts { .v = i, .o = None }; let r: integer = p.v[0];",
+        ),
+    ] {
+        let output = run(name, &format!("{body} print!(\"reached {{}}\", r);"));
+        assert!(
+            output.contains("value 300 is outside declared range 0..255")
+                && !output.lines().any(|line| line.starts_with("reached")),
+            "{name}: {output}"
+        );
+    }
+    let output = run(
+        "whole_inside",
+        "i[1] = y + 1; q.a = y; let b: Vec<Byte> = i; i[0] = x; let p: Pair<Byte> = q; \
+         let e: Vec<Byte> = []; e = b; b[0] = 1; \
+         print!(\"{} {} {} {} {} {}\", first(e), field(q), element([y, 2]), p.n, e[1], i[0]);",
+    );
+    assert!(output.contains("\n7 7 7 300 8 300\n"), "{output}");
+}
+
+/// What a function passes itself, a sum type by the payload it has, and the
+/// integers in the structs of a runtime array (#975).
+#[test]
+fn recursion_payloads_and_arrays_of_structs_are_checked() {
+    let declarations = "\
+fn down(b: Byte, k: integer) -> integer { if k == 0 { return b; } return down(b + 100, k - 1); }
+fn loops(b: Byte, k: integer) -> integer { let s: integer = 0; if k == 0 { return b; } for i in 1..2 { s = s + loops(b + 100, k - 1); } return s; }
+fn wraps(o: Option<Byte>, k: integer) -> integer { if k == 0 { return o.unwrap(); } return wraps(Some(o.unwrap() + 100), k - 1); }
+";
+    let run = |name: &str, body: &str| {
+        run_source(
+            name,
+            format!(
+                "{DECLARATIONS}{declarations}#[test] entity T {{}}\nimpl T {{ process {{ \
+                 let y: integer = 3; let x: integer = 300; let o: Option<integer> = Some(y); let b: Option<Byte> = None; \
+                 let v: Vec<Pair<integer>> = [Pair<integer> {{ .a = y, .n = x }}, Pair<integer> {{ .a = y, .n = x }}]; \
+                 {body} }} }}\n"
+            ),
+        )
+    };
+    for (name, body, value) in [
+        ("recursive", "let r: integer = down(y, 3);", 303),
+        ("recursive_loop", "let r: integer = loops(y, 3);", 303),
+        ("recursive_payload", "let r: integer = wraps(o, 3);", 303),
+        (
+            "payload",
+            "o = Some(x); b = o; let r: integer = b.unwrap();",
+            300,
+        ),
+        (
+            "struct_in_array",
+            "v[1].a = x; let w: Vec<Pair<Byte>> = v; let r: integer = w[0].a;",
+            300,
+        ),
+    ] {
+        let output = run(name, &format!("{body} print!(\"reached {{}}\", r);"));
+        assert!(
+            output.contains(&format!("value {value} is outside declared range 0..255"))
+                && !output.lines().any(|line| line.starts_with("reached")),
+            "{name}: {output}"
+        );
+    }
+    let output = run(
+        "all_inside",
+        "b = o; let c: Option<Byte> = b; o = None; b = o; let w: Vec<Pair<Byte>> = v; \
+         print!(\"{} {} {} {} {} {} {}\", down(y, 2), loops(y, 2), wraps(c, 2), c, b, w[1].a, w[1].n);",
+    );
+    assert!(
+        output.contains("\n203 812 203 Some(3) None 3 300\n"),
+        "{output}"
+    );
+}

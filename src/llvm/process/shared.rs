@@ -5,6 +5,9 @@
 //! given the signals that differ. The entry of each, `sx.process.N`, calls it
 //! with its own.
 //!
+//! A function with control flow of its own is such a body too
+//! ([`ProcessActivation::Called`]), for the calls of it.
+//!
 //! Only hardware shares: a process that waits works on the state of its own
 //! test, and one that does not leaves nothing in its locals for the next
 //! activation, so the body keeps them itself.
@@ -167,18 +170,24 @@ impl SharedBodies {
         }
     }
 
-    /// Whether `process` shares its body.
-    pub(super) fn contains(&self, process: ProcessId) -> bool {
-        self.group.contains_key(&process)
+    /// Whether the function of `process` keeps its state itself: a body that
+    /// processes share, or one that is called.
+    pub(super) fn keeps_state(&self, process: &ProcessCfg) -> bool {
+        self.group.contains_key(&process.id) || is_called(process)
     }
 
     /// The function with the code of `process`, unless another process of its
     /// group stands for it.
-    pub(super) fn body_name(&self, process: ProcessId) -> Option<String> {
+    pub(super) fn body_name(&self, process: &ProcessCfg) -> Option<String> {
+        if is_called(process) {
+            return Some(body_name(process.id));
+        }
+        let process = process.id;
         match self.group.get(&process) {
             None => Some(entry_name(process)),
-            Some(&group) => (self.groups[group].members[0].process == process)
-                .then(|| format!("{BODY}{}", process.0)),
+            Some(&group) => {
+                (self.groups[group].members[0].process == process).then(|| body_name(process))
+            }
         }
     }
 
@@ -191,7 +200,7 @@ impl SharedBodies {
         module: &Module<'ctx>,
         process: &ProcessCfg,
     ) -> Option<FunctionValue<'ctx>> {
-        let name = self.body_name(process.id)?;
+        let name = self.body_name(process)?;
         let Some(&group) = self.group.get(&process.id) else {
             return module.get_function(&name);
         };
@@ -217,8 +226,8 @@ impl SharedBodies {
     pub(super) fn emit_entries<'ctx>(&self, context: &'ctx Context, module: &Module<'ctx>) {
         let builder = context.create_builder();
         for group in &self.groups {
-            let body = (self.body_name(group.members[0].process))
-                .and_then(|name| module.get_function(&name))
+            let body = module
+                .get_function(&body_name(group.members[0].process))
                 .expect("the body of a group is written");
             clear_slots(context, body);
             for member in &group.members {
@@ -244,6 +253,10 @@ impl SharedBodies {
 
 const BODY: &str = "sx.process.body.";
 
+pub(super) fn body_name(process: ProcessId) -> String {
+    format!("{BODY}{}", process.0)
+}
+
 pub(super) fn entry_name(process: ProcessId) -> String {
     format!("sx.process.{}", process.0)
 }
@@ -256,7 +269,7 @@ fn range_argument(local: ProcessLocalId) -> String {
     format!("range.{}", local.0)
 }
 
-/// The shared body `builder` is writing, if it is writing one.
+/// The body `builder` is writing, shared or called, if it is writing one.
 fn shared_body<'ctx>(builder: &Builder<'ctx>) -> Option<FunctionValue<'ctx>> {
     let function = builder.get_insert_block()?.get_parent()?;
     (function.get_name().to_bytes().starts_with(BODY.as_bytes())).then_some(function)
@@ -342,7 +355,7 @@ fn slots<'ctx>(
 
 /// Start with zero in each slot of `body` that a path may read before it is
 /// written, such as whether a loop at the start of the process is running.
-fn clear_slots<'ctx>(context: &'ctx Context, body: FunctionValue<'ctx>) {
+pub(super) fn clear_slots<'ctx>(context: &'ctx Context, body: FunctionValue<'ctx>) {
     let builder = context.create_builder();
     for (slot, ty) in slots(body) {
         // Any other slot is a buffer, filled where it is used.
@@ -360,14 +373,17 @@ fn clear_slots<'ctx>(context: &'ctx Context, body: FunctionValue<'ctx>) {
 
 impl<'d> Form<'d> {
     /// The form of `process` and the signals it names. `None` for one that
-    /// waits, and for one with a delayed write, which a function elsewhere
-    /// has a case for.
+    /// waits, for one with a delayed write, which a function elsewhere has a
+    /// case for, and for a body that is called: no entry stands for it.
     fn of(
         design: &'d Design,
         facts: &HardwareValueFacts,
         ranged_places: &Ranged,
         process: &'d ProcessCfg,
     ) -> Option<(Self, Vec<SignalId>)> {
+        if is_called(process) {
+            return None;
+        }
         let mut own = process.clone();
         let mut values = Numbering::default();
         remap_process_values(&mut own, |value| ProcessValueId(values.of(value.0)));

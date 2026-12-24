@@ -2607,7 +2607,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .expect("a global of the process ABI")
                 .as_pointer_value()
         };
-        let processes = self.design.process_ir.processes.len() as u32;
+        let processes = super::process::scheduled_count(self.design);
         let flags = byte.array_type(processes.max(1));
         let ready = self.module.add_global(flags, None, "sx.settle.ready");
         ready.set_linkage(Linkage::Internal);

@@ -14,7 +14,7 @@ pub enum FormatPart {
 }
 
 /// How one placeholder formats its argument.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FormatSpec {
     /// Padding character, `' '` unless written before an alignment.
     pub fill: char,
@@ -71,7 +71,7 @@ impl FormatSpec {
 }
 
 /// Alignment within a placeholder's width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FormatAlign {
     /// `<`
     Left,
@@ -82,7 +82,7 @@ pub enum FormatAlign {
 }
 
 /// The notation a placeholder asks numbers to use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FormatKind {
     /// No type letter: decimal, or the value's own form.
     #[default]

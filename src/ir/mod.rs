@@ -59,10 +59,14 @@ pub use lower_helpers::{
     eval_const_stmts, loop_range, subst_expr_paths, subst_stmt_paths,
 };
 pub use passes::call_fn_key;
+#[cfg(feature = "llvm")]
+pub(crate) use ports::remove_processes;
 pub(crate) use ports::share_connected_signals;
 pub use process::*;
 pub use query::IndexSite;
 pub(crate) use reduce::reduce_processes;
+#[cfg(feature = "llvm")]
+pub(crate) use reduce::{reduce_changed_processes, retarget};
 pub use storage::companion_width;
 
 /// The resolved owner an implementation is selected by: its target's

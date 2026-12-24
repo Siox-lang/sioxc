@@ -24,6 +24,7 @@ src/ir/lower.rs:Lowering.port_aliases | state | concrete instance paths and thei
 src/ir/lower.rs:Lowering.reported_generated_dead_assignments | state | diagnostic deduplication by source spans and generated signal paths
 src/ir/lower.rs:Lowering.reported_oob | state | diagnostic deduplication by local storage path and index bounds
 src/ir/lower/body.rs:GeneratePlace.env | state | bound numeric values of the generate iteration being unrolled
+src/ir/lower/source_processes.rs:CalledBodies.known | state | generated-body memo by concrete call signature, not declaration search
 src/ir/lower/source_processes.rs:DeclaredTypes.parameters | state | borrowed selected-instance parameter state shared with LoweringContext, not declaration facts
 src/ir/lower/source_processes.rs:LoweringContext.parameters | state | selected instance parameters only; source constants use borrowed DefId contracts
 src/ir/lower/source_processes.rs:LoweringContext.shared_functions | state | generated-function memo by concrete call signature, not declaration search

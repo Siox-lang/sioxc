@@ -737,6 +737,9 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     })
             }
             ProcessValueKind::Parameter { .. } => packed_width,
+            ProcessValueKind::BodyCall { body, arguments } => {
+                body_call_supported(design, *body, arguments, &supported)
+            }
             ProcessValueKind::ForeignCall {
                 arguments,
                 float_arguments,
@@ -823,6 +826,9 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     }
                     (ProcessHostValueOp::ArraySlice, [handle, left, right]) => {
                         scalar(*handle) && scalar(*left) && scalar(*right)
+                    }
+                    (ProcessHostValueOp::ArrayInRange, arguments) => {
+                        arguments.iter().all(|argument| scalar(*argument))
                     }
                     (ProcessHostValueOp::ArrayText, [handle, kind, width, debug]) => {
                         scalar(*handle) && scalar(*kind) && scalar(*width) && scalar(*debug)
