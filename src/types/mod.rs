@@ -42,6 +42,8 @@ mod items;
 mod keys;
 mod layout_cycles;
 mod layouts;
+#[path = "../library/typed.rs"]
+mod library;
 mod literals;
 mod members;
 mod operators;

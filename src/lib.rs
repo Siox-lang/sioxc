@@ -70,6 +70,7 @@ pub mod compiler;
 pub mod diag;
 pub mod elab;
 pub mod ir;
+pub mod library;
 #[cfg(feature = "llvm")]
 pub mod llvm;
 pub mod resolve;

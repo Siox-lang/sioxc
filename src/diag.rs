@@ -115,6 +115,11 @@ impl SourceMap {
         id
     }
 
+    /// Register a file of a compiled library, with the name and path it had.
+    pub(crate) fn push(&mut self, file: SourceFile) {
+        self.files.push(file);
+    }
+
     /// Every loaded source file, in registration order, without copying its text.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &SourceFile> {
         self.files.iter()

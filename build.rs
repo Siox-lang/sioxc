@@ -10,6 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "src/library/hash.rs"]
+mod hash;
+
 /// libfst's core translation unit. Its absence is what the submodule
 /// check below reports on, since every other source lives beside it.
 const LIBFST: &str = "third_party/libfst/src/fstapi.c";
@@ -26,15 +29,43 @@ const RUNTIME_SOURCES: [(&str, &str); 6] = [
     ("runtime/wave.c", "wave_runtime.o"),
 ];
 
+/// Everything the runtime objects are made from.
+fn runtime_inputs() -> impl Iterator<Item = String> {
+    let fst = [
+        "fstapi.c", "fstapi.h", "fastlz.c", "fastlz.h", "lz4.c", "lz4.h",
+    ];
+    let runtime = ["process.c", "process.h", "main.c", "wave.c", "wave.h"];
+    fst.map(|name| format!("third_party/libfst/src/{name}"))
+        .into_iter()
+        .chain(runtime.map(|name| format!("runtime/{name}")))
+}
+
 /// Compile the design-independent native runtimes once with `sioxc` itself.
 ///
 /// The resulting objects are embedded in the compiler and merely copied when
 /// a simulator is linked. Failure is deliberately non-fatal: cross builds and
 /// machines without clang can still build the object-only compiler, and the
 /// native simulator builder retains its source-compilation fallback.
+///
+/// The script runs again for every change in `src`; the objects are made again only
+/// when their sources or `PATH` changed, or when one is missing.
 fn precompile_runtime(out_dir: &Path) {
     let enabled = std::env::var_os("CARGO_FEATURE_LLVM").is_some();
     let native = std::env::var_os("HOST") == std::env::var_os("TARGET");
+    let mut inputs = std::env::var_os("PATH")
+        .unwrap_or_default()
+        .into_encoded_bytes();
+    for input in runtime_inputs() {
+        inputs.extend(std::fs::read(input).unwrap_or_default());
+    }
+    let made_from = format!("{:016x} {enabled} {native}", hash::xxh64(&inputs));
+    let stamp = out_dir.join("runtime.hash");
+    let complete = RUNTIME_SOURCES.iter().all(|(_, object)| {
+        std::fs::metadata(out_dir.join(object)).is_ok_and(|object| object.len() > 0)
+    });
+    if complete && std::fs::read_to_string(&stamp).is_ok_and(|old| old == made_from) {
+        return;
+    }
     for (source, object) in RUNTIME_SOURCES {
         let source = Path::new(source);
         let output = out_dir.join(object);
@@ -58,6 +89,7 @@ fn precompile_runtime(out_dir: &Path) {
         }
     }
 
+    std::fs::write(&stamp, made_from).expect("write to OUT_DIR");
     if enabled
         && native
         && RUNTIME_SOURCES.iter().any(|(_, object)| {
@@ -71,7 +103,51 @@ fn precompile_runtime(out_dir: &Path) {
     }
 }
 
+/// Every file below `path`, in one order on every machine.
+fn files(path: &Path, into: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut entries: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    for entry in entries {
+        if entry.is_dir() {
+            files(&entry, into);
+        } else if entry.extension().is_some_and(|e| e == "rs" || e == "siox") {
+            into.push(entry);
+        }
+    }
+}
+
+/// Name this compiler by its own sources and features: a compiled library is read
+/// only by the build that wrote it (`src/library`). The version and the commit do
+/// not say what an uncommitted change does to the trees, and a time or a path would
+/// make each build another compiler.
+fn name_compiler() {
+    let mut sources = vec![PathBuf::from("build.rs"), PathBuf::from("Cargo.toml")];
+    for directory in ["src", "core"] {
+        println!("cargo:rerun-if-changed={directory}");
+        files(Path::new(directory), &mut sources);
+    }
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    let mut hashes = Vec::new();
+    for source in sources {
+        let text = std::fs::read(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
+        hashes.extend(
+            hash::xxh64(source.to_string_lossy().replace('\\', "/").as_bytes()).to_le_bytes(),
+        );
+        hashes.extend(hash::xxh64(&text).to_le_bytes());
+    }
+    let mut features: Vec<_> = std::env::vars()
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with("CARGO_FEATURE_"))
+        .collect();
+    features.sort();
+    hashes.extend(features.concat().bytes());
+    println!("cargo:rustc-env=SIOX_BUILD={:016x}", hash::xxh64(&hashes));
+}
+
 fn main() {
+    name_compiler();
     for name in [
         "ARCH",
         "OS",
@@ -89,13 +165,8 @@ fn main() {
         std::env::var("TARGET").expect("Cargo sets TARGET")
     );
     println!("cargo:rerun-if-env-changed=PATH");
-    for name in [
-        "fstapi.c", "fstapi.h", "fastlz.c", "fastlz.h", "lz4.c", "lz4.h",
-    ] {
-        println!("cargo:rerun-if-changed=third_party/libfst/src/{name}");
-    }
-    for name in ["process.c", "process.h", "main.c", "wave.c", "wave.h"] {
-        println!("cargo:rerun-if-changed=runtime/{name}");
+    for input in runtime_inputs() {
+        println!("cargo:rerun-if-changed={input}");
     }
     if !Path::new(LIBFST).exists() {
         println!(

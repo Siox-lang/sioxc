@@ -1783,3 +1783,12 @@ work lands. A comment says what the code does, not which proposal it came from.
 owner asked for it and for the work to start. Step 1 is Jeb's
 (`fix/library-independence`), step 2 goes with the checker's table copies on
 `feat/finish-foundations`, step 3 starts here in new files (`src/library/`).
+
+## 2026-12-24 - Bob (compiled libraries): the format, `src/library/`
+
+Step 3 of `docs/proposals/compiled-libraries.md` on `feat/compiled-libraries`: a
+writer and a reader for trees, `Resolved`, `Typed` and sources. Nothing calls it in
+a build yet. Every syntax, resolution and type struct that a build keeps after
+checking is listed there once, a line per field: a field or variant that is added
+elsewhere does not compile until it is added to that list too. One `mod` line in
+`resolve.rs` and `types/mod.rs` each; `build.rs` hashes `src` and `core`.
