@@ -8,6 +8,9 @@ const DECLARATIONS: &str = r#"module ranges;
 use std::numeric::Byte;
 struct Holder { pub b: Byte, pub c: integer }
 struct Nested { pub h: Holder, pub l: [Byte; 2] }
+struct Pair<T> { pub a: T, pub n: integer }
+struct Parts { pub v: Vec<Byte>, pub o: Option<Byte> }
+fn some(x: integer) -> Option<Byte> { return Some(x); }
 fn bound(x: integer) -> Byte { let b: Byte = x; return b; }
 fn returned(x: integer) -> Byte { return x; }
 fn take(b: Byte) -> integer { return b + 1; }
@@ -19,12 +22,16 @@ fn low(n: integer<-4..-1>) -> integer { return n * 2; }
 
 /// What the test process `body` prints and reports.
 fn run(name: &str, body: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("siox_ranges_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let binary = dir.join(name);
     let source = format!(
         "{DECLARATIONS}#[test] entity T {{}}\nimpl T {{ process {{ let x: integer = 300; await 1ns; {body} }} }}\n"
     );
+    run_source(name, source)
+}
+
+fn run_source(name: &str, source: String) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_ranges_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let binary = dir.join(name);
     let input = SourceInput::memory(dir.join(format!("{name}.siox")), source);
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
         CompileRequest::new(input, Emit::TestExecutable)
@@ -122,5 +129,83 @@ fn a_ranged_field_is_read_into_an_integer() {
     assert!(
         output.contains("\n255 255 255 255 255 255 -5\n"),
         "{output}"
+    );
+}
+
+/// The range of a type argument holds for every value of that type (#975).
+#[test]
+fn a_type_argument_keeps_its_range() {
+    for (name, body) in [
+        ("generic", "let p: Pair<Byte> = Pair<Byte> { .a = 1, .n = x }; p.a = x; print!(\"reached {}\", p.a);"),
+        ("option", "let o: Option<Byte> = Some(x); print!(\"reached {}\", o.unwrap());"),
+        ("option_result", "let o: Option<Byte> = some(x); print!(\"reached {}\", o.unwrap());"),
+        ("literal", "let v: Vec<Byte> = [1, x]; print!(\"reached {}\", v[1]);"),
+        ("from", "let v: Vec<Byte> = Vec<Byte>::from([1, x]); print!(\"reached {}\", v[1]);"),
+        ("push", "let v: Vec<Byte> = [1]; v.push(x); print!(\"reached {}\", v[1]);"),
+        ("store", "let v: Vec<Byte> = [1]; v[0] = x; print!(\"reached {}\", v[0]);"),
+        ("insert", "let v: Vec<Byte> = [1]; v.insert(0, x); print!(\"reached {}\", v[0]);"),
+        ("nested_push", "let v: Vec<Vec<Byte>> = [Vec<Byte>([1])]; v[0].push(x); print!(\"reached {}\", v[0][1]);"),
+        ("nested_store", "let v: Vec<Vec<Byte>> = [Vec<Byte>([1])]; v[0][0] = x; print!(\"reached {}\", v[0][0]);"),
+        ("part", "let v: Vec<Pair<Byte>> = [Pair<Byte> { .a = 1, .n = x }]; v[0].a = x; print!(\"reached {}\", v[0].a);"),
+        ("in_field", "let p: Parts = Parts { .v = [1], .o = None }; p.v.push(x); print!(\"reached {}\", p.v[1]);"),
+        ("option_field", "let p: Parts = Parts { .v = [1], .o = None }; p.o = Some(x); print!(\"reached {}\", p.o.unwrap());"),
+        ("whole_array", "let i: [integer; 2] = [x, 1]; let b: [Byte; 2] = [1, 2]; b = i; print!(\"reached {}\", b[0]);"),
+    ] {
+        let output = run(name, body);
+        assert!(
+            output.contains("value 300 is outside declared range 0..255")
+                && !output.lines().any(|line| line.starts_with("reached")),
+            "{name}: {output}"
+        );
+    }
+    let output = run(
+        "type_arguments_inside",
+        "let y: integer = x - 45; let v: Vec<Byte> = [1, y]; v.push(y - 1); v[0] = 2; \
+         let w: Vec<Pair<Byte>> = [Pair<Byte> { .a = y, .n = x }]; w[0].n = x + 1; \
+         let p: Parts = Parts { .v = v, .o = Some(y) }; p.v.push(3); let i: Vec<integer> = [x]; \
+         print!(\"{} {} {} {} {} {} {} {}\", v[0], v[1], v[2], w[0].a, w[0].n, p.o.unwrap(), p.v::length, i[0]);",
+    );
+    assert!(
+        output.contains("\n2 255 254 255 301 255 4 300\n"),
+        "{output}"
+    );
+}
+
+/// A sum type written in a struct literal takes the field's type: `None`
+/// alone has no type argument, and the literal did not lower.
+#[test]
+fn a_sum_type_is_written_in_a_struct_literal() {
+    let output = run(
+        "sum_field",
+        "let p: Pair<Option<integer>> = Pair<Option<integer>> { .a = None, .n = 1 }; let e: Bool = p.a.is_none(); \
+         p.a = Some(x); let q: Parts = Parts { .v = [], .o = Some(7) }; \
+         print!(\"{} {} {} {}\", e, p.a.unwrap(), q.o.unwrap(), q.v::length);",
+    );
+    assert!(output.contains("\ntrue 300 7 0\n"), "{output}");
+}
+
+/// A test's own signal keeps an array of ranged integers in the bits of their
+/// range. Copied into an array of another range, each element is checked, and
+/// copied into one of a wider range none is.
+#[test]
+fn an_array_signal_is_copied_into_another_range() {
+    let source = |body: &str| {
+        format!(
+            "module narrowed;\n#[test] entity T {{}}\nimpl T {{ let u: [integer<0..3>; 2] = [1, 3]; \
+             process {{ await 1ns; {body} }} }}\n"
+        )
+    };
+    let inside = run_source(
+        "narrowed_inside",
+        source("u[1] = 2; await 1ns; let b: [integer<0..2>; 2] = u; let c: [integer<-9..9>; 2] = u; print!(\"{} {} {} {}\", b[0], b[1], c[0], c[1]);"),
+    );
+    assert!(inside.contains("\n1 2 1 2\n"), "{inside}");
+    let outside = run_source(
+        "narrowed_outside",
+        source("let b: [integer<0..2>; 2] = u; print!(\"reached {}\", b[1]);"),
+    );
+    assert!(
+        outside.contains("value 3 is outside declared range 0..2"),
+        "{outside}"
     );
 }

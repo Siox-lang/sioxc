@@ -252,7 +252,9 @@ pub(in crate::llvm) fn reject_unsupported_blocks(
             if std::mem::replace(seen, true) {
                 continue;
             }
-            stack.extend(block_successors(&process.blocks[id.0 as usize].terminator));
+            stack.extend(crate::ir::process::successors(
+                &process.blocks[id.0 as usize].terminator,
+            ));
         }
         for block in &process.blocks {
             if !reachable[block.id.0 as usize] || block_is_supported(design, process, block, values)
@@ -371,27 +373,6 @@ pub(in crate::llvm) fn reject_unlowered_returns(
         }
     }
     Ok(())
-}
-
-fn block_successors(terminator: &ProcessTerminator) -> Vec<siox::ir::ProcessBlockId> {
-    match terminator {
-        ProcessTerminator::Goto(target) => vec![*target],
-        ProcessTerminator::Branch {
-            then_block,
-            else_block,
-            ..
-        } => vec![*then_block, *else_block],
-        ProcessTerminator::Match { arms, fallback, .. } => {
-            arms.iter().map(|arm| arm.block).chain(*fallback).collect()
-        }
-        ProcessTerminator::For { body, exit, .. } => vec![*body, *exit],
-        ProcessTerminator::Suspend {
-            resume, operation, ..
-        } => std::iter::once(*resume)
-            .chain(operation.timeout())
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

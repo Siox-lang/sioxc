@@ -1503,3 +1503,31 @@ the entries of `shared_calls` naming them, so a comparison could read itself.
 A cache that holds value ids must be cut there.
 
 Run `sioxc` on probes under a memory limit, not only what it builds.
+
+## 2026-12-24 - Bob (waits): a condition is tested when what it reads changes
+
+A process at `await <condition>` was woken by every change of the design and
+tested its condition each time. 200 processes waiting beside a running clock
+spent 97% of a run on it (11.2 s, now 0.32 s). As VHDL's `wait until` does, a
+wait now has a sensitivity of its own: `src/ir/sensitivity.rs` collects what is
+read from where the condition is tested to the next suspension, and
+`sx_condition_offsets`/`_processes`/`_blocks` list the waits under each source.
+What a reactive process is sensitive to comes from the same module.
+
+A condition that calls the host or C may change with anything and is still
+tested after every change. A condition that prints does so less often. The
+process ABI is 22.
+
+## 2026-12-24 - Bob (ranges): type arguments keep their range (#975)
+
+`Vec<Byte>` and `Option<Byte>` took any integer. The checked type of an
+argument has no range, so it is restored from the declaration, as for struct
+fields (`apply_process_declared_ranges`), and values stored into a runtime
+array are checked against its element's (`ranges::stored`, `stored_part`).
+Assigning a whole `[integer; N]` to a `[Byte; N]` checks each element.
+
+`Holder { .o = None }` and `.o = Some(3)` did not lower: the literal a call
+makes now takes the field's layout, as one written there does.
+
+Open: a whole `Vec<integer>` assigned to a `Vec<Byte>` is not checked, nor is
+an argument of a recursive value call.

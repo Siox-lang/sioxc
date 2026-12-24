@@ -820,25 +820,51 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         })
         .collect::<Vec<_>>();
     let signals = design.signals.len();
+    let source = |item: &ProcessSensitivity| match item {
+        ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,
+        ProcessSensitivity::Storage(storage) => signals + storage.0 as usize,
+    };
     let mut waiting = vec![Vec::new(); signals + process_ir.storages.len()];
     for (process, waiter) in process_ir.processes.iter().zip(0u32..) {
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };
         for item in sensitivity {
-            let source = match item {
-                ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,
-                ProcessSensitivity::Storage(storage) => signals + storage.0 as usize,
-            };
-            waiting[source].push(waiter);
+            waiting[source(item)].push(waiter);
         }
     }
-    let mut waiter_offsets = vec![0];
-    waiter_offsets.extend(waiting.iter().scan(0, |end, waiters| {
-        *end += waiters.len() as u32;
-        Some(*end)
-    }));
-    let waiters = waiting.concat();
+    let (waiter_offsets, waiters) = flattened(&waiting);
+    // Where a process waiting for a condition tests it again, under each
+    // source it reads; first those that test it after any change.
+    let mut conditions = vec![Vec::new(); waiting.len() + 1];
+    for process in &process_ir.processes {
+        for block in &process.blocks {
+            let ProcessTerminator::Suspend {
+                operation:
+                    siox::ir::ProcessSuspendOp::AwaitCondition
+                    | siox::ir::ProcessSuspendOp::AwaitConditionFor { .. },
+                resume,
+                ..
+            } = &block.terminator
+            else {
+                continue;
+            };
+            let read =
+                crate::ir::sensitivity::of_condition(process, *resume, process_ir, &design.meta_of);
+            let sources = match &read {
+                Some(read) => read.iter().map(|item| source(item) + 1).collect(),
+                None => vec![0],
+            };
+            for source in sources {
+                let waiter = (process.id.0, resume.0);
+                if !conditions[source].contains(&waiter) {
+                    conditions[source].push(waiter);
+                }
+            }
+        }
+    }
+    let (condition_offsets, conditions) = flattened(&conditions);
+    let (condition_processes, condition_blocks): (Vec<_>, Vec<_>) = conditions.into_iter().unzip();
 
     u32_table(context, module, "sx_process_roots", &roots);
     u32_table(context, module, "sx_process_owners", &owners);
@@ -857,6 +883,24 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         &waiter_offsets,
     );
     u32_table(context, module, "sx_process_waiters", &waiters);
+    u32_table(context, module, "sx_condition_offsets", &condition_offsets);
+    u32_table(
+        context,
+        module,
+        "sx_condition_processes",
+        &condition_processes,
+    );
+    u32_table(context, module, "sx_condition_blocks", &condition_blocks);
+}
+
+/// `lists` end to end, and where each starts, with the end of the last.
+fn flattened<T: Clone>(lists: &[Vec<T>]) -> (Vec<u32>, Vec<T>) {
+    let mut offsets = vec![0];
+    offsets.extend(lists.iter().scan(0, |end, list| {
+        *end += list.len() as u32;
+        Some(*end)
+    }));
+    (offsets, lists.concat())
 }
 
 /// Testbench storages and process locals with a ranged type (`let s:
