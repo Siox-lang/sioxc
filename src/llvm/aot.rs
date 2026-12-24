@@ -5,7 +5,7 @@
 //! scheduler, command-line entry point, and waveform runtime can link it into
 //! a standalone native simulator.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use inkwell::context::Context;
 use inkwell::targets::{
@@ -15,6 +15,9 @@ use inkwell::OptimizationLevel;
 
 use siox::diag::SourceMap;
 use siox::ir::Design;
+
+use super::split;
+pub use super::split::default_codegen_units;
 
 /// The `(cpu, features)` the target machine is built for. With the `simd`
 /// feature it is the host's own CPU and native feature set — so the backend may
@@ -55,8 +58,14 @@ pub fn host_target_machine() -> Result<TargetMachine, String> {
 }
 
 fn target_machine(level: OptimizationLevel) -> Result<TargetMachine, String> {
-    Target::initialize_native(&InitializationConfig::default())
-        .map_err(|e| format!("target init failed: {e}"))?;
+    // Codegen worker threads each build their own machine; target
+    // registration runs once, before any of them.
+    static INIT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    INIT.get_or_init(|| {
+        Target::initialize_native(&InitializationConfig::default())
+            .map_err(|e| format!("target init failed: {e}"))
+    })
+    .clone()?;
     let triple = TargetMachine::get_default_triple();
     let target = Target::from_triple(&triple).map_err(|e| e.to_string())?;
     let (cpu, features) = target_cpu_features();
@@ -107,17 +116,6 @@ pub fn emit_object_with_debug(
     emit_object_module(design, Some(sources), Some(sources), path, true, false)
 }
 
-/// Emit a `--test` executable's design object: the module without the
-/// object ABI that only C harnesses call (see `build_module_guarded`).
-pub fn emit_test_object(
-    design: &Design,
-    sources: &SourceMap,
-    path: &Path,
-    debug: bool,
-) -> Result<(), String> {
-    emit_object_module(design, Some(sources), Some(sources), path, debug, true)
-}
-
 /// The optimized machine code an object of `design` would hold, as
 /// assembly text: what a process costs once LLVM is done with it.
 pub fn emit_assembly(design: &Design) -> Result<String, String> {
@@ -129,6 +127,43 @@ pub fn emit_assembly(design: &Design) -> Result<String, String> {
         .write_to_memory_buffer(&module, FileType::Assembly)
         .map_err(|e| format!("assembly emission failed: {e}"))?;
     Ok(String::from_utf8_lossy(buffer.as_slice()).into_owned())
+}
+
+/// Emit a `--test` executable's design as one or more objects in `directory`,
+/// for a native link that takes them all: the module without the object ABI
+/// that only C harnesses call (see `build_module_guarded`). Without `debug`, the module is optimized whole and
+/// then compiled as up to `units` function partitions in parallel, one
+/// object each (rustc's `-C codegen-units`; see `split`). With `debug`, one
+/// unoptimized object carries the source DWARF.
+pub fn emit_link_objects(
+    design: &Design,
+    sources: &SourceMap,
+    directory: &Path,
+    debug: bool,
+    units: usize,
+) -> Result<Vec<PathBuf>, String> {
+    let single = directory.join("design.o");
+    if debug {
+        emit_object_module(design, Some(sources), Some(sources), &single, true, true)?;
+        return Ok(vec![single]);
+    }
+    let tm = target_machine(OptimizationLevel::Default)?;
+    let ctx = Context::create();
+    let module =
+        super::emit::build_module_guarded(&ctx, design, Some(sources), Some(sources), false, true)?;
+    super::emit::optimize_module(&module, &tm)?;
+    match split::plan(&module, units) {
+        Some(plan) => {
+            drop(module);
+            split::run(&plan, directory, &|| {
+                target_machine(OptimizationLevel::Default)
+            })
+        }
+        None => tm
+            .write_to_file(&module, FileType::Object, &single)
+            .map(|()| vec![single])
+            .map_err(|e| format!("object emission failed: {e}")),
+    }
 }
 
 fn emit_object_module(
