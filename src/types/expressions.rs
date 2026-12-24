@@ -168,8 +168,18 @@ impl<'a> Checker<'a> {
                 self.check_unreachable_arms(arms);
                 for arm in arms {
                     self.check_pattern_form(&arm.pattern);
-                    if let Some(v) = arm.value_expr() {
-                        self.check_expr(v, sym);
+                    match arm.value_expr() {
+                        Some(v) => self.check_expr(v, sym),
+                        // Skipped, it had no native lowering, and in
+                        // hardware it read as zero (#977).
+                        None => self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            arm.span,
+                            "an arm of a `match` used as a value is one expression".to_string(),
+                            "compute it in a function, or assign in the arms of a `match` \
+                             statement"
+                                .to_string(),
+                        ),
                     }
                 }
                 let values: Vec<&Expr> = arms.iter().filter_map(MatchArm::value_expr).collect();
