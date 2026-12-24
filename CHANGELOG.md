@@ -12,6 +12,10 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Delta cycle limit.** A test whose design still changes after 10000 delta
+  cycles at one simulation time fails and names the changing signals; it used
+  to hang. The test executable's `--stop-delta=N` changes the limit, and 0
+  removes it.
 - **Testbench recursion** (#85, #89, #90, #92–#94). A function whose body is
   one value calls a shared native copy; any other recursive function keeps a
   frame per call on a per-process runtime stack, so loops, locals with X/Z

@@ -131,6 +131,9 @@ static sx_runtime_string *sx_strings;
 static size_t sx_string_count;
 static size_t sx_string_capacity;
 
+/* How many delta cycles one simulation time may take before the design counts
+ * as one that never settles; zero is no limit. The default is NVC's. */
+static uint64_t sx_delta_limit = 10000;
 static void sx_set_error(const char *format, ...);
 static sx_runtime_string *sx_runtime_string_for(uint64_t handle);
 static uint64_t sx_runtime_string_register(char *bytes, uint32_t *values,
@@ -138,6 +141,7 @@ static uint64_t sx_runtime_string_register(char *bytes, uint32_t *values,
 
 const char *sx_runtime_error(void) { return sx_error; }
 uint64_t sx_runtime_now(void) { return sx_now; }
+void sx_runtime_stop_delta(uint64_t limit) { sx_delta_limit = limit; }
 uint32_t sx_runtime_warning_count(void) { return sx_warnings; }
 
 void sx_runtime_seed(uint64_t seed) { sx_random_state = seed ? seed : 1; }
@@ -2073,6 +2077,63 @@ static int sx_has_changed_sensitivity(uint32_t process) {
     return 0;
 }
 
+/* Append `text` to the current error, on a line of its own. */
+static void sx_append_error_line(const char *text) {
+    if (!sx_error || sx_error == sx_error_fallback) return;
+    size_t message_length = strlen(sx_error);
+    size_t text_length = strlen(text);
+    static const char prefix[] = "\n  ";
+    char *grown = realloc(sx_error,
+                          message_length + sizeof(prefix) + text_length);
+    if (!grown) return;
+    sx_error = grown;
+    memcpy(sx_error + message_length, prefix, sizeof(prefix) - 1);
+    memcpy(sx_error + message_length + sizeof(prefix) - 1, text,
+           text_length + 1);
+}
+
+/* The design still changes after `sx_delta_limit` delta cycles at one time:
+ * fail with the signals whose changes woke the processes now ready. */
+static int sx_fail_delta_limit(const uint8_t *ready) {
+    enum { SX_NAMED_SIGNALS = 8 };
+    uint32_t named[SX_NAMED_SIGNALS];
+    uint32_t count = 0;
+    int more = 0;
+    sx_set_error("the design did not settle: %llu delta cycles at %llu fs",
+                 (unsigned long long)sx_delta_limit,
+                 (unsigned long long)sx_now);
+    for (uint32_t process = 0; process < sx_process_count && !more; ++process) {
+        if (!ready[process]) continue;
+        uint32_t end = sx_process_sensitivity_offsets[process + 1];
+        for (uint32_t item = sx_process_sensitivity_offsets[process];
+             item < end; ++item) {
+            uint32_t id = sx_process_sensitivity_ids[item];
+            if (sx_process_sensitivity_kinds[item] != 0 ||
+                id >= sx_range_signal_count || !sx_process_changed(id))
+                continue;
+            uint32_t seen = 0;
+            while (seen < count && named[seen] != id) ++seen;
+            if (seen < count) continue;
+            if (count == SX_NAMED_SIGNALS) {
+                more = 1;
+                break;
+            }
+            named[count++] = id;
+        }
+    }
+    for (uint32_t item = 0; item < count; ++item) {
+        char line[512];
+        snprintf(line, sizeof line, "`%s` still changes",
+                 sx_range_signal_names[named[item]]);
+        sx_append_error_line(line);
+        sx_append_error_location(sx_range_signal_locations[named[item]]);
+    }
+    if (more) sx_append_error_line("and more signals still change");
+    sx_append_error_line(
+        "a longer chain of delta cycles needs a higher `--stop-delta`");
+    return 1;
+}
+
 static int sx_release_settling(uint32_t begin, uint32_t end,
                                const uint8_t *stopped, uint8_t *settling,
                                uint8_t *ready) {
@@ -2240,6 +2301,8 @@ int sx_runtime_run_test(uint32_t test) {
     uint32_t initialization_cursor = 0, initializer = UINT32_MAX;
     int initializing = 1;
     int foreground_started = 0;
+    /* Delta cycles since time last advanced or the design last settled. */
+    uint64_t deltas = 0;
     int result = 0;
     if (getrlimit(RLIMIT_STACK, &stack_limit) == 0
         && stack_limit.rlim_cur != RLIM_INFINITY)
@@ -2419,7 +2482,8 @@ int sx_runtime_run_test(uint32_t test) {
             if (!changed) {
                 if (!initializing) {
                     sx_wave_sample(sx_now);
-                    (void)sx_release_settling(begin, end, stopped, settling, next);
+                    if (sx_release_settling(begin, end, stopped, settling, next))
+                        deltas = 0;
                 }
             }
             /* Initialization uses the same continuation queue, but hardware
@@ -2430,6 +2494,7 @@ int sx_runtime_run_test(uint32_t test) {
                 if (settling[initializer]) {
                     settling[initializer] = 0;
                     next[initializer] = 1;
+                    deltas = 0;
                 }
                 if (changed && suspended[initializer] == SX_SUSPENSION_CONDITION) {
                     suspended[initializer] = SX_SUSPENSION_NONE;
@@ -2465,8 +2530,14 @@ int sx_runtime_run_test(uint32_t test) {
             next = swap;
             for (uint32_t process = 0; process < sx_process_count; ++process)
                 next[process] = 0;
+            if (sx_delta_limit && ++deltas > sx_delta_limit) {
+                result = sx_fail_delta_limit(ready);
+                goto done;
+            }
             continue;
         }
+
+        deltas = 0;
 
         /* A waveform observes settled change points, never an intermediate
            delta. Changed-value suppression in the fixed writer makes repeated

@@ -1,8 +1,10 @@
 #include "process.h"
 #include "wave.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern const uint32_t sx_test_count;
@@ -37,6 +39,21 @@ int main(int argc, char **argv) {
             path = argv[argument] + 9;
         } else if (!strncmp(argv[argument], "-o", 2) && argv[argument][2]) {
             path = argv[argument] + 2;
+        } else if (!strcmp(argv[argument], "--stop-delta") ||
+                   !strncmp(argv[argument], "--stop-delta=", 13)) {
+            const char *text = argv[argument][12] ? argv[argument] + 13 : 0;
+            if (!text && ++argument < argc) text = argv[argument];
+            char *end = 0;
+            errno = 0;
+            unsigned long long limit = 0;
+            if (text && *text >= '0' && *text <= '9')
+                limit = strtoull(text, &end, 10);
+            if (!end || *end || errno) {
+                fprintf(stderr, "--stop-delta requires a number of delta "
+                                "cycles; 0 is no limit\n");
+                return 2;
+            }
+            sx_runtime_stop_delta(limit);
         } else if (!strcmp(argv[argument], "--list")) {
             list = 1;
         } else if (!filter) {
