@@ -98,6 +98,7 @@ pub(crate) fn reduce_processes(ir: &mut ProcessIr) {
 }
 
 /// Reduce those of `ir`'s processes that were given other blocks since.
+#[cfg(feature = "llvm")]
 pub(crate) fn reduce_changed_processes(ir: &mut ProcessIr, changed: &[usize]) {
     let mut processes = std::mem::take(&mut ir.processes);
     for index in changed {
@@ -1797,30 +1798,6 @@ fn matches(pattern: &ProcessPattern, value: i128) -> Option<bool> {
             Some(false)
         }
         _ => None,
-    }
-}
-
-/// The blocks `terminator` may go to.
-fn successors(terminator: &ProcessTerminator) -> Vec<ProcessBlockId> {
-    match terminator {
-        ProcessTerminator::Goto(next) => vec![*next],
-        ProcessTerminator::Branch {
-            then_block,
-            else_block,
-            ..
-        } => vec![*then_block, *else_block],
-        ProcessTerminator::Match { arms, fallback, .. } => {
-            arms.iter().map(|arm| arm.block).chain(*fallback).collect()
-        }
-        ProcessTerminator::For { body, exit, .. } => vec![*body, *exit],
-        ProcessTerminator::Suspend {
-            operation, resume, ..
-        } => std::iter::once(*resume)
-            .chain(operation.timeout())
-            .collect(),
-        ProcessTerminator::Return { .. }
-        | ProcessTerminator::Stop { .. }
-        | ProcessTerminator::Finish { .. } => Vec::new(),
     }
 }
 

@@ -21,9 +21,16 @@ type Widths = (u32, Option<u32>);
 /// after them.
 pub(super) fn scheduled_processes(design: &Design) -> (&[ProcessCfg], &[ProcessCfg]) {
     let processes = &design.process_ir.processes;
-    let called =
-        |process: &ProcessCfg| matches!(process.activation, ProcessActivation::Called { .. });
-    processes.split_at(processes.partition_point(|process| !called(process)))
+    processes.split_at(processes.partition_point(|process| !is_called(process)))
+}
+
+/// How many processes the scheduler runs.
+pub(in crate::llvm) fn scheduled_count(design: &Design) -> u32 {
+    scheduled_processes(design).0.len() as u32
+}
+
+pub(super) fn is_called(process: &ProcessCfg) -> bool {
+    matches!(process.activation, ProcessActivation::Called { .. })
 }
 
 pub(super) fn is_body_call(design: &Design, value: ProcessValueId) -> bool {
@@ -95,7 +102,7 @@ pub(super) fn body_function<'ctx>(
     design: &Design,
     body: &ProcessCfg,
 ) -> Option<FunctionValue<'ctx>> {
-    let name = format!("sx.process.{}", body.id.0);
+    let name = shared::body_name(body.id);
     if let Some(function) = module.get_function(&name) {
         return Some(function);
     }
@@ -144,6 +151,7 @@ pub(super) fn enter_body<'ctx>(
 }
 
 /// Return `result` from a body.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn leave_body<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,

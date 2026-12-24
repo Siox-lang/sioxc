@@ -356,7 +356,10 @@ pub(super) fn emit_wave_metadata<'ctx>(
     let mut companion_fields = Vec::with_capacity(visible.len());
     let mut signal_scopes = Vec::with_capacity(visible.len());
     let mut signal_names = Vec::with_capacity(visible.len());
-    let mut symbol_offsets = Vec::with_capacity(visible.len() + 1);
+    // Each signal names its list of symbols, one for all signals of an enum.
+    let mut signal_symbols = Vec::with_capacity(visible.len());
+    let mut symbol_lists: HashMap<Vec<(u64, String)>, u32> = HashMap::new();
+    let mut symbol_offsets = vec![0];
     let mut symbol_values = Vec::new();
     let mut symbol_texts = Vec::new();
     for &(item, signal, _) in &visible {
@@ -390,7 +393,6 @@ pub(super) fn emit_wave_metadata<'ctx>(
         };
         companions.push(companion.unwrap_or(u32::MAX));
         companion_fields.push(codes.unwrap_or(u32::MAX));
-        symbol_offsets.push(symbol_values.len() as u32);
 
         let (kind, symbols) = if signal.real || leaf.is_some_and(|leaf| leaf.real) {
             (1, Vec::new())
@@ -416,12 +418,16 @@ pub(super) fn emit_wave_metadata<'ctx>(
             (0, Vec::new())
         };
         kinds.push(kind);
-        for (value, text) in symbols {
-            symbol_values.push(value);
-            symbol_texts.push(text);
-        }
+        let next = symbol_lists.len() as u32;
+        signal_symbols.push(*symbol_lists.entry(symbols).or_insert_with_key(|symbols| {
+            for (value, text) in symbols {
+                symbol_values.push(*value);
+                symbol_texts.push(text.clone());
+            }
+            symbol_offsets.push(symbol_values.len() as u32);
+            next
+        }));
     }
-    symbol_offsets.push(symbol_values.len() as u32);
 
     u32_global(
         context,
@@ -467,6 +473,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
         "sx.wave.signal",
         &signal_names,
     );
+    u32_table(context, module, "sx_wave_signal_symbols", &signal_symbols);
     u32_table(context, module, "sx_wave_symbol_offsets", &symbol_offsets);
     u64_table(context, module, "sx_wave_symbol_values", &symbol_values);
     string_table(
@@ -737,12 +744,20 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     design: &Design,
     sources: Option<&siox::diag::SourceMap>,
     facts: &HardwareValueFacts,
+    bodies: &SharedBodies,
     debug: Option<&DebugInfo<'ctx, '_>>,
 ) {
     let process_ir = &design.process_ir;
     let supported_values = &facts.supported;
     let activity_values = &facts.activity_sensitive;
-    emit_state_helpers(context, module, design, supported_values, activity_values);
+    emit_state_helpers(
+        context,
+        module,
+        design,
+        bodies,
+        supported_values,
+        activity_values,
+    );
     emit_wave_metadata(context, module, design);
     emit_source_locations(context, module, design, sources);
     emit_companion_layout(context, module);
@@ -765,6 +780,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         context,
         module,
         design,
+        bodies,
         supported_values,
         activity_values,
         debug,
@@ -814,25 +830,51 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         })
         .collect::<Vec<_>>();
     let signals = design.signals.len();
+    let source = |item: &ProcessSensitivity| match item {
+        ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,
+        ProcessSensitivity::Storage(storage) => signals + storage.0 as usize,
+    };
     let mut waiting = vec![Vec::new(); signals + process_ir.storages.len()];
     for (process, waiter) in scheduled.iter().zip(0u32..) {
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };
         for item in sensitivity {
-            let source = match item {
-                ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,
-                ProcessSensitivity::Storage(storage) => signals + storage.0 as usize,
-            };
-            waiting[source].push(waiter);
+            waiting[source(item)].push(waiter);
         }
     }
-    let mut waiter_offsets = vec![0];
-    waiter_offsets.extend(waiting.iter().scan(0, |end, waiters| {
-        *end += waiters.len() as u32;
-        Some(*end)
-    }));
-    let waiters = waiting.concat();
+    let (waiter_offsets, waiters) = flattened(&waiting);
+    // Where a process waiting for a condition tests it again, under each
+    // source it reads; first those that test it after any change.
+    let mut conditions = vec![Vec::new(); waiting.len() + 1];
+    for process in &process_ir.processes {
+        for block in &process.blocks {
+            let ProcessTerminator::Suspend {
+                operation:
+                    siox::ir::ProcessSuspendOp::AwaitCondition
+                    | siox::ir::ProcessSuspendOp::AwaitConditionFor { .. },
+                resume,
+                ..
+            } = &block.terminator
+            else {
+                continue;
+            };
+            let read =
+                crate::ir::sensitivity::of_condition(process, *resume, process_ir, &design.meta_of);
+            let sources = match &read {
+                Some(read) => read.iter().map(|item| source(item) + 1).collect(),
+                None => vec![0],
+            };
+            for source in sources {
+                let waiter = (process.id.0, resume.0);
+                if !conditions[source].contains(&waiter) {
+                    conditions[source].push(waiter);
+                }
+            }
+        }
+    }
+    let (condition_offsets, conditions) = flattened(&conditions);
+    let (condition_processes, condition_blocks): (Vec<_>, Vec<_>) = conditions.into_iter().unzip();
 
     u32_table(context, module, "sx_process_roots", &roots);
     u32_table(context, module, "sx_process_owners", &owners);
@@ -851,6 +893,24 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         &waiter_offsets,
     );
     u32_table(context, module, "sx_process_waiters", &waiters);
+    u32_table(context, module, "sx_condition_offsets", &condition_offsets);
+    u32_table(
+        context,
+        module,
+        "sx_condition_processes",
+        &condition_processes,
+    );
+    u32_table(context, module, "sx_condition_blocks", &condition_blocks);
+}
+
+/// `lists` end to end, and where each starts, with the end of the last.
+fn flattened<T: Clone>(lists: &[Vec<T>]) -> (Vec<u32>, Vec<T>) {
+    let mut offsets = vec![0];
+    offsets.extend(lists.iter().scan(0, |end, list| {
+        *end += list.len() as u32;
+        Some(*end)
+    }));
+    (offsets, lists.concat())
 }
 
 /// Testbench storages and process locals with a ranged type (`let s:

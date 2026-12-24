@@ -234,7 +234,7 @@ pub(super) fn block_is_supported(
         ProcessTerminator::Return {
             value: Some(result),
             ..
-        } => matches!(process.activation, ProcessActivation::Called { .. }) && value(*result),
+        } => is_called(process) && value(*result),
     };
     instructions && terminator
 }
@@ -258,7 +258,9 @@ pub(in crate::llvm) fn reject_unsupported_blocks(
             if std::mem::replace(seen, true) {
                 continue;
             }
-            stack.extend(block_successors(&process.blocks[id.0 as usize].terminator));
+            stack.extend(crate::ir::process::successors(
+                &process.blocks[id.0 as usize].terminator,
+            ));
         }
         for block in &process.blocks {
             if !reachable[block.id.0 as usize] || block_is_supported(design, process, block, values)
@@ -321,12 +323,14 @@ pub(super) const INVALID_BLOCK: &std::ffi::CStr = c"invalid";
 pub(in crate::llvm) fn reject_unlowered_returns(
     module: &Module<'_>,
     design: &Design,
+    bodies: &SharedBodies,
     sources: Option<&siox::diag::SourceMap>,
 ) -> Result<(), String> {
     use inkwell::values::{InstructionOpcode, Operand};
     for process in &design.process_ir.processes {
-        let Some(dispatch) = module
-            .get_function(&format!("sx.process.{}", process.id.0))
+        let Some(dispatch) = bodies
+            .body_name(process)
+            .and_then(|name| module.get_function(&name))
             .and_then(|function| function.get_first_basic_block())
         else {
             continue;
@@ -352,7 +356,7 @@ pub(in crate::llvm) fn reject_unlowered_returns(
             let Some(terminator) = block.get_terminator() else {
                 continue;
             };
-            let body = matches!(process.activation, ProcessActivation::Called { .. });
+            let body = is_called(process);
             let returns_unsupported = !body
                 && terminator.get_opcode() == InstructionOpcode::Return
                 && matches!(terminator.get_operand(0), Some(Operand::Value(value))
@@ -381,27 +385,6 @@ pub(in crate::llvm) fn reject_unlowered_returns(
         }
     }
     Ok(())
-}
-
-fn block_successors(terminator: &ProcessTerminator) -> Vec<siox::ir::ProcessBlockId> {
-    match terminator {
-        ProcessTerminator::Goto(target) => vec![*target],
-        ProcessTerminator::Branch {
-            then_block,
-            else_block,
-            ..
-        } => vec![*then_block, *else_block],
-        ProcessTerminator::Match { arms, fallback, .. } => {
-            arms.iter().map(|arm| arm.block).chain(*fallback).collect()
-        }
-        ProcessTerminator::For { body, exit, .. } => vec![*body, *exit],
-        ProcessTerminator::Suspend {
-            resume, operation, ..
-        } => std::iter::once(*resume)
-            .chain(operation.timeout())
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

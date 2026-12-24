@@ -207,15 +207,17 @@ pub(super) fn immediate_dominators(process: &ProcessCfg) -> Vec<Option<usize>> {
     idom
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The block a process or body leaves by when a check has failed.
 pub(super) const RUNTIME_FAILED: &std::ffi::CStr = c"runtime.failed";
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn process_entry<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
     process: &ProcessCfg,
+    function: FunctionValue<'ctx>,
+    shared_body: bool,
     index_sites: &HashMap<IndexSite, u32>,
     range_sites: &HashMap<siox::diag::Span, u32>,
     (activity_values, effect_values, planes): (&[bool], &[bool], &StatePlanes),
@@ -223,19 +225,10 @@ pub(super) fn process_entry<'ctx>(
     supported_values: &ProcessValueSupport,
     schedule_sites: &HashMap<(ProcessId, siox::ir::ProcessBlockId, usize), ScheduleSite>,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) -> FunctionValue<'ctx> {
+) {
     let i8 = context.i8_type();
     let i32 = context.i32_type();
-    let called = matches!(process.activation, ProcessActivation::Called { .. });
-    let function = if called {
-        body_function(context, module, design, process).expect("a body has a signature")
-    } else {
-        module.add_function(
-            &format!("sx.process.{}", process.id.0),
-            i8.fn_type(&[i32.into()], false),
-            Some(Linkage::Internal),
-        )
-    };
+    let called = is_called(process);
     // A body has no status to return: `reject_unlowered_returns` knows this.
     let unsupported = |builder: &Builder<'ctx>| {
         if called {
@@ -256,48 +249,48 @@ pub(super) fn process_entry<'ctx>(
         .collect::<Vec<_>>();
 
     builder.position_at_end(dispatch);
+    if shared_body {
+        shared::declare_slots(context, &builder, design, process);
+    }
     let scope = debug.map(|debug| debug.process(module, design, process, function, &builder));
     if called {
         enter_body(module, &builder, design, process, function)
             .expect("a body's parameters are its locals");
-        let entry = blocks[process.entry.0 as usize];
-        builder.build_unconditional_branch(entry).unwrap();
-    } else {
-        let resume = function
-            .get_first_param()
-            .expect("process entry has a resume block")
-            .into_int_value();
-        // The runtime enters at the initial block or where a suspension resumes,
-        // nowhere else. Dispatching to every block made each one an entry, so
-        // no block dominated another and none could reuse its dominator's values.
-        let resumes = process
-            .blocks
-            .iter()
-            .flat_map(|block| match block.terminator {
-                ProcessTerminator::Suspend {
-                    resume, operation, ..
-                } => std::iter::once(resume).chain(operation.timeout()).collect(),
-                _ => Vec::new(),
-            })
-            .collect::<std::collections::HashSet<_>>();
-        let cases = process
-            .blocks
-            .iter()
-            .zip(&blocks)
-            .filter(|(block, _)| block.id == process.entry || resumes.contains(&block.id))
-            .map(|(block, llvm)| (i32.const_int(u64::from(block.id.0), false), *llvm))
-            .collect::<Vec<_>>();
-        // A process that cannot suspend is entered at its initial block alone:
-        // the runtime passes nothing else, so there is nothing to dispatch on.
-        // The one-case switch survived into machine code as three instructions
-        // run on every activation.
-        match cases.as_slice() {
-            [(_, entry)] if resumes.is_empty() => {
-                builder.build_unconditional_branch(*entry).unwrap();
-            }
-            _ => {
-                builder.build_switch(resume, invalid, &cases).unwrap();
-            }
+    }
+    // The runtime enters at the initial block or where a suspension resumes,
+    // nowhere else. Dispatching to every block made each one an entry, so
+    // no block dominated another and none could reuse its dominator's values.
+    let resumes = process
+        .blocks
+        .iter()
+        .flat_map(|block| match block.terminator {
+            ProcessTerminator::Suspend {
+                resume, operation, ..
+            } => std::iter::once(resume).chain(operation.timeout()).collect(),
+            _ => Vec::new(),
+        })
+        .collect::<std::collections::HashSet<_>>();
+    let cases = process
+        .blocks
+        .iter()
+        .zip(&blocks)
+        .filter(|(block, _)| block.id == process.entry || resumes.contains(&block.id))
+        .map(|(block, llvm)| (i32.const_int(u64::from(block.id.0), false), *llvm))
+        .collect::<Vec<_>>();
+    // A process that cannot suspend is entered at its initial block alone:
+    // the runtime passes nothing else, so there is nothing to dispatch on.
+    // The one-case switch survived into machine code as three instructions
+    // run on every activation.
+    match cases.as_slice() {
+        [(_, entry)] if resumes.is_empty() => {
+            builder.build_unconditional_branch(*entry).unwrap();
+        }
+        _ => {
+            let resume = function
+                .get_first_param()
+                .expect("process entry has a resume block")
+                .into_int_value();
+            builder.build_switch(resume, invalid, &cases).unwrap();
         }
     }
 
@@ -952,7 +945,7 @@ pub(super) fn process_entry<'ctx>(
                     process.blocks[target.0 as usize].terminator,
                     ProcessTerminator::For { .. }
                 ) && !dominates(&loop_dominators, target.0 as usize, block.id.0 as usize)
-                    && module.get_global(&active).is_some()
+                    && state_slot(module, &builder, &active).is_some()
                 {
                     store_state(
                         module,
@@ -1312,7 +1305,6 @@ pub(super) fn process_entry<'ctx>(
             }
         }
     }
-    function
 }
 
 pub(super) fn scheduled_value_from_words<'ctx>(
@@ -1543,6 +1535,7 @@ pub(super) fn process_entry_table<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
+    bodies: &SharedBodies,
     supported_values: &ProcessValueSupport,
     activity_values: &[bool],
     debug: Option<&DebugInfo<'ctx, '_>>,
@@ -1569,12 +1562,14 @@ pub(super) fn process_entry_table<'ctx>(
     let place_free = place_free_process_values(design);
     let effect_values = effect_sensitive_process_values(design);
     let planes = StatePlanes::new(design);
-    let emit = |process: &ProcessCfg| {
+    let write = |process: &ProcessCfg, function| {
         process_entry(
             context,
             module,
             design,
             process,
+            function,
+            bodies.keeps_state(process),
             &index_sites,
             &range_sites,
             (activity_values, &effect_values, &planes),
@@ -1582,17 +1577,31 @@ pub(super) fn process_entry_table<'ctx>(
             supported_values,
             &schedule_by_location,
             debug,
-        )
+        );
     };
     // A call shows whether its body can fail, so the bodies come first, each
     // after those it calls.
-    let (scheduled, bodies) = scheduled_processes(design);
-    for body in bodies {
-        emit(body);
+    let (scheduled, called) = scheduled_processes(design);
+    for body in called {
+        let function = body_function(context, module, design, body);
+        let function = function.expect("a body has a signature");
+        write(body, function);
+        shared::clear_slots(context, function);
     }
     let values = (scheduled.iter())
-        .map(|process| emit(process).as_global_value().as_pointer_value())
+        .map(|process| {
+            let entry = module.add_function(
+                &shared::entry_name(process.id),
+                (context.i8_type()).fn_type(&[context.i32_type().into()], false),
+                Some(Linkage::Internal),
+            );
+            if let Some(function) = bodies.body(context, module, process) {
+                write(process, function);
+            }
+            entry.as_global_value().as_pointer_value()
+        })
         .collect::<Vec<_>>();
+    bodies.emit_entries(context, module);
     let fallback = [pointer.const_null()];
     let initializer = pointer.const_array(if values.is_empty() {
         &fallback

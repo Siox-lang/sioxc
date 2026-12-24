@@ -49,6 +49,7 @@ mod ports;
 pub(crate) mod process;
 pub(crate) mod query;
 mod reduce;
+pub(crate) mod sensitivity;
 pub(crate) mod storage;
 
 pub(crate) use derive::derive_scheduler_forms;
@@ -68,10 +69,14 @@ pub use lower_helpers::{
 };
 pub use passes::call_fn_key;
 use passes::*;
-pub(crate) use ports::{remove_processes, share_connected_signals};
+#[cfg(feature = "llvm")]
+pub(crate) use ports::remove_processes;
+pub(crate) use ports::share_connected_signals;
 pub use process::*;
 pub use query::{read_set, IndexSite, Process, ProcessKind};
-pub(crate) use reduce::{reduce_changed_processes, reduce_processes, retarget};
+pub(crate) use reduce::reduce_processes;
+#[cfg(feature = "llvm")]
+pub(crate) use reduce::{reduce_changed_processes, retarget};
 pub use storage::companion_width;
 
 /// The resolved owner an implementation is selected by: its target's

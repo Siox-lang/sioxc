@@ -338,16 +338,20 @@ fn place_companion<'ctx>(
     }
 }
 
-/// The stage of one word of `signal`, where it is held as words.
+/// The stage of one word of a signal of `width` bits, where it is held as
+/// words, and `signal` as it takes it.
 fn word_stage<'ctx>(
     module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
     signal: SignalId,
-) -> Option<inkwell::values::FunctionValue<'ctx>> {
+    width: u32,
+) -> Option<(inkwell::values::FunctionValue<'ctx>, IntValue<'ctx>)> {
     // The words are lanes as memory holds them, the low one first only on a
     // little-endian target.
-    module
-        .get_function(&format!("sx.process.stage.word.masked.{}", signal.0))
-        .filter(|_| cfg!(target_endian = "little"))
+    let stage = module
+        .get_function(&format!("sx.process.stage.word.masked.i{width}"))
+        .filter(|_| cfg!(target_endian = "little"))?;
+    Some((stage, signal_operand(builder, signal)))
 }
 
 /// Stage `width` bits of a wide, unranged `signal` at `offset`, which lie in
@@ -367,7 +371,7 @@ fn stage_words<'ctx>(
     width: u32,
 ) -> Option<()> {
     let total = design.signal_width(signal)?;
-    let stage = word_stage(module, signal)?;
+    let stage = word_stage(module, builder, signal, total)?;
     if design.signals.get(signal.0 as usize)?.range.is_some() {
         return None;
     }
@@ -375,7 +379,8 @@ fn stage_words<'ctx>(
     let companion = match (design.meta_of.get(&signal.0), metadata) {
         (Some(&companion), Some(metadata)) => {
             let companion = SignalId(companion);
-            Some((word_stage(module, companion)?, metadata))
+            let width = design.signal_width(companion)?;
+            Some((word_stage(module, builder, companion, width)?, metadata))
         }
         _ => None,
     };
@@ -406,7 +411,7 @@ fn stage_words<'ctx>(
 fn stage_word<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
-    stage: inkwell::values::FunctionValue<'ctx>,
+    (stage, signal): (inkwell::values::FunctionValue<'ctx>, IntValue<'ctx>),
     value: IntValue<'ctx>,
     offset: IntValue<'ctx>,
     width: u32,
@@ -431,7 +436,11 @@ fn stage_word<'ctx>(
         .build_left_shift(word.const_int(low, false), bit, "process.word.mask")
         .ok()?;
     builder
-        .build_call(stage, &[lane.into(), placed.into(), mask.into()], "")
+        .build_call(
+            stage,
+            &[signal.into(), lane.into(), placed.into(), mask.into()],
+            "",
+        )
         .ok()?;
     Some(())
 }
@@ -459,8 +468,8 @@ fn stage_signal_part<'ctx>(
     let part = context
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
-    let function = module.get_function(&format!("sx.process.stage.masked.{}", signal.0))?;
-    let root = function.get_nth_param(0)?.into_int_value().get_type();
+    // An offset into a value is as wide as the value.
+    let root = offset.get_type();
     let zero = root.const_zero();
     let value = insert_dynamic_region(builder, zero, value, offset, width)?;
     let mask = insert_dynamic_region(builder, zero, part.const_all_ones(), offset, width)?;
@@ -1268,9 +1277,9 @@ pub(super) fn latch_place_range_failure<'ctx>(
         .into_int_value();
     builder.build_store(stop, stopped).ok()?;
     let fire = builder.build_and(outside, first, "pv.range.fire").ok()?;
-    let id = u64::try_from(design.signals.len() + position + 1).ok()?;
+    let id = u32::try_from(design.signals.len() + position + 1).ok()?;
     for (name, ty, fired) in [
-        ("range_error", i32, i32.const_int(id, false)),
+        ("range_error", i32, range_operand(builder, root, id)),
         ("range_value", i64, value),
         ("range_site", i32, i32.const_int(u64::from(site), false)),
     ] {

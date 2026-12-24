@@ -830,8 +830,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
                 runtime
             });
             builder.build_call(runtime, arguments, "").ok()?;
-            let called = &design.process_ir.processes[process.0 as usize].activation;
-            if matches!(called, ProcessActivation::Called { .. }) {
+            if is_called(&design.process_ir.processes[process.0 as usize]) {
                 let set = context.i32_type().const_int(1, false);
                 builder.build_store(process_stop(module), set).ok()?;
             }

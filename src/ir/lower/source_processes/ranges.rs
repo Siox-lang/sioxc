@@ -53,6 +53,99 @@ fn in_range(
     checked_range(value, span, range, true, context)
 }
 
+/// Whether `layout` declares a range of anything it holds.
+fn holds_range(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Struct { fields, .. } => fields.iter().any(|field| holds_range(&field.layout)),
+        LayoutKind::Array { element, .. } => holds_range(element),
+        _ => declared_range(layout).is_some(),
+    }
+}
+
+/// The layout of the array `value`, a group of signals included.
+fn fixed_layout(value: ProcessValueId, context: &LoweringContext<'_>) -> Option<SourceLayout> {
+    process_value_source_layout(value, context.process_ir)
+        .cloned()
+        .or_else(|| signal_group_layout(value, context))
+}
+
+/// Whether every value of layout `own` is one of `wanted`: each range
+/// `wanted` declares contains the one `own` has there.
+fn in_ranges(own: &SourceLayout, wanted: &SourceLayout) -> bool {
+    if !holds_range(wanted) {
+        return true;
+    }
+    match (&own.kind, &wanted.kind) {
+        (LayoutKind::Struct { fields: own, .. }, LayoutKind::Struct { fields, .. }) => {
+            own.len() == fields.len()
+                && (own.iter().zip(fields))
+                    .all(|(own, field)| in_ranges(&own.layout, &field.layout))
+        }
+        (LayoutKind::Array { element: own, .. }, LayoutKind::Array { element, .. }) => {
+            in_ranges(own, element)
+        }
+        _ => match (declared_range(own), declared_range(wanted)) {
+            (Some(own), Some(wanted)) => own.0 >= wanted.0 && own.1 <= wanted.1,
+            _ => false,
+        },
+    }
+}
+
+/// The fixed array `value` as the list of its elements.
+fn elements_read(value: ProcessValueId, context: &mut LoweringContext<'_>) -> ProcessValueId {
+    let node = &context.process_ir.values[value.0 as usize];
+    let (span, bit_width) = (node.span, node.bit_width);
+    let Some(ty @ crate::types::Ty::Array { len, .. }) = node.ty.clone() else {
+        return value;
+    };
+    let crate::types::Ty::Array { elem, .. } = &ty else {
+        return value;
+    };
+    if len == 0 || matches!(node.kind, ProcessValueKind::Array(_)) {
+        return value;
+    }
+    let layout = fixed_layout(value, context);
+    let (labels, element) = match layout.as_ref().map(|layout| &layout.kind) {
+        Some(LayoutKind::Array {
+            range: Some(range),
+            element,
+        }) => (
+            crate::ir::loop_range(range.left, range.right),
+            Some((**element).clone()),
+        ),
+        _ => ((0..i64::from(len)).collect(), None),
+    };
+    let elements = (labels.into_iter())
+        .map(|label| {
+            let index = push_value(
+                span,
+                Some(crate::types::Ty::Integer),
+                Some(64),
+                ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
+                context,
+            );
+            let kind = ProcessValueKind::Index { base: value, index };
+            let width = bit_width.map(|width| width / len);
+            let read = push_value(span, Some((**elem).clone()), width, kind, context);
+            context.process_ir.value_layouts[read.0 as usize] = element.clone();
+            read
+        })
+        .collect();
+    // The list has whole integers, also of a signal that keeps them in the
+    // bits of their range.
+    let list_width = ty.bit_width().or(bit_width);
+    let list = push_value(
+        span,
+        Some(ty),
+        list_width,
+        ProcessValueKind::Array(elements),
+        context,
+    );
+    context.process_ir.value_layouts[list.0 as usize] =
+        layout.filter(|layout| layout.packed_width() == list_width);
+    list
+}
+
 /// `value` as a place of `layout` takes it: the parts of a literal and a
 /// scalar are each checked against the range declared for them.
 pub(super) fn laid_out(
@@ -62,6 +155,9 @@ pub(super) fn laid_out(
 ) -> ProcessValueId {
     if let Some(range) = declared_range(layout) {
         return in_range(value, range, context);
+    }
+    if !holds_range(layout) {
+        return value;
     }
     let mut kind = context.process_ir.values[value.0 as usize].kind.clone();
     let mut changed = false;
@@ -92,6 +188,31 @@ pub(super) fn laid_out(
                 }
             }
         }
+        // A literal of a runtime array is made from a fixed one.
+        (
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::ArrayFrom,
+                arguments,
+            },
+            LayoutKind::Array { range: None, .. },
+        ) => {
+            // It may be in a variable of its own by now.
+            let mut elements = elements_read(arguments[0], context);
+            part(&mut elements, layout, context);
+            arguments[0] = elements;
+        }
+        (ProcessValueKind::InlineCall { operand, .. }, _) => part(operand, layout, context),
+        // Another array: each element, unless its own type has the range.
+        (_, LayoutKind::Array { range: Some(_), .. }) => {
+            if fixed_layout(value, context).is_some_and(|own| in_ranges(&own, layout)) {
+                return value;
+            }
+            let elements = elements_read(value, context);
+            if elements == value {
+                return value;
+            }
+            return laid_out(elements, layout, context);
+        }
         _ => return value,
     }
     if !changed {
@@ -121,6 +242,87 @@ pub(super) fn declared(
     match layout {
         Some(layout) => laid_out(value, &layout, context),
         None => value,
+    }
+}
+
+/// `value` as an element of the runtime array `handle` holds.
+pub(super) fn stored(
+    handle: ProcessValueId,
+    value: ProcessValueId,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    match element_layout(handle, process, context) {
+        Some(element) => laid_out(value, &element, context),
+        None => value,
+    }
+}
+
+/// `value` as the part `place` of an element of the runtime array `handle`
+/// takes it.
+pub(super) fn stored_part(
+    handle: ProcessValueId,
+    (place, element): (ProcessValueId, ProcessValueId),
+    value: ProcessValueId,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    fn part(
+        place: ProcessValueId,
+        element: ProcessValueId,
+        layout: SourceLayout,
+        context: &LoweringContext<'_>,
+    ) -> Option<SourceLayout> {
+        if place == element {
+            return Some(layout);
+        }
+        match &context.process_ir.values[place.0 as usize].kind {
+            ProcessValueKind::Field { base, field } => {
+                match part(*base, element, layout, context)?.kind {
+                    LayoutKind::Struct { fields, .. } => (fields.into_iter())
+                        .find(|declared| declared.name == *field)
+                        .map(|declared| declared.layout),
+                    _ => None,
+                }
+            }
+            ProcessValueKind::Index { base, .. } => {
+                match part(*base, element, layout, context)?.kind {
+                    LayoutKind::Array { element, .. } => Some(*element),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    let declared = element_layout(handle, process, context)
+        .and_then(|layout| part(place, element, layout, context));
+    match declared {
+        Some(layout) => laid_out(value, &layout, context),
+        None => value,
+    }
+}
+
+/// The layout the runtime array `handle` declares for its elements. That of
+/// an array in another is found from the outer one: the inner handle's own
+/// is of its checked type, which has no ranges.
+fn element_layout(
+    handle: ProcessValueId,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<SourceLayout> {
+    let layout = match &context.process_ir.values.get(handle.0 as usize)?.kind {
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringIndex,
+            arguments,
+        } => element_layout(arguments[0], process, context)?,
+        _ => operand_source_layout(handle, process, context)?,
+    };
+    match layout.kind {
+        LayoutKind::Array {
+            range: None,
+            element,
+        } => Some(*element),
+        _ => None,
     }
 }
 

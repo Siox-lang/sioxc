@@ -21,48 +21,38 @@ use std::collections::HashMap;
 
 use inkwell::basic_block::BasicBlock;
 use inkwell::module::Module;
-use inkwell::types::AnyTypeEnum;
+use inkwell::types::{AnyTypeEnum, BasicTypeEnum, IntType};
 use inkwell::values::{
     AnyValueEnum, AsValueRef, BasicValue, FunctionValue, GlobalValue, InstructionOpcode,
-    InstructionValue, Operand,
+    InstructionValue, Operand, PointerValue,
 };
 
-use super::names::{
-    local_meta_name, local_state_name, loop_active_name, loop_cursor_name, loop_end_name,
-    loop_iterable_meta_name, loop_iterable_name,
-};
+use super::state::process_state;
 use siox::ir::Design;
 
 /// Make every process local, and every loop's state, that no activation
 /// reads before writing an `alloca` of its process function.
 pub(in crate::llvm) fn promote_activation_locals(module: &Module<'_>, design: &Design) {
     for process in &design.process_ir.processes {
-        for local in &process.locals {
-            for name in [
-                local_state_name(process.id, local.id),
-                local_meta_name(process.id, local.id),
-            ] {
-                if let Some(global) = module.get_global(&name) {
-                    promote(module, global);
-                }
-            }
-        }
-        // A `for` loop's state is the process's own the same way: a loop
-        // no `await` interrupts starts over in each activation.
-        for block in &process.blocks {
-            for name in [
-                loop_active_name(process.id, block.id),
-                loop_cursor_name(process.id, block.id),
-                loop_end_name(process.id, block.id),
-                loop_iterable_name(process.id, block.id),
-                loop_iterable_meta_name(process.id, block.id),
-            ] {
-                if let Some(global) = module.get_global(&name) {
-                    promote(module, global);
-                }
+        for (name, _) in process_state(design, process) {
+            if let Some(global) = module.get_global(&name) {
+                promote(module, global);
             }
         }
     }
+}
+
+/// Whether `body` may read `slot`, its own, before it writes it, or uses it
+/// any way that does not tell.
+pub(super) fn read_before_written<'ctx>(
+    body: FunctionValue<'ctx>,
+    slot: PointerValue<'ctx>,
+    ty: BasicTypeEnum<'ctx>,
+) -> bool {
+    let BasicTypeEnum::IntType(ty) = ty else {
+        return true;
+    };
+    accesses(slot, ty).is_none_or(|uses| read_on_entry(body, &uses))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,23 +71,19 @@ fn user_instruction(user: AnyValueEnum<'_>) -> Option<InstructionValue<'_>> {
     }
 }
 
-/// Make `global` an `alloca` of the one function that reads it, when no
-/// activation reads a value an earlier one left.
-fn promote<'ctx>(module: &Module<'ctx>, global: GlobalValue<'ctx>) {
-    let AnyTypeEnum::IntType(ty) = global.get_value_type() else {
-        return;
-    };
-    let pointer = global.as_pointer_value();
+/// Every use of `pointer`, to a `ty`, as its instruction and what it does.
+/// `None` when one is not a plain load or store.
+fn accesses<'ctx>(
+    pointer: PointerValue<'ctx>,
+    ty: IntType<'ctx>,
+) -> Option<Vec<(InstructionValue<'ctx>, Access)>> {
     let address = pointer.as_value_ref();
     let is_global = |operand: Option<Operand<'_>>| matches!(operand, Some(Operand::Value(value)) if value.as_value_ref() == address);
-    // Every use, as its instruction and what it does.
     let mut uses = Vec::new();
     let mut next = pointer.get_first_use();
     while let Some(edge) = next {
         next = edge.get_next_use();
-        let Some(instruction) = user_instruction(edge.get_user()) else {
-            return;
-        };
+        let instruction = user_instruction(edge.get_user())?;
         let access = match instruction.get_opcode() {
             InstructionOpcode::Load if is_global(instruction.get_operand(0)) => Access::Read,
             InstructionOpcode::Store
@@ -117,10 +103,23 @@ fn promote<'ctx>(module: &Module<'ctx>, global: GlobalValue<'ctx>) {
                     Access::Read
                 }
             }
-            _ => return,
+            _ => return None,
         };
         uses.push((instruction, access));
     }
+    Some(uses)
+}
+
+/// Make `global` an `alloca` of the one function that reads it, when no
+/// activation reads a value an earlier one left.
+fn promote<'ctx>(module: &Module<'ctx>, global: GlobalValue<'ctx>) {
+    let AnyTypeEnum::IntType(ty) = global.get_value_type() else {
+        return;
+    };
+    let pointer = global.as_pointer_value();
+    let Some(uses) = accesses(pointer, ty) else {
+        return;
+    };
     // The one function that reads it.
     let mut readers = uses
         .iter()
