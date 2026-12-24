@@ -564,13 +564,11 @@ fn process_value_at_built<'ctx>(
         return Some(parameter);
     }
     let natural_width = value.bit_width?;
-    // The source wrapper is transparent to shared-function lowering; debug
-    // metadata is attached directly to that same shared native body.
-    if let Some(call) = design.process_ir.call_of(id) {
+    if matches!(value.kind, ProcessValueKind::SharedCall { .. }) {
         let narrow_integer = width > natural_width
             && natural_width < 64
             && matches!(value.ty, Some(siox::types::Ty::Integer));
-        if !narrow_integer && shared_call_eligible(design, call, cache.meta_free) {
+        if !narrow_integer {
             let result = process_value(
                 context,
                 module,

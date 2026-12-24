@@ -213,12 +213,7 @@ fn process_value_in_layout_built<'ctx>(
     let value = design.process_ir.values.get(id.0 as usize)?;
     let _location = debug::ValueLocationGuard::new(builder, cache, value.span);
     // A shared call already has the layout's representation at its width.
-    if value.bit_width == Some(width)
-        && design
-            .process_ir
-            .call_of(id)
-            .is_some_and(|call| shared_call_eligible(design, call, cache.meta_free))
-    {
+    if value.bit_width == Some(width) && matches!(value.kind, ProcessValueKind::SharedCall { .. }) {
         return process_value(
             context,
             module,
@@ -994,10 +989,8 @@ fn process_value_built<'ctx>(
     if let Some(active) = active.filter(|_| {
         matches!(
             value.kind,
-            ProcessValueKind::ForeignCall { .. }
-                | ProcessValueKind::HostCall { .. }
-                | ProcessValueKind::Call { .. }
-        )
+            ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
+        ) || selected_call(design, &value.kind)
     }) {
         if let Some(value) = cache.evaluated_calls.get(&(id, Some(active))).copied() {
             return Some(value);
@@ -1063,27 +1056,20 @@ fn process_value_built<'ctx>(
         cache.insert_emitted(cache_key, result);
         return Some(result);
     }
-    // A large function body, expanded here, may call its shared copy; a
-    // recursive call is that call itself. Under a selection's activity it
-    // ran inside the guarded branch above.
-    if let Some(call) = design.process_ir.call_of(id) {
-        if let Some(result) = shared_call(
+    let emitted = match &value.kind {
+        ProcessValueKind::Parameter { .. } => cache.parameters.get(&id).copied()?,
+        // One to make only where it is selected ran inside the guarded
+        // branch above.
+        ProcessValueKind::SharedCall { .. } => shared_call(
             context,
             module,
             builder,
             design,
-            call,
+            id,
             active,
             index_sites,
             cache,
-        ) {
-            cache.insert_emitted(cache_key, result);
-            debug::capture_value(builder, design, cache, id, result);
-            return Some(result);
-        }
-    }
-    let emitted = match &value.kind {
-        ProcessValueKind::Parameter { .. } => cache.parameters.get(&id).copied()?,
+        )?,
         ProcessValueKind::Number(ProcessNumber::Integer(words))
         | ProcessValueKind::BitString { words, .. } => ty.const_int_arbitrary_precision(words),
         ProcessValueKind::Number(ProcessNumber::Real(bits)) => ty.const_int(*bits, false),

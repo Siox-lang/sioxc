@@ -180,6 +180,8 @@ pub struct CompileRequest {
     /// and emit it as `emit` asks: `--test --emit ir` prints the testbench's
     /// Process IR. A test executable or test plan builds it regardless.
     pub tests: bool,
+    /// Which functions native code calls and which it runs in place.
+    pub calls: crate::ir::Calls,
 }
 
 impl CompileRequest {
@@ -200,7 +202,14 @@ impl CompileRequest {
             cfg: Vec::new(),
             library: false,
             tests: false,
+            calls: Default::default(),
         }
+    }
+
+    /// Call functions, or run them in place, by `calls`.
+    pub fn with_calls(mut self, calls: crate::ir::Calls) -> Self {
+        self.calls = calls;
+        self
     }
 
     /// Build the design a test executable runs, whatever is emitted.
@@ -1164,6 +1173,16 @@ impl Compiler {
             }
         }
 
+        #[cfg(feature = "llvm")]
+        if let Some(design) = result.design.as_mut() {
+            if let Err(error) = crate::llvm::choose_calls(design, request.calls, request.debug) {
+                result.failure = Some(CompileFailure::new(
+                    FailureKind::Validation,
+                    format!("cannot derive hardware scheduling forms from Process IR: {error}"),
+                ));
+                return result;
+            }
+        }
         match request.emit {
             Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug, request.tests),
             Emit::Object { .. } => {

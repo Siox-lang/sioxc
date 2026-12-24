@@ -1425,6 +1425,36 @@ slice or an element of a test's storage.
 A test that relied on a connection keeping its first value sees the new one.
 The corpus had one, `entity_alias_connections_test`.
 
+### 2026-12-24 — Claude — one step chooses which functions are called
+
+`feat/inline-choice`, on top of `feat/test-wiring`. Lowering still expands
+every call of a value function, and that is what the hardware means. Which of
+them native code calls is chosen in one place now, `src/llvm/calls.rs`, on the
+finished design after everything else has read it: a function with one call
+runs in place, the others are called, and `#[inline(never)]` is always called.
+The backend decided it per value while emitting.
+
+A chosen call is a value of its own (`ProcessValueKind::SharedCall`), and what
+is no longer read is dropped before the backend's analyses.
+`ProcessIr::calls` is empty from there on. `--calls in-place|called` (hidden)
+forces the choice either way, to check that no result depends on it. A debug
+build calls every function it can.
+
+Functions with loops or an `await` are still expanded while their process is
+built.
+
+A shared function that can fail (`a / b`) ran wherever its value was built,
+selected or not: `if b == 0 { return -7; } return divided(a, b);` failed on a
+division by zero. The caller takes the failure out of the call and latches it
+as a check of its own (`Check::Called`), under the activity that selects it.
+A guarded call would be rebuilt on every path that reaches it, which has no
+end for std's wide floats (#538). A check that is constantly false is no
+longer emitted.
+
+A result nothing reads (`abs(-3);`, a `c_int`) lost its width in this step: its
+local had it from a value that is now dropped, and the call did not lower. Such
+a local is as wide as what it is declared with.
+
 ## 2026-12-24 - Bob: calls shared by a tuple comparison go with their attempt
 
 `draw() == (a, a) and draw() == (b, b)` crashed the compiler, and a third one

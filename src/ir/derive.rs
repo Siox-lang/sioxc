@@ -369,6 +369,7 @@ fn digital_expr(ir: &ProcessIr, id: ProcessValueId) -> Result<Expr, String> {
             | ProcessValueKind::CheckedIndex { .. }
             | ProcessValueKind::Select { .. }
             | ProcessValueKind::MetaCompare { .. }
+            | ProcessValueKind::SharedCall { .. }
             | ProcessValueKind::ForeignCall { .. } => {}
             ProcessValueKind::Signal { signals: ids, .. } if ids.len() == 1 => {
                 if signals.insert(ids[0]) {

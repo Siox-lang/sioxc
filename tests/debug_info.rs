@@ -2278,11 +2278,6 @@ for context, actual in seen.items():
                     compilation.failure
                 );
                 let ir = &compilation.design.as_ref().unwrap().process_ir;
-                let used = ir
-                    .calls
-                    .iter()
-                    .map(|call| call.function)
-                    .collect::<std::collections::HashSet<_>>();
                 let mut seen = std::collections::HashSet::new();
                 let mut shared_formats = std::collections::HashSet::new();
                 for (index, value) in ir.values.iter().enumerate() {
@@ -2293,9 +2288,8 @@ for context, actual in seen.items():
                         source.name.as_str(),
                         "std::float::from" | "std::fixed::from"
                     ) || (source.call == source.function
-                        && !ir.functions.iter().any(|function| {
-                            function.result.0 as usize == index && used.contains(&function.id)
-                        }))
+                        && !(ir.functions.iter())
+                            .any(|function| function.result.0 as usize == index))
                     {
                         continue;
                     }

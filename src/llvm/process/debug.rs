@@ -155,7 +155,10 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         let mut value_effects = Vec::with_capacity(design.process_ir.values.len());
         let mut uses = vec![0u8; design.process_ir.values.len()];
         for value in &design.process_ir.values {
-            let mut activity = matches!(value.kind, ProcessValueKind::InlineCall { .. });
+            let mut activity = matches!(
+                value.kind,
+                ProcessValueKind::InlineCall { .. } | ProcessValueKind::SharedCall { .. }
+            );
             let mut effects = matches!(
                 value.kind,
                 ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
@@ -182,7 +185,11 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             .iter()
             .enumerate()
             .filter(|(index, value)| {
-                uses[*index] > 1 && matches!(value.kind, ProcessValueKind::InlineCall { .. })
+                uses[*index] > 1
+                    && matches!(
+                        value.kind,
+                        ProcessValueKind::InlineCall { .. } | ProcessValueKind::SharedCall { .. }
+                    )
             })
             .map(|(index, _)| ProcessValueId(index as u32))
             .chain(aggregate_returns.keys().copied())

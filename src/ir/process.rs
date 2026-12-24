@@ -68,8 +68,9 @@ pub struct ProcessIr {
 }
 
 /// `value`, an inlined function body, is also `function(arguments)`. The
-/// expanded value defines the meaning; a backend may emit the call instead
-/// wherever the two are interchangeable.
+/// expanded value defines the meaning; the native backend may make the call
+/// instead wherever the two are interchangeable, as a
+/// [`ProcessValueKind::SharedCall`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessCall {
     /// The expanded result at the call site.
@@ -78,6 +79,19 @@ pub struct ProcessCall {
     pub function: ProcessFunctionId,
     /// Arguments in [`ProcessFunction::parameters`] order.
     pub arguments: Vec<ProcessValueId>,
+}
+
+/// How the native backend runs the calls it can make or run in place. What a
+/// design does never depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Calls {
+    /// By how often each function is called.
+    #[default]
+    Chosen,
+    /// Run every function in place that can be.
+    InPlace,
+    /// Call every function that can be.
+    Called,
 }
 
 /// One shared copy of a pure value function, specialized for one set of
@@ -96,6 +110,12 @@ pub struct ProcessFunction {
     pub parameters: Vec<ProcessValueId>,
     /// The body's result.
     pub result: ProcessValueId,
+    /// Whether the source asks for calls of it (`#[inline(never)]`).
+    pub never_inline: bool,
+    /// Whether it calls itself. Known once the calls are chosen.
+    pub recursive: bool,
+    /// Whether running it may fail (`a / b`). Known once the calls are chosen.
+    pub fails: bool,
 }
 
 /// Persistent state declared in a test entity implementation.
@@ -1186,6 +1206,15 @@ pub enum ProcessValueKind {
         /// Position in [`ProcessFunction::parameters`].
         index: u32,
     },
+    /// A call of a shared function, chosen over the copy expanded there.
+    /// Before the native backend chooses, a value that can be one is listed
+    /// in [`ProcessIr::calls`] instead.
+    SharedCall {
+        /// The function called.
+        function: ProcessFunctionId,
+        /// Arguments in [`ProcessFunction::parameters`] order.
+        arguments: Vec<ProcessValueId>,
+    },
     /// A function, method, intrinsic, or conversion call.
     Call {
         /// Callable value or method field.
@@ -1476,15 +1505,6 @@ pub(crate) fn arena_constant_integer_with_layouts(
 }
 
 impl ProcessIr {
-    /// The shared-function call `value` also is, if lowering recorded one.
-    /// [`Self::calls`] is sorted by value once lowering completes.
-    pub fn call_of(&self, value: ProcessValueId) -> Option<&ProcessCall> {
-        self.calls
-            .binary_search_by_key(&value.0, |call| call.value.0)
-            .ok()
-            .map(|index| &self.calls[index])
-    }
-
     /// First-seen distinct signal reads of one canonical value graph. Walk
     /// arena identities once rather than recursively expanding a shared DAG.
     /// Malformed dependencies fail closed even before Design validation.
@@ -2256,29 +2276,28 @@ impl ProcessIr {
                 .get(value.0 as usize)
                 .and_then(|value| value.bit_width)
         };
-        for call in &self.calls {
+        let made =
+            (self.values.iter().enumerate()).filter_map(|(index, value)| match &value.kind {
+                ProcessValueKind::SharedCall {
+                    function,
+                    arguments,
+                } => Some((ProcessValueId(index as u32), *function, arguments)),
+                _ => None,
+            });
+        let possible = (self.calls.iter()).map(|call| (call.value, call.function, &call.arguments));
+        for (value, function, arguments) in possible.chain(made) {
             // Arguments are passed at their parameter's width, never narrower.
-            let consistent = self
-                .functions
-                .get(call.function.0 as usize)
-                .is_some_and(|callee| {
-                    call.value.0 < value_count
-                        && call
-                            .arguments
-                            .iter()
-                            .all(|argument| argument.0 < call.value.0)
-                        && callee.parameters.len() == call.arguments.len()
-                        && callee
-                            .parameters
-                            .iter()
-                            .zip(&call.arguments)
-                            .all(|(parameter, argument)| width(parameter) >= width(argument))
-                        && width(&callee.result) == width(&call.value)
-                });
+            let consistent = (self.functions.get(function.0 as usize)).is_some_and(|callee| {
+                value.0 < value_count
+                    && arguments.iter().all(|argument| argument.0 < value.0)
+                    && callee.parameters.len() == arguments.len()
+                    && (callee.parameters.iter().zip(arguments))
+                        .all(|(parameter, argument)| width(parameter) >= width(argument))
+                    && width(&callee.result) == width(&value)
+            });
             if !consistent {
                 issues.push(format!(
-                    "process value {:?} records an inconsistent call of {:?}",
-                    call.value, call.function
+                    "process value {value:?} records an inconsistent call of {function:?}"
                 ));
             }
         }
@@ -2664,7 +2683,8 @@ fn try_for_each_process_value_dependency(
             arguments.iter().try_for_each(|id| visit(*id))
         }
         ProcessValueKind::ForeignCall { arguments, .. }
-        | ProcessValueKind::HostCall { arguments, .. } => {
+        | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::SharedCall { arguments, .. } => {
             arguments.iter().try_for_each(|id| visit(*id))
         }
         ProcessValueKind::Format { parts } => parts.iter().try_for_each(|part| match part {
@@ -2756,7 +2776,8 @@ pub(crate) fn remap_process_value_dependencies(
             arguments.iter_mut().for_each(remap);
         }
         ProcessValueKind::ForeignCall { arguments, .. }
-        | ProcessValueKind::HostCall { arguments, .. } => arguments.iter_mut().for_each(remap),
+        | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::SharedCall { arguments, .. } => arguments.iter_mut().for_each(remap),
         ProcessValueKind::Format { parts } => {
             for part in parts {
                 if let ProcessFormatPart::Value { value, .. } = part {

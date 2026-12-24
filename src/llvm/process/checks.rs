@@ -39,6 +39,12 @@ pub(super) enum Check<'ctx> {
         kind: ArithmeticFailure,
         span: siox::diag::Span,
     },
+    /// A call whose arithmetic failed where `failed` holds, at `site`.
+    Called {
+        failed: IntValue<'ctx>,
+        site: IntValue<'ctx>,
+        kind: IntValue<'ctx>,
+    },
 }
 
 /// The checks of one cache: the values that hold checks and no effect, and
@@ -333,6 +339,12 @@ impl<'ctx> ProcessValueCache<'ctx, '_> {
         check: Check<'ctx>,
         active: Option<IntValue<'ctx>>,
     ) -> Option<()> {
+        // `x % 2`: the divisor is not 0.
+        if let Check::Arithmetic { failed, .. } = check {
+            if failed.get_zero_extended_constant() == Some(0) {
+                return Some(());
+            }
+        }
         let Some(deferred) = self.deferred.as_ref().filter(|_| self.deferring(id)) else {
             return latch(context, module, builder, design, check, active);
         };
@@ -446,6 +458,9 @@ fn latch<'ctx>(
         } => latch_index_failure(context, module, builder, valid, offending, active, site),
         Check::Arithmetic { failed, kind, span } => {
             latch_arithmetic_failure(context, module, builder, design, failed, kind, active, span)
+        }
+        Check::Called { failed, site, kind } => {
+            record_arithmetic_failure(context, module, builder, failed, [site, kind], active)
         }
     }
 }

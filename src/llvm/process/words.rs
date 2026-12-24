@@ -575,14 +575,14 @@ fn contextual(design: &Design, id: ProcessValueId, at: u32) -> bool {
         value.ty,
         Some(siox::types::Ty::Array { family: Some(_), len, .. }) if len == natural
     );
-    design.process_ir.call_of(id).is_some()
-        || match value.kind {
-            ProcessValueKind::Binary { .. } => !sized_vector,
-            ProcessValueKind::Unary { .. }
-            | ProcessValueKind::Select { .. }
-            | ProcessValueKind::InlineCall { .. } => true,
-            _ => false,
-        }
+    match value.kind {
+        ProcessValueKind::SharedCall { .. } => true,
+        ProcessValueKind::Binary { .. } => !sized_vector,
+        ProcessValueKind::Unary { .. }
+        | ProcessValueKind::Select { .. }
+        | ProcessValueKind::InlineCall { .. } => true,
+        _ => false,
+    }
 }
 
 /// How many low bits `id` read at `at` bits can have set, when that is known.
@@ -731,8 +731,7 @@ impl<'ctx> Reader<'_, 'ctx> {
             && low.checked_add(width)? <= at
             && emitted.is_none()
             && cache.debug.is_none()
-            && !cache.parameters.contains_key(&id)
-            && design.process_ir.call_of(id).is_none();
+            && !cache.parameters.contains_key(&id);
         if follow {
             let next = depth - 1;
             if at < natural {
@@ -955,7 +954,6 @@ fn placed_element(
     };
     let natural = value.bit_width?;
     if natural > width
-        || design.process_ir.call_of(id).is_some()
         || (natural < width && !contextual(design, id, width))
         || !run_time_amount(design, right, width)
     {
