@@ -1,4 +1,4 @@
-//! The reduction (`docs/proposals/one-pipeline.md`, step 1): a testbench's
+//! The reduction: a testbench's
 //! control flow, simplified by what its source fixes before it runs.
 //!
 //! The simulation runs a process as the code it is, as GHDL and NVC do, and

@@ -1,5 +1,5 @@
 //! An element at a run-time position of a wide value is read and written a
-//! 64-bit word at a time (step 5 of `docs/proposals/packed-storage.md`): only
+//! 64-bit word at a time: only
 //! the word that holds it, and the next when it can reach into that one.
 //!
 //! Both engines read and write element `i` of an `unsigned<W>` and a

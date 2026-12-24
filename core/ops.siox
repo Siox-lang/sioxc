@@ -1,6 +1,6 @@
 module core::ops;
 
-// The hooks expression syntax dispatches to (proposals/core-std.md), as
+// The hooks expression syntax dispatches to, as
 // rustc's `core::ops`: operators, literal affixes, indexing and ranges, plus
 // the hooks rustc has no counterpart for: conditions (`Boolean`),
 // parallel-driver resolution (`Resolve`) and packed logic (`LogicEncoding`).

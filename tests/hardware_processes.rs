@@ -1,5 +1,5 @@
 //! Every process and concurrent statement of the hardware is simulated as a
-//! procedural process, as a testbench's are (docs/proposals/one-pipeline.md).
+//! procedural process, as a testbench's are.
 //! Each design here runs at a form that path had to learn: several
 //! processes driving one resolved signal, the elements a process leaves
 //! unwritten, an `inout` port sharing its parent's net, an element's
