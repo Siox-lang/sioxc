@@ -1184,6 +1184,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                         width,
                         domain,
                         nominal: None,
+                        owner: None,
                         value_range: None,
                     },
                 };

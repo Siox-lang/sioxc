@@ -11,94 +11,158 @@
 //! so later stages only ever see system attributes (`x::high + 1`).
 
 use super::*;
-use crate::syntax::walk::{walk_expr, walk_item, walk_type};
+use crate::syntax::walk::{walk_expr, walk_item};
 
-impl Checker<'_> {
-    /// The type attribute `name` that `base`'s type declares, with its owner
-    /// key. `Self` is the implementation being checked.
+impl<'a> Checker<'a> {
+    pub(super) fn type_attr_decl_owner(&self, ty: &Type) -> Option<DefId> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let mut head = normalized.as_ref();
+        loop {
+            match head {
+                Type::Generic { base, .. } | Type::Indexed { base, .. } => head = base.as_ref(),
+                Type::Path(path) | Type::View { view: path, .. } => {
+                    let owner = self
+                        .resolved
+                        .resolved(path.span)
+                        .or_else(|| self.resolved.declared(path.span))?;
+                    return matches!(
+                        self.resolved.kind_of(owner),
+                        Some(
+                            DefKind::Builtin
+                                | DefKind::Struct
+                                | DefKind::Enum
+                                | DefKind::View
+                                | DefKind::Entity
+                        )
+                    )
+                    .then_some(owner);
+                }
+                Type::Tuple { .. } => return None,
+            }
+        }
+    }
+
+    fn type_attr_owner(&self, receiver: &Ty) -> Option<DefId> {
+        match receiver {
+            Ty::Named(owner, _) => Some(*owner),
+            Ty::Array {
+                family: Some(family),
+                ..
+            } => Some(*family),
+            Ty::Integer => self.resolved.builtin("integer"),
+            Ty::Natural => self.resolved.builtin("natural"),
+            Ty::Real => self.resolved.builtin("real"),
+            Ty::Char => self.resolved.builtin("Char"),
+            _ => None,
+        }
+    }
+
+    /// Borrow the original declaration whose impl matches the applied receiver.
+    pub(super) fn select_type_attr(
+        &self,
+        receiver: &Ty,
+        name: &str,
+    ) -> Option<(DefId, &'a AttrDecl, Ty)> {
+        let owner = self.type_attr_owner(receiver)?;
+        let mut applicable = self
+            .type_attrs
+            .get(&(owner, name.to_owned()))?
+            .iter()
+            .filter_map(|contract| {
+                self.with_impl_scope(receiver, contract.implementation, || {
+                    self.ast_ty(&contract.declaration.ty)
+                })
+                .map(|ty| (owner, contract.declaration, ty))
+            });
+        let selected = applicable.next()?;
+        applicable.next().is_none().then_some(selected)
+    }
+
+    /// A named type qualifier and a value receiver share the same selection.
     pub(super) fn type_attr(
         &self,
         base: &Expr,
         name: &str,
         sym: &HashMap<String, Ty>,
-    ) -> Option<(String, &AttrDecl)> {
-        let owner = match base {
+    ) -> Option<(DefId, &'a AttrDecl, Ty)> {
+        self.select_type_attr(&self.type_attr_receiver(base, sym)?, name)
+    }
+
+    pub(super) fn type_attr_receiver(&self, base: &Expr, sym: &HashMap<String, Ty>) -> Option<Ty> {
+        if let Some(written) = self.written_type_base(base) {
+            return Some(self.ast_ty(&written));
+        }
+        Some(match base {
             Expr::Path(path) if matches!(path.segments.as_slice(), [s] if s.text == "Self") => {
-                self.current_impl_owner.borrow().clone()?
+                self.current_impl_target.borrow().clone()?
             }
             // `Packet::total_bytes`: a type named by its path declares it,
             // where read as a value the name had no type (#606).
             Expr::Path(path)
                 if self
-                    .type_key(&Type::Path(path.clone()))
-                    .is_some_and(|key| self.type_attrs.contains_key(&(key, name.to_string()))) =>
+                    .type_attr_decl_owner(&Type::Path(path.clone()))
+                    .is_some() =>
             {
-                self.type_key(&Type::Path(path.clone()))?
+                self.ast_ty(&Type::Path(path.clone()))
             }
-            _ => self.ty_head(&self.type_of(base, sym))?,
-        };
-        let declaration = self.type_attrs.get(&(owner.clone(), name.to_string()))?;
-        Some((owner, declaration))
+            _ => self.type_of(base, sym),
+        })
     }
 
     /// Record a read of a type attribute for expansion, after checking that
     /// a private one is read inside its own type's implementation.
-    /// A read on an applied type (`Box1<16>::w`) has the type's value
-    /// parameters written in: `= W` reads 16 (#893).
     pub(super) fn check_type_attr_read(
         &mut self,
-        owner: &str,
+        owner: DefId,
         declaration: &AttrDecl,
         span: Span,
-        on: Option<&Ty>,
+        receiver: Option<&Ty>,
     ) {
-        if !declaration.is_pub && self.current_impl_owner.borrow().as_deref() != Some(owner) {
+        let current = self
+            .current_impl_target
+            .borrow()
+            .as_ref()
+            .and_then(|ty| self.type_attr_owner(ty));
+        if !declaration.is_pub && current != Some(owner) {
             self.error_with_help(
                 codes::PRIVATE_MEMBER,
                 span,
                 format!(
                     "type attribute `::{}` is private to `{}`",
                     declaration.name.text,
-                    self.key_leaf(owner)
+                    self.resolved
+                        .def(owner)
+                        .map_or("<unknown>", |definition| definition.name.as_str())
                 ),
                 "declare it `pub attr` to read it outside the type's implementation".to_string(),
             );
         }
         if let Some(value) = &declaration.default {
             let mut value = value.clone();
-            if let (Some(Ty::Named(_, arguments)), Some(params)) =
-                (on, self.struct_params.get(owner))
-            {
-                let bound: HashMap<&str, i128> = params
-                    .iter()
-                    .zip(arguments)
-                    .filter_map(|(name, argument)| match argument {
-                        Ty::Value(v) => Some((name.as_str(), *v)),
-                        _ => None,
-                    })
-                    .collect();
-                crate::syntax::walk::walk_expr(&mut value, &mut |e| {
-                    if let Expr::Path(path) = e {
-                        if let [name] = path.segments.as_slice() {
-                            if let Some(v) = bound.get(name.text.as_str()) {
-                                let at = path.span;
-                                let magnitude = Expr::Int {
-                                    text: v.unsigned_abs().to_string(),
-                                    span: at,
-                                };
-                                *e = if *v < 0 {
-                                    Expr::Unary {
-                                        op: UnOp::Neg,
-                                        rhs: Box::new(magnitude),
-                                        span: at,
-                                    }
-                                } else {
-                                    magnitude
-                                };
+            if let Some((receiver, contract)) = receiver.zip(
+                self.type_attrs
+                    .get(&(owner, declaration.name.text.clone()))
+                    .and_then(|contracts| {
+                        contracts
+                            .iter()
+                            .find(|contract| std::ptr::eq(contract.declaration, declaration))
+                    }),
+            ) {
+                self.with_impl_scope(receiver, contract.implementation, || {
+                    let bound = self.value_bindings.borrow();
+                    walk_expr(&mut value, &mut |expression| {
+                        if let Expr::Path(path) = expression {
+                            if let Some(number) = self
+                                .resolved
+                                .resolved(path.span)
+                                .and_then(|id| bound.get(&id))
+                                .and_then(|value| value.0.integer())
+                            {
+                                *expression = integer_literal(number, path.span);
                             }
                         }
-                    }
-                    true
+                        true
+                    });
                 });
             }
             self.type_attr_reads.insert(span, value);
@@ -111,7 +175,11 @@ impl Checker<'_> {
         let name = declaration.name.text.as_str();
         let taken = if SYS_ATTRS.contains(&name) || PHASE2_ATTRS.contains(&name) {
             Some("a system attribute")
-        } else if self.attr_value_kinds.contains_key(name) {
+        } else if self
+            .resolved
+            .resolved(declaration.name.span)
+            .is_some_and(|id| self.attr_value_kinds.contains_key(&id))
+        {
             Some("a declared metadata attribute")
         } else {
             None
@@ -162,8 +230,8 @@ impl Checker<'_> {
                 crate::syntax::ast::expr_span(value),
                 format!(
                     "type attribute `::{name}` is declared {} but its value is {}",
-                    ty_name(&expected),
-                    ty_name(&self.type_of(value, &sym))
+                    self.ty_name(&expected),
+                    self.ty_name(&self.type_of(value, &sym))
                 ),
             );
         }
@@ -227,6 +295,54 @@ pub fn expand_type_attrs(modules: &mut [Module], typed: &Typed) {
     for module in modules {
         for item in &mut module.items {
             walk_item(item, &mut expand);
+        }
+    }
+}
+
+fn integer_literal(value: i128, span: Span) -> Expr {
+    let magnitude = Expr::Int {
+        text: value.unsigned_abs().to_string(),
+        span,
+    };
+    if value < 0 {
+        Expr::Unary {
+            op: UnOp::Neg,
+            rhs: Box::new(magnitude),
+            span,
+        }
+    } else {
+        magnitude
+    }
+}
+
+/// Materialize checked metadata in both applied attributes and substituted reads.
+pub fn fold_metadata_constants(modules: &mut [Module], typed: &Typed) {
+    if typed.metadata_constants.is_empty() {
+        return;
+    }
+    let mut fold = |e: &mut Expr| {
+        let span = expr_span(e);
+        let Some(&value) = typed.metadata_constants.get(&span) else {
+            return true;
+        };
+        let literal = Expr::Int {
+            text: value.unsigned_abs().to_string(),
+            span,
+        };
+        *e = if value < 0 {
+            Expr::Unary {
+                op: UnOp::Neg,
+                rhs: Box::new(literal),
+                span,
+            }
+        } else {
+            literal
+        };
+        false
+    };
+    for module in modules {
+        for item in &mut module.items {
+            walk_item(item, &mut fold);
         }
     }
 }
@@ -309,168 +425,87 @@ pub fn expand_constructor_formats(modules: &mut [Module], typed: &Typed) {
     }
 }
 
-/// Each integer constant a module or impl declares, by bare name, folded
-/// from literals and earlier constants: the bounds of `unsigned<HI..LO>`.
-/// A name two modules give different values is left out.
-fn integer_constants(modules: &[Module]) -> HashMap<String, i64> {
-    let mut constants: Vec<&ConstDecl> = Vec::new();
-    for module in modules {
-        for item in &module.items {
-            match item {
-                Item::Const(constant) => constants.push(constant),
-                Item::Impl(implementation) => {
-                    for member in &implementation.items {
-                        if let ImplItem::Const(constant) = member {
-                            constants.push(constant);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut values: HashMap<String, i64> = HashMap::new();
-    let mut ambiguous: HashSet<String> = HashSet::new();
-    // Each pass can fold a constant defined through an earlier one.
-    for _ in 0..=constants.len().min(16) {
-        let before = values.len();
-        for constant in &constants {
-            let name = &constant.name.text;
-            if ambiguous.contains(name) {
-                continue;
-            }
-            let Some(value) = bound(&constant.value, &values) else {
-                continue;
-            };
-            match values.get(name) {
-                Some(&known) if known != value => {
-                    values.remove(name);
-                    ambiguous.insert(name.clone());
-                }
-                Some(_) => {}
-                None => {
-                    values.insert(name.clone(), value);
-                }
-            }
-        }
-        if values.len() == before {
-            break;
-        }
-    }
-    values
-}
-
-/// A range bound's value: a literal, a negated one, or a named integer
-/// constant, and sums and products of them (#696).
-fn bound(e: &Expr, constants: &HashMap<String, i64>) -> Option<i64> {
-    match e {
-        Expr::Int { text, .. } => text.replace('_', "").parse().ok(),
-        Expr::Unary {
-            op: UnOp::Neg, rhs, ..
-        } => bound(rhs, constants)?.checked_neg(),
-        Expr::Path(path) => match path.segments.as_slice() {
-            [name] => constants.get(&name.text).copied(),
-            _ => None,
-        },
-        Expr::Binary { op, lhs, rhs, .. } => {
-            let (a, b) = (bound(lhs, constants)?, bound(rhs, constants)?);
-            match op {
-                BinOp::Add => a.checked_add(b),
-                BinOp::Sub => a.checked_sub(b),
-                BinOp::Mul => a.checked_mul(b),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// `[10, 20, 30]::length` and `arr[0..2]::length`: the length of a value that
 /// is not a name, from its checked type. Lowering read the attribute of a
 /// declaration only, and these did not lower or read the element's width
 /// (#203). A runtime array's length stays a run-time read.
-pub fn fold_value_lengths(modules: &mut [Module], typed: &Typed) {
-    let constants = integer_constants(modules);
-    let mut fold = |e: &mut Expr| {
-        let Expr::SysAttr { base, attr, span } = e else {
-            return true;
-        };
-        let attribute = attr.text.as_str();
-        if !matches!(
-            attribute,
-            "length" | "left" | "right" | "high" | "low" | "ascending"
-        ) || matches!(base.as_ref(), Expr::Path(_))
-        {
-            return true;
-        }
-        let literal = |e: &Expr| bound(e, &constants);
-        // The value's labels, left to right: a literal is labelled from 0 and
-        // a slice keeps the labels it selects (`arr[2..1]` is 2 down to 1),
-        // as VHDL's are. `'high` and the rest did not lower (#224).
-        let labels = match base.as_ref() {
-            Expr::Array { elems, .. } if !elems.is_empty() => Some((0, elems.len() as i64 - 1)),
-            Expr::StrLit { text, .. } if !text.is_empty() => {
-                Some((0, text.chars().count() as i64 - 1))
+pub fn fold_value_lengths(modules: &mut [Module], resolved: &Resolved, typed: &Typed) {
+    // Borrow original constants for evaluation; only rewritten reads are owned.
+    let replacements = {
+        let declarations = DeclarationIndex::collect(resolved, modules);
+        let source = consteval::Source::new(&declarations).with_enums(&typed.enum_values);
+        let mut replacements = HashMap::new();
+        crate::syntax::visit::read::modules(modules, &mut |_| {}, &mut |expression| {
+            let Expr::SysAttr { base, attr, span } = expression else {
+                return;
+            };
+            let attribute = attr.text.as_str();
+            if !matches!(
+                attribute,
+                "length" | "left" | "right" | "high" | "low" | "ascending"
+            ) || matches!(base.as_ref(), Expr::Path(_))
+            {
+                return;
             }
-            Expr::Index { index, .. } => match index.as_ref() {
-                Expr::Range { lo, hi, .. } => literal(lo).zip(literal(hi)),
+            let labels_for = |index: &Expr| match index {
+                Expr::Range { lo, hi, .. } => consteval::evaluate(lo, &source, 0)
+                    .ok()
+                    .zip(consteval::evaluate(hi, &source, 0).ok()),
                 _ => None,
-            },
-            // A constructor builds its written labels: `unsigned<6..4>(5)::left`
-            // is 6, where the testbench read the checked width as 0..2 (#144).
-            Expr::Call { callee, .. } => match callee.as_ref() {
-                Expr::Index { index, .. } => match index.as_ref() {
-                    Expr::Range { lo, hi, .. } => literal(lo).zip(literal(hi)),
+            };
+            // A slice or constructor keeps its written labels, not just its width.
+            let labels = match base.as_ref() {
+                Expr::Array { elems, .. } if !elems.is_empty() => {
+                    Some((0, elems.len() as i128 - 1))
+                }
+                Expr::StrLit { text, .. } if !text.is_empty() => {
+                    Some((0, text.chars().count() as i128 - 1))
+                }
+                Expr::Index { index, .. } => labels_for(index),
+                Expr::Call { callee, .. } => match callee.as_ref() {
+                    Expr::Index { index, .. } => labels_for(index),
                     _ => None,
                 },
                 _ => None,
-            },
-            _ => None,
-        };
-        let len = match (attribute, typed.expr_type(expr_span(base)), labels) {
-            ("length", Some(Ty::Array { len, .. }), _) if *len > 0 => Some(i64::from(*len)),
-            (_, _, Some((left, right))) => Some(match attribute {
-                "left" => left,
-                "right" => right,
-                "high" => left.max(right),
-                "low" => left.min(right),
-                _ => (right - left).abs() + 1,
-            }),
-            _ => None,
-        };
-        // `'ascending` is the comparison of the labels, a `Bool` that lowers
-        // without a path to resolve.
-        if let ("ascending", Some((left, right))) = (attribute, labels) {
-            let int = |value: i64| {
-                Box::new(Expr::Int {
-                    text: value.to_string(),
+            };
+            let replacement = if let ("ascending", Some((left, right))) = (attribute, labels) {
+                Some(Expr::Binary {
+                    op: BinOp::Le,
+                    lhs: Box::new(integer_literal(left, *span)),
+                    rhs: Box::new(integer_literal(right, *span)),
                     span: *span,
                 })
-            };
-            *e = Expr::Binary {
-                op: BinOp::Le,
-                lhs: int(left),
-                rhs: int(right),
-                span: *span,
-            };
-            return false;
-        }
-        match len {
-            Some(len) => {
-                *e = Expr::Int {
-                    text: len.to_string(),
-                    span: *span,
+            } else {
+                let value = match (attribute, typed.expr_type(expr_span(base)), labels) {
+                    ("length", Some(Ty::Array { len, .. }), _) if *len > 0 => {
+                        Some(i128::from(*len))
+                    }
+                    (_, _, Some((left, right))) => match attribute {
+                        "left" => Some(left),
+                        "right" => Some(right),
+                        "high" => Some(left.max(right)),
+                        "low" => Some(left.min(right)),
+                        "length" => left
+                            .abs_diff(right)
+                            .checked_add(1)
+                            .and_then(|length| i128::try_from(length).ok()),
+                        _ => None,
+                    },
+                    _ => None,
                 };
-                false
+                value.map(|value| integer_literal(value, *span))
+            };
+            if let Some(replacement) = replacement {
+                replacements.insert(*span, replacement);
             }
-            None => true,
-        }
+        });
+        replacements
     };
-    for module in modules {
-        for item in &mut module.items {
-            walk_item(item, &mut fold);
+    crate::syntax::visit::write::modules(modules, &mut |_| {}, &mut |expression| {
+        if let Some(replacement) = replacements.get(&expr_span(expression)) {
+            *expression = replacement.clone();
         }
-    }
+    });
 }
 
 /// `arr[1..3][0]` is `arr[1]` and `arr[1..3][0..1]` is `arr[1..2]`: an
@@ -900,205 +935,150 @@ pub fn type_instance_slots(modules: &mut [Module], resolved: &Resolved) {
 /// position) or of a literal range.
 pub fn fold_type_attributes(
     modules: &mut [Module],
-    resolved: &crate::resolve::Resolved,
-    sink: &mut crate::diag::DiagnosticSink,
+    resolved: &Resolved,
+    sink: &mut DiagnosticSink,
 ) {
-    let constants = &integer_constants(modules);
-    // Names in a type index are not resolved, so a declaration is found by
-    // name among its entity's ports and its impl's `let`s.
-    let mut scopes: HashMap<String, HashMap<String, Type>> = HashMap::new();
-    for module in modules.iter() {
-        for item in &module.items {
-            match item {
-                Item::Entity(entity) => {
-                    let scope = scopes.entry(entity.name.text.clone()).or_default();
-                    for port in &entity.ports {
-                        scope.insert(port.name.text.clone(), port.ty.clone());
-                    }
+    let mut unknown = Vec::new();
+    let replacements = {
+        let declarations =
+            crate::resolve::declarations::DeclarationIndex::collect(resolved, modules);
+        let enums = enum_values::EnumValues::collect(&declarations);
+        let source = consteval::Source::new(&declarations).with_enums(&enums);
+        let mut replacements = HashMap::new();
+        for item in modules.iter().flat_map(|module| &module.items) {
+            let owner = match item {
+                Item::Entity(entity) => resolved.declared(entity.name.span),
+                Item::Impl(implementation) => declarations.entity_type_id(&implementation.target),
+                _ => None,
+            };
+            let Some(owner) = owner else { continue };
+            let mut read = |expression: &Expr| {
+                let Expr::SysAttr { base, attr, span } = expression else {
+                    return;
+                };
+                let Expr::Path(path) = base.as_ref() else {
+                    return;
+                };
+                let [name] = path.segments.as_slice() else {
+                    return;
+                };
+                // Names in width expressions may be unresolved. Limit this
+                // lexical lookup to the selected declaration's own interface.
+                let declared = resolved
+                    .resolved(path.span)
+                    .and_then(|id| declarations.value_type(id))
+                    .or_else(|| {
+                        declarations
+                            .entity(owner)
+                            .and_then(|entity| {
+                                entity.ports.iter().find(|port| port.name.text == name.text)
+                            })
+                            .map(|port| &port.ty)
+                    })
+                    .or_else(|| {
+                        declarations
+                            .implementations_for(owner)
+                            .find_map(|implementation| {
+                                implementation.items.iter().find_map(|member| match member {
+                                    ImplItem::Let(declaration)
+                                        if declaration.name.text == name.text =>
+                                    {
+                                        declaration.ty.as_ref()
+                                    }
+                                    _ => None,
+                                })
+                            })
+                    });
+                if declared.is_none() && resolved.resolved(path.span).is_none() {
+                    unknown.push((path.span, name.text.clone()));
+                    return;
                 }
-                Item::Impl(implementation) => {
-                    let Some(owner) = type_owner(&implementation.target) else {
-                        continue;
+                let Some(ty) = declared.and_then(|ty| declarations.normalize_type(ty)) else {
+                    return;
+                };
+                let literal = |value| integer_literal(value, *span);
+                // An enum scalar is one element regardless of its name or encoding.
+                if declarations
+                    .scalar_type_id(&ty)
+                    .is_some_and(|id| declarations.enumeration(id).is_some())
+                {
+                    let value = match attr.text.as_str() {
+                        "length" => 1,
+                        "low" | "high" | "left" | "right" => 0,
+                        _ => return,
                     };
-                    let scope = scopes.entry(owner).or_default();
-                    for member in &implementation.items {
-                        if let ImplItem::Let(LetDecl {
-                            name, ty: Some(ty), ..
-                        }) = member
-                        {
-                            scope.insert(name.text.clone(), ty.clone());
-                        }
+                    replacements.insert(*span, literal(value));
+                    return;
+                }
+                let Type::Indexed {
+                    index: Some(index), ..
+                } = ty.as_ref()
+                else {
+                    return;
+                };
+                let replacement = match (index.as_ref(), attr.text.as_str()) {
+                    (Expr::Range { lo, hi, .. }, attribute) => {
+                        let (Ok(left), Ok(right)) = (
+                            consteval::evaluate(lo, &source, 0),
+                            consteval::evaluate(hi, &source, 0),
+                        ) else {
+                            return;
+                        };
+                        let value = match attribute {
+                            "length" => left
+                                .abs_diff(right)
+                                .checked_add(1)
+                                .and_then(|length| i128::try_from(length).ok()),
+                            "low" => Some(left.min(right)),
+                            "high" => Some(left.max(right)),
+                            "left" => Some(left),
+                            "right" => Some(right),
+                            _ => None,
+                        };
+                        let Some(value) = value else { return };
+                        literal(value)
                     }
-                }
-                _ => {}
-            }
-        }
-    }
-    fn type_owner(ty: &Type) -> Option<String> {
-        match ty {
-            Type::Path(path) => path.segments.last().map(|segment| segment.text.clone()),
-            Type::Generic { base, .. } => type_owner(base),
-            _ => None,
-        }
-    }
-    let mut unknown: Vec<(Span, String)> = Vec::new();
-    let mut fold = |e: &mut Expr, declared: &HashMap<String, Type>| {
-        let Expr::SysAttr { base, attr, span } = e else {
-            return true;
-        };
-        let Expr::Path(path) = base.as_ref() else {
-            return true;
-        };
-        let [name] = path.segments.as_slice() else {
-            return true;
-        };
-        // `unsigned<nonexistent::length>`: neither a port or signal here nor
-        // a name resolution knows; it passed and the width stayed unknown
-        // (#580).
-        if !declared.contains_key(&name.text) && resolved.resolved(path.span).is_none() {
-            unknown.push((path.span, name.text.clone()));
-            return true;
-        }
-        let int = |value: i64| Expr::Int {
-            text: value.to_string(),
-            span: *span,
-        };
-        // A single-bit scalar (`x: Bit`) is one element: `x::length` sized
-        // nothing and lowering found a zero width (#580).
-        if let Some(Type::Path(scalar)) = declared.get(&name.text) {
-            if scalar
-                .segments
-                .last()
-                .is_some_and(|s| matches!(s.text.as_str(), "Bit" | "Logic" | "ULogic"))
-            {
-                *e = match attr.text.as_str() {
-                    "length" => int(1),
-                    "low" | "high" | "left" | "right" => int(0),
-                    _ => return true,
+                    (Expr::PartialRange { .. }, _) => return,
+                    (width, "length") => width.clone(),
+                    (_, "low" | "left") => literal(0),
+                    (width, "high" | "right") => Expr::Binary {
+                        op: BinOp::Sub,
+                        lhs: Box::new(width.clone()),
+                        rhs: Box::new(literal(1)),
+                        span: *span,
+                    },
+                    _ => return,
                 };
-                return false;
-            }
-        }
-        let Some(Type::Indexed {
-            index: Some(index), ..
-        }) = declared.get(&name.text)
-        else {
-            return true;
-        };
-        let literal = |e: &Expr| bound(e, constants);
-        let replacement = match (index.as_ref(), attr.text.as_str()) {
-            // Named or negative bounds fold too, and a written range has
-            // a left and a right (#696).
-            (Expr::Range { lo, hi, .. }, attribute) => {
-                let (Some(left), Some(right)) = (literal(lo), literal(hi)) else {
-                    return true;
-                };
-                match attribute {
-                    "length" => int((right - left).abs() + 1),
-                    "low" => int(left.min(right)),
-                    "high" => int(left.max(right)),
-                    "left" => int(left),
-                    "right" => int(right),
-                    _ => return true,
-                }
-            }
-            (Expr::PartialRange { .. }, _) => return true,
-            (width, "length") => width.clone(),
-            (_, "low") => int(0),
-            (width, "high") => Expr::Binary {
-                op: BinOp::Sub,
-                lhs: Box::new(width.clone()),
-                rhs: Box::new(int(1)),
-                span: *span,
-            },
-            _ => return true,
-        };
-        *e = replacement;
-        false
-    };
-    let empty = HashMap::new();
-    for module in modules {
-        for item in &mut module.items {
+                replacements.insert(*span, replacement);
+            };
             match item {
                 Item::Entity(entity) => {
-                    let declared = scopes.get(&entity.name.text).unwrap_or(&empty);
-                    for port in &mut entity.ports {
-                        walk_type(&mut port.ty, &mut |e| fold(e, declared));
+                    for port in &entity.ports {
+                        crate::syntax::visit::read_roots::ty(&port.ty, &mut |_| {}, &mut read);
                     }
                 }
                 Item::Impl(implementation) => {
-                    let declared = type_owner(&implementation.target)
-                        .and_then(|owner| scopes.get(&owner))
-                        .unwrap_or(&empty);
-                    for member in &mut implementation.items {
+                    for member in &implementation.items {
                         if let ImplItem::Let(LetDecl { ty: Some(ty), .. }) = member {
-                            walk_type(ty, &mut |e| fold(e, declared));
+                            crate::syntax::visit::read_roots::ty(ty, &mut |_| {}, &mut read);
                         }
                     }
                 }
                 _ => {}
             }
         }
-    }
+        replacements
+    };
+    crate::syntax::visit::write::modules(modules, &mut |_| {}, &mut |expression| {
+        if let Some(replacement) = replacements.get(&expr_span(expression)) {
+            *expression = replacement.clone();
+        }
+    });
     for (span, name) in unknown {
         sink.emit(
-            crate::diag::Diagnostic::error(format!("cannot find value `{name}` in this scope"))
-                .with_code(crate::diag::codes::UNKNOWN_NAME)
+            Diagnostic::error(format!("cannot find value `{name}` in this scope"))
+                .with_code(codes::UNKNOWN_NAME)
                 .at(span),
         );
-    }
-}
-
-/// A specialized impl's methods under names of their own (`cross` of `impl<T>
-/// Vector<T, 3>` is `cross$_3`), and each call the checker resolved to one
-/// renamed with it, so later stages see ordinary methods: an instance's
-/// method is chosen once, here, by its type arguments.
-pub fn rename_specialized_methods(modules: &mut [Module], typed: &Typed) {
-    let mut any = false;
-    for module in modules.iter_mut() {
-        for item in &mut module.items {
-            let Item::Impl(implementation) = item else {
-                continue;
-            };
-            if implementation.trait_.is_some() {
-                continue;
-            }
-            let Some(pattern) = specialization_pattern(&implementation.target) else {
-                continue;
-            };
-            for member in &mut implementation.items {
-                if let ImplItem::Fn(function) = member {
-                    function.name.text = specialized_method_name(&function.name.text, &pattern);
-                    any = true;
-                }
-            }
-        }
-    }
-    if !any {
-        return;
-    }
-    let mut rename = |e: &mut Expr| {
-        match e {
-            Expr::Field { base, field, .. } => {
-                if let Some(name) = typed.specialized_calls.get(&(expr_span(base), field.span)) {
-                    field.text = name.clone();
-                }
-            }
-            Expr::Path(path) => {
-                let span = path.span;
-                if let Some(last) = path.segments.last_mut() {
-                    if let Some(name) = typed.specialized_calls.get(&(span, last.span)) {
-                        last.text = name.clone();
-                    }
-                }
-            }
-            _ => {}
-        }
-        true
-    };
-    for module in modules {
-        for item in &mut module.items {
-            walk_item(item, &mut rename);
-        }
     }
 }

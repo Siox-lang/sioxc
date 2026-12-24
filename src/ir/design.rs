@@ -100,7 +100,16 @@ pub struct Design {
     /// Nominal array family -> its element enum (`unsigned` -> `Logic`). A bit
     /// of a packed scalar array is not a signal of its own, so an operator on one has no
     /// type to dispatch by unless the family says what its elements are.
-    pub array_element_of_family: HashMap<String, String>,
+    /// Keyed by the family's declaration; the element by its output name.
+    pub array_element_of_family: HashMap<crate::resolve::DefId, String>,
+    /// The two's-complement array families (std's `signed`, by its
+    /// `signed_word` lang role), so a backend that sees only a checked type
+    /// extends and exports its top bit as a sign.
+    pub signed_families: std::collections::HashSet<crate::resolve::DefId>,
+    /// `[false, true]` discriminants of the condition type (core's `bool`
+    /// lang item), so a backend that sees only the `Design` builds a Boolean
+    /// without naming the enum.
+    pub bool_discriminants: Option<[u64; 2]>,
     /// Type name -> its `impl New for T` uninitialized default value (`Logic` ->
     /// `'U'`), so testbench-local seeding matches the hardware signal default.
     pub new_defaults: HashMap<String, u64>,

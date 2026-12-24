@@ -4,297 +4,154 @@
 use super::*;
 
 impl<'a> Checker<'a> {
-    /// Spec 3.20: a trait is a compile-time contract, so an implementation
-    /// must provide every method the trait declares without a default body.
-    /// A partial impl used to pass, leaving the missing method to fail much
-    /// later (or silently do nothing).
-    pub(super) fn check_trait_contract(&mut self, im: &ImplDecl) {
-        let Some(trait_path) = im.trait_.as_ref() else {
+    /// Recheck a generic inherent body under its original receiver/impl bindings.
+    pub(super) fn check_entity_instantiation(&mut self, ty: &Type) {
+        let Some(normalized) = self.declarations.normalize_type(ty) else {
             return;
         };
-        let Some(trait_key) = self.trait_key(trait_path) else {
+        if !matches!(normalized.as_ref(), Type::Generic { .. }) {
             return;
-        };
-        let Some(required) = self.trait_required.get(&trait_key) else {
-            return;
-        };
-        let trait_name = trait_path
-            .segments
-            .last()
-            .map(|segment| segment.text.as_str())
-            .unwrap_or("<trait>");
-        let provided: HashSet<&str> = im
-            .items
-            .iter()
-            .filter_map(|it| match it {
-                ImplItem::Fn(f) => Some(f.name.text.as_str()),
-                _ => None,
+        }
+        let owner_id = self.declarations.entity_type_id(&normalized).or_else(|| {
+            self.declarations
+                .structure_for_type(&normalized)
+                .map(|(owner, _)| owner)
+        });
+        let Some(owner_id) = owner_id else { return };
+        let owner = self.ast_ty(&normalized);
+        let implementations: Vec<_> = self
+            .declarations
+            .implementations_for(owner_id)
+            .filter(|implementation| {
+                implementation.trait_.is_none() && !implementation.params.params.is_empty()
             })
             .collect();
-        let missing: Vec<String> = required
-            .iter()
-            .filter(|m| !provided.contains(m.as_str()))
-            .map(|m| format!("`{m}`"))
-            .collect();
-        self.check_trait_signatures(im, &trait_key, trait_name);
-        if !missing.is_empty() {
-            let target = type_head_name(&im.target).unwrap_or("this type");
-            self.error(
-                codes::TYPE_MISMATCH,
-                im.span,
-                format!(
-                    "`impl {} for {target}` is missing {}",
-                    trait_name,
-                    missing.join(", ")
-                ),
-            );
-        }
-    }
-
-    /// Each method an impl provides takes the parameter types and returns the
-    /// type its trait declares, the trait's parameters read as the impl's
-    /// arguments and `Self` as its target. Only arity was compared, so a
-    /// call through a bound checked against the trait and lowered the impl's
-    /// mismatched body, which failed in lowering or at run time (#615). A
-    /// type that does not resolve here, and a generic impl, are left alone;
-    /// an unsized vector (`-> signed`) takes any width.
-    fn check_trait_signatures(&mut self, im: &ImplDecl, trait_key: &str, trait_name: &str) {
-        if !im.params.params.is_empty() {
-            return;
-        }
-        let Some((names, declared)) = self.trait_signatures.get(trait_key).cloned() else {
-            return;
-        };
-        // A trait whose impls name more than it declares is read by the
-        // compiler, not by its written signature.
-        if names.len() != im.trait_args.len() {
-            return;
-        }
-        let mut bindings = HashMap::new();
-        for (name, arg) in names.iter().zip(&im.trait_args) {
-            if let Some(ty) = arg.as_type().map(|ty| self.ast_ty(&ty)) {
-                if !matches!(ty, Ty::Error) {
-                    bindings.insert(name.clone(), ty);
-                }
-            }
-        }
-        let target = self.ast_ty(&im.target);
-        if !matches!(target, Ty::Error) {
-            bindings.insert("Self".to_string(), target);
-        }
-        let saved = self.type_bindings.replace(bindings);
-        let fits = |want: &Ty, got: &Ty| match (want, got) {
-            (Ty::Error, _) | (_, Ty::Error) => true,
-            (
-                Ty::Array {
-                    elem: want_elem,
-                    len: want_len,
-                    family: want_family,
-                    ..
-                },
-                Ty::Array {
-                    elem: got_elem,
-                    len: got_len,
-                    family: got_family,
-                    ..
-                },
-            ) => {
-                want_elem == got_elem
-                    && want_family == got_family
-                    && (*want_len == 0 || *got_len == 0 || want_len == got_len)
-            }
-            _ => want == got,
-        };
-        let mut mismatches = Vec::new();
-        for item in &im.items {
-            let ImplItem::Fn(function) = item else {
-                continue;
-            };
-            let Some(contract) = declared.iter().find(|f| f.name.text == function.name.text) else {
-                continue;
-            };
-            let given = function.params.iter().filter(|p| !p.is_self);
-            let wanted = contract.params.iter().filter(|p| !p.is_self);
-            for (got, want) in given.zip(wanted) {
-                let (Some(got_ty), Some(want_ty)) = (&got.ty, &want.ty) else {
-                    continue;
-                };
-                let (got_ty, want_ty) = (self.ast_ty(got_ty), self.ast_ty(want_ty));
-                if !fits(&want_ty, &got_ty) {
-                    mismatches.push((
-                        got.span,
-                        format!(
-                            "`{}` takes `{}` in `{trait_name}`, not `{}`",
-                            function.name.text,
-                            self.ty_display(&want_ty),
-                            self.ty_display(&got_ty)
-                        ),
-                    ));
-                }
-            }
-            let (want_ret, got_ret) = (
-                contract.ret.as_ref().map(|ty| self.ast_ty(ty)),
-                function.ret.as_ref().map(|ty| self.ast_ty(ty)),
-            );
-            let returns_differ = match (&want_ret, &got_ret) {
-                (Some(want), Some(got)) => !fits(want, got),
-                (None, None) => false,
-                _ => true,
-            };
-            if returns_differ {
-                let shown = |ty: &Option<Ty>| {
-                    ty.as_ref().map_or("nothing".to_string(), |ty| {
-                        format!("`{}`", self.ty_display(ty))
-                    })
-                };
-                mismatches.push((
-                    function.name.span,
-                    format!(
-                        "`{}` returns {} in `{trait_name}`, not {}",
-                        function.name.text,
-                        shown(&want_ret),
-                        shown(&got_ret)
-                    ),
-                ));
-            }
-        }
-        self.type_bindings.replace(saved);
-        for (span, message) in mismatches {
-            self.error(codes::TYPE_MISMATCH, span, message);
-        }
-    }
-
-    /// `let add: Adder<integer> = ..;` instantiates `impl<T> Adder<T>`: its
-    /// body is checked again with `T` bound to `integer`, as a generic
-    /// function's is for each call. Unbound, a type parameter is unknown and
-    /// silenced every check that touched it (`a * "some string"`, #481). A
-    /// generic struct's methods are checked the same way for each
-    /// `let b: Box<integer>` (`val = 3.14` with `val: T`, #482).
-    /// Diagnostics the generic check already gave are not repeated.
-    // ponytail: when the instance is checked before the generic impl itself,
-    // a diagnostic independent of `T` is reported twice.
-    pub(super) fn check_entity_instantiation(&mut self, ty: &Type) {
-        let Type::Generic { args, .. } = ty else {
-            return;
-        };
-        let Some(key) = self.type_key(ty) else {
-            return;
-        };
-        if !self.entities.contains_key(&key) && !self.structs.contains_key(&key) {
-            return;
-        }
-        let impls: Vec<&'a ImplDecl> = self
-            .generic_impls
-            .iter()
-            .copied()
-            .filter(|im| self.type_key(&im.target).as_deref() == Some(key.as_str()))
-            .collect();
-        for im in impls {
-            let Type::Generic { args: written, .. } = &im.target else {
-                continue;
-            };
-            let mut bindings = HashMap::new();
-            for (written, given) in written.iter().zip(args) {
-                let Some(Type::Path(path)) = written.as_type() else {
-                    continue;
-                };
-                let [name] = path.segments.as_slice() else {
-                    continue;
-                };
-                let type_param = im.params.params.iter().any(|p| {
-                    p.name.text == name.text
-                        && p.bound.as_ref().and_then(type_head_name) != Some("integer")
-                });
-                let Some(given) = given.as_type().filter(|_| type_param) else {
-                    continue;
-                };
-                let given = self.ast_ty(&given);
-                if !matches!(given, Ty::Error) {
-                    bindings.insert(name.text.clone(), given);
-                }
-            }
-            if bindings.is_empty() {
+        for implementation in implementations {
+            // The immutable AST is stable for this checker; pointer identity
+            // separates generated impls that happen to share source spans.
+            let identity = implementation as *const ImplDecl as usize;
+            if self.checking_impls.contains(&identity)
+                || self
+                    .checked_impl_instances
+                    .contains(&(identity, owner.clone()))
+            {
                 continue;
             }
-            // `impl<T: Eq<T>> Vec<T>` is only the methods of a `Vec` whose
-            // elements compare, as Rust's `contains` needs `T: PartialEq`:
-            // a `Vec<S>` of a struct without `==` does not check its body.
-            let unmet = im.params.params.iter().any(|parameter| {
-                let (Some(bound), Some(given)) =
-                    (parameter.bound.as_ref(), bindings.get(&parameter.name.text))
+            let bindings = self
+                .with_impl_scope(&owner, implementation, || {
+                    let mut bindings = match &owner {
+                        Ty::Named(_, Some(arguments)) => arguments.to_vec(),
+                        _ => Vec::new(),
+                    };
+                    for parameter in &implementation.params.params {
+                        let id = self.resolved.declared(parameter.name.span)?;
+                        let value = match self.resolved.parameter_kind(id)? {
+                            crate::resolve::ParameterKind::Type => TypeArgument::Type(
+                                self.type_bindings
+                                    .borrow()
+                                    .get(&id)
+                                    .cloned()
+                                    .unwrap_or(Ty::Error),
+                            ),
+                            crate::resolve::ParameterKind::Value => {
+                                TypeArgument::Value(self.value_bindings.borrow().get(&id).cloned())
+                            }
+                        };
+                        bindings.push((id, value));
+                    }
+                    Some(bindings)
+                })
+                .flatten();
+            let Some(bindings) = bindings else { continue };
+            if bindings
+                .iter()
+                .all(|(_, argument)| argument.contains_error())
+            {
+                continue;
+            }
+            let unmet = implementation.params.params.iter().any(|parameter| {
+                let Some(trait_id) = parameter
+                    .bound
+                    .as_ref()
+                    .and_then(|bound| self.trait_type_id(bound))
                 else {
                     return false;
                 };
-                self.trait_type_key(bound)
-                    .is_some_and(|key| !self.satisfies(given, &key))
+                let Some(id) = self.resolved.declared(parameter.name.span) else {
+                    return false;
+                };
+                let Some((_, TypeArgument::Type(given))) =
+                    bindings.iter().find(|(parameter, _)| *parameter == id)
+                else {
+                    return false;
+                };
+                !given.contains_error() && !self.satisfies(given, trait_id)
             });
             if unmet {
                 continue;
             }
-            let mut shown: Vec<String> = bindings
-                .iter()
-                .map(|(name, ty)| format!("{name}={}", self.ty_display(ty)))
-                .collect();
-            shown.sort();
-            if !self.instantiated.borrow_mut().insert(format!(
-                "{key}:{:?}:{}",
-                im.span,
-                shown.join(",")
-            )) {
-                continue;
-            }
-            let expr_types = self.expr_types.borrow().clone();
+            self.checked_impl_instances
+                .insert((identity, owner.clone()));
+            self.checking_impls.insert(identity);
+            let expression_types = self.expr_types.borrow().clone();
             let promotions = self.promotions.clone();
-            let type_attr_reads = self.type_attr_reads.clone();
+            let reads = self.type_attr_reads.clone();
             let covered = self.covered_tuple_matches.clone();
-            let saved = self.type_bindings.replace(bindings);
+            let calls = self.specialized_calls.clone();
+            let cache = std::mem::take(self.type_cache.get_mut());
+            let saved = self.bind_arguments(Some(&bindings));
+            let literals = self.checked_struct_literals.replace(HashSet::new());
             let start = self.sink.diagnostics().len();
-            self.check_impl(im);
+            self.check_impl(implementation);
             self.sink.dedup_from(start);
-            self.type_bindings.replace(saved);
-            // An instance std itself writes (`split`'s `Vec<String>`) is
-            // checked, but its types are not kept: two instances of one body
-            // conflict and leave its spans untyped, and a user's
-            // `Vec<integer>` then lowered without them.
-            let from_std = self
+            self.restore_arguments(saved);
+            self.checked_struct_literals.replace(literals);
+            self.checking_impls.remove(&identity);
+            *self.type_cache.get_mut() = cache;
+            let from_library = self
                 .file_modules
                 .get(&type_span(ty).file)
                 .is_some_and(|module| crate::resolve::is_library_module(module));
-            if from_std {
-                self.expr_types.replace(expr_types);
+            if from_library {
+                self.expr_types.replace(expression_types);
             } else {
-                self.keep_instantiation_types(expr_types);
+                self.keep_instantiation_types(expression_types);
             }
             self.promotions = promotions;
-            self.keep_instantiation_tables(type_attr_reads, covered);
+            self.keep_instantiation_tables(reads, covered, calls);
         }
     }
-
     /// Type-check an `impl` block.
     pub(super) fn check_impl(&mut self, im: &ImplDecl) {
         // Stimulus primitives are meaningful in a testbench; in an entity body
         // lowering dropped them without a word.
         let saved_tb = self.in_testbench.replace(
-            self.type_key(&im.target)
-                .is_some_and(|key| self.test_entities.contains(&key)),
+            self.declarations
+                .entity_type_id(&im.target)
+                .is_some_and(|id| self.test_entities.contains(&id)),
         );
-        let saved_params = self.push_type_params(im.params.params.iter().map(|p| &p.name.text));
+        let saved_params = self.push_generic_scope(&im.params);
         let concrete_self = self.ast_ty(self_ty(im));
         let saved_self = self.current_self_ty.replace(Some(concrete_self));
-        let saved_impl_owner = self.current_impl_owner.replace(self.type_key(&im.target));
+        let saved_impl_owner = self.current_impl_owner.replace(self.type_owner(&im.target));
+        let saved_impl_target = self
+            .current_impl_target
+            .replace(Some(self.ast_ty(&im.target)));
+        self.check_trait_signatures(im);
         let backing = self
             .type_key(self_ty(im))
             .unwrap_or_else(|| "<error>".to_string());
+        let entity = self.declarations.entity_type_id(self_ty(im));
         let saved_entity_impl = self
             .in_entity_impl
-            .replace(im.trait_.is_none() && self.entity_names.contains(&backing));
+            .replace(im.trait_.is_none() && entity.is_some());
         for item in &im.items {
             if let ImplItem::Attr(declaration) = item {
                 self.check_type_attr_decl(declaration, im.trait_.is_some());
                 continue;
             }
             if let ImplItem::Process(process) = item {
-                if im.trait_.is_some() || !self.entity_names.contains(&backing) {
+                if im.trait_.is_some() || entity.is_none() {
                     self.error_with_help(
                         codes::PROCESS_PLACEMENT,
                         process.span,
@@ -317,7 +174,7 @@ impl<'a> Checker<'a> {
                 );
             }
             if function.is_pub
-                && self.entity_names.contains(&backing)
+                && entity.is_some()
                 && function.params.iter().any(|parameter| parameter.is_self)
             {
                 self.error_with_help(
@@ -333,17 +190,17 @@ impl<'a> Checker<'a> {
             }
         }
         self.check_impl_inner(im);
+        self.current_impl_target.replace(saved_impl_target);
         self.current_impl_owner.replace(saved_impl_owner);
         self.in_entity_impl.set(saved_entity_impl);
         self.current_self_ty.replace(saved_self);
-        *self.type_params.borrow_mut() = saved_params;
+        self.in_generic_scope.set(saved_params);
         self.in_testbench.set(saved_tb);
     }
 
     /// The body of [`Self::check_impl`], separated so the stimulus-context guard can
     /// wrap it.
     pub(super) fn check_impl_inner(&mut self, im: &ImplDecl) {
-        self.check_trait_contract(im);
         // The supported constrained array implementations are lowered by the
         // element-wise vector machinery. Still validate their metadata here;
         // abstract `[T]` has no standalone runtime representation for the
@@ -351,7 +208,11 @@ impl<'a> Checker<'a> {
         if is_blanket_array_impl(im) {
             let sym = HashMap::new();
             for attr in &im.attrs {
-                self.check_attr_target(attr, "impl", type_head_name(&im.target));
+                self.check_attr_target(
+                    attr,
+                    "impl",
+                    crate::resolve::attributes::type_identity(&im.target, self.resolved),
+                );
                 self.check_attr_value(attr);
                 if let Some(value) = &attr.value {
                     self.check_expr(value, &sym);
@@ -362,7 +223,11 @@ impl<'a> Checker<'a> {
         let (dirs, sym, ranged) = self.impl_env(im);
         let index_bounds = self.array_bounds.borrow().clone();
         for a in &im.attrs {
-            self.check_attr_target(a, "impl", type_head_name(&im.target));
+            self.check_attr_target(
+                a,
+                "impl",
+                crate::resolve::attributes::type_identity(&im.target, self.resolved),
+            );
             self.check_attr_value(a);
             if let Some(v) = &a.value {
                 self.check_expr(v, &sym);
@@ -388,8 +253,9 @@ impl<'a> Checker<'a> {
                     // waveform held two `a`s in one scope.
                     if im.trait_.is_none() {
                         let port = self
-                            .type_key(&im.target)
-                            .and_then(|key| self.entities.get(&key))
+                            .declarations
+                            .entity_type_id(&im.target)
+                            .and_then(|id| self.entities.get(&id))
                             .is_some_and(|ports| ports.iter().any(|p| p.name == l.name.text));
                         if port {
                             self.error_with_help(
@@ -410,28 +276,23 @@ impl<'a> Checker<'a> {
                     // Per-instance attributes: valid for `let` targets or when
                     // a named target matches the declaration's type (the
                     // instance's entity, or the annotated type head).
-                    let type_name: Option<String> = match &l.value {
+                    let type_id = match &l.value {
                         Some(Expr::Construct { ty: Some(t), .. }) => {
-                            type_head_name(t).map(str::to_string)
+                            crate::resolve::attributes::type_identity(t, self.resolved)
                         }
-                        _ => l.ty.as_ref().and_then(type_head_name).map(str::to_string),
+                        _ => l.ty.as_ref().and_then(|ty| {
+                            crate::resolve::attributes::type_identity(ty, self.resolved)
+                        }),
                     };
                     for a in &l.attrs {
-                        let name = a
-                            .name
-                            .segments
-                            .last()
-                            .map(|s| s.text.as_str())
-                            .unwrap_or("");
-                        if !self.attr_targets.contains_key(name) {
-                            self.error(
-                                codes::UNKNOWN_NAME,
-                                a.name.span,
-                                format!("unknown attribute `{name}`"),
-                            );
+                        if !self
+                            .attr_identity(a)
+                            .is_some_and(|id| self.attr_targets.contains_key(&id))
+                        {
+                            // Resolution already reported the unknown attribute.
                             continue;
                         }
-                        self.check_attr_target(a, "let", type_name.as_deref());
+                        self.check_attr_target(a, "let", type_id);
                         self.check_attr_value(a);
                     }
                     if let Some(v) = &l.value {
@@ -445,8 +306,7 @@ impl<'a> Checker<'a> {
                 }
                 ImplItem::Fn(f) => {
                     if let Some(b) = &f.body {
-                        let saved =
-                            self.push_type_params(f.generics.params.iter().map(|p| &p.name.text));
+                        let saved = self.push_generic_scope(&f.generics);
                         // A method inlines into the body it is called from,
                         // so everything that body may not drive, it may not
                         // drive either: the entity's `in` ports and its
@@ -512,7 +372,7 @@ impl<'a> Checker<'a> {
                             expected.as_ref(),
                         );
                         self.current_fn.set(saved_fn);
-                        *self.type_params.borrow_mut() = saved;
+                        self.in_generic_scope.set(saved);
                     }
                 }
                 ImplItem::ModeField { .. }
@@ -558,8 +418,9 @@ impl<'a> Checker<'a> {
         self.array_bounds.borrow_mut().clear();
         if im.trait_.is_none() {
             if let Some(ports) = self
-                .type_key(&im.target)
-                .and_then(|key| self.entities.get(&key))
+                .declarations
+                .entity_type_id(&im.target)
+                .and_then(|id| self.entities.get(&id))
             {
                 let instantiated = !self.type_bindings.borrow().is_empty();
                 for p in ports {
@@ -587,10 +448,10 @@ impl<'a> Checker<'a> {
                     }
                     // A bus-mode port contributes each `in` leaf (`bus.ready`),
                     // so driving it inside the entity is rejected (spec 3.19).
-                    if let Some(dirs) = p.view.clone().and_then(|k| self.view_dirs.get(&k)) {
-                        for (field, dir) in dirs {
-                            if *dir == Direction::In {
-                                illegal.insert(format!("{}.{field}", p.name));
+                    if let Some(view) = p.view.and_then(|id| self.declarations.view(id)) {
+                        for field in &view.fields {
+                            if field.dir == Direction::In {
+                                illegal.insert(format!("{}.{}", p.name, field.name.text));
                             }
                         }
                     }

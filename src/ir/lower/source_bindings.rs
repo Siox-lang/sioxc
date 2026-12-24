@@ -16,6 +16,10 @@ pub(super) struct SourceShapeFrame {
     pub(super) function: bool,
     pub(super) source: Option<crate::ir::ProcessValueInline>,
     pub(super) extent: Option<crate::diag::Span>,
+    /// What an inlined body's parameters are written as (`self` the
+    /// receiver's type, `rhs` its argument's), generic arguments applied:
+    /// a call in the body binds its own impl's parameters from them.
+    pub(super) written: HashMap<DefId, ast::Type>,
 }
 
 pub(super) struct SourceShapeGuard<'a>(&'a std::cell::RefCell<Vec<SourceShapeFrame>>);
@@ -38,6 +42,7 @@ impl Lowering<'_> {
             function: true,
             source: None,
             extent: None,
+            written: HashMap::new(),
         });
         SourceShapeGuard(&self.source_shapes)
     }
@@ -164,6 +169,26 @@ impl Lowering<'_> {
         })
     }
 
+    /// Whether `value` is computed from a parameter of the function being
+    /// inlined.
+    pub(super) fn reads_source_parameter(&self, value: &Expr) -> bool {
+        let frames = self.source_shapes.borrow();
+        let source = (frames.iter().rev())
+            .find(|frame| frame.function)
+            .and_then(|frame| frame.source.as_ref());
+        let Some(source) = source else {
+            return false;
+        };
+        let bound = |id: &ProcessValueId| {
+            (source.parameters.iter()).any(|parameter| {
+                parameter.value == Some(*id)
+                    || (parameter.fields.iter()).any(|(_, field)| *field == Some(*id))
+            })
+        };
+        let arena = self.source_values.borrow();
+        arena.reachable(value).iter().any(bound)
+    }
+
     pub(super) fn source_inline_local(
         &self,
         name: &str,
@@ -257,6 +282,26 @@ impl Lowering<'_> {
         }
     }
 
+    /// Record the written types of the innermost function frame's parameters.
+    pub(super) fn bind_written_parameters(&self, written: HashMap<DefId, ast::Type>) {
+        if let Some(frame) = self.source_shapes.borrow_mut().last_mut() {
+            frame.written = written;
+        }
+    }
+
+    /// The written type of a parameter of the body being lowered.
+    pub(super) fn source_written_parameter(&self, id: DefId) -> Option<ast::Type> {
+        for frame in self.source_shapes.borrow().iter().rev() {
+            if let Some(ty) = frame.written.get(&id) {
+                return Some(ty.clone());
+            }
+            if frame.function {
+                break;
+            }
+        }
+        None
+    }
+
     pub(super) fn source_bound_layout(&self, name: &str) -> Option<SourceLayout> {
         for frame in self.source_shapes.borrow().iter().rev() {
             if let Some(layout) = frame.values.get(name) {
@@ -282,16 +327,16 @@ impl Lowering<'_> {
                 if name == "Self" {
                     return shapes.get("self").cloned();
                 }
-                if function
-                    .generics
-                    .params
-                    .iter()
-                    .any(|parameter| parameter.name.text == *name)
-                {
+                // The function's own binder, by identity, not its spelling.
+                let binder = self.resolved.resolved(path.span).filter(|&binder| {
+                    function.generics.params.iter().any(|parameter| {
+                        self.resolved.declared(parameter.name.span) == Some(binder)
+                    })
+                });
+                if let Some(binder) = binder {
                     return function.params.iter().find_map(|parameter| {
-                        (matches!(parameter.ty, Some(ast::Type::Path(_)))
-                            && parameter.ty.as_ref().and_then(type_head_name)
-                                == Some(name.as_str()))
+                        (matches!(&parameter.ty, Some(ast::Type::Path(written))
+                            if self.resolved.resolved(written.span) == Some(binder)))
                         .then(|| shapes.get(&parameter.name.as_ref()?.text).cloned())
                         .flatten()
                     });
@@ -410,20 +455,9 @@ impl Lowering<'_> {
             ..
         }) = self.promotion_of(expression)
         {
-            let family = self.free_fns.canonical_type_key(family);
             return Some(SourceLayout {
                 span: ast::expr_span(expression),
-                kind: LayoutKind::Packed {
-                    width: *len,
-                    field: 1,
-                    range: Some(crate::ir::LayoutRange {
-                        left: low + i64::from(*len) - 1,
-                        right: *low,
-                    }),
-                    element_enum: self.array_element_enum(&family),
-                    element: None,
-                    family,
-                },
+                kind: self.family_packed_kind(*family, *len, *low)?,
             });
         }
         if let Some(layout) = self.source_call_layout(expression) {
@@ -457,10 +491,30 @@ impl Lowering<'_> {
         if let Some(ty) = self.block_local_type(expression) {
             return Some(self.source_layout(&ty, &self.cur_env));
         }
+        // A constant has its declared type's shape: `self[3]` of an operator
+        // body bound to one indexes it as it would a signal.
+        if let Some(constant) = match expression {
+            ast::Expr::Path(path) => self.free_fns.constant_owner(path),
+            _ => None,
+        }
+        .and_then(|owner| self.free_fns.declarations().constant(owner))
+        {
+            return Some(self.source_layout(&constant.ty, &self.cur_env));
+        }
         if let Some(layout) = self.persisted_operand_layout(expression) {
             return Some(layout);
         }
         match expression {
+            ast::Expr::Field { base, field, .. } => {
+                let layout = self.source_operand_layout(base, env)?;
+                let LayoutKind::Struct { fields, .. } = layout.kind else {
+                    return None;
+                };
+                fields
+                    .into_iter()
+                    .find(|candidate| candidate.name == field.text)
+                    .map(|field| field.layout)
+            }
             ast::Expr::SysAttr { base, attr, .. } if attr.text == "old" => {
                 self.source_operand_layout(base, env)
             }
@@ -470,32 +524,40 @@ impl Lowering<'_> {
                 }
                 // `unsigned(v)`: the argument's shape under the new family.
                 if let ast::Expr::Path(path) = callee.as_ref() {
-                    if let ([argument], [segment]) = (args.as_slice(), path.segments.as_slice()) {
-                        if self.array_families.contains(&segment.text) {
-                            let mut layout = self.source_operand_layout(argument, env)?;
-                            if let LayoutKind::Packed {
-                                width,
-                                field,
-                                family,
-                                range,
-                                element_enum,
-                                ..
-                            } = &mut layout.kind
-                            {
-                                family.clone_from(&segment.text);
-                                // Codes become the bits of the family's own.
-                                if *field > 1 {
-                                    *width /= *field;
-                                    *field = 1;
-                                    *range = Some(LayoutRange {
-                                        left: i64::from(*width) - 1,
-                                        right: 0,
-                                    });
-                                    *element_enum = self.array_element_enum(family);
-                                }
+                    if let ([argument], Some(family)) = (
+                        args.as_slice(),
+                        self.type_path_owner(path)
+                            .and_then(|family| self.family_of(family)),
+                    ) {
+                        let mut layout = self.source_operand_layout(argument, env)?;
+                        if let LayoutKind::Packed {
+                            width,
+                            field,
+                            family: target,
+                            owner,
+                            signed,
+                            range,
+                            element_enum,
+                            element_owner,
+                            ..
+                        } = &mut layout.kind
+                        {
+                            *signed = self.family_signed(family);
+                            *target = self.type_key((family, None));
+                            *owner = Some(family);
+                            // Codes become the bits of the family's own.
+                            if *field > 1 {
+                                *width /= *field;
+                                *field = 1;
+                                *range = Some(LayoutRange {
+                                    left: i64::from(*width) - 1,
+                                    right: 0,
+                                });
+                                *element_enum = self.family_element_enum(family);
+                                *element_owner = self.free_fns.family_element_enum(family);
                             }
-                            return Some(layout);
                         }
+                        return Some(layout);
                     }
                 }
                 // `unsigned<8>(x)`: that family at that width. Without it a
@@ -503,8 +565,8 @@ impl Lowering<'_> {
                 // had no shape for `self[i]`.
                 if let ast::Expr::Index { base, index, .. } = callee.as_ref() {
                     if let ast::Expr::Path(path) = base.as_ref() {
-                        if let [segment] = path.segments.as_slice() {
-                            if self.array_families.contains(&segment.text) {
+                        if let Some(family) = self.type_path_owner(path) {
+                            if let Some(family) = self.family_of(family) {
                                 let (left, right) = match index.as_ref() {
                                     ast::Expr::Range { lo, hi, .. } => (
                                         self.eval_const(lo, &self.cur_env)?,
@@ -512,16 +574,18 @@ impl Lowering<'_> {
                                     ),
                                     width => (self.eval_const(width, &self.cur_env)? - 1, 0),
                                 };
-                                let family = segment.text.clone();
                                 return Some(SourceLayout {
                                     span: ast::expr_span(expression),
                                     kind: LayoutKind::Packed {
                                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
                                         field: 1,
                                         range: Some(crate::ir::LayoutRange { left, right }),
-                                        element_enum: self.array_element_enum(&family),
                                         element: None,
-                                        family,
+                                        element_enum: self.family_element_enum(family),
+                                        element_owner: self.free_fns.family_element_enum(family),
+                                        signed: self.family_signed(family),
+                                        owner: Some(family),
+                                        family: self.type_key((family, None)),
                                     },
                                 });
                             }
@@ -529,15 +593,19 @@ impl Lowering<'_> {
                     }
                 }
                 if let ast::Expr::Field { base, field, .. } = callee.as_ref() {
-                    let family = self.operand_type_name(base)?;
-                    let function = self.find_method(&family, &field.text, None)?;
-                    if function.ret.as_ref().and_then(type_head_name) == Some("Self") {
+                    let family = self.operand_type(base)?;
+                    let function = self.find_method(family, &field.text, None)?;
+                    if self.free_fns.returns_self(function) {
                         return self.source_operand_layout(base, env);
                     }
-                    let declared = function
-                        .ret
-                        .as_ref()
-                        .map(|ty| self.source_layout(ty, &self.cur_env));
+                    // The result as written for this receiver: a generic
+                    // impl's `-> Matrix<T, C, R>` with its parameters bound
+                    // from the receiver's and arguments' types. Laid out
+                    // unbound it was opaque, and a method on the result
+                    // (`a.transpose().apply(v)`) could not index `self`.
+                    let declared = self
+                        .argument_written_type(expression)
+                        .map(|ty| self.source_layout(&ty, &self.cur_env));
                     if declared
                         .as_ref()
                         .is_some_and(|layout| layout.bit_width().is_some())
@@ -588,7 +656,7 @@ impl Lowering<'_> {
                 let function = self.free_fns.get(callee)?;
                 // `Point::create(x) -> Self` is a `Point`: `Self` is the
                 // qualifying type, and laid out bare it was opaque (#266).
-                if function.ret.as_ref().and_then(type_head_name) == Some("Self") {
+                if self.free_fns.returns_self(function) {
                     if let ast::Expr::Path(path) = callee.as_ref() {
                         if path.segments.len() >= 2 {
                             let owner = ast::Type::Path(ast::Path {
@@ -631,7 +699,7 @@ impl Lowering<'_> {
                     })
                     .collect();
                 if !bound.is_empty() {
-                    let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+                    let holds = crate::ir::storage::codes_held(&self.out.logic_encodings);
                     let substituted = substitute_opaque(declared.clone(), &bound, &holds);
                     if substituted.bit_width().is_some() {
                         return Some(substituted);
@@ -656,6 +724,32 @@ impl Lowering<'_> {
             ast::Expr::Construct { ty: Some(ty), .. } => {
                 Some(self.source_layout(ty, &self.cur_env))
                     .filter(|layout| layout.bit_width().is_some())
+            }
+            ast::Expr::Binary {
+                op: ast::BinOp::Custom { symbol, .. },
+                lhs,
+                rhs,
+                ..
+            } => {
+                let receiver = if matches!(lhs.as_ref(), ast::Expr::Int { .. }) {
+                    rhs.as_ref()
+                } else {
+                    lhs.as_ref()
+                };
+                let family = self.operand_type(receiver)?;
+                let function = self.source_binary_operator(
+                    symbol,
+                    family,
+                    self.operand_type(rhs),
+                    ast::expr_span(expression),
+                )?;
+                let declared = self.source_layout(function.ret.as_ref()?, &self.cur_env);
+                if declared.bit_width().is_some() {
+                    return Some(declared);
+                }
+                // A bare Self/family retains its receiver's format; only an
+                // explicit result constraint replaces that contextual shape.
+                self.source_operand_layout(receiver, env)
             }
             // A struct operator's result is its impl's return type, which
             // need not be its left operand's: `R x K` times `K x C` (#888).
@@ -700,20 +794,32 @@ impl Lowering<'_> {
         ty: Option<&ast::Type>,
         env: &HashMap<String, Val>,
     ) -> (Val, Option<SourceLayout>) {
-        let layout = self
-            .source_operand_layout(expression, env)
-            .or_else(|| ty.map(|ty| self.source_layout(ty, &self.cur_env)));
+        // Concrete formals own storage; unconstrained parameters keep the argument's shape.
+        let declared = ty
+            .map(|ty| self.source_layout(ty, &self.cur_env))
+            .filter(|layout| layout.bit_width().is_some_and(|width| width > 0));
+        let layout = declared.or_else(|| self.source_operand_layout(expression, env));
         let value = match &layout {
             Some(layout)
                 if matches!(
                     layout.kind,
                     LayoutKind::Array { .. } | LayoutKind::Struct { .. }
                 ) || (layout.field() > 1 && Self::reads_shape(expression, layout))
-                    || layout.composite_element().is_some() =>
+                    || layout.composite_element().is_some()
+                    || matches!(
+                        expression,
+                        ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. }
+                    ) && matches!(layout.kind, LayoutKind::Packed { .. }) =>
             {
                 self.lower_shaped_source(expression, env, layout)
             }
             _ => self.lower_val_env(expression, env),
+        };
+        let value = match &layout {
+            Some(layout) => {
+                self.bind_value_layout(value, layout.clone(), ast::expr_span(expression))
+            }
+            None => value,
         };
         (value, layout)
     }
@@ -799,6 +905,19 @@ impl Lowering<'_> {
         })
     }
 
+    /// The enum the elements of a packed layout are: its family's, or the one
+    /// a plain array names.
+    pub(super) fn element_owner(&self, layout: &SourceLayout) -> Option<DefId> {
+        match &layout.kind {
+            LayoutKind::Packed {
+                owner: Some(family),
+                ..
+            } => self.free_fns.family_element_enum(*family),
+            LayoutKind::Packed { element_owner, .. } => *element_owner,
+            _ => None,
+        }
+    }
+
     pub(super) fn source_packed_result_layout(
         &self,
         layout: &SourceLayout,
@@ -813,8 +932,11 @@ impl Lowering<'_> {
             let LayoutKind::Packed {
                 field,
                 family,
+                owner,
+                signed,
                 element_enum,
                 element,
+                element_owner,
                 ..
             } = &layout.kind
             else {
@@ -822,9 +944,12 @@ impl Lowering<'_> {
             };
             LayoutKind::Packed {
                 element: element.clone(),
+                element_owner: *element_owner,
                 width: count.checked_mul(*field)?,
                 field: *field,
                 family: family.clone(),
+                owner: *owner,
+                signed: *signed,
                 // `[Bit; 4]` is `0..3`, a vector of four `3..0`.
                 range: Some(if family.is_empty() {
                     LayoutRange {
@@ -845,20 +970,22 @@ impl Lowering<'_> {
         } else {
             // An element of a plain array is its enum's value; one of a vector
             // is the bit its encoding gives.
-            let (width, element) = match &layout.kind {
+            let (width, element, owner) = match &layout.kind {
                 LayoutKind::Packed {
                     field,
                     family,
                     element_enum,
+                    element_owner,
                     ..
-                } if family.is_empty() => (*field, element_enum.clone()),
-                _ => (1, None),
+                } if family.is_empty() => (*field, element_enum.clone(), *element_owner),
+                _ => (1, None, None),
             };
             LayoutKind::Scalar {
                 width,
                 domain: element
                     .clone()
                     .map_or(ScalarDomain::Bits, ScalarDomain::Enum),
+                owner,
                 nominal: element,
                 value_range: None,
             }
@@ -1023,7 +1150,40 @@ impl Lowering<'_> {
     ) -> Option<Val> {
         let (root, _) = access_steps(expression)?;
         let value = env.get(&root)?.clone();
-        self.source_access_value(expression, env, value, self.source_bound_layout(&root))
+        self.source_access_value(
+            expression,
+            env,
+            value,
+            self.source_bound_layout(&root),
+            false,
+        )
+    }
+
+    /// Constants have the same field/index domains as other shaped values.
+    pub(super) fn source_constant_access(
+        &self,
+        expression: &ast::Expr,
+        env: &HashMap<String, Val>,
+    ) -> Option<Val> {
+        let (path, steps) = access_path(expression)?;
+        if steps.is_empty() {
+            return None;
+        }
+        let declaration = self.free_fns.declarations().constant_path(path)?;
+        let owner = self.free_fns.constant_decl_owner(declaration)?;
+        if let Some(layout) = self.const_layouts.get(&owner) {
+            if let Some(value) = self.const_table_read(owner, layout, &steps, env) {
+                return Some(value);
+            }
+        }
+        // A packed constant (`U[1]`, `W[2..1]` of a bit pattern) is one
+        // scalar, indexed and sliced as a packed signal's value is.
+        let value = match self.const_struct_value(&(owner, String::new())) {
+            Some(fields) => Val::Fields(fields),
+            None => Val::Scalar(self.const_values.get(&(owner, String::new()))?.clone()),
+        };
+        let layout = self.source_layout(&declaration.ty, &self.cur_env);
+        self.source_access_value(expression, env, value, Some(layout), true)
     }
 
     /// Runtime-selected signal aggregates have no scalar root. Project their
@@ -1047,7 +1207,7 @@ impl Lowering<'_> {
         }
         let layout = self.persisted_layout(&root)?.clone();
         let value = self.aggregate_signal_val(&root)?;
-        self.source_access_value(expression, env, value, Some(layout))
+        self.source_access_value(expression, env, value, Some(layout), false)
     }
 
     /// A selected local aggregate has no signal root. Use the same shape-aware
@@ -1070,7 +1230,7 @@ impl Lowering<'_> {
             return None;
         }
         let layout = self.source_layout(&binding.ty, &self.cur_env);
-        self.source_access_value(expression, env, binding.value, Some(layout))
+        self.source_access_value(expression, env, binding.value, Some(layout), false)
     }
 
     pub(super) fn source_access_value(
@@ -1079,9 +1239,10 @@ impl Lowering<'_> {
         env: &HashMap<String, Val>,
         value: Val,
         layout: Option<SourceLayout>,
+        constant: bool,
     ) -> Option<Val> {
         let (_, steps) = access_steps(expression)?;
-        self.source_access_steps(&steps, env, value, layout)
+        self.source_access_steps(&steps, env, value, layout, constant)
     }
 
     /// A read through an element of an array of vectors or structs in one
@@ -1116,7 +1277,7 @@ impl Lowering<'_> {
             let value @ Val::Scalar(_) = binding.value else {
                 return None;
             };
-            return self.source_access_steps(&steps, env, value, Some(layout));
+            return self.source_access_steps(&steps, env, value, Some(layout), false);
         }
         let (signal, path, at) = self.composite_root(expression)?;
         let layout = self.persisted_layout(&path)?.clone();
@@ -1124,16 +1285,36 @@ impl Lowering<'_> {
             true => Expr::Old(signal),
             false => Expr::Current(signal),
         });
-        self.source_access_steps(&steps[at..], env, value, Some(layout))
+        self.source_access_steps(&steps[at..], env, value, Some(layout), false)
+    }
+
+    /// The index `index`, lowered to `value`, as the word its labels are
+    /// compared with, none of them below zero where `natural`. Kernel index
+    /// arithmetic needs a word boundary: -1 must not evaluate in its literal
+    /// operand's one bit.
+    pub(super) fn source_index_word(&self, index: &ast::Expr, value: Expr, natural: bool) -> Expr {
+        let span = ast::expr_span(index);
+        let nonnegative_word = self.constant_expr(&value).is_some_and(|value| value >= 0)
+            || (natural
+                && matches!(self.expr_types.get(&span),
+                Some(crate::types::Ty::Array { family: Some(_), len, .. })
+                    if *len > 0 && *len < i64::BITS
+                        && self.source_evaluated_width(&value) == Some(*len)));
+        if nonnegative_word {
+            return self.bind_source_expression(value, span);
+        }
+        let value = self.source_slice(&value, 63, 0, span);
+        self.bind_source_scalar(value, span, crate::types::Ty::Integer)
     }
 
     /// `value`, of `layout`, read through `steps`.
-    fn source_access_steps(
+    pub(super) fn source_access_steps(
         &self,
         steps: &[AccessStep<'_>],
         env: &HashMap<String, Val>,
         mut value: Val,
         mut layout: Option<SourceLayout>,
+        constant: bool,
     ) -> Option<Val> {
         fn project(value: &Val, prefix: &str) -> Option<Val> {
             let Val::Fields(fields) = value else {
@@ -1223,10 +1404,25 @@ impl Lowering<'_> {
                     else {
                         return None;
                     };
+                    let index_value = self.lower_scalar_env(index, env);
                     let indices = loop_range(range.left, range.right);
-                    let lowered = self.bind_source_expression(
-                        self.lower_scalar_env(index, env),
-                        ast::expr_span(index),
+                    // A constant's element at a constant label is that
+                    // element, which an element read of it slices directly
+                    // (`T[0][2]`): no mux. A runtime value keeps its checked
+                    // selection's demand boundary.
+                    if let Some(label) = constant
+                        .then(|| self.constant_expr(&index_value))
+                        .flatten()
+                        .filter(|label| indices.contains(label))
+                    {
+                        value = project(&value, &format!("[{label}]"))?;
+                        layout = Some((**element).clone());
+                        continue;
+                    }
+                    let lowered = self.source_index_word(
+                        index,
+                        index_value,
+                        range.left.min(range.right) >= 0,
                     );
                     let span = ast::expr_span(index);
                     let (&first, rest) = indices.split_first()?;
@@ -1350,9 +1546,17 @@ fn substitute_opaque(
         LayoutKind::Opaque { name, .. } if bound.contains_key(&name) => {
             return bound[&name].clone()
         }
-        LayoutKind::Struct { name, view, fields } => LayoutKind::Struct {
+        LayoutKind::Struct {
             name,
             view,
+            owner,
+            fields,
+            overlay,
+        } => LayoutKind::Struct {
+            name,
+            view,
+            owner,
+            overlay,
             fields: fields
                 .into_iter()
                 .map(|field| crate::ir::LayoutField {

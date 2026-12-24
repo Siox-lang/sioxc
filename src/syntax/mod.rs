@@ -6,10 +6,8 @@
 
 pub mod assoc;
 pub mod ast;
-pub mod attributes;
 pub mod blocks;
 pub mod cfg;
-pub mod families;
 pub mod format;
 pub mod generate;
 pub mod imports;
@@ -22,6 +20,7 @@ pub mod pretty;
 pub mod sum;
 pub mod token;
 pub mod try_op;
+pub(crate) mod visit;
 pub mod walk;
 
 pub use ast::Module;

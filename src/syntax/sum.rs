@@ -223,7 +223,15 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
             format!("<sum types of {}>", module_name(module)),
             text.clone(),
         );
-        added.push(crate::syntax::parse_module(file, &text, sink));
+        let mut generated = crate::syntax::parse_module(file, &text, sink);
+        for item in &mut generated.items {
+            if let Item::Enum(tag) = item {
+                tag.sum_tag = declarations
+                    .iter()
+                    .any(|declaration| tag.name.text == tag_name(&declaration.name.text));
+            }
+        }
+        added.push(generated);
         let name = module_name(module);
         module.items.retain(|item| {
             !matches!(item, Item::Enum(declaration)
@@ -455,9 +463,8 @@ struct Lowering<'a> {
 /// collided. Kept in the user's file, as privacy reads a span's module.
 fn within_keyword(at: crate::diag::Span, length: u32) -> crate::diag::Span {
     crate::diag::Span {
-        file: at.file,
-        start: at.start,
         end: at.start + length,
+        ..at
     }
 }
 

@@ -13,7 +13,7 @@ pub(super) enum Binding {
 pub(super) struct Argument {
     pub(super) binding: Binding,
     layout: Option<SourceLayout>,
-    family: Option<String>,
+    family: Option<ImplOwner>,
 }
 
 pub(super) struct SourceCallFrame {
@@ -151,40 +151,43 @@ impl<'a> Lowering<'a> {
         Some(layout)
     }
 
-    pub(super) fn source_call_family(&self, expression: &ast::Expr) -> Option<String> {
+    pub(super) fn source_call_family(&self, expression: &ast::Expr) -> Option<ImplOwner> {
         let (root, steps) = access_steps(expression)?;
         let argument = self.call_argument(&root)?;
         if steps.is_empty() {
-            return argument.family.clone().or_else(|| {
+            return argument.family.or_else(|| {
                 argument
                     .layout
                     .as_ref()
-                    .and_then(Self::source_layout_family)
+                    .and_then(|layout| self.source_layout_family(layout))
             });
         }
-        Self::source_layout_family(&self.source_call_layout(expression)?)
+        self.source_layout_family(&self.source_call_layout(expression)?)
     }
 
-    pub(super) fn source_layout_family(layout: &SourceLayout) -> Option<String> {
+    /// The operand type a layout records: its declaration, or the kernel its
+    /// scalar domain is.
+    pub(super) fn source_layout_family(&self, layout: &SourceLayout) -> Option<ImplOwner> {
         match &layout.kind {
-            LayoutKind::Packed { family, .. } => Some(family.clone()),
-            LayoutKind::Struct { name, view, .. } => Some(view.as_ref().unwrap_or(name).clone()),
+            LayoutKind::Packed { owner, .. } => owner.map(|owner| (owner, None)),
+            LayoutKind::Struct { owner, .. } => *owner,
             LayoutKind::Scalar {
-                nominal: Some(name),
+                nominal: Some(_),
+                owner,
                 ..
-            } => Some(name.clone()),
+            } => owner.map(|owner| (owner, None)),
             LayoutKind::Scalar {
                 domain: ScalarDomain::Integer,
                 ..
-            } => Some("integer".to_owned()),
+            } => self.kernel("integer"),
             LayoutKind::Scalar {
                 domain: ScalarDomain::Real,
                 ..
-            } => Some("real".to_owned()),
+            } => self.kernel("real"),
             LayoutKind::Scalar {
                 domain: ScalarDomain::Character,
                 ..
-            } => Some("Char".to_owned()),
+            } => self.kernel("Char"),
             _ => None,
         }
     }
@@ -206,14 +209,20 @@ impl<'a> Lowering<'a> {
         let Binding::Value(value) = &argument.binding else {
             unreachable!();
         };
-        self.source_access_value(expression, env, value.clone(), argument.layout.clone())
+        self.source_access_value(
+            expression,
+            env,
+            value.clone(),
+            argument.layout.clone(),
+            false,
+        )
     }
 
     fn call_argument_binding(&self, expression: &ast::Expr, ty: Option<&ast::Type>) -> Argument {
         if let Some(place) = self.source_place(expression) {
             return Argument {
                 layout: Some(place.layout.clone()),
-                family: self.operand_type_name(expression),
+                family: self.operand_type(expression),
                 binding: Binding::Place(place),
             };
         }
@@ -235,7 +244,7 @@ impl<'a> Lowering<'a> {
         Argument {
             binding: Binding::Value(value),
             layout,
-            family: self.operand_type_name(expression),
+            family: self.operand_type(expression),
         }
     }
 
@@ -279,13 +288,23 @@ impl<'a> Lowering<'a> {
     ) -> bool {
         let function = match receiver {
             Some((receiver, method)) => {
-                let Some(family) = self.operand_type_name(receiver) else {
+                let Some(family) = self.operand_type(receiver) else {
                     return false;
                 };
                 let input = args
                     .first()
-                    .and_then(|argument| self.operand_type_name(argument));
-                self.find_method(&family, method, input.as_deref())
+                    .and_then(|argument| self.operand_type(argument));
+                if method == "index_assign" && self.operator_impls("IndexAssign", family).is_some()
+                {
+                    let value = args.get(1).and_then(|argument| self.operand_type(argument));
+                    self.free_fns.get_index_assignment(
+                        Some(family),
+                        input.map(|input| self.operand_input(input)).as_ref(),
+                        value.map(|value| self.operand_input(value)).as_ref(),
+                    )
+                } else {
+                    self.find_method(family, method, input)
+                }
             }
             None => self.free_fns.get(callee),
         };
@@ -334,6 +353,7 @@ impl<'a> Lowering<'a> {
                 function: true,
                 source: None,
                 extent: None,
+                written: HashMap::new(),
             });
         self.source_calls.push(SourceCallFrame {
             arguments,

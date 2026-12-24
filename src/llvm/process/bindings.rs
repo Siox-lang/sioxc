@@ -266,7 +266,10 @@ pub(super) fn packed_resize_operand_layout(
     let LayoutKind::Packed {
         field: 1,
         family,
+        owner,
+        signed,
         element_enum: Some(element_enum),
+        element_owner,
         ..
     } = &target.kind
     else {
@@ -278,12 +281,15 @@ pub(super) fn packed_resize_operand_layout(
             width,
             field: 1,
             family: family.clone(),
+            owner: *owner,
+            signed: *signed,
             range: Some(LayoutRange {
                 left: 0,
                 right: i64::from(width) - 1,
             }),
             element_enum: Some(element_enum.clone()),
             element: None,
+            element_owner: *element_owner,
         },
     })
 }

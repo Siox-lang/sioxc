@@ -16,13 +16,16 @@
 //! Generated instances (loops/arrays), applied-view leaf expansion, and full
 //! direction analysis are noted as follow-ups.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
+use crate::resolve::declarations::DeclarationIndex;
 use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::*;
 use crate::syntax::Module;
+use crate::types::consteval::{self, Binding, Environment, IntegerDomain};
 use crate::types::{Ty, Typed};
 
 /// Index into [`Hierarchy::instances`].
@@ -46,9 +49,14 @@ pub enum EType {
     /// Any named type: an enum scalar, a struct, or a
     /// bare bit-vector family (`unsigned`). No bit-vector width, so the width check
     /// skips it.
-    Named(String),
+    Named {
+        /// Source spelling for diagnostics and hierarchy output.
+        name: String,
+        /// Canonical declaration identity; unknown names are never guessed.
+        definition: Option<DefId>,
+    },
     /// A sized array. A bit vector is just an array of bits: `unsigned<8>` is
-    /// `Array { elem: Named("unsigned"), len: 8 }` (element names the family so it
+    /// `Array { elem: Named { name: "unsigned", .. }, len: 8 }` (element names the family so it
     /// renders as `unsigned<8>`), the same encoding as `[Bit; 8]` or `[Point; 4]`.
     /// Signedness/behaviour lives in the family's operator impls, not here.
     Array {
@@ -56,6 +64,8 @@ pub enum EType {
         elem: Box<EType>,
         /// Element count, or `None` when it depends on an unbound parameter.
         len: Option<u32>,
+        /// This index supplies a nominal packed family's format, not an outer array.
+        packed: bool,
     },
     /// Anything with no simple width — a bus, mode, or generic type — kept as
     /// its rendered spelling so diagnostics can still name it.
@@ -102,36 +112,6 @@ fn value_arguments_differ(port: &str, signal: &str) -> bool {
         })
 }
 
-/// Whether two array element types differ: in shape (nesting depth, or a
-/// known length: `unsigned<16>` elements against `unsigned<8>` ones, or
-/// against a scalar element), or at the leaves, by name, where either is
-/// `definite` (a struct, a user enum, a kernel type): `[Pt; 8]` or
-/// `[integer; 8]` wired to `unsigned<8>`, `[State; 2]` to `[Color; 2]` (#776).
-/// What `bit` accepts (the logic elements and the vector families) is one
-/// kind of bit and interconnects: `[Logic; 8]` to `unsigned<8>`.
-fn elements_differ(port: &EType, signal: &EType, bit: &dyn Fn(&EType) -> bool) -> bool {
-    match (port, signal) {
-        (EType::Named(port_name), EType::Named(signal_name)) => {
-            port_name != signal_name && !(bit(port) && bit(signal))
-        }
-        (
-            EType::Array {
-                elem: port_elem,
-                len: port_len,
-            },
-            EType::Array {
-                elem: signal_elem,
-                len: signal_len,
-            },
-        ) => {
-            matches!((port_len, signal_len), (Some(a), Some(b)) if a != b)
-                || elements_differ(port_elem, signal_elem, bit)
-        }
-        (EType::Array { .. }, EType::Named(_)) | (EType::Named(_), EType::Array { .. }) => true,
-        _ => false,
-    }
-}
-
 impl EType {
     /// The width the connection check compares: an array's length (a bit
     /// vector's bit count). A named scalar has none, so the check skips it.
@@ -148,16 +128,18 @@ impl fmt::Display for EType {
     /// `unsigned<8>` rather than an internal shape.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EType::Named(n) => write!(f, "{n}"),
-            // A vector family's width: `unsigned<8>`.
-            EType::Array { elem, len: Some(l) }
-                if matches!(elem.as_ref(), EType::Named(n)
-                    if matches!(n.rsplit("::").next(), Some("unsigned" | "signed"))) =>
-            {
-                write!(f, "{elem}<{l}>")
-            }
-            EType::Array { elem, len: Some(l) } => write!(f, "[{elem}; {l}]"),
-            EType::Array { elem, len: None } => write!(f, "[{elem}]"),
+            EType::Named { name, .. } => write!(f, "{name}"),
+            EType::Array {
+                elem,
+                len: Some(l),
+                packed: true,
+            } => write!(f, "{elem}<{l}>"),
+            EType::Array {
+                elem, len: Some(l), ..
+            } => write!(f, "[{elem}; {l}]"),
+            EType::Array {
+                elem, len: None, ..
+            } => write!(f, "[{elem}]"),
             EType::Other(s) => write!(f, "{s}"),
         }
     }
@@ -179,17 +161,16 @@ pub struct Connection {
 }
 
 /// Concrete elaboration facts for one instance-array declaration in a parent
-/// instance. An array may be only partially populated by generate conditions;
-/// retaining both sets lets later stages distinguish an intentionally absent
-/// slot from an ordinary unresolved signal path.
+/// instance. A declaration creates every slot, including ones left unwired by
+/// generate conditions. Retain the concrete shape for bounds checks and clients.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceArrayFact {
     /// The local declaration name (`stage` in `let stage: [Cell; N]`).
     pub name: String,
     /// Ordered indices implied by the declaration after parameter evaluation.
-    pub declared: Vec<i64>,
-    /// Declared indices whose construction sites survived generate elaboration.
-    pub built: Vec<i64>,
+    pub declared: Vec<i128>,
+    /// Indices of concrete children, including slots using default connections.
+    pub built: Vec<i128>,
     /// The array declaration, used as a related diagnostic location.
     pub span: Span,
 }
@@ -200,7 +181,9 @@ pub struct Instance {
     /// Instance name (the `let` binding; equals the entity name for a root).
     pub name: String,
     /// Metadata bound on the instance `let` (`attr external_clock for p =
-    /// true;`) — (name, pretty-printed value). Preserved for external tools
+    /// true;`) — (canonical name, pretty-printed value). User metadata names
+    /// are module-qualified; known standard roles retain their short name.
+    /// Preserved for external tools
     /// (netlist/constraint emission, spec 3.5).
     pub attrs: Vec<(String, Option<String>)>,
     /// Entity type being instantiated.
@@ -224,6 +207,8 @@ pub struct Instance {
 /// selected instance trees.
 #[derive(Default)]
 pub struct Hierarchy {
+    /// Stage-4 enum facts; downstream lowering does not reinterpret discriminants.
+    pub(crate) enum_values: std::sync::Arc<crate::types::enum_values::EnumValues>,
     /// The tree roots: entities nothing instantiates, or the one `--top`
     /// selected.
     pub roots: Vec<InstanceId>,
@@ -241,6 +226,10 @@ pub struct Hierarchy {
     /// Each value an `impl Into` converts where stored (Stage 4's
     /// `Typed::conversions`).
     pub(crate) conversions: HashMap<Span, crate::types::Conversion>,
+    /// Explicit array conversion calls selected during type checking.
+    pub(crate) array_from_calls: HashMap<Span, crate::types::ArrayFromCall>,
+    /// Receiver methods selected from specialized nominal implementations.
+    pub(crate) specialized_calls: HashMap<Span, DefId>,
     /// Matches proved to cover their scrutinee without a `_` arm (see
     /// `Typed::covered_matches`).
     pub(crate) covered_matches: std::collections::HashSet<Span>,
@@ -379,29 +368,12 @@ pub fn structural_root_entities(modules: &[Module], resolved: &Resolved) -> Hash
 /// Entity names used as the type of an instance `let` anywhere. Such a name is
 /// reached through its parent, so `check` need not root it itself.
 fn instantiated_entities(modules: &[Module], resolved: &Resolved) -> HashSet<DefId> {
-    let declared: HashMap<DefId, &EntityDecl> = modules
-        .iter()
-        .flat_map(|m| &m.items)
-        .filter_map(|item| match item {
-            Item::Entity(entity) => resolved.declared(entity.name.span).map(|id| (id, entity)),
-            _ => None,
-        })
-        .collect();
+    let declared = DeclarationIndex::collect(resolved, modules);
     let mut out = HashSet::new();
 
-    /// Record an entity instantiated by a type mention, skipping names bound to
-    /// the enclosing declaration's own type parameters.
-    fn record_type(
-        ty: &Type,
-        type_params: &HashSet<String>,
-        declared: &HashMap<DefId, &EntityDecl>,
-        resolved: &Resolved,
-        out: &mut HashSet<DefId>,
-    ) {
-        if type_head_name(ty).is_some_and(|name| type_params.contains(name)) {
-            return;
-        }
-        if let Some(id) = type_def_id(ty, resolved).filter(|id| declared.contains_key(id)) {
+    /// Type parameters resolve to their own identities, never to an entity.
+    fn record_type(ty: &Type, declared: &DeclarationIndex<'_>, out: &mut HashSet<DefId>) {
+        if let Some(id) = declared.entity_type_id(ty) {
             out.insert(id);
         }
     }
@@ -410,30 +382,22 @@ fn instantiated_entities(modules: &[Module], resolved: &Resolved) -> HashSet<Def
     /// initializer's construction site.
     fn record_let(
         declaration: &LetDecl,
-        type_params: &HashSet<String>,
-        declared: &HashMap<DefId, &EntityDecl>,
-        resolved: &Resolved,
+        declared: &DeclarationIndex<'_>,
         out: &mut HashSet<DefId>,
     ) {
         if let Some(Expr::Construct { ty: Some(ty), .. }) = &declaration.value {
-            record_type(ty, type_params, declared, resolved, out);
+            record_type(ty, declared, out);
             return;
         }
         if let Some(ty) = &declaration.ty {
-            record_type(ty, type_params, declared, resolved, out);
+            record_type(ty, declared, out);
         }
     }
 
     /// Record entities instantiated anywhere within a block.
-    fn record_block(
-        block: &Block,
-        type_params: &HashSet<String>,
-        declared: &HashMap<DefId, &EntityDecl>,
-        resolved: &Resolved,
-        out: &mut HashSet<DefId>,
-    ) {
+    fn record_block(block: &Block, declared: &DeclarationIndex<'_>, out: &mut HashSet<DefId>) {
         for statement in &block.stmts {
-            record_statement(statement, type_params, declared, resolved, out);
+            record_statement(statement, declared, out);
         }
     }
 
@@ -441,43 +405,33 @@ fn instantiated_entities(modules: &[Module], resolved: &Resolved) -> HashSet<Def
     /// blocks.
     fn record_statement(
         statement: &Stmt,
-        type_params: &HashSet<String>,
-        declared: &HashMap<DefId, &EntityDecl>,
-        resolved: &Resolved,
+        declared: &DeclarationIndex<'_>,
         out: &mut HashSet<DefId>,
     ) {
         match statement {
             Stmt::Use(_) | Stmt::Process(_) => {}
-            Stmt::Let(declaration) => record_let(declaration, type_params, declared, resolved, out),
+            Stmt::Let(declaration) => record_let(declaration, declared, out),
             Stmt::Assign {
                 value: Expr::Construct { ty: Some(ty), .. },
                 ..
-            } => record_type(ty, type_params, declared, resolved, out),
+            } => record_type(ty, declared, out),
             Stmt::If(statement) => {
-                record_block(&statement.then, type_params, declared, resolved, out);
+                record_block(&statement.then, declared, out);
                 if let Some(branch) = statement.else_.as_deref() {
                     match branch {
-                        ElseBranch::Block(block) => {
-                            record_block(block, type_params, declared, resolved, out)
+                        ElseBranch::Block(block) => record_block(block, declared, out),
+                        ElseBranch::If(statement) => {
+                            record_statement(&Stmt::If(statement.clone()), declared, out)
                         }
-                        ElseBranch::If(statement) => record_statement(
-                            &Stmt::If(statement.clone()),
-                            type_params,
-                            declared,
-                            resolved,
-                            out,
-                        ),
                     }
                 }
             }
             Stmt::Match(statement) => {
                 for arm in &statement.arms {
-                    record_block(&arm.body, type_params, declared, resolved, out);
+                    record_block(&arm.body, declared, out);
                 }
             }
-            Stmt::For { body, .. } | Stmt::While { body, .. } => {
-                record_block(body, type_params, declared, resolved, out)
-            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } => record_block(body, declared, out),
             Stmt::Assign { .. } | Stmt::Expr(_) | Stmt::Return { .. } => {}
         }
     }
@@ -485,27 +439,13 @@ fn instantiated_entities(modules: &[Module], resolved: &Resolved) -> HashSet<Def
     for m in modules {
         for item in &m.items {
             let Item::Impl(im) = item else { continue };
-            let Some(owner) = type_def_id(&im.target, resolved) else {
+            let Some(_) = declared.entity_type_id(&im.target) else {
                 continue;
             };
-            let Some(entity) = declared.get(&owner) else {
-                continue;
-            };
-            let type_params: HashSet<String> = entity
-                .params
-                .params
-                .iter()
-                .filter(|parameter| parameter.bound.is_none())
-                .map(|parameter| parameter.name.text.clone())
-                .collect();
             for it in &im.items {
                 match it {
-                    ImplItem::Let(declaration) => {
-                        record_let(declaration, &type_params, &declared, resolved, &mut out)
-                    }
-                    ImplItem::Stmt(statement) => {
-                        record_statement(statement, &type_params, &declared, resolved, &mut out)
-                    }
+                    ImplItem::Let(declaration) => record_let(declaration, &declared, &mut out),
+                    ImplItem::Stmt(statement) => record_statement(statement, &declared, &mut out),
                     ImplItem::Type { .. } => {}
                     ImplItem::Const(_)
                     | ImplItem::Fn(_)
@@ -567,89 +507,20 @@ fn elaborate_roots(
     let mut e = Elaborator {
         sink,
         resolved,
+        declarations: DeclarationIndex::collect(resolved, modules),
         misplaced: std::cell::RefCell::new(Vec::new()),
         misplaced_processes: std::cell::RefCell::new(Vec::new()),
         collisions: std::cell::RefCell::new(Vec::new()),
-        entities: HashMap::new(),
         impls: HashMap::new(),
-        record_structs: modules
-            .iter()
-            .flat_map(|m| &m.items)
-            .filter_map(|item| match item {
-                Item::Struct(s) if !s.fields.is_empty() => Some(s.name.text.clone()),
-                _ => None,
-            })
-            .collect(),
-        struct_modules: modules
-            .iter()
-            .flat_map(|m| {
-                let path = m
-                    .path
-                    .segments
-                    .iter()
-                    .map(|s| s.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                m.items.iter().filter_map(move |item| match item {
-                    Item::Struct(s) => Some((s.name.text.clone(), path.clone())),
-                    _ => None,
-                })
-            })
-            .collect(),
-        vector_families: modules
-            .iter()
-            .flat_map(|m| &m.items)
-            .filter_map(|item| match item {
-                Item::Struct(s) if matches!(s.base, Some(Type::Indexed { .. })) => {
-                    Some(s.name.text.clone())
-                }
-                _ => None,
-            })
-            .collect(),
-        family_elements: modules
-            .iter()
-            .flat_map(|m| &m.items)
-            .filter_map(|item| match item {
-                Item::Struct(s) => match &s.base {
-                    Some(Type::Indexed {
-                        base, index: None, ..
-                    }) => Some((s.name.text.clone(), concrete_ty(base, &HashMap::new()))),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect(),
-        struct_fields: modules
-            .iter()
-            .flat_map(|m| &m.items)
-            .filter_map(|item| match item {
-                Item::Struct(s) if !s.fields.is_empty() => Some((
-                    s.name.text.clone(),
-                    s.fields
-                        .iter()
-                        .map(|field| (field.name.text.clone(), field.ty.clone()))
-                        .collect(),
-                )),
-                _ => None,
-            })
-            .collect(),
-        enums: modules
-            .iter()
-            .flat_map(|m| &m.items)
-            .filter_map(|item| match item {
-                Item::Enum(e) => Some(e.name.text.clone()),
-                // A newtype (`struct Score(unsigned<8>)`) is nominal too.
-                Item::Struct(s) if s.base.is_some() => Some(s.name.text.clone()),
-                _ => None,
-            })
-            .collect(),
-        module_consts: module_constants(modules),
         out: Hierarchy::default(),
     };
     e.out.expr_types = typed.expr_types().clone();
     e.out.literal_elements = typed.literal_elements().clone();
+    e.out.enum_values = std::sync::Arc::clone(&typed.enum_values);
     e.out.promotions = typed.promotions().clone();
     e.out.conversions = typed.conversions().clone();
+    e.out.array_from_calls = typed.array_from_calls().clone();
+    e.out.specialized_calls = typed.specialized_calls().clone();
     e.out.covered_matches = typed.covered_matches().clone();
     e.collect(modules);
 
@@ -691,6 +562,8 @@ struct Elaborator<'a> {
     sink: &'a mut DiagnosticSink,
     /// Name resolution results this walk looks definitions up in.
     resolved: &'a Resolved,
+    /// Borrowed entity, constant and function declarations, by resolved identity.
+    declarations: DeclarationIndex<'a>,
     /// Instances found where structural elaboration cannot reach them: inside
     /// a behavioural `if`, whose condition is not a constant and so is a
     /// process, not a generate. Recorded during gathering (which borrows
@@ -704,37 +577,17 @@ struct Elaborator<'a> {
     /// `(name, later site, first site)`. Recorded while gathering (which
     /// borrows `&self`) and reported once per site, like `misplaced`.
     collisions: std::cell::RefCell<Vec<(String, Span, Span)>>,
-    /// Entity declarations by definition, for instantiation lookup.
-    entities: HashMap<DefId, &'a EntityDecl>,
     /// Entity identity -> its inherent impls (where instances live).
     impls: HashMap<DefId, Vec<&'a ImplDecl>>,
-    /// Names of structs with fields, which are connected field by field.
-    record_structs: HashSet<String>,
-    /// Newtypes over an array (`unsigned`, `struct Byte([Bit; 8])`): vector
-    /// families, whose elements are bits like `Logic`'s (#776).
-    vector_families: HashSet<String>,
-    /// The element type of each family that takes its width where it is used:
-    /// `Logic` for `struct unsigned([Logic])`.
-    family_elements: HashMap<String, EType>,
-    /// Names of user enums and newtypes: types as definite as a record
-    /// (#719).
-    enums: HashSet<String>,
-    /// Each struct's declared fields, to project `pkt.a` in a connection.
-    struct_fields: HashMap<String, Vec<(String, Type)>>,
-    /// Each struct's module path, whose constants its field types name by
-    /// bare name (`unsigned<W>`, #776).
-    struct_modules: HashMap<String, String>,
-    /// Module-level integer and `Bool` constants, folded once and keyed by
-    /// qualified name (`m1::N`): the base of every entity's constant
-    /// environment, which its parameters shadow, with its own module's by
-    /// bare name. A generate `if USE_FEATURE` or `for i in 0..N` on one read
-    /// unknown (#584); keyed by bare name, two modules' `N` collided (#648).
-    module_consts: HashMap<String, i128>,
     /// The hierarchy being built; returned once the walk completes.
     out: Hierarchy,
 }
 
 impl<'a> Elaborator<'a> {
+    fn source(&self) -> consteval::Source<'_, 'a> {
+        consteval::Source::new(&self.declarations).with_enums(&self.out.enum_values)
+    }
+
     /// Index every entity, struct and view declaration across the modules so
     /// later lookups are by definition rather than by name.
     fn collect(&mut self, modules: &'a [Module]) {
@@ -743,7 +596,6 @@ impl<'a> Elaborator<'a> {
                 match item {
                     Item::Entity(e) => {
                         if let Some(id) = self.resolved.declared(e.name.span) {
-                            self.entities.insert(id, e);
                             if let Some(name) = self.resolved.qualified_name(id) {
                                 self.out.entity_names.insert(id, name);
                             }
@@ -774,13 +626,13 @@ impl<'a> Elaborator<'a> {
         stack: &mut Vec<DefId>,
     ) -> InstanceId {
         let entity_name = self
-            .entities
-            .get(&entity_id)
+            .declarations
+            .entity(entity_id)
             .map(|entity| entity.name.text.as_str())
             .unwrap_or("<unknown>");
         // Cycle guard: an entity may not (transitively) instantiate itself.
         if stack.contains(&entity_id) {
-            let span = self.entities.get(&entity_id).map(|e| e.name.span);
+            let span = self.declarations.entity(entity_id).map(|e| e.name.span);
             if let Some(span) = span {
                 self.error(
                     codes::DUPLICATE_ITEM,
@@ -802,47 +654,11 @@ impl<'a> Elaborator<'a> {
         }
 
         let is_extern = self
-            .entities
-            .get(&entity_id)
+            .declarations
+            .entity(entity_id)
             .map(|e| e.is_extern)
             .unwrap_or(true);
-        let mut env = self.module_consts.clone();
-        // The entity's own module's constants by bare name (#648).
-        if let Some(module) = self.resolved.qualified_name(entity_id).and_then(|name| {
-            name.rsplit_once("::")
-                .map(|(module, _)| format!("{module}::"))
-        }) {
-            for (name, value) in &self.module_consts {
-                if let Some(leaf) = name
-                    .strip_prefix(&module)
-                    .filter(|leaf| !leaf.contains("::"))
-                {
-                    env.insert(leaf.to_string(), *value);
-                }
-            }
-        }
-        env.extend(param_env(&params));
-        let mut env = self.with_impl_binders(entity_id, env);
-        // `impl Top { const W: integer = 8; let sub: Sub<W> = {}; }`: an
-        // impl's own constants name values its body uses (#658).
-        if let Some(impls) = self.impls.get(&entity_id) {
-            let constants: Vec<&ConstDecl> = impls
-                .iter()
-                .flat_map(|im| &im.items)
-                .filter_map(|item| match item {
-                    ImplItem::Const(constant) => Some(constant),
-                    _ => None,
-                })
-                .collect();
-            for _ in 0..constants.len() {
-                for constant in &constants {
-                    if let ParamValue::Int(value) = eval(&constant.value, &env) {
-                        env.insert(constant.name.text.clone(), value);
-                    }
-                }
-            }
-        }
-        let env = env;
+        let env = self.with_impl_binders(entity_id, param_env(&params));
         let specs = self.gather_instances(entity_id, is_extern, &env);
         let instance_arrays = self.instance_array_facts(entity_id, &env, &specs);
         // This instance's own signals (ports + impl lets), for width-checking the
@@ -866,18 +682,17 @@ impl<'a> Elaborator<'a> {
         stack.push(entity_id);
         let mut children = Vec::new();
         for spec in specs {
-            let Some(sub_id) = type_def_id(spec.ty, self.resolved) else {
+            let Some(sub_id) = self.declarations.entity_type_id(spec.ty.as_ref()) else {
                 continue;
             };
             // Only entity constructions are instances; struct/data constructs
             // are ignored here.
-            if let Some(sub_decl) = self.entities.get(&sub_id).copied() {
+            if let Some(sub_decl) = self.declarations.entity(sub_id) {
                 // Args may reference this instance's params; ports substitute
                 // the child's resolved params.
-                self.check_generic_arg_names(sub_decl, spec.ty, spec.site);
-                // In the generate loop's environment, as its connections
-                // are: `Sub<i>` reads the loop index (#427).
-                let cparams = eval_params(sub_decl, spec.ty, &spec.loop_env);
+                self.check_generic_arg_names(sub_decl, spec.ty.as_ref(), spec.site);
+                let cparams =
+                    eval_params(sub_decl, spec.ty.as_ref(), &spec.loop_env, self.source());
                 self.check_params_bound(sub_decl, &cparams, spec.site);
                 let child_env = param_env(&cparams);
                 // Ports this instance drives post-declaration (`inst.p = x;`)
@@ -917,12 +732,7 @@ impl<'a> Elaborator<'a> {
                     .attrs
                     .iter()
                     .map(|a| {
-                        let name = a
-                            .name
-                            .segments
-                            .last()
-                            .map(|s| s.text.clone())
-                            .unwrap_or_default();
+                        let name = crate::resolve::attributes::output_name(a, self.resolved);
                         (
                             name,
                             a.value.as_ref().map(crate::syntax::pretty::expr_string),
@@ -961,7 +771,7 @@ impl<'a> Elaborator<'a> {
         mut env: HashMap<String, i128>,
     ) -> HashMap<String, i128> {
         let (Some(edecl), Some(impls)) = (
-            self.entities.get(&entity_id).copied(),
+            self.declarations.entity(entity_id),
             self.impls.get(&entity_id),
         ) else {
             return env;
@@ -1006,8 +816,8 @@ impl<'a> Elaborator<'a> {
         // whose type is the bound argument (`unsigned<8>`), never an instance — even
         // when an entity happens to be named `T`.
         let tparams: HashSet<String> = self
-            .entities
-            .get(&entity_id)
+            .declarations
+            .entity(entity_id)
             .map(|e| {
                 e.params
                     .params
@@ -1049,9 +859,8 @@ impl<'a> Elaborator<'a> {
         // value is gathered here too, and dropped later by `build`, so a
         // reassigned struct is not a second instance named `r`.
         let mut first: HashMap<&str, Span> = HashMap::new();
-        let is_instance = |spec: &InstanceSpec<'_>| {
-            type_def_id(spec.ty, self.resolved).is_some_and(|id| self.entities.contains_key(&id))
-        };
+        let is_instance =
+            |spec: &InstanceSpec<'_>| self.declarations.entity_type_id(spec.ty.as_ref()).is_some();
         for spec in specs.iter().filter(|spec| is_instance(spec)) {
             if let Some(&earlier) = first.get(spec.name.as_str()) {
                 self.collisions
@@ -1079,8 +888,8 @@ impl<'a> Elaborator<'a> {
             return out;
         };
         let type_params: HashSet<&str> = self
-            .entities
-            .get(&entity_id)
+            .declarations
+            .entity(entity_id)
             .into_iter()
             .flat_map(|entity| &entity.params.params)
             .filter(|parameter| parameter.bound.is_none())
@@ -1091,33 +900,36 @@ impl<'a> Elaborator<'a> {
                 let ImplItem::Let(l) = item else {
                     continue;
                 };
-                let Some(Type::Indexed {
+                let Some(annotation) =
+                    l.ty.as_ref()
+                        .and_then(|ty| self.declarations.normalize_type(ty))
+                else {
+                    continue;
+                };
+                let Type::Indexed {
                     base,
                     index: Some(index),
                     ..
-                }) = l.ty.as_ref()
+                } = annotation.as_ref()
                 else {
                     continue;
                 };
                 let base_parameter =
                     type_head_name(base).is_some_and(|name| type_params.contains(name));
-                if base_parameter
-                    || !type_def_id(base, self.resolved)
-                        .is_some_and(|id| self.entities.contains_key(&id))
-                {
+                if base_parameter || self.declarations.entity_type_id(base).is_none() {
                     continue;
                 }
                 let declared: Vec<i128> = match index.as_ref() {
                     Expr::Range { lo, hi, .. } => {
                         let (ParamValue::Int(left), ParamValue::Int(right)) =
-                            (eval(lo, env), eval(hi, env))
+                            (eval(lo, env, self.source()), eval(hi, env, self.source()))
                         else {
                             continue;
                         };
                         loop_range(left, right)
                     }
                     width => {
-                        let ParamValue::Int(width) = eval(width, env) else {
+                        let ParamValue::Int(width) = eval(width, env, self.source()) else {
                             continue;
                         };
                         if width < 0 {
@@ -1134,17 +946,10 @@ impl<'a> Elaborator<'a> {
                         specs.iter().any(|spec| spec.name == slot)
                     })
                     .collect();
-                // Instance labels are small: the facts keep `i64`.
-                let narrow = |labels: Vec<i128>| -> Vec<i64> {
-                    labels
-                        .into_iter()
-                        .filter_map(|i| i64::try_from(i).ok())
-                        .collect()
-                };
                 out.push(InstanceArrayFact {
                     name: l.name.text.clone(),
-                    declared: narrow(declared),
-                    built: narrow(built),
+                    declared,
+                    built,
                     span: l.span,
                 });
             }
@@ -1165,7 +970,7 @@ impl<'a> Elaborator<'a> {
         &self,
         l: &'a LetDecl,
         tparams: &HashSet<String>,
-    ) -> Option<(&'a Type, Vec<ConnectArg>, Span)> {
+    ) -> Option<(Cow<'a, Type>, Vec<ConnectArg>, Span)> {
         // Old form: `= Entity { .. }`.
         if let Some(Expr::Construct {
             ty: Some(ty),
@@ -1174,23 +979,21 @@ impl<'a> Elaborator<'a> {
             ..
         }) = &l.value
         {
-            return Some((ty, args.clone(), *span));
+            return Some((self.declarations.normalize_type(ty)?, args.clone(), *span));
         }
         // New forms need a bare entity-typed annotation. An *array* of an
         // entity (`let stage: [Inc; N]`) is an instance array, built element-wise
         // by `stage[i] = Inc { .. }` assignments — not a single instance here.
-        let ann = l.ty.as_ref()?;
-        if matches!(ann, Type::Indexed { .. }) {
+        let ann = self.declarations.normalize_type(l.ty.as_ref()?)?;
+        if matches!(ann.as_ref(), Type::Indexed { .. }) {
             return None;
         }
         // A bare type parameter (`let s: T` in `impl Buf<T>`) is data, not an
         // instance, even when an entity is named `T`.
-        if type_head_name(ann).is_some_and(|n| tparams.contains(n)) {
+        if type_head_name(ann.as_ref()).is_some_and(|n| tparams.contains(n)) {
             return None;
         }
-        if !type_def_id(ann, self.resolved).is_some_and(|id| self.entities.contains_key(&id)) {
-            return None;
-        }
+        self.declarations.entity_type_id(ann.as_ref())?;
         match &l.value {
             // `let x: Entity = { .a = a }` — dotted name-less construct.
             Some(Expr::Construct { ty: None, args, .. }) => Some((ann, args.clone(), l.span)),
@@ -1227,15 +1030,13 @@ impl<'a> Elaborator<'a> {
         // `[[Cell; R]; C]` its C * R (#300); ports are wired afterwards,
         // `stage[i].din = ..`.
         if let (None, Some(ty)) = (&l.value, &l.ty) {
-            if let Some((base, slots)) = array_slots(ty, env) {
-                let entity = !type_head_name(base).is_some_and(|n| tparams.contains(n))
-                    && type_def_id(base, self.resolved)
-                        .is_some_and(|id| self.entities.contains_key(&id));
+            if let Some((base, slots)) = instance_array_slots(ty, env, self.source()) {
+                let entity = self.declarations.entity_type_id(base).is_some();
                 if entity {
                     for slot in slots {
                         out.push(InstanceSpec {
                             name: at.name(&format!("{}{slot}", l.name.text)),
-                            ty: base,
+                            ty: std::borrow::Cow::Borrowed(base),
                             args: Vec::new(),
                             attrs: &l.attrs,
                             site: l.span,
@@ -1286,8 +1087,11 @@ impl<'a> Elaborator<'a> {
                 ..
             } => {
                 out.push(InstanceSpec {
-                    name: render_signal(target, env),
-                    ty,
+                    name: render_signal(target, env, self.source()),
+                    ty: match self.declarations.normalize_type(ty) {
+                        Some(ty) => ty,
+                        None => return,
+                    },
                     args: args.clone(),
                     attrs: &[],
                     site: *span,
@@ -1302,7 +1106,9 @@ impl<'a> Elaborator<'a> {
                 body,
                 ..
             } => {
-                if let (ParamValue::Int(a), ParamValue::Int(b)) = (eval(lo, env), eval(hi, env)) {
+                if let (ParamValue::Int(a), ParamValue::Int(b)) =
+                    (eval(lo, env, self.source()), eval(hi, env, self.source()))
+                {
                     // Inclusive, directional range (`0..2` -> 0,1,2;
                     // `2..0` -> 2,1,0), matching slices/array ranges.
                     for i in loop_range(a, b) {
@@ -1399,8 +1205,10 @@ impl<'a> Elaborator<'a> {
                         // A bare type parameter names data, not an instance,
                         // even when an entity happens to share its name — the
                         // same exclusion `gather_instances` makes.
-                        if type_def_id(l.ty.as_ref().expect("checked above"), self.resolved)
-                            .is_some_and(|id| self.entities.contains_key(&id))
+                        if self
+                            .declarations
+                            .entity_type_id(l.ty.as_ref().expect("checked above"))
+                            .is_some()
                             && !tparams.contains(head)
                         {
                             self.misplaced
@@ -1445,8 +1253,15 @@ impl<'a> Elaborator<'a> {
         tparams: &HashSet<String>,
         out: &mut Vec<InstanceSpec<'a>>,
     ) {
-        match eval(&iff.cond, env) {
-            ParamValue::Int(0) => match iff.else_.as_deref() {
+        match consteval::evaluate_condition(
+            &iff.cond,
+            &Parameters {
+                values: env,
+                source: self.source(),
+            },
+            0,
+        ) {
+            Ok(false) => match iff.else_.as_deref() {
                 Some(ElseBranch::Block(b)) => {
                     for st in &b.stmts {
                         self.gather_stmt(st, env, at, tparams, out);
@@ -1455,7 +1270,7 @@ impl<'a> Elaborator<'a> {
                 Some(ElseBranch::If(inner)) => self.gather_if(inner, env, at, tparams, out),
                 None => {}
             },
-            ParamValue::Int(_) => {
+            Ok(true) => {
                 for st in &iff.then.stmts {
                     self.gather_stmt(st, env, at, tparams, out);
                 }
@@ -1463,7 +1278,7 @@ impl<'a> Elaborator<'a> {
             // A non-constant condition is behavioural — a process, not a
             // generate. Instances here were dropped without a word, so the
             // design ran as though they had never been written.
-            ParamValue::Unknown => {
+            Err(_) => {
                 self.note_misplaced(&iff.then, tparams);
                 match iff.else_.as_deref() {
                     Some(ElseBranch::Block(b)) => self.note_misplaced(b, tparams),
@@ -1652,8 +1467,8 @@ impl<'a> Elaborator<'a> {
                     continue;
                 }
             }
-            let signal = render_signal(e, render_env);
-            let ty = concrete_ty(port_ty, env);
+            let signal = render_signal(e, render_env, self.source());
+            let ty = self.concrete_ty(port_ty, env);
             connected.insert(port.clone());
             conns.push(Connection {
                 port,
@@ -1712,9 +1527,9 @@ impl<'a> Elaborator<'a> {
         env: &HashMap<String, i128>,
     ) -> HashMap<String, EType> {
         let mut sigs = HashMap::new();
-        if let Some(edecl) = self.entities.get(&entity_id) {
+        if let Some(edecl) = self.declarations.entity(entity_id) {
             for p in &edecl.ports {
-                sigs.insert(p.name.text.clone(), concrete_ty(&p.ty, env));
+                sigs.insert(p.name.text.clone(), self.concrete_ty(&p.ty, env));
             }
         }
         if let Some(impls) = self.impls.get(&entity_id) {
@@ -1722,13 +1537,206 @@ impl<'a> Elaborator<'a> {
                 for item in &im.items {
                     if let ImplItem::Let(l) = item {
                         if let Some(t) = &l.ty {
-                            sigs.insert(l.name.text.clone(), concrete_ty(t, env));
+                            sigs.insert(l.name.text.clone(), self.concrete_ty(t, env));
                         }
                     }
                 }
             }
         }
         sigs
+    }
+
+    /// Keep resolved owners through elaboration; rendered names are not lookup keys.
+    fn concrete_ty(&self, ty: &Type, env: &HashMap<String, i128>) -> EType {
+        let normalized = self.declarations.normalize_type(ty);
+        let canonical = normalized.as_deref().unwrap_or(ty);
+        match canonical {
+            Type::Path(_) => EType::Named {
+                name: render_concrete(ty, env, self.source()),
+                definition: self.declarations.scalar_type_id(canonical),
+            },
+            Type::Indexed {
+                base,
+                index,
+                vector,
+                ..
+            } => {
+                let elem = self.concrete_ty(base, env);
+                let packed = *vector
+                    && self
+                        .vector_representation(&elem)
+                        .is_some_and(|representation| {
+                            matches!(representation.as_ref(), Type::Indexed { index: None, .. })
+                        });
+                EType::Array {
+                    elem: Box::new(elem),
+                    len: index
+                        .as_deref()
+                        .and_then(|index| index_width(index, env, self.source())),
+                    packed,
+                }
+            }
+            Type::Generic { .. } | Type::View { .. } | Type::Tuple { .. } => {
+                EType::Other(render_concrete(ty, env, self.source()))
+            }
+        }
+    }
+
+    /// Classify original nominal declarations, not similarly spelled names.
+    fn is_definite(&self, ty: &EType) -> bool {
+        let EType::Named {
+            definition: Some(owner),
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        self.declarations.structure(*owner).is_some()
+            || self.declarations.enumeration(*owner).is_some()
+            || ["integer", "natural", "real", "Char"]
+                .into_iter()
+                .any(|role| self.resolved.builtin(role) == Some(*owner))
+    }
+
+    fn vector_representation(&self, ty: &EType) -> Option<Cow<'a, Type>> {
+        let EType::Named {
+            definition: Some(owner),
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        let structure = self.declarations.structure(*owner)?;
+        if !structure.fields.is_empty() {
+            return None;
+        }
+        self.declarations
+            .array_representation(structure.base.as_ref()?)
+    }
+
+    fn is_logic(&self, ty: &EType) -> bool {
+        let EType::Named {
+            definition: Some(owner),
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        self.declarations
+            .implementations_for(*owner)
+            .any(|implementation| {
+                implementation
+                    .trait_
+                    .as_ref()
+                    .and_then(|path| self.resolved.resolved(path.span))
+                    .is_some_and(|id| self.resolved.lang_of(id) == Some("logic_encoding"))
+            })
+    }
+
+    fn named_types_differ(&self, port: &EType, signal: &EType, bit_elements: bool) -> bool {
+        let (
+            EType::Named {
+                definition: Some(port_id),
+                ..
+            },
+            EType::Named {
+                definition: Some(signal_id),
+                ..
+            },
+        ) = (port, signal)
+        else {
+            return false;
+        };
+        if port_id == signal_id || !self.is_definite(port) || !self.is_definite(signal) {
+            return false;
+        }
+        let bit =
+            |ty| self.is_logic(ty) || bit_elements && self.vector_representation(ty).is_some();
+        !(bit(port) && bit(signal))
+    }
+
+    fn elements_differ(&self, port: &EType, signal: &EType) -> bool {
+        match (port, signal) {
+            (EType::Named { .. }, EType::Named { .. }) => {
+                self.named_types_differ(port, signal, true)
+            }
+            (
+                EType::Array {
+                    elem: port,
+                    len: port_len,
+                    ..
+                },
+                EType::Array {
+                    elem: signal,
+                    len: signal_len,
+                    ..
+                },
+            ) => {
+                matches!((port_len, signal_len), (Some(a), Some(b)) if a != b)
+                    || self.elements_differ(port, signal)
+            }
+            (EType::Array { .. }, named @ EType::Named { .. })
+            | (named @ EType::Named { .. }, EType::Array { .. }) => self.is_definite(named),
+            _ => false,
+        }
+    }
+
+    /// A connected projection retains the owner selected by the previous step.
+    fn project_signal(&self, signal: &str, signals: &HashMap<String, EType>) -> Option<EType> {
+        let first = signal.find(['[', '.'])?;
+        let mut current = signals.get(&signal[..first])?.clone();
+        let mut rest = &signal[first..];
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix('[') {
+                let (index, after) = after.split_once(']')?;
+                let EType::Array { elem, packed, .. } = &current else {
+                    return None;
+                };
+                current = if let Some((left, right)) = index.split_once("..") {
+                    let left = left.trim().parse::<i128>().ok()?;
+                    let right = right.trim().parse::<i128>().ok()?;
+                    let len = left
+                        .abs_diff(right)
+                        .checked_add(1)
+                        .and_then(|len| u32::try_from(len).ok())?;
+                    EType::Array {
+                        elem: elem.clone(),
+                        len: Some(len),
+                        packed: *packed,
+                    }
+                } else {
+                    index.trim().parse::<i128>().ok()?;
+                    if *packed {
+                        // A vector's element names its family (`unsigned<8>`):
+                        // the type of `v[3]` is what the family is declared over.
+                        let representation = self.vector_representation(elem)?;
+                        let Type::Indexed { base, .. } = representation.as_ref() else {
+                            return None;
+                        };
+                        self.concrete_ty(base, &HashMap::new())
+                    } else {
+                        elem.as_ref().clone()
+                    }
+                };
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix('.') {
+                let end = after.find(['[', '.']).unwrap_or(after.len());
+                let EType::Named {
+                    definition: Some(owner),
+                    ..
+                } = &current
+                else {
+                    return None;
+                };
+                let (_, field) = self.declarations.field_declaration(*owner, &after[..end])?;
+                // Declaration-site constants remain source-bound, not parent locals.
+                current = self.concrete_ty(&field.ty, &HashMap::new());
+                rest = &after[end..];
+            } else {
+                return None;
+            }
+        }
+        Some(current)
     }
 
     /// Report a width mismatch when a port and the local signal it connects to
@@ -1747,36 +1755,7 @@ impl<'a> Elaborator<'a> {
             let sig = match parent_signals.get(&c.signal) {
                 Some(sig) => sig,
                 None => {
-                    let nominal = |name: &str| {
-                        self.record_structs.contains(name) || self.enums.contains(name)
-                    };
-                    let field = |owner: &str, name: &str| {
-                        let fields = self.struct_fields.get(owner)?;
-                        let (_, ty) = fields.iter().find(|(field, _)| field == name)?;
-                        // A field's width may name its module's constant
-                        // (`unsigned<W>`): unfolded, it checked as no
-                        // width at all (#776).
-                        let mut env = self.module_consts.clone();
-                        if let Some(module) = self.struct_modules.get(owner) {
-                            let prefix = format!("{module}::");
-                            for (qualified, value) in &self.module_consts {
-                                if let Some(leaf) = qualified
-                                    .strip_prefix(&prefix)
-                                    .filter(|leaf| !leaf.contains("::"))
-                                {
-                                    env.insert(leaf.to_string(), *value);
-                                }
-                            }
-                        }
-                        Some(concrete_ty(ty, &env))
-                    };
-                    let Some(found) = project_signal(
-                        &c.signal,
-                        parent_signals,
-                        &nominal,
-                        &field,
-                        &self.family_elements,
-                    ) else {
+                    let Some(found) = self.project_signal(&c.signal, parent_signals) else {
                         continue;
                     };
                     projected = found;
@@ -1786,45 +1765,16 @@ impl<'a> Elaborator<'a> {
             // A struct port connects field by field, by name: another struct,
             // or a vector, of the same width matched no field and the
             // connection was dropped in silence (#186).
-            let record =
-                |ty: &EType| matches!(ty, EType::Named(name) if self.record_structs.contains(name));
-            // A kernel scalar port is as definite as a struct one: `integer`
-            // wired to a `Bool` or a `real` passed (#651). A port named by a
-            // generic parameter (`input: T`) still takes any type (#226).
-            let kernel = |ty: &EType| {
-                matches!(ty, EType::Named(name) if matches!(
-                    name.as_str(),
-                    "integer" | "natural" | "real" | "Bit" | "Logic" | "ULogic" | "Bool" | "Char"
-                ))
-            };
-            // A user enum is as definite too: `Color` wired to `State` (of
-            // other widths) crashed a testbench at run time (#719).
-            let user_enum =
-                |ty: &EType| matches!(ty, EType::Named(name) if self.enums.contains(name));
-            let definite = |ty: &EType| record(ty) || kernel(ty) || user_enum(ty);
-            // `Bit`, `Logic` and `ULogic` connect to one another, as a
-            // `Logic` clock drives a `Bit` port.
-            let logic = |name: &str| matches!(name, "Bit" | "Logic" | "ULogic");
             let mismatched = match (&c.ty, sig) {
-                (EType::Named(port), EType::Named(signal)) => {
-                    port != signal
-                        && !(logic(port) && logic(signal))
-                        && definite(&c.ty)
-                        && definite(sig)
+                (EType::Named { .. }, EType::Named { .. }) => {
+                    self.named_types_differ(&c.ty, sig, false)
                 }
-                (EType::Named(_), EType::Array { .. }) | (EType::Array { .. }, EType::Named(_)) => {
-                    definite(&c.ty) || definite(sig)
+                (EType::Named { .. }, EType::Array { .. })
+                | (EType::Array { .. }, EType::Named { .. }) => {
+                    self.is_definite(&c.ty) || self.is_definite(sig)
                 }
-                // An array's elements have their own shape: `unsigned<4>`
-                // wired to `[unsigned<16>; 4]` matched on the outer length
-                // alone (#719).
                 (EType::Array { elem: port, .. }, EType::Array { elem: signal, .. }) => {
-                    let bit = |ty: &EType| {
-                        matches!(ty, EType::Named(name)
-                            if logic(name) || self.vector_families.contains(name))
-                            || !definite(ty)
-                    };
-                    elements_differ(port, signal, &bit)
+                    self.elements_differ(port, signal)
                 }
                 (EType::Other(port), EType::Other(signal)) => value_arguments_differ(port, signal),
                 _ => false,
@@ -1874,7 +1824,7 @@ struct InstanceSpec<'a> {
     /// Instance name as written at the construction site.
     name: String,
     /// Entity type being instantiated, with its generic arguments.
-    ty: &'a Type,
+    ty: Cow<'a, Type>,
     /// Port connections written at this site.
     args: Vec<ConnectArg>,
     /// Attributes attached to the instance.
@@ -1887,141 +1837,6 @@ struct InstanceSpec<'a> {
     /// A slot of an instance array made by its declaration; an element
     /// construction of the same slot replaces it.
     declared_slot: bool,
-}
-
-/// A path as the names between its `::`.
-fn path_text(path: &Path) -> String {
-    let names: Vec<&str> = path.segments.iter().map(|s| s.text.as_str()).collect();
-    names.join("::")
-}
-
-/// The last name of a plain type path.
-fn leaf_name(ty: &Type) -> Option<String> {
-    match ty {
-        Type::Path(path) => path.segments.last().map(|name| name.text.clone()),
-        _ => None,
-    }
-}
-
-/// The name in the constant environment of the number that `integer(path)` is,
-/// `path` naming a variant or a constant that is one.
-fn variant_number_key(path: &str) -> String {
-    format!("integer({path})")
-}
-
-/// Every module-level constant that folds to an integer, in as many passes
-/// as one constant takes to name another, and the number of every variant
-/// under its [`variant_number_key`].
-fn module_constants(modules: &[Module]) -> HashMap<String, i128> {
-    // Each constant with its module's path, evaluated with its own module's
-    // constants by bare name and every module's by qualified name.
-    let constants: Vec<(String, &ConstDecl)> = modules
-        .iter()
-        .flat_map(|module| {
-            let path = path_text(&module.path);
-            module.items.iter().filter_map(move |item| match item {
-                Item::Const(constant) => Some((path.clone(), constant)),
-                _ => None,
-            })
-        })
-        .collect();
-    // `impl From<State> for integer` says what `integer(state)` is instead.
-    let converted: HashSet<String> = modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .filter_map(|item| match item {
-            Item::Impl(im) if im.trait_.as_ref()?.segments.last()?.text == "From" => {
-                let source = leaf_name(&im.trait_args.first()?.as_type()?)?;
-                (leaf_name(&im.target)? == "integer").then_some(source)
-            }
-            _ => None,
-        })
-        .collect();
-    let enums: Vec<(String, &EnumDecl)> = modules
-        .iter()
-        .flat_map(|module| {
-            let path = path_text(&module.path);
-            module.items.iter().filter_map(move |item| match item {
-                Item::Enum(declaration) => Some((path.clone(), declaration)),
-                _ => None,
-            })
-        })
-        .filter(|(_, declaration)| !converted.contains(&declaration.name.text))
-        .collect();
-    let mut out: HashMap<String, i128> = HashMap::new();
-    loop {
-        let before = out.len();
-        for (module, declaration) in &enums {
-            let mut next = Some(0i128);
-            for variant in &declaration.variants {
-                let number = match &variant.value {
-                    Some(value) => match eval(value, &module_scope(module, &out)) {
-                        ParamValue::Int(number) => Some(number),
-                        ParamValue::Unknown => None,
-                    },
-                    None => next,
-                };
-                if let Some(number) = number {
-                    let (owner, name) = (&declaration.name.text, &variant.name.text);
-                    out.insert(
-                        variant_number_key(&format!("{module}::{owner}::{name}")),
-                        number,
-                    );
-                }
-                next = number.and_then(|number| number.checked_add(1));
-            }
-        }
-        for (module, constant) in &constants {
-            let key = format!("{module}::{}", constant.name.text);
-            if out.contains_key(&key) {
-                continue;
-            }
-            let scope = module_scope(module, &out);
-            if let ParamValue::Int(value) = eval(&constant.value, &scope) {
-                out.insert(key.clone(), value);
-            }
-            if let Some(number) = variant_number(&constant.value, &scope) {
-                out.insert(variant_number_key(&key), number);
-            }
-        }
-        if out.len() == before {
-            return out;
-        }
-    }
-}
-
-/// `constants` with those of `module` by their bare names too.
-fn module_scope(module: &str, constants: &HashMap<String, i128>) -> HashMap<String, i128> {
-    let prefix = format!("{module}::");
-    let mut scope = constants.clone();
-    for (name, value) in constants {
-        if let Some(leaf) = name
-            .strip_prefix(&prefix)
-            .filter(|leaf| !leaf.contains("::"))
-        {
-            scope.insert(leaf.to_string(), *value);
-        }
-    }
-    scope
-}
-
-/// What `integer(e)` gives where `e` names a variant of an enum.
-fn variant_number(e: &Expr, env: &HashMap<String, i128>) -> Option<i128> {
-    let Expr::Path(path) = e else {
-        return None;
-    };
-    let path = path_text(path);
-    let (exact, suffix) = (variant_number_key(&path), format!("::{path})"));
-    if let Some(&number) = env.get(&exact) {
-        return Some(number);
-    }
-    let mut found = env
-        .iter()
-        .filter(|(name, _)| name.starts_with("integer(") && name.ends_with(&suffix));
-    match (found.next(), found.next()) {
-        (Some((_, &number)), None) => Some(number),
-        _ => None,
-    }
 }
 
 /// The `Int`-valued subset of a param list, as a substitution environment.
@@ -2041,6 +1856,7 @@ fn eval_params(
     edecl: &EntityDecl,
     ty: &Type,
     env: &HashMap<String, i128>,
+    declarations: consteval::Source<'_, '_>,
 ) -> Vec<(String, ParamValue)> {
     let args: &[GenericArg] = match ty {
         Type::Generic { args, .. } => args,
@@ -2049,7 +1865,9 @@ fn eval_params(
     let mut out = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         match arg {
-            GenericArg::Named { name, value } => out.push((name.text.clone(), eval(value, env))),
+            GenericArg::Named { name, value } => {
+                out.push((name.text.clone(), eval(value, env, declarations)))
+            }
             GenericArg::NamedType { name, .. } => {
                 out.push((name.text.clone(), ParamValue::Unknown));
             }
@@ -2060,7 +1878,7 @@ fn eval_params(
                     .get(i)
                     .map(|p| p.name.text.clone())
                     .unwrap_or_else(|| format!("arg{i}"));
-                out.push((name, eval(value, env)));
+                out.push((name, eval(value, env, declarations)));
             }
             GenericArg::PositionalType(_) => {
                 let name = edecl
@@ -2094,7 +1912,7 @@ fn eval_params(
 #[derive(Clone, Debug, Default)]
 pub struct GenPath {
     scope: String,
-    loop_path: Vec<i64>,
+    loop_path: Vec<i128>,
 }
 
 impl GenPath {
@@ -2116,7 +1934,7 @@ impl GenPath {
             },
             None => {
                 let mut at = self.clone();
-                at.loop_path.push(index as i64);
+                at.loop_path.push(index);
                 at
             }
         }
@@ -2144,222 +1962,80 @@ fn loop_range(a: i128, b: i128) -> Vec<i128> {
 
 /// Constant-evaluate a parameter expression (spec 3.3 const exprs), resolving
 /// bare identifiers against `env`.
-fn eval(e: &Expr, env: &HashMap<String, i128>) -> ParamValue {
-    use ParamValue::{Int, Unknown};
-    match e {
-        Expr::Int { text, .. } => parse_int(text).map(Int).unwrap_or(Unknown),
-        // `if true { … }` is a generate condition, as `if 1 == 1` is.
-        Expr::Path(p)
-            if p.segments
-                .last()
-                .is_some_and(|s| s.text == "true" || s.text == "false")
-                && !env.contains_key(&p.segments[0].text) =>
-        {
-            Int(i128::from(
-                p.segments.last().is_some_and(|s| s.text == "true"),
-            ))
-        }
-        Expr::Path(p) if p.segments.len() == 1 => env
-            .get(&p.segments[0].text)
-            .copied()
-            .map(Int)
-            .unwrap_or(Unknown),
-        // `std::sim::FS`, `pkg::N`: a qualified constant is the module
-        // constant of that name; it read unknown (#614). A path through an
-        // alias (`sim::FS` after `use std::sim`) is the one constant whose
-        // qualified name ends in it.
-        Expr::Path(p) => {
-            let path = path_text(p);
-            if let Some(&value) = env.get(&path) {
-                return Int(value);
-            }
-            let suffix = format!("::{path}");
-            let mut found = env.iter().filter(|(name, _)| name.ends_with(&suffix));
-            match (found.next(), found.next()) {
-                (Some((_, &value)), None) => Int(value),
-                _ => Unknown,
-            }
-        }
-        // `integer(State::Done)`: the number the source declares.
-        Expr::Call { callee, args, .. } => match (callee.as_ref(), args.as_slice()) {
-            (Expr::Path(target), [value]) if matches!(target.segments.as_slice(), [name] if name.text == "integer") => {
-                variant_number(value, env).map_or_else(|| eval(value, env), Int)
-            }
-            _ => Unknown,
+fn eval<W: Copy + Into<i128>>(
+    e: &Expr,
+    env: &HashMap<String, W>,
+    source: consteval::Source<'_, '_>,
+) -> ParamValue {
+    let value = consteval::evaluate(
+        e,
+        &Parameters {
+            values: env,
+            source,
         },
-        Expr::Unary { op, rhs, .. } => match (op, eval(rhs, env)) {
-            (UnOp::Neg, Int(v)) => v.checked_neg().map(Int).unwrap_or(Unknown),
-            // `not` is boolean negation, as lowering folds it: bitwise, `not
-            // true` was -2, nonzero, and a generate `if not c` took the
-            // wrong branch (#611).
-            (UnOp::Not, Int(v)) => Int(i128::from(v == 0)),
-            _ => Unknown,
-        },
-        Expr::Binary { op, lhs, rhs, .. } => match (eval(lhs, env), eval(rhs, env)) {
-            (Int(a), Int(b)) => match op {
-                BinOp::Add => a.checked_add(b).map(Int).unwrap_or(Unknown),
-                BinOp::Sub => a.checked_sub(b).map(Int).unwrap_or(Unknown),
-                BinOp::Mul => a.checked_mul(b).map(Int).unwrap_or(Unknown),
-                BinOp::Div => a.checked_div(b).map(Int).unwrap_or(Unknown),
-                BinOp::Rem => a.checked_rem(b).map(Int).unwrap_or(Unknown),
-                BinOp::Shl => u32::try_from(b)
-                    .ok()
-                    .and_then(|shift| a.checked_shl(shift))
-                    .map(Int)
-                    .unwrap_or(Unknown),
-                BinOp::Shr => u32::try_from(b)
-                    .ok()
-                    .and_then(|shift| a.checked_shr(shift))
-                    .map(Int)
-                    .unwrap_or(Unknown),
-                BinOp::And => Int(a & b),
-                BinOp::Or => Int(a | b),
-                // Comparisons yield 1/0, for `if`-generate conditions.
-                BinOp::Eq => Int(i128::from(a == b)),
-                BinOp::Ne => Int(i128::from(a != b)),
-                BinOp::Lt => Int(i128::from(a < b)),
-                BinOp::Le => Int(i128::from(a <= b)),
-                BinOp::Gt => Int(i128::from(a > b)),
-                BinOp::Ge => Int(i128::from(a >= b)),
-                _ => Unknown,
-            },
-            _ => Unknown,
-        },
-        _ => Unknown,
-    }
+        0,
+    );
+    value
+        .ok()
+        .map(ParamValue::Int)
+        .unwrap_or(ParamValue::Unknown)
 }
 
-/// Resolve a port/signal type to a structured [`EType`] with `env` substituted.
-/// The type of a connected element or slice (`wires[0]`, `bus[0..3]`) of a
-/// declared signal.
-fn project_signal(
-    signal: &str,
-    signals: &HashMap<String, EType>,
-    nominal: &dyn Fn(&str) -> bool,
-    field: &dyn Fn(&str, &str) -> Option<EType>,
-    families: &HashMap<String, EType>,
-) -> Option<EType> {
-    let first = signal.find(['[', '.'])?;
-    let mut current = signals.get(&signal[..first])?.clone();
-    let mut rest = &signal[first..];
-    // `mat[0][1]`, `pkt.a`, `pts[0].a`: each step projects the type the
-    // previous one gave (#719).
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix('[') {
-            let (inner, after) = after.split_once(']')?;
-            if inner.contains('[') {
-                return None;
-            }
-            current = project_once(&current, inner, nominal, families)?;
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix('.') {
-            let end = after.find(['[', '.']).unwrap_or(after.len());
-            let EType::Named(owner) = &current else {
-                return None;
-            };
-            current = field(owner, &after[..end])?;
-            rest = &after[end..];
-        } else {
-            return None;
-        }
-    }
-    Some(current)
+struct Parameters<'a, 'd, W = i128> {
+    values: &'a HashMap<String, W>,
+    source: consteval::Source<'a, 'd>,
 }
 
-/// One index or slice (`0`, `2..5`) of an array type.
-fn project_once(
-    ty: &EType,
-    inner: &str,
-    nominal: &dyn Fn(&str) -> bool,
-    families: &HashMap<String, EType>,
-) -> Option<EType> {
-    let EType::Array { elem, .. } = ty else {
-        return None;
-    };
-    match inner.split_once("..") {
-        Some((lo, hi)) => {
-            let (lo, hi) = (
-                lo.trim().parse::<i64>().ok()?,
-                hi.trim().parse::<i64>().ok()?,
-            );
-            Some(EType::Array {
-                elem: elem.clone(),
-                len: u32::try_from(lo.abs_diff(hi) + 1).ok(),
-            })
-        }
-        None => {
-            inner.trim().parse::<i64>().ok()?;
-            match elem.as_ref() {
-                EType::Array { .. } => Some(elem.as_ref().clone()),
-                // A vector's element names its family (`unsigned<8>`): the
-                // type of `v[3]` is what the family is declared over.
-                EType::Named(name) if families.contains_key(name) => families.get(name).cloned(),
-                EType::Named(name)
-                    if matches!(
-                        name.as_str(),
-                        "integer"
-                            | "natural"
-                            | "real"
-                            | "Bit"
-                            | "Logic"
-                            | "ULogic"
-                            | "Bool"
-                            | "Char"
-                    ) =>
-                {
-                    Some(elem.as_ref().clone())
-                }
-                // An element of an array of records, enums or newtypes
-                // (`pts[0]` of `[Other; 2]`) is that type (#719).
-                EType::Named(name) if nominal(name) => Some(elem.as_ref().clone()),
-                _ => None,
-            }
-        }
+impl<W: Copy + Into<i128>> Environment for Parameters<'_, '_, W> {
+    fn source(&self) -> Option<consteval::Source<'_, '_>> {
+        Some(self.source)
     }
-}
 
-fn concrete_ty(t: &Type, env: &HashMap<String, i128>) -> EType {
-    match t {
-        // A bare type name — `integer`, a bit-vector family (`unsigned`), a scalar
-        // enum (`Bit`), or a struct — is just its name here (no width; the
-        // width check skips it).
-        Type::Path(p) => match p.segments.last().map(|s| s.text.as_str()) {
-            Some(name) => EType::Named(name.to_string()),
-            None => EType::Other(String::new()),
-        },
-        Type::Indexed { base, index, .. } => {
-            let len = index.as_deref().and_then(|i| index_width(i, env));
-            EType::Array {
-                elem: Box::new(concrete_ty(base, env)),
-                len,
-            }
-        }
-        // Bus-mode and generic types don't carry a simple scalar width; keep a
-        // rendered form for display and skip width checking on them.
-        Type::Generic { .. } | Type::View { .. } | Type::Tuple { .. } => {
-            EType::Other(render_concrete(t, env))
-        }
+    fn domain(&self) -> IntegerDomain {
+        IntegerDomain::Analysis
+    }
+
+    fn binding(&self, path: &Path) -> Option<Binding<'_>> {
+        self.source.binding(path).or_else(|| {
+            let name = self.source.local_name(path)?;
+            self.values
+                .get(name)
+                .map(|value| Binding::Value(consteval::Value::Integer((*value).into())))
+        })
     }
 }
 
 /// The bit width implied by a type index: a single value is the width itself
-/// (`unsigned<8>` -> 8); a descending/ascending range is its span (`[31..0]` -> 32).
-fn index_width(index: &Expr, env: &HashMap<String, i128>) -> Option<u32> {
+/// (`unsigned[8]` -> 8); a descending/ascending range is its span (`[31..0]` -> 32).
+fn index_width(
+    index: &Expr,
+    env: &HashMap<String, i128>,
+    declarations: consteval::Source<'_, '_>,
+) -> Option<u32> {
     if let Expr::Range { lo, hi, .. } = index {
-        if let (ParamValue::Int(a), ParamValue::Int(b)) = (eval(lo, env), eval(hi, env)) {
-            return u32::try_from((a - b).unsigned_abs()).ok()?.checked_add(1);
+        if let (ParamValue::Int(a), ParamValue::Int(b)) =
+            (eval(lo, env, declarations), eval(hi, env, declarations))
+        {
+            return a
+                .abs_diff(b)
+                .checked_add(1)
+                .and_then(|length| u32::try_from(length).ok());
         }
         return None;
     }
-    match eval(index, env) {
+    match eval(index, env, declarations) {
         ParamValue::Int(v) if v >= 0 => u32::try_from(v).ok(),
         _ => None,
     }
 }
 
-/// Render a port type with parameter widths substituted (`unsigned<W>` with `W=8`
+/// Render a port type with parameter widths substituted (`unsigned[W]` with `W=8`
 /// becomes `unsigned<8>`; unresolved widths keep their symbolic form).
-fn render_concrete(t: &Type, env: &HashMap<String, i128>) -> String {
+fn render_concrete(
+    t: &Type,
+    env: &HashMap<String, i128>,
+    declarations: consteval::Source<'_, '_>,
+) -> String {
     match t {
         Type::Path(p) => p
             .segments
@@ -2374,35 +2050,35 @@ fn render_concrete(t: &Type, env: &HashMap<String, i128>) -> String {
             ..
         } => format!(
             "{}<{}>",
-            render_concrete(base, env),
-            render_index(index, env)
+            render_concrete(base, env, declarations),
+            render_index(index, env, declarations)
         ),
         Type::Indexed { base, index, .. } => match index {
             Some(index) => {
                 format!(
                     "[{}; {}]",
-                    render_concrete(base, env),
-                    render_index(index, env)
+                    render_concrete(base, env, declarations),
+                    render_index(index, env, declarations)
                 )
             }
-            None => format!("[{}]", render_concrete(base, env)),
+            None => format!("[{}]", render_concrete(base, env, declarations)),
         },
         Type::Generic { base, args, .. } => {
             let inner = args
                 .iter()
                 .map(|a| match a {
-                    GenericArg::Positional(e) => render_index(e, env),
-                    GenericArg::PositionalType(ty) => render_concrete(ty, env),
+                    GenericArg::Positional(e) => render_index(e, env, declarations),
+                    GenericArg::PositionalType(ty) => render_concrete(ty, env, declarations),
                     GenericArg::Named { name, value } => {
-                        format!("{} = {}", name.text, render_index(value, env))
+                        format!("{} = {}", name.text, render_index(value, env, declarations))
                     }
                     GenericArg::NamedType { name, ty } => {
-                        format!("{} = {}", name.text, render_concrete(ty, env))
+                        format!("{} = {}", name.text, render_concrete(ty, env, declarations))
                     }
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("{}<{inner}>", render_concrete(base, env))
+            format!("{}<{inner}>", render_concrete(base, env, declarations))
         }
         Type::View { view, target, .. } => format!(
             "{} {}",
@@ -2411,13 +2087,13 @@ fn render_concrete(t: &Type, env: &HashMap<String, i128>) -> String {
                 .map(|s| s.text.as_str())
                 .collect::<Vec<_>>()
                 .join("::"),
-            render_concrete(target, env)
+            render_concrete(target, env, declarations)
         ),
         Type::Tuple { elems, .. } => format!(
             "({})",
             elems
                 .iter()
-                .map(|elem| render_concrete(elem, env))
+                .map(|elem| render_concrete(elem, env, declarations))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -2425,8 +2101,12 @@ fn render_concrete(t: &Type, env: &HashMap<String, i128>) -> String {
 }
 
 /// Render a type-index expression, substituting a constant value when known.
-fn render_index(e: &Expr, env: &HashMap<String, i128>) -> String {
-    match eval(e, env) {
+fn render_index(
+    e: &Expr,
+    env: &HashMap<String, i128>,
+    declarations: consteval::Source<'_, '_>,
+) -> String {
+    match eval(e, env, declarations) {
         ParamValue::Int(v) => v.to_string(),
         ParamValue::Unknown => render_expr(e),
     }
@@ -2447,30 +2127,6 @@ fn render_expr(e: &Expr) -> String {
         Expr::Index { base, index, .. } => format!("{}[{}]", render_expr(base), render_expr(index)),
         _ => "?".to_string(),
     }
-}
-
-/// Parse an integer literal, honouring `0x`/`0b` prefixes and `_`
-/// separators. `None` when the text is not a literal.
-/// A literal's value as the elaborator holds it. One from `2^63` to
-/// `u64::MAX` (`0x8000_0000_0000_0000`) is its 64-bit pattern, as lowering
-/// keeps constants; it read as unknown, so a parameter given it was missing
-/// and a generate `if` on it became a process (#484).
-// ponytail: such a value is negative as an `i64`, so an ordered comparison
-// of it during elaboration (`MASK > 5`) reads it below zero; widen the
-// elaborator's values to `i128` if that is ever needed.
-/// An unsigned 64-bit literal is its value: `0x8000_0000_0000_0000` is
-/// above zero, as lowering compares it, not `i64::MIN` (#624).
-fn parse_int(text: &str) -> Option<i128> {
-    let normalized = text.trim().replace('_', "");
-    let t = normalized.as_str();
-    let wide = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        u64::from_str_radix(h, 16).ok()
-    } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
-        u64::from_str_radix(b, 2).ok()
-    } else {
-        t.parse::<u64>().ok()
-    };
-    wide.map(i128::from)
 }
 
 /// Render the local signal a port connects to. Bare paths render as their name;
@@ -2571,7 +2227,11 @@ fn is_connection_target(e: &Expr) -> bool {
 
 /// Render the signal path an expression names, substituting any elaboration
 /// parameters it indexes with.
-fn render_signal(e: &Expr, env: &HashMap<String, i128>) -> String {
+fn render_signal(
+    e: &Expr,
+    env: &HashMap<String, i128>,
+    declarations: consteval::Source<'_, '_>,
+) -> String {
     match e {
         Expr::Path(p) => p
             .segments
@@ -2584,32 +2244,32 @@ fn render_signal(e: &Expr, env: &HashMap<String, i128>) -> String {
         // An indexed connection (`wires[i]`) names the flattened element
         // signal, with the (loop/const) index evaluated.
         Expr::Index { base, index, .. } => {
-            let b = render_signal(base, env);
+            let b = render_signal(base, env, declarations);
             // A constant slice keeps its bounds (`ai[2..]`), so a testbench
             // binds the port's positions to the labels it selects (#358).
-            let bound = |bound: &Option<Box<Expr>>| match bound {
-                Some(bound) => match eval(bound, env) {
+            let bound = |bound: Option<&Expr>| match bound {
+                Some(bound) => match eval(bound, env, declarations) {
                     ParamValue::Int(i) => Some(i.to_string()),
                     _ => None,
                 },
                 None => Some(String::new()),
             };
             let slice = match index.as_ref() {
-                Expr::Range { lo, hi, .. } => {
-                    bound(&Some(lo.clone())).zip(bound(&Some(hi.clone())))
-                }
-                Expr::PartialRange { lo, hi, .. } => bound(lo).zip(bound(hi)),
+                Expr::Range { lo, hi, .. } => bound(Some(lo)).zip(bound(Some(hi))),
+                Expr::PartialRange { lo, hi, .. } => bound(lo.as_deref()).zip(bound(hi.as_deref())),
                 _ => None,
             };
             if let Some((lo, hi)) = slice {
                 return format!("{b}[{lo}..{hi}]");
             }
-            match eval(index, env) {
+            match eval(index, env, declarations) {
                 ParamValue::Int(i) => format!("{b}[{i}]"),
                 _ => format!("{b}[<expr>]"),
             }
         }
-        Expr::Field { base, field, .. } => format!("{}.{}", render_signal(base, env), field.text),
+        Expr::Field { base, field, .. } => {
+            format!("{}.{}", render_signal(base, env, declarations), field.text)
+        }
         _ => "<expr>".to_string(),
     }
 }
@@ -2617,39 +2277,32 @@ fn render_signal(e: &Expr, env: &HashMap<String, i128>) -> String {
 /// An instance array's element type and slot suffixes, outer index first:
 /// `[[Cell; 2]; 3]` is three rows of `[Cell; 2]`, slots `[0][0]` to `[2][1]`.
 /// `None` for a type that is not indexed, or a bound that does not fold.
-pub(crate) fn instance_array_slots<'t>(
+pub(crate) fn instance_array_slots<'t, W: Copy + Into<i128>>(
     ty: &'t Type,
-    env: &HashMap<String, i64>,
+    env: &HashMap<String, W>,
+    source: consteval::Source<'_, '_>,
 ) -> Option<(&'t Type, Vec<String>)> {
-    let env: HashMap<String, i128> = env
-        .iter()
-        .map(|(name, value)| (name.clone(), i128::from(*value)))
-        .collect();
-    array_slots(ty, &env)
-}
-
-/// [`instance_array_slots`] over elaboration's own constants.
-fn array_slots<'t>(ty: &'t Type, env: &HashMap<String, i128>) -> Option<(&'t Type, Vec<String>)> {
     let Type::Indexed {
         base,
         index: Some(index),
+        vector: false,
         ..
     } = ty
     else {
         return None;
     };
     let labels = match index.as_ref() {
-        Expr::Range { lo, hi, .. } => match (eval(lo, env), eval(hi, env)) {
+        Expr::Range { lo, hi, .. } => match (eval(lo, env, source), eval(hi, env, source)) {
             (ParamValue::Int(left), ParamValue::Int(right)) => loop_range(left, right),
             _ => return None,
         },
-        count => match eval(count, env) {
+        count => match eval(count, env, source) {
             ParamValue::Int(count) if count > 0 => loop_range(0, count - 1),
             _ => return None,
         },
     };
     let (element, inner) = match base.as_ref() {
-        Type::Indexed { .. } => array_slots(base, env)?,
+        Type::Indexed { .. } => instance_array_slots(base, env, source)?,
         element => (element, vec![String::new()]),
     };
     let slots = labels
@@ -2703,35 +2356,250 @@ mod tests {
     use super::*;
     use crate::diag::FileId;
 
+    fn with_boolean_contract(module: Module, sink: &mut DiagnosticSink) -> Vec<Module> {
+        vec![
+            module,
+            crate::syntax::parse_module(
+                FileId(1),
+                "module core::primitive;
+                 pub enum Bool { false, true }
+                 attr lang for Bool = \"bool\";
+                 impl core::ops::Boolean for Bool {
+                     fn as_bool() -> Bool { return self; }
+                 }",
+                sink,
+            ),
+            crate::syntax::parse_module(
+                FileId(2),
+                "module core::ops;
+                 pub trait Boolean { fn as_bool() -> core::primitive::Bool; }
+                 attr lang for Boolean = \"boolean\";",
+                sink,
+            ),
+        ]
+    }
+
     /// Elaborate `src` with the minimal library types the tests need, returning
     /// the hierarchy and its error count.
     fn elaborate_src(src: &str) -> (Hierarchy, usize) {
-        // unsigned/signed are `#[vector]` library types, not seeded.
-        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
+        // Numeric vectors and Boolean semantics come from source, not seeded values.
+        let src = format!(
+            "{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n"
+        );
         let src = src.as_str();
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
-        let modules = std::slice::from_mut(&mut module);
-        let resolved = crate::resolve::resolve(modules, &mut sink);
-        let typed = crate::types::check(modules, &resolved, &mut sink);
+        let mut modules = with_boolean_contract(module, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let typed = crate::types::check(&modules, &resolved, &mut sink);
         let before = sink.error_count();
-        let hier = elaborate(modules, &resolved, &typed, &mut sink);
+        let hier = elaborate(&modules, &resolved, &typed, &mut sink);
         (hier, sink.error_count() - before)
     }
 
     /// As `elaborate_src`, but through the root selection `check` uses.
     fn check_src(src: &str) -> usize {
-        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
+        let src = format!(
+            "{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n"
+        );
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
-        let modules = std::slice::from_mut(&mut module);
-        let resolved = crate::resolve::resolve(modules, &mut sink);
-        let typed = crate::types::check(modules, &resolved, &mut sink);
+        let mut modules = with_boolean_contract(module, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let typed = crate::types::check(&modules, &resolved, &mut sink);
         let before = sink.error_count();
-        elaborate_for_check(modules, &resolved, &typed, &mut sink);
+        elaborate_for_check(&modules, &resolved, &typed, &mut sink);
         sink.error_count() - before
+    }
+
+    #[test]
+    fn const_context_elaboration_keeps_source_boolean_and_enum_meaning() {
+        let sources = [
+            "module model;
+            use core::primitive::Decision;
+            enum Code { First = 9, Next }
+            fn width() -> integer { return integer(Code::Next); }
+            fn enabled() -> Decision { return true; }
+            entity Cell<N: integer> {} impl<N: integer> Cell<N> {}
+            entity Top {}
+            impl Top {
+                if false { let skipped: Cell<N = 1> = {}; }
+                else if enabled() { let selected: Cell<N = width()> = {}; }
+            }",
+            "module core::primitive;
+            pub enum Decision { false = 5, true = 17 }
+            attr lang for Decision = \"bool\";
+            impl core::ops::Boolean for Decision {
+                fn as_bool() -> Decision { return self; }
+            }",
+            "module core::ops;
+            pub trait Boolean { fn as_bool() -> core::primitive::Decision; }
+            attr lang for Boolean = \"boolean\";",
+        ];
+        let mut sink = DiagnosticSink::default();
+        let mut modules: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| crate::syntax::parse_module(FileId(i as u32), source, &mut sink))
+            .collect();
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let typed = crate::types::check(&modules, &resolved, &mut sink);
+        let hierarchy = elaborate(&modules, &resolved, &typed, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        assert!(!hierarchy
+            .instances
+            .iter()
+            .any(|instance| instance.name == "skipped"));
+        let selected = hierarchy
+            .instances
+            .iter()
+            .find(|instance| instance.name == "selected")
+            .unwrap();
+        assert_eq!(selected.params, [("N".into(), ParamValue::Int(10))]);
+    }
+
+    #[test]
+    fn constant_function_bindings_set_parameters_and_connection_widths() {
+        let source = "module m;
+            const OFFSET: integer = 6;
+            fn width(n: integer) -> integer { return n + OFFSET; }
+            entity Cell<W: integer> { q: unsigned<W> out }
+            impl<W: integer> Cell<W> { q = 0; }
+            entity Outer<OFFSET: integer> {}
+            impl<OFFSET: integer> Outer<OFFSET> {
+                let link: unsigned<8>;
+                let cell: Cell<W = width(2)> = { .q = link };
+            }
+            entity Top {}
+            impl Top { let outer: Outer<OFFSET = 90> = {}; }";
+        let (hierarchy, errors) = elaborate_src(source);
+        assert_eq!(errors, 0);
+        let cell = hierarchy
+            .instances
+            .iter()
+            .find(|instance| instance.name == "cell")
+            .unwrap();
+        assert_eq!(cell.params, [("W".into(), ParamValue::Int(8))]);
+        assert!(matches!(
+            cell.connections[0].ty,
+            EType::Array { len: Some(8), .. }
+        ));
+        let (_, errors) = elaborate_src(&source.replace("link: unsigned<8>", "link: unsigned<9>"));
+        assert_eq!(
+            errors, 1,
+            "known const-function widths must no longer skip mismatch checks"
+        );
+    }
+
+    #[test]
+    fn recursive_free_functions_are_available_during_elaboration() {
+        let source = "module m;
+            const DEPTH: integer = 8;
+            fn width(n: integer) -> integer {
+                if n <= 1 { return 0; }
+                return 1 + width(n / 2);
+            }
+            entity Cell<W: integer> { q: unsigned<W> out }
+            impl<W: integer> Cell<W> { q = 0; }
+            entity Top {}
+            impl Top {
+                let link: unsigned<3>;
+                let cell: Cell<W = width(DEPTH)> = { .q = link };
+            }";
+        let (hierarchy, errors) = elaborate_src(source);
+        assert_eq!(errors, 0);
+        let cell = hierarchy
+            .instances
+            .iter()
+            .find(|instance| instance.name == "cell")
+            .unwrap();
+        assert_eq!(cell.params, [("W".into(), ParamValue::Int(3))]);
+        assert!(matches!(
+            cell.connections[0].ty,
+            EType::Array { len: Some(3), .. }
+        ));
+    }
+
+    #[test]
+    fn elaborated_record_connections_keep_owner_identity_through_aliases() {
+        let sources = [
+            "module left;
+             pub struct Pair { pub value: integer }
+             pub type Alias = Pair;
+             pub struct Wrapped(Alias);
+             pub entity Sink { p: Alias in } impl Sink {}
+             pub entity WrappedSink { p: Wrapped in } impl WrappedSink {}",
+            "module right; pub struct Pair { pub value: integer }",
+            "module user;
+             entity Generic<Pair> { p: Pair in }
+             entity Top { a: left::Alias in, b: right::Pair in,
+                          wrapped: left::Wrapped in, bits: [integer; 1] in }
+             impl Top {
+                 let alias_ok: left::Sink = { .p = a };
+                 let wrong_owner: left::Sink = { .p = b };
+                 let wrapped_ok: left::WrappedSink = { .p = wrapped };
+                 let wrong_wrapped: left::WrappedSink = { .p = b };
+                 let generic: Generic<[integer; 1]> = { .p = bits };
+             }",
+        ];
+        for reverse in [false, true] {
+            let mut sink = DiagnosticSink::new();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(i, text)| crate::syntax::parse_module(FileId(i as u32), text, &mut sink))
+                .collect();
+            if reverse {
+                modules.reverse();
+            }
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let typed = crate::types::check(&modules, &resolved, &mut sink);
+            let mut elaboration = DiagnosticSink::new();
+            let hierarchy = elaborate(&modules, &resolved, &typed, &mut elaboration);
+            let errors: Vec<_> = elaboration
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH))
+                .collect();
+            assert_eq!(errors.len(), 2, "{:?}", elaboration.diagnostics());
+            assert_eq!(elaboration.error_count(), 2);
+            assert!(errors
+                .iter()
+                .all(|error| error.message.contains("right::Pair")));
+            let left = modules
+                .iter()
+                .find(|module| module.path.segments[0].text == "left")
+                .unwrap();
+            let pair = left
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Struct(structure) if structure.name.text == "Pair" => {
+                        resolved.declared(structure.name.span)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let alias = hierarchy
+                .instances
+                .iter()
+                .find(|instance| instance.name == "alias_ok")
+                .unwrap();
+            assert!(matches!(&alias.connections[0].ty,
+                EType::Named { name, definition: Some(id) }
+                    if name == "Alias" && *id == pair));
+            let generic = hierarchy
+                .instances
+                .iter()
+                .find(|instance| instance.name == "generic")
+                .unwrap();
+            assert!(matches!(&generic.connections[0].ty,
+                EType::Named { definition: Some(id), .. }
+                    if resolved.kind_of(*id) == Some(crate::resolve::DefKind::Param)));
+        }
     }
 
     #[test]
@@ -2911,6 +2779,8 @@ mod tests {
     }
 
     const HARNESS: &str = "module m;\n\
+        enum Bit { '0', '1' }\n\
+        enum Logic { '0', '1', 'X' }\n\
         entity Counter<W: integer> {\n\
           clk: Bit in,\n\
           rst: Logic in,\n\
@@ -2973,19 +2843,23 @@ mod tests {
             }\n\
             entity Top { y: Bit out }\n\
             impl Top { let chain: Chain<N = 1> = { .y = y }; }\n";
-        let (hier, errors) = elaborate_src(src);
-        assert_eq!(errors, 0);
-        let top = hier.instance(hier.roots[0]);
-        let chain = hier.instance(top.children[0]);
-        assert_eq!(
-            chain.instance_arrays,
-            vec![InstanceArrayFact {
-                name: "stage".into(),
-                declared: vec![3, 2, 1],
-                built: vec![3, 2, 1],
-                span: chain.instance_arrays[0].span,
-            }]
-        );
+        for limit in 0..=3 {
+            let source = src.replace("N = 1", &format!("N = {limit}"));
+            let (hier, errors) = elaborate_src(&source);
+            assert_eq!(errors, 0, "N={limit}");
+            let top = hier.instance(hier.roots[0]);
+            let chain = hier.instance(top.children[0]);
+            assert_eq!(
+                chain.instance_arrays,
+                vec![InstanceArrayFact {
+                    name: "stage".into(),
+                    declared: vec![3, 2, 1],
+                    built: vec![3, 2, 1],
+                    span: chain.instance_arrays[0].span,
+                }],
+                "N={limit}"
+            );
+        }
     }
 
     #[test]
@@ -3003,7 +2877,7 @@ mod tests {
               let y: Bit;\n\
               let dut: Sub = { .a = a, .y = y };\n\
             }\n\
-            struct unsigned([Logic]);\nstruct signed([Logic]);\n";
+            #[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n";
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
         let modules = std::slice::from_mut(&mut module);
@@ -3034,7 +2908,7 @@ mod tests {
         // signal: `Buf` has no child instances.
         let src = "module m;\n\
             entity Buf<T> { a: T in, y: T out }\n\
-            impl Buf<T> {\n\
+            impl<T> Buf<T> {\n\
               let s: T;\n\
               let values: [T; 2];\n\
               s = a;\n\
@@ -3127,7 +3001,7 @@ mod tests {
     /// structurally rather than through a marker trait.
     fn nominal_array_connection_width_is_checked_without_a_marker_trait() {
         let src = "module m; \
-                   struct Word([integer]); \
+                   #[vector] struct Word([integer]); \
                    entity Sub { a: Word<8> in } impl Sub {} \
                    entity Top {} \
                    impl Top { let a: Word<4>; let dut: Sub = { .a = a }; }";
@@ -3274,6 +3148,32 @@ mod tests {
                 ["only", "c_0_0", "c_0_1", "c_0_2", "c_1_0", "c_1_1", "c_1_2"],
             );
         }
+    }
+
+    #[test]
+    fn generated_child_parameters_keep_wide_loop_indices() {
+        let (hier, errors) = elaborate_src(
+            "module m;
+             entity Child<N: natural> {}
+             impl<N: natural> Child<N> {}
+             entity Top {}
+             impl Top {
+                 for i in 9223372036854775808..9223372036854775809 {
+                     let child: Child<i> = {};
+                 }
+             }",
+        );
+        assert_eq!(errors, 0);
+        let mut children = hier
+            .instances
+            .iter()
+            .filter(|instance| instance.entity == "Child");
+        for index in [9_223_372_036_854_775_808_i128, 9_223_372_036_854_775_809] {
+            let child = children.next().expect("one child per generate iteration");
+            assert_eq!(child.name, format!("child_{index}"));
+            assert_eq!(child.params, [("N".to_owned(), ParamValue::Int(index))]);
+        }
+        assert!(children.next().is_none());
     }
 
     /// A generated name shares the parent's namespace, so it can collide

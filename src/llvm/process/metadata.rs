@@ -38,7 +38,7 @@ fn wave_elements<'d>(
     }
     let elements = (0..width / field).rev().map(|position| {
         let (_, low) = siox::ir::ElementSpan::one(position, *field).bits();
-        (range.label_at(position), (low, *field))
+        (range.label_of_bit(position), (low, *field))
     });
     Some((name, elements.collect()))
 }
@@ -85,7 +85,7 @@ fn wave_composite_leaves(
     let leaves = element_leaves(design, element);
     for position in (0..width / field).rev() {
         let (_, lowest) = ElementSpan::one(position, field).bits();
-        let name = format!("{prefix}[{}]", range.label_at(position));
+        let name = format!("{prefix}[{}]", range.label_of_bit(position));
         for leaf in &leaves {
             let at = low + lowest + leaf.offset;
             let name = format!("{name}{}", leaf.path);

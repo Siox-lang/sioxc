@@ -14,11 +14,18 @@
 //!
 //! - A name the body *declares* (`let`, `for`, a label, an item) is renamed
 //!   `name#n`, fresh per expansion, so it neither captures nor is captured
-//!   by a caller's name.
+//!   by a caller's name. A trait implementation's members keep their
+//!   names: they name the trait's members, not new bindings.
 //! - A free name in the body means what it means in the macro's module: when
 //!   the macro is invoked from another module, it is qualified with the
 //!   path of the item it names there.
 //! - Names in the arguments are the caller's and are left alone.
+//!
+//! Each expansion is recorded with the [`DiagnosticSink`], and the body's
+//! tokens carry its number in [`Span::expansion`]: two expansions of one
+//! macro share the body's byte ranges but never a span, so stages that key
+//! facts by span keep them apart, and a diagnostic names the invocations
+//! that produced it.
 //!
 //! `assert!`, `warn!`, `print!` and `error!` are ordinary macros declared in
 //! `core::macros` over the primitive `builtin # name(…)`, which the parser
@@ -567,6 +574,16 @@ impl Expander<'_> {
         if !self.unroll(&form.body, &bindings, &form.name.text, call, &mut out) {
             return None;
         }
+        // The body's tokens are this expansion's: what they become is told
+        // apart from every other expansion of the macro, though the spans'
+        // byte ranges coincide. Arguments keep their caller's.
+        let id = self.sink.record_expansion(call, &form.name.text);
+        debug_assert_eq!(id as usize, self.expansions.len() + 1);
+        for (token, from_body) in &mut out {
+            if *from_body {
+                token.span.expansion = id;
+            }
+        }
         self.hygiene(&mut out);
         Some(self.qualify(out, home))
     }
@@ -630,16 +647,17 @@ impl Expander<'_> {
                 if body[i].kind == K::Tick {
                     crate::syntax::parser::report_retired_attribute(self.sink, body[i].span);
                 }
+                // Body tokens: the count is this expansion's own.
                 out.push((
                     punct(K::Int, &binding.values.len().to_string(), name.span),
-                    false,
+                    true,
                 ));
                 i += 2;
                 continue;
             }
             for (n, value) in binding.values.iter().enumerate() {
                 if n > 0 {
-                    out.push((punct(K::Comma, ",", name.span), false));
+                    out.push((punct(K::Comma, ",", name.span), true));
                 }
                 push_argument(binding.kind, value, call, out);
             }
@@ -718,10 +736,11 @@ impl Expander<'_> {
     /// Rename every name the body declares, everywhere the body uses it.
     fn hygiene(&mut self, tokens: &mut [(MacroToken, bool)]) {
         use TokenKind as K;
+        let implemented = trait_member_names(tokens);
         let mut declared = HashSet::new();
         for i in 0..tokens.len() {
             let (token, from_body) = &tokens[i];
-            if !from_body || token.kind != K::Ident {
+            if !from_body || token.kind != K::Ident || implemented.contains(&i) {
                 continue;
             }
             let after_keyword = i > 0
@@ -758,7 +777,7 @@ impl Expander<'_> {
             let argument_key = i > 0
                 && matches!(tokens[i - 1].0.kind, K::Lt | K::Comma)
                 && tokens.get(i + 1).is_some_and(|t| t.0.kind == K::Eq);
-            let member = member || argument_key;
+            let member = member || argument_key || implemented.contains(&i);
             let (token, from_body) = &mut tokens[i];
             if *from_body && token.kind == K::Ident && !member && declared.contains(&token.text) {
                 token.text = format!("{}#{mark}", token.text);
@@ -858,20 +877,12 @@ impl Expander<'_> {
             Parser::from_macro_tokens(&args.tokens, &mut *self.sink, self.operators, false, span);
         parser.share_cfg(&self.cfg);
         let value = parser.cfg_predicate_value();
-        let segment = |text: &str| Ident {
-            text: text.to_string(),
+        // Use the ordinary literal marker so neither a visible `Bool` nor
+        // the name of the registered provider can affect cfg expansion.
+        *expression = Expr::Path(Path::boolean_literal(
+            if value { "true" } else { "false" }.to_owned(),
             span,
-        };
-        // Fully qualified, so a local `Bool` cannot capture it (#892).
-        *expression = Expr::Path(Path {
-            segments: vec![
-                segment("core"),
-                segment("primitive"),
-                segment("Bool"),
-                segment(if value { "true" } else { "false" }),
-            ],
-            span,
-        });
+        ));
         true
     }
 
@@ -1417,6 +1428,48 @@ fn push_argument(
     ));
 }
 
+/// The indices of the names a trait implementation's members declare
+/// (`impl Add<..> for T { fn add(..) }`): they name the trait's members, not
+/// new bindings, so hygiene leaves them as written.
+fn trait_member_names(tokens: &[(MacroToken, bool)]) -> HashSet<usize> {
+    use TokenKind as K;
+    let mut names = HashSet::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].0.kind != K::Impl {
+            i += 1;
+            continue;
+        }
+        let Some(open) = (i..tokens.len()).find(|&j| tokens[j].0.kind == K::LBrace) else {
+            break;
+        };
+        let is_trait = tokens[i..open].iter().any(|t| t.0.kind == K::For);
+        let mut depth = 0usize;
+        i = open;
+        while i < tokens.len() {
+            match tokens[i].0.kind {
+                K::LBrace => depth += 1,
+                K::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                K::Fn | K::Type | K::Const
+                    if is_trait
+                        && depth == 1
+                        && tokens.get(i + 1).is_some_and(|t| t.0.kind == K::Ident) =>
+                {
+                    names.insert(i + 1);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    names
+}
+
 /// The index of the delimiter closing the one at `open`.
 fn matching_close(tokens: &[MacroToken], open: usize) -> Option<usize> {
     use TokenKind as K;
@@ -1507,11 +1560,7 @@ pub fn derive(
                 let text = format!("module {};\n{text}\n", path_text(&module.path));
                 let file = sources.add(name, text.clone());
                 module.derived_files.push(file);
-                let whole = Span {
-                    file,
-                    start: 0,
-                    end: u32::try_from(text.len()).unwrap_or(u32::MAX),
-                };
+                let whole = Span::new(file, 0..u32::try_from(text.len()).unwrap_or(u32::MAX));
                 sink.note_inside(
                     whole,
                     format!(
@@ -1917,9 +1966,9 @@ fn process_registers(
         // Distinct zero-cost spans inside the `static` keyword: resolution
         // keys names by span, and none of these overlaps a real token.
         let at = |offset: u32| Span {
-            file: declaration.span.file,
             start: declaration.span.start + offset,
             end: declaration.span.start + offset + 1,
+            ..declaration.span
         };
         let register = Ident {
             text: format!("{label}#{}", declaration.name.text),

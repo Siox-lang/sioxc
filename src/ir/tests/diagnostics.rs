@@ -297,13 +297,18 @@ fn conflicting_drivers_name_the_conflict_and_its_sites() {
               let p2: Producer = { .bus = wire, .value = b };\n\
             }\n";
     let mut sink = DiagnosticSink::new();
-    let full = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
-    let mut module = crate::syntax::parse_module(FileId(0), &full, &mut sink);
-    let modules = std::slice::from_mut(&mut module);
-    let resolved = crate::resolve::resolve(modules, &mut sink);
-    let typed = crate::types::check(modules, &resolved, &mut sink);
-    let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let _ = lower(modules, &resolved, &hier, &mut sink);
+    let full = format!("{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n{CLK_PRELUDE}");
+    let module = crate::syntax::parse_module(FileId(0), &full, &mut sink);
+    let core = crate::syntax::parse_module(
+        FileId(1),
+        include_str!("../../../core/primitive.siox"),
+        &mut sink,
+    );
+    let mut modules = [module, core];
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    let typed = crate::types::check(&modules, &resolved, &mut sink);
+    let hier = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
+    let _ = lower(&modules, &resolved, &hier, &mut sink);
 
     let conflicts: Vec<_> = sink
         .diagnostics()
@@ -428,6 +433,7 @@ fn applied_view_flattens_its_backing_struct_fields() {
             name,
             view: Some(view),
             fields,
+            ..
         }) if name == "HandshakeBus"
             && view == "Handshake@HandshakeBus"
             && fields.iter().map(|field| field.direction.clone()).collect::<Vec<_>>()
@@ -854,7 +860,6 @@ fn enum_signals_carry_symbols() {
     // print `'X'` instead of a number, and the number the source gives it.
     let d = lower_src(
         "module m;\n\
-             enum Logic { '0', '1', 'Z', 'X' }\n\
              enum State { Idle, Run }\n\
              entity E { a: Logic in, s: State out }\n\
              impl E { s = State::Idle; }\n\

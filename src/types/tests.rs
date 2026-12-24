@@ -3,20 +3,32 @@
 use super::*;
 use crate::diag::FileId;
 
+mod applied_method_contexts;
+mod applied_types;
 mod attributes;
 mod calls;
+mod concat_identity;
+mod declaration_index;
 mod declarations;
+mod generic_layouts;
+mod lang_items;
 mod matches;
+mod method_contracts;
 mod operators;
 mod statements;
+mod trait_contracts;
 mod tuples;
+mod type_attribute_contracts;
 mod visibility;
 mod writes;
+
+const CORE_OPS: &str = include_str!("../../core/ops.siox");
+const CORE_CONVERT: &str = include_str!("../../core/convert.siox");
 
 const VEC: &str = "\n\
         enum Bit { '0', '1' }\n\
         enum Logic { '0', '1', 'Z', 'X', 'U', 'W', 'L', 'H', '-' }\n\
-        enum Bool { false, true }\n\
+        use core::primitive::Bool;\n\
         enum Ordering { Less, Equal, Greater }\n\
         trait ClockLike { fn rising() -> Bool; }\n\
         impl Boolean for Bit { fn as_bool() -> Bool { return true; } }\n\
@@ -34,12 +46,40 @@ const VEC: &str = "\n\
         impl<T: And<T, T>> And<T, T> for [T] { fn and(rhs: [T]) -> [T] { return self; } }\n\
         impl<T: Or<T, T>> Or<T, T> for [T] { fn or(rhs: [T]) -> [T] { return self; } }\n\
         impl<T: Not<T>> Not<T> for [T] { fn not() -> [T] { return self; } }\n\
-        struct unsigned([Logic]);\n\
+        #[vector] struct unsigned([Logic]);\n\
+        impl Prefix<\"x\", [Char]> for unsigned {}\n\
+        impl Prefix<\"o\", [Char]> for unsigned {}\n\
         impl Add<unsigned, unsigned> for unsigned { fn add(rhs: unsigned) -> unsigned { return self; } }\n\
         impl Div<unsigned, unsigned> for unsigned { fn div(rhs: unsigned) -> unsigned { return self; } }\n\
         impl Eq<unsigned> for unsigned { fn eq(rhs: unsigned) -> Bool { return true; } }\n\
         impl Ord<unsigned> for unsigned { fn lt(rhs: unsigned) -> Bool { return false; } fn le(rhs: unsigned) -> Bool { return true; } }\n\
-        struct signed([Logic]);\n";
+        #[vector] struct signed([Logic]);\n";
+
+/// `module m` with [`VEC`] appended, whose integer words come from a
+/// `std::bits` that registers their lang roles: a numeric domain or
+/// promotion is the role's, never the spelling `unsigned`/`signed`'s.
+fn numeric_modules(src: &str, sink: &mut DiagnosticSink) -> Vec<Module> {
+    let vec = VEC
+        .replace("enum Logic", "pub enum Logic")
+        .replace(
+            "#[vector] struct unsigned([Logic]);",
+            "use std::bits::unsigned;",
+        )
+        .replace(
+            "#[vector] struct signed([Logic]);",
+            "use std::bits::signed;",
+        );
+    let words = "module std::bits; use m::Logic;
+        #[vector] pub struct unsigned([Logic]); #[vector] pub struct signed([Logic]);
+        attr lang for unsigned = \"packed_word\"; attr lang for signed = \"signed_word\";";
+    with_core(
+        vec![
+            crate::syntax::parse_module(FileId(0), &format!("{src}{vec}"), sink),
+            crate::syntax::parse_module(FileId(1), words, sink),
+        ],
+        sink,
+    )
+}
 
 /// Type-check `src` with the vector prelude appended and return its error
 /// count.
@@ -47,24 +87,39 @@ fn check_src(src: &str) -> usize {
     let src = format!("{src}{VEC}");
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
-    let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
-    crate::syntax::attributes::attach(std::slice::from_mut(&mut module), &mut sink);
+    let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
+    let modules = with_core(vec![module], &mut sink);
+    check_parsed(modules, sink, src)
+}
+
+/// [`check_src`] over [`numeric_modules`].
+fn check_numeric_src(src: &str) -> usize {
+    let mut sink = DiagnosticSink::new();
+    let modules = numeric_modules(src, &mut sink);
+    check_parsed(modules, sink, src)
+}
+
+fn check_parsed(mut modules: Vec<Module>, mut sink: DiagnosticSink, src: &str) -> usize {
     assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
-    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
+    crate::resolve::attributes::fold_reads(&mut modules, &resolved, &mut sink);
     let parse_resolve_errors = sink.error_count();
-    check(std::slice::from_ref(&module), &resolved, &mut sink);
+    check(&modules, &resolved, &mut sink);
     sink.error_count() - parse_resolve_errors
 }
 
 /// Type-check several sources as one program and return the sink.
 fn check_modules(sources: &[(&str, FileId)]) -> DiagnosticSink {
     let mut sink = DiagnosticSink::new();
-    let mut modules: Vec<Module> = sources
+    let modules: Vec<Module> = sources
         .iter()
         .map(|(source, file)| crate::syntax::parse_module(*file, source, &mut sink))
         .collect();
-    crate::syntax::attributes::attach(&mut modules, &mut sink);
+    let mut modules = with_core(modules, &mut sink);
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
+    crate::resolve::attributes::fold_reads(&mut modules, &resolved, &mut sink);
     check(&modules, &resolved, &mut sink);
     sink
 }
@@ -73,10 +128,12 @@ fn check_modules(sources: &[(&str, FileId)]) -> DiagnosticSink {
 fn diag_codes(src: &str) -> Vec<String> {
     let src = format!("{src}{VEC}");
     let mut sink = DiagnosticSink::new();
-    let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-    crate::syntax::attributes::attach(std::slice::from_mut(&mut module), &mut sink);
-    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-    check(std::slice::from_ref(&module), &resolved, &mut sink);
+    let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+    let mut modules = with_core(vec![module], &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
+    crate::resolve::attributes::fold_reads(&mut modules, &resolved, &mut sink);
+    check(&modules, &resolved, &mut sink);
     sink.diagnostics()
         .iter()
         .map(|d| format!("{:?}", d.code))
@@ -88,12 +145,52 @@ fn warnings(src: &str, code: &str) -> usize {
     let src = format!("{src}{VEC}");
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
-    let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
-    crate::syntax::attributes::attach(std::slice::from_mut(&mut module), &mut sink);
-    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-    check(std::slice::from_ref(&module), &resolved, &mut sink);
+    let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
+    let modules = with_core(vec![module], &mut sink);
+    count_warnings(modules, sink, code)
+}
+
+/// [`warnings`] over [`numeric_modules`].
+fn numeric_warnings(src: &str, code: &str) -> usize {
+    let mut sink = DiagnosticSink::new();
+    let modules = numeric_modules(src, &mut sink);
+    count_warnings(modules, sink, code)
+}
+
+fn count_warnings(mut modules: Vec<Module>, mut sink: DiagnosticSink, code: &str) -> usize {
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);
+    crate::resolve::attributes::fold_reads(&mut modules, &resolved, &mut sink);
+    check(&modules, &resolved, &mut sink);
     sink.diagnostics()
         .iter()
         .filter(|d| d.code == Some(code))
         .count()
+}
+
+/// Use the real Boolean declaration instead of a spelling-based test fallback.
+fn with_core(mut modules: Vec<Module>, sink: &mut DiagnosticSink) -> Vec<Module> {
+    if !modules.iter().any(|module| {
+        module
+            .path
+            .segments
+            .iter()
+            .map(|part| part.text.as_str())
+            .eq(["core", "primitive"])
+    }) {
+        let file = FileId(
+            modules
+                .iter()
+                .map(|module| module.span.file.0)
+                .max()
+                .unwrap_or(0)
+                + 1,
+        );
+        modules.push(crate::syntax::parse_module(
+            file,
+            include_str!("../../core/primitive.siox"),
+            sink,
+        ));
+    }
+    modules
 }

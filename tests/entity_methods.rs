@@ -67,6 +67,7 @@ fn a_vendor_fifo_wrapper_lowers() {
     assert!(!text.contains("error"), "{text}");
 }
 
+#[cfg(feature = "llvm")]
 const GOOD: &str = r#"module probe;
 
 // The child: state in its own clocked process, like a vendor FIFO; the

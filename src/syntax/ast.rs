@@ -7,8 +7,8 @@
 
 use crate::diag::Span;
 
-/// Built-in signal and shape attributes, shared by resolution and checking.
-pub const SYSTEM_ATTRIBUTES: &[&str] = &[
+/// Built-in signal and shape attributes are shared by resolution and type checking.
+pub(crate) const SYS_ATTRS: &[&str] = &[
     "event",
     "old",
     "length",
@@ -18,9 +18,8 @@ pub const SYSTEM_ATTRIBUTES: &[&str] = &[
     "right",
     "ascending",
 ];
-
 /// Reserved analogue attributes, rejected until Phase 2.
-pub const PHASE2_ATTRIBUTES: &[&str] = &["ddt"];
+pub(crate) const PHASE2_ATTRS: &[&str] = &["ddt"];
 
 /// A parsed source file: `module <path>;` followed by items.
 #[derive(Clone, Debug)]
@@ -174,6 +173,33 @@ pub struct Path {
     pub segments: Vec<Ident>,
     /// The whole path, first segment through last.
     pub span: Span,
+}
+
+/// Internal qualifier for bare Boolean literals, which no source path can spell.
+const BOOLEAN_LITERAL: &str = "(bool)";
+
+impl Path {
+    /// Keep literal syntax separate from an explicitly written enum path.
+    pub(crate) fn boolean_literal(variant: String, span: Span) -> Self {
+        Self {
+            segments: vec![
+                Ident {
+                    text: BOOLEAN_LITERAL.to_string(),
+                    span,
+                },
+                Ident {
+                    text: variant,
+                    span,
+                },
+            ],
+            span,
+        }
+    }
+
+    /// A parser-created Boolean literal, not an equal-spelled user declaration.
+    pub(crate) fn is_boolean_literal(&self) -> bool {
+        matches!(self.segments.as_slice(), [owner, _] if owner.text == BOOLEAN_LITERAL)
+    }
 }
 
 /// A single identifier token, kept with its span so later stages can point at
@@ -365,7 +391,11 @@ pub struct StructDecl {
     /// The traits `#[derive(..)]` asks for (`Eq`, `Ord`), expanded into
     /// ordinary impls with the macros, before names resolve.
     pub derives: Vec<Ident>,
-    /// `struct` keyword through the closing brace.
+    /// `#[vector]`: a vector family (`#[vector] struct unsigned([Logic]);`),
+    /// packed, sized `unsigned<8>`. Without it a struct over an array is an
+    /// ordinary struct holding the array as its position `.0`.
+    pub vector: bool,
+    /// `struct` keyword (or its `pub`) through the closing brace.
     pub span: Span,
 }
 
@@ -434,6 +464,10 @@ pub struct EnumDecl {
     pub variants: Vec<EnumVariant>,
     /// `enum` keyword through the closing brace.
     pub span: Span,
+    /// The tag enum `syntax::sum` generates for a payload enum
+    /// (`Option__Tag`), set where it is generated; its struct's layout is an
+    /// overlay. A user enum, whatever its name, is never one.
+    pub sum_tag: bool,
 }
 
 /// A variant pattern's payload part.
@@ -554,6 +588,14 @@ pub struct ImplDecl {
 }
 
 impl ImplDecl {
+    /// An inherent impl constrained by at least one literal template value.
+    pub(crate) fn has_specialized_receiver(&self) -> bool {
+        self.trait_.is_none()
+            && matches!(&self.target, Type::Generic { args, .. } if args.iter().any(|arg|
+                matches!(arg, GenericArg::Positional(Expr::Int { .. })
+                    | GenericArg::Named { value: Expr::Int { .. }, .. })))
+    }
+
     /// Whether this is a blanket trait impl over every type: its target is
     /// its own type parameter (`impl<T> ToString for T`). Its methods are
     /// every type's, under the owner key `*`.
@@ -1281,11 +1323,11 @@ pub enum BinOp {
     /// Disjunction, `or`, with the same type-directed meaning as [`BinOp::And`].
     Or,
     /// A library/user-defined textual infix operator. Its binding power comes
-    /// from the implementation's `#[precedence = N]` metadata.
+    /// from the implementation's `attr precedence = N;` metadata.
     Custom {
         /// The operator symbol as written, such as `xor` or `nand`.
         symbol: String,
-        /// Binding power taken from the implementation's `#[precedence = N]`.
+        /// Binding power taken from the implementation's `attr precedence = N;`.
         precedence: u8,
     },
     /// Left shift, `<<`.
@@ -1347,9 +1389,8 @@ pub enum Type {
         base: Box<Type>,
         /// A width or a range. `None` is the unconstrained form.
         index: Option<Box<Expr>>,
-        /// `unsigned<8>`: the index sets a vector family's bounds. Otherwise
-        /// it is an array, `[T; N]`, which never fills an unconstrained
-        /// length.
+        /// Angle-bracket bounds size a vector family; brackets form an array.
+        /// Both lower to the same checked array representation.
         vector: bool,
         /// Base type through the closing bracket.
         span: Span,
@@ -1371,13 +1412,13 @@ pub enum Type {
         /// Opening through closing parenthesis.
         span: Span,
     },
-    /// A named view applied to a backing struct: `Source Stream<T>`.
+    /// A named view applied to a backing struct: `Stream<T> Source`.
     View {
         /// The view supplying each field's direction.
         view: Path,
         /// The backing struct the view projects.
         target: Box<Type>,
-        /// View name through target type.
+        /// Backing type through view name.
         span: Span,
     },
 }
@@ -1421,28 +1462,30 @@ impl GenericArg {
     /// indexed name (`string`, `unsigned<8>`) as the type it spells. `None`
     /// for a value such as `32`.
     pub fn as_type(&self) -> Option<Type> {
-        fn expr_type(expression: &Expr) -> Option<Type> {
-            match expression {
-                Expr::Path(path) => Some(Type::Path(path.clone())),
-                Expr::Index { base, index, span } => Some(Type::Indexed {
-                    base: Box::new(expr_type(base)?),
-                    index: Some(index.clone()),
-                    vector: true,
-                    span: *span,
-                }),
-                // `(integer, integer)` of `IndexAssign<integer, (integer,
-                // integer)>`: a tuple of types, written as a tuple (#637).
-                Expr::Tuple { elems, span } => Some(Type::Tuple {
-                    elems: elems.iter().map(expr_type).collect::<Option<_>>()?,
-                    span: *span,
-                }),
-                _ => None,
-            }
-        }
         match self {
             GenericArg::PositionalType(ty) | GenericArg::NamedType { ty, .. } => Some(ty.clone()),
-            GenericArg::Positional(value) | GenericArg::Named { value, .. } => expr_type(value),
+            GenericArg::Positional(value) | GenericArg::Named { value, .. } => {
+                type_from_expr(value)
+            }
         }
+    }
+}
+
+/// Preserve source spans when a path, index or tuple spells a type in an expression.
+pub fn type_from_expr(expression: &Expr) -> Option<Type> {
+    match expression {
+        Expr::Path(path) => Some(Type::Path(path.clone())),
+        Expr::Index { base, index, span } => Some(Type::Indexed {
+            base: Box::new(type_from_expr(base)?),
+            index: Some(index.clone()),
+            vector: true,
+            span: *span,
+        }),
+        Expr::Tuple { elems, span } => Some(Type::Tuple {
+            elems: elems.iter().map(type_from_expr).collect::<Option<_>>()?,
+            span: *span,
+        }),
+        _ => None,
     }
 }
 
@@ -1660,6 +1703,19 @@ pub fn is_comparison_operator(sym: &str) -> bool {
 /// impls; this table exists only to convert durations at the generated
 /// scheduler boundary. `None` for a suffix that is not a physical unit.
 pub fn suffix_scale(s: &str) -> Option<u128> {
+    duration_suffix_scale(s).or_else(|| {
+        Some(match s {
+            "Hz" => 1,
+            "kHz" => 1_000,
+            "MHz" => 1_000_000,
+            "GHz" => 1_000_000_000,
+            _ => return None,
+        })
+    })
+}
+
+/// Built-in duration units used when checking without a registered std time type.
+pub(crate) fn duration_suffix_scale(s: &str) -> Option<u128> {
     Some(match s {
         "fs" => 1,
         "ps" => 1_000,
@@ -1667,10 +1723,6 @@ pub fn suffix_scale(s: &str) -> Option<u128> {
         "us" => 1_000_000_000,
         "ms" => 1_000_000_000_000,
         "s" => 1_000_000_000_000_000,
-        "Hz" => 1,
-        "kHz" => 1_000,
-        "MHz" => 1_000_000,
-        "GHz" => 1_000_000_000,
         _ => return None,
     })
 }

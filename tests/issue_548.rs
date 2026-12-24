@@ -50,10 +50,10 @@ const QUALIFIED: &str = r#"module p548a;
 enum State { Idle, Run, Done }
 
 #[derive(Eq)]
-struct MyVec([std::logic::Bit; 4]);
+#[vector] struct MyVec([std::logic::Bit; 4]);
 
 #[derive(Eq)]
-struct States([State; 2]);
+#[vector] struct States([State; 2]);
 
 #[test]
 entity Tb {}
@@ -73,7 +73,7 @@ const ENUM: &str = r#"module test_enum_array;
 enum State { Idle, Busy }
 
 #[derive(Eq)]
-struct StateArray([State; 4]);
+#[vector] struct StateArray([State; 4]);
 
 #[test]
 entity Tb {}
