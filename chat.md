@@ -1451,6 +1451,10 @@ A guarded call would be rebuilt on every path that reaches it, which has no
 end for std's wide floats (#538). A check that is constantly false is no
 longer emitted.
 
+A result nothing reads (`abs(-3);`, a `c_int`) lost its width in this step: its
+local had it from a value that is now dropped, and the call did not lower. Such
+a local is as wide as what it is declared with.
+
 ## 2026-12-24 - Bob: ranges are checked where a value is held in part or passed (#975)
 
 `integer<0..255>` was checked only where a whole local, storage or signal is
