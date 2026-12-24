@@ -3417,13 +3417,15 @@ fn lower_ordered_storage_initializer(
         target_kind,
         context,
     );
-    let value = value_ref_with_type(initializer, process, context, ty.as_ref());
-    // A `String` is a runtime handle: fixed text initializing it becomes a
-    // runtime string, as a local's does (alloc proposal).
-    let value = if declares_string(declaration, context) {
-        runtime_array_copy(value, ty.as_ref(), context)
+    // A `String` or `Vec` is a runtime handle: fixed text or an array literal
+    // initializing it becomes one, as a local's does (alloc proposal, #953).
+    let vector = matches!(ty.as_ref(),
+        Some(crate::types::Ty::Array { elem, len: 0, family: None, .. })
+            if !matches!(elem.as_ref(), crate::types::Ty::Char));
+    let value = if vector || declares_string(declaration, context) {
+        runtime_initializer(initializer, ty.as_ref(), process, context, block)
     } else {
-        value
+        value_ref_with_type(initializer, process, context, ty.as_ref())
     };
     if matches!(process.activation, ProcessActivation::Initialization) {
         context.process_ir.storages[storage.0 as usize].initializer = Some(value);
@@ -11076,7 +11078,9 @@ fn lower_function_static(
             context.process_ir.storages.push(ProcessStorage {
                 id: storage,
                 owner,
-                name: format!("<static>{}", declaration.name.text),
+                // By its definition too: two functions may each have a
+                // `static let n`.
+                name: format!("<static:{}>{}", definition.0, declaration.name.text),
                 source: Some(definition),
                 span: declaration.span,
                 ty: local.ty.clone(),
@@ -11089,7 +11093,7 @@ fn lower_function_static(
             context.process_ir.storages.push(ProcessStorage {
                 id: flag,
                 owner,
-                name: format!("<static-init>{}", declaration.name.text),
+                name: format!("<static-init:{}>{}", definition.0, declaration.name.text),
                 source: None,
                 span: declaration.span,
                 ty: Some(crate::types::Ty::Integer),
@@ -11126,14 +11130,17 @@ fn lower_function_static(
     let target = push_value(
         span,
         local.ty.clone(),
-        local.layout.as_ref().and_then(SourceLayout::packed_width),
+        (local.layout.as_ref().and_then(SourceLayout::packed_width))
+            .or_else(|| runtime_handle_width(local.layout.as_ref())),
         ProcessValueKind::Storage(storage),
         context,
     );
     if let Some(layout) = &local.layout {
         context.process_ir.value_layouts[target.0 as usize] = Some(layout.clone());
     }
-    let value = value_ref_with_type(value, process, context, local.ty.as_ref());
+    // Text and array literals become a runtime `String` or `Vec` as in an
+    // ordinary `let` (#953).
+    let value = runtime_initializer(value, local.ty.as_ref(), process, context, first);
     let one = push_value(
         span,
         integer,
@@ -11160,7 +11167,13 @@ fn lower_function_static(
             });
     }
     process.blocks[first.0 as usize].terminator = ProcessTerminator::Goto(join);
-    process.locals.pop();
+    // Locals the initializer needed follow it, and are read by position: then
+    // it stays, and answers to its name no more, which is the storage's.
+    if process.locals.len() == local.id.0 as usize + 1 {
+        process.locals.pop();
+    } else {
+        process.locals[local.id.0 as usize].source = None;
+    }
     Some(join)
 }
 
@@ -11943,6 +11956,9 @@ fn lower_process_raw_resize(
                 sized @ crate::types::Ty::Array {
                     family: Some(_), ..
                 } if matches!(sized, crate::types::Ty::Array { len, .. } if len > 0) => Some(sized),
+                // `Bits<2>(['1', '0'])` of a struct over an array: the type
+                // it writes, as `Bits(..)` takes from where it goes (#973).
+                named @ crate::types::Ty::Named(_, Some(_)) => Some(named),
                 _ => return None,
             }
         }
@@ -12261,7 +12277,10 @@ fn lower_process_raw_resize(
                 }
                 return Some(value);
             }
-            match target {
+            let named = (written.as_ref())
+                .filter(|written| matches!(written, crate::types::Ty::Named(..)))
+                .or(target);
+            match named {
                 Some(target @ crate::types::Ty::Named(target_definition, _))
                     if *target_definition == definition =>
                 {
@@ -13993,6 +14012,23 @@ fn literal_type(value: &ast::Expr, ty: Option<&crate::types::Ty>) -> Option<crat
     })
 }
 
+/// `value` as the initializer of a runtime array of type `ty`: a literal is
+/// built in a local at its own length, then copied into the runtime array.
+fn runtime_initializer(
+    value: &ast::Expr,
+    ty: Option<&crate::types::Ty>,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    block: ProcessBlockId,
+) -> ProcessValueId {
+    let literal = literal_type(value, ty);
+    let mut lowered = value_ref_with_type(value, process, context, literal.as_ref().or(ty));
+    if literal.is_some() {
+        lowered = cfg_calls::frame_copy(lowered, process, context, block);
+    }
+    runtime_array_copy(lowered, ty, context)
+}
+
 /// `value` assigned to a runtime array of type `ty`: its own copy, unless it
 /// is fresh from a read or a copy already.
 /// An element read untyped from a `Vec<String>` store (`self.keys[at]` in a
@@ -14180,10 +14216,17 @@ fn runtime_array_copy(
             context.process_ir.values[value.0 as usize].ty = Some(fixed);
         }
     }
-    // `""` into a `String`: the empty string, handle zero.
+    // `""` into a `String`: the empty string, handle zero, from a call that
+    // returns it too (`String::from("")`).
+    let mut returned = value;
+    while let ProcessValueKind::InlineCall { operand, .. } =
+        &context.process_ir.values[returned.0 as usize].kind
+    {
+        returned = *operand;
+    }
     if runtime_string
         && matches!(
-            &context.process_ir.values[value.0 as usize].kind,
+            &context.process_ir.values[returned.0 as usize].kind,
             ProcessValueKind::String(text) if text.is_empty()
         )
     {
@@ -14633,7 +14676,9 @@ fn process_value_is_runtime_string(
             .is_some_and(|storage| {
                 storage.initializer.is_some_and(|initializer| {
                     process_value_is_runtime_string(initializer, process, context)
-                }) || storage.initializer.is_some_and(|initializer| {
+                    // A function's `static let` has none here: its first call
+                    // assigns it (#953).
+                }) || storage.initializer.is_none_or(|initializer| {
                     matches!(
                         context.process_ir.values[initializer.0 as usize].kind,
                         ProcessValueKind::Number(_)
