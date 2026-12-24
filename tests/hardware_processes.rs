@@ -321,6 +321,49 @@ impl T {
     );
 }
 
+/// The same of the fields of an element of an array of structs, which is one
+/// signal: `r[1].b` has two drivers, every other field one.
+#[test]
+fn each_field_of_an_element_holds_or_releases_by_who_writes_it() {
+    runs(
+        "shared_fields",
+        "module shared_fields;
+use std::logic::{Bit, Logic};
+use std::bits::unsigned;
+struct P { pub a: unsigned<4>, pub b: unsigned<2> }
+// A field each, and `b` of element 1 of both.
+entity X { en: Logic in, e2: Logic in, r: [P; 2] out }
+impl X {
+    process { if en == '1' { r[1].a = 5; r[1].b = 1; r[0].a = 9; } }
+    process { if e2 == '1' { r[1].b = 2; r[0].b = 3; } }
+}
+#[test] entity T {}
+impl T {
+    let en: Logic = '0'; let e2: Logic = '0'; let x: [P; 2];
+    let ix: X = { .en = en, .e2 = e2, .r = x };
+    process {
+        for i in 0..5 {
+            await 1ns;
+            print!(\"{} x1a {:?} x1b {:?} x0a {:?} x0b {:?}\", i, [x[1].a[3], x[1].a[2], x[1].a[1], x[1].a[0]], [x[1].b[1], x[1].b[0]], [x[0].a[3], x[0].a[2], x[0].a[1], x[0].a[0]], [x[0].b[1], x[0].b[0]]);
+            en = if i == 0 or i == 4 { '1' } else { '0' }; e2 = if i == 2 or i == 4 { '1' } else { '0' };
+        }
+        await 1ns;
+        print!(\"both x1b {:?}\", [x[1].b[1], x[1].b[0]]);
+    }
+}
+",
+        &[
+            "0 x1a 0000 x1b ZZ x0a 0000 x0b 00",
+            "1 x1a 0101 x1b 01 x0a 1001 x0b 00",
+            "2 x1a 0101 x1b ZZ x0a 1001 x0b 00",
+            "3 x1a 0101 x1b 10 x0a 1001 x0b 11",
+            "4 x1a 0101 x1b ZZ x0a 1001 x0b 11",
+            "5 x1a 0101 x1b XX x0a 1001 x0b 11",
+            "both x1b ZZ",
+        ],
+    );
+}
+
 /// Every element an index may select has the process for its driver, which
 /// holds the ones written before; an element it writes nowhere stays `Z`.
 #[test]

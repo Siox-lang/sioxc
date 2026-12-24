@@ -4,7 +4,7 @@ use super::element_writers::add_bits;
 use super::source_values::ElementInput;
 use super::*;
 use crate::ir::logic_planes::{every_code, Elementwise};
-use crate::ir::storage::CODE_GROUPS;
+use crate::ir::storage::{StoredLeaf, CODE_GROUPS};
 
 impl<'a> Lowering<'a> {
     /// Concrete parameter bindings written on an instance type
@@ -921,6 +921,7 @@ impl<'a> Lowering<'a> {
                                 let written = self.contribution(
                                     &driver.expr,
                                     (hi, lo),
+                                    &[lo],
                                     &neutral,
                                     span,
                                     &mut seen,
@@ -988,31 +989,33 @@ impl<'a> Lowering<'a> {
                 .map(|&index| &self.hardware.drivers[index])
                 .collect()
         };
-        let covers = |driver: &Driver, (hi, lo): (u32, u32)| {
-            driver.part.is_empty() || driver.part.iter().any(|&(h, l)| l <= lo && hi <= h)
+        let writes = |driver: &Driver, (hi, lo): (u32, u32)| {
+            driver.part.is_empty() || driver.part.iter().any(|&(h, l)| l <= hi && lo <= h)
         };
-        let writers = |position: u32| -> Vec<u32> {
-            let bits = ElementSpan::one(position, field).bits();
+        let writers = |bits: (u32, u32)| -> Vec<u32> {
             (contexts.iter())
-                .filter(|(_, indices)| drivers(indices).iter().any(|driver| covers(driver, bits)))
+                .filter(|(_, indices)| drivers(indices).iter().any(|driver| writes(driver, bits)))
                 .map(|(&context, _)| context)
                 .collect()
         };
-        // From the first element to the last, as they are joined: the elements
-        // the same single context writes, together.
-        let mut parts: Vec<(ElementSpan, Vec<u32>)> = Vec::new();
+        // From the first vector to the last, as they are joined, one a field
+        // of an element: those the same single context writes, together. The
+        // highest one has what its element's field is padded with.
+        let mut parts: Vec<((u32, u32), &StoredLeaf, Vec<u32>)> = Vec::new();
         for position in (0..count).rev() {
-            let writers = writers(position);
-            match parts.last_mut() {
-                Some((part, same)) if *same == writers && writers.len() < 2 => {
-                    part.right = position;
+            let mut hi = position * field + field - 1;
+            for leaf in leaves.iter().rev() {
+                let lo = position * field + leaf.offset;
+                let bits = (std::mem::replace(&mut hi, lo.saturating_sub(1)), lo);
+                let writers = writers((lo + leaf.bits() - 1, lo));
+                match parts.last_mut() {
+                    Some((part, _, same)) if *same == writers && writers.len() < 2 => part.1 = lo,
+                    _ => parts.push((bits, leaf, writers)),
                 }
-                _ => parts.push((ElementSpan::one(position, field), writers)),
             }
         }
         let mut joined: Option<Expr> = None;
-        for (part, writers) in parts {
-            let (hi, lo) = part.bits();
+        for ((hi, lo), leaf, writers) in parts {
             let value = match writers.as_slice() {
                 [] | [_] => {
                     let drivers = writers
@@ -1025,15 +1028,29 @@ impl<'a> Lowering<'a> {
                     arena.raw_slice(&whole, hi, lo, span)
                 }
                 writers => {
+                    // Where a write of a part of its element starts.
+                    let from = lo - leaf.offset;
+                    let starts: Vec<u32> = (leaves.iter()).map(|leaf| from + leaf.offset).collect();
+                    let bits = (lo + leaf.bits() - 1, lo);
+                    let top = leaf.offset + leaf.bits() - 1;
+                    let neutral = (self.source_values.borrow_mut()).raw_slice(
+                        &neutral,
+                        top,
+                        leaf.offset,
+                        span,
+                    );
                     let mut seen = HashMap::new();
-                    let contributions: Vec<Expr> = (writers.iter())
+                    // A vector stored with its codes is its value plane and
+                    // then its companion: the codes, as they are resolved.
+                    let planes: Vec<Expr> = (writers.iter())
                         .map(|context| {
                             (drivers(&contexts[context]).iter())
-                                .filter(|driver| covers(driver, (hi, lo)))
+                                .filter(|driver| writes(driver, bits))
                                 .fold(neutral.clone(), |before, driver| {
                                     let written = self.contribution(
                                         &driver.expr,
-                                        (hi, lo),
+                                        bits,
+                                        &starts,
                                         &neutral,
                                         span,
                                         &mut seen,
@@ -1042,36 +1059,15 @@ impl<'a> Lowering<'a> {
                                 })
                         })
                         .collect();
-                    // A vector stored with its codes is its value plane and
-                    // then its companion: the codes, as they are resolved.
-                    let mut stored: Option<Expr> = None;
-                    for leaf in leaves.iter().rev() {
-                        let planes: Vec<Expr> = (contributions.iter())
-                            .map(|contribution| {
-                                let mut arena = self.source_values.borrow_mut();
-                                let low = leaf.offset;
-                                let top = low + leaf.bits() - 1;
-                                arena.raw_slice(contribution, top, low, span)
-                            })
-                            .collect();
-                        let (_, codes) = self.resolve_planes(&planes, leaf.value, element, span)?;
-                        let both = (self.source_values.borrow_mut()).raw_slice(
-                            &codes,
-                            leaf.bits() - 1,
-                            0,
-                            span,
-                        );
-                        stored = Some(match stored {
-                            None => both,
-                            Some(higher) => self.join_elements(&higher, &both, leaf.bits(), span),
-                        });
-                    }
-                    stored?
+                    let (_, codes) = self.resolve_planes(&planes, leaf.value, element, span)?;
+                    let mut arena = self.source_values.borrow_mut();
+                    let codes = arena.raw_slice(&codes, leaf.bits() - 1, 0, span);
+                    arena.at_width(&codes, hi - lo + 1, span)
                 }
             };
             joined = Some(match joined {
                 None => value,
-                Some(higher) => self.join_elements(&higher, &value, part.width(), span),
+                Some(higher) => self.join_elements(&higher, &value, hi - lo + 1, span),
             });
         }
         joined
@@ -1087,12 +1083,14 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The bits `hi..=lo` that a driver's value gives an element: `neutral`
-    /// where the writes it is made of leave what the signal held.
+    /// The bits `hi..=lo` that a driver's value gives a vector in an element,
+    /// whose parts start at `starts`: `neutral` where the writes it is made of
+    /// leave what the signal held.
     fn contribution(
         &self,
         value: &Expr,
         (hi, lo): (u32, u32),
+        starts: &[u32],
         neutral: &Expr,
         span: crate::diag::Span,
         seen: &mut HashMap<ProcessValueId, Expr>,
@@ -1116,22 +1114,31 @@ impl<'a> Lowering<'a> {
             _ => None,
         };
         drop(arena);
-        let mut below = |value: &Expr| self.contribution(value, (hi, lo), neutral, span, seen);
+        let mut below =
+            |value: &Expr| self.contribution(value, (hi, lo), starts, neutral, span, seen);
         let part = if held {
             neutral.clone()
         } else if let Some(merge) = fixed.filter(|merge| merge.hi < lo || hi < merge.lo) {
             below(&merge.base)
         } else if let Some(merge) = dynamic {
-            let before = below(&merge.base);
-            let at = Expr::Const(u64::from(lo));
-            let hit = self.source_binary(BinOp::Eq, &merge.position, &at, span);
-            let written = (self.source_values.borrow_mut()).raw_slice(
-                &merge.value,
-                merge.region_width - 1,
-                0,
-                span,
-            );
-            self.source_select(&hit, &written, &before, span)
+            // It hits where it starts at a part of the element, itself
+            // among them, that holds these bits.
+            let mut part = below(&merge.base);
+            for &start in starts {
+                if lo < start || start + merge.region_width <= hi {
+                    continue;
+                }
+                let at = Expr::Const(u64::from(start));
+                let hit = self.source_binary(BinOp::Eq, &merge.position, &at, span);
+                let written = (self.source_values.borrow_mut()).raw_slice(
+                    &merge.value,
+                    hi - start,
+                    lo - start,
+                    span,
+                );
+                part = self.source_select(&hit, &written, &part, span);
+            }
+            part
         } else if let Some([condition, then_value, else_value]) = choice {
             let (then_value, else_value) = (below(&then_value), below(&else_value));
             self.source_select(&condition, &then_value, &else_value, span)
