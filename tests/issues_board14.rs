@@ -94,6 +94,41 @@ impl Tb {
     );
 }
 
+/// Several such comparisons joined with `and`: the compiler crashed on two,
+/// and took memory without end on three.
+#[test]
+fn joined_tuple_comparisons_each_call_once() {
+    let out = run(
+        "tuple_eq_joined",
+        r#"module joined;
+extern "C" {
+    fn srand(seed: integer);
+    fn rand() -> integer;
+}
+fn draw_pair() -> (integer, integer) {
+    let v: integer = rand();
+    return (v, v);
+}
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        srand(12345);
+        let a: integer = rand();
+        let b: integer = rand();
+        let c: integer = rand();
+        srand(12345);
+        assert!(draw_pair() == (a, a) and draw_pair() == (b, b) and draw_pair() == (c, c));
+        srand(12345);
+        let two: Bool = draw_pair() == (a, a) and draw_pair() == (b, b);
+        print!("two={} next={}", two, rand() == c);
+    }
+}
+"#,
+    );
+    assert!(out.contains("two=true next=true"), "{out}");
+}
+
 /// A testbench's own signal passed to C by pointer receives what C writes,
 /// as a process local does; hardware cannot pass an aggregate to C (#918).
 #[test]
