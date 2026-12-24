@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     Design, LayoutDirection, ProcessCfg, ProcessId, ProcessInstruction, ProcessIr, ProcessRegion,
-    ProcessSensitivity, ProcessValueId, ProcessValueKind, SignalId,
+    ProcessSensitivity, ProcessSignalState, ProcessValueId, ProcessValueKind, SignalId,
 };
 
 impl Design {
@@ -183,12 +183,13 @@ fn redirect(design: &mut Design) {
     let ir = &mut design.process_ir;
     ir.value_layouts.resize(ir.values.len(), None);
     for (value, layout) in ir.values.iter_mut().zip(&mut ir.value_layouts) {
-        let ProcessValueKind::Signal { signals, .. } = &mut value.kind else {
+        let ProcessValueKind::Signal { signals, state } = &mut value.kind else {
             continue;
         };
-        // A port's elements keep the labels the port gives them.
+        // A port's elements keep the labels the port gives them. An event is
+        // a `Bool`, whatever the port is.
         if let ([signal], None) = (signals.as_slice(), &layout) {
-            if connected.contains_key(&signal.0) {
+            if *state != ProcessSignalState::Event && connected.contains_key(&signal.0) {
                 let path = &design.signals[signal.0 as usize].path;
                 *layout = design.source_layouts.get(path).cloned();
             }

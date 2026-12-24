@@ -250,3 +250,27 @@ impl T {
     let (_, ir) = build("cells_ir", source, &["--emit", "ir"]);
     assert!(!ir.contains("<hardware:T.t.cells[0].clk>"), "{ir}");
 }
+
+/// `v::event` of a connected port is a `Bool`, not as wide as the port.
+#[test]
+fn an_event_of_a_vector_port_is_one_bit() {
+    let out = run(
+        "event",
+        "module m;
+use std::bits::unsigned;
+entity Count { v: unsigned<4> in, n: integer out }
+impl Count { process { if v::event { n = n + 1; } } }
+entity Inner { v: unsigned<4> in, n: integer out }
+impl Inner { let c: Count = { .v = v, .n = n }; }
+entity Top { a: unsigned<4> in, n: integer out }
+impl Top { let v: unsigned<4>; v = a; let i: Inner = { .v = v, .n = n }; }
+#[test] entity T {}
+impl T {
+    let a: unsigned<4> = 0; let n: integer;
+    let t: Top = { .a = a, .n = n };
+    process { await 1ns; a = 2; await 1ns; a = 3; await 1ns; print!(\"events {}\", n); }
+}
+",
+    );
+    assert!(out.contains("events 2"), "{out}");
+}
