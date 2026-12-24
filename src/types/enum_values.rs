@@ -1,13 +1,14 @@
 //! Computed enum values, shared by analysis and downstream phase products.
 
 use super::*;
+use crate::diag::FastMap;
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Default)]
 pub(crate) struct EnumValues {
-    values: HashMap<DefId, Vec<(DefId, Option<i128>)>>,
+    values: FastMap<DefId, Vec<(DefId, Option<i128>)>>,
 }
 
 impl EnumValues {

@@ -114,22 +114,87 @@ struct Index {
     module_exports: HashMap<(String, String), Vec<String>>,
 }
 
+/// Names of one kind in one scope: what the scope itself binds or removes,
+/// over the scope around it. Opening a scope copies nothing, so a module's
+/// functions and blocks do not each pay for all of its names.
+struct Names<'p, V> {
+    outer: Option<&'p Names<'p, V>>,
+    /// `None` hides the outer scope's.
+    own: HashMap<String, Option<V>>,
+}
+
+impl<V> Default for Names<'_, V> {
+    fn default() -> Self {
+        Self {
+            outer: None,
+            own: HashMap::new(),
+        }
+    }
+}
+
+impl<V> Names<'_, V> {
+    fn inner(&self) -> Names<'_, V> {
+        Names {
+            outer: Some(self),
+            own: HashMap::new(),
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&V> {
+        let mut scope = self;
+        loop {
+            if let Some(own) = scope.own.get(name) {
+                return own.as_ref();
+            }
+            scope = scope.outer?;
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    fn insert(&mut self, name: String, value: V) {
+        self.own.insert(name, Some(value));
+    }
+
+    fn remove(&mut self, name: &str) {
+        if self.contains(name) {
+            self.own.insert(name.to_string(), None);
+        }
+    }
+}
+
 /// What a name rewrites to in one scope.
-#[derive(Clone, Default)]
-struct Env {
+#[derive(Default)]
+struct Env<'p> {
     /// Module aliases: `math` -> `std::math`.
-    aliases: HashMap<String, Vec<String>>,
+    aliases: Names<'p, Vec<String>>,
     /// Names that rewrite to a full path: variant imports, block imports.
-    names: HashMap<String, Vec<String>>,
+    names: Names<'p, Vec<String>>,
     /// Format structs by local name: `float` -> `(module, float)`.
-    formats: HashMap<String, (String, String)>,
+    formats: Names<'p, (String, String)>,
     /// Names two globs both provide: each glob's module.
-    ambiguous: HashMap<String, Vec<String>>,
+    ambiguous: Names<'p, Vec<String>>,
     /// Names a local declaration, parameter or `let` shadows.
-    shadow: HashSet<String>,
+    shadow: Names<'p, ()>,
     /// Item names visible at module level, and what they name:
     /// `Color` -> `shapes::colors::Color`.
-    items: HashMap<String, String>,
+    items: Names<'p, String>,
+}
+
+impl Env<'_> {
+    /// A scope inside this one.
+    fn inner(&self) -> Env<'_> {
+        Env {
+            aliases: self.aliases.inner(),
+            names: self.names.inner(),
+            formats: self.formats.inner(),
+            ambiguous: self.ambiguous.inner(),
+            shadow: self.shadow.inner(),
+            items: self.items.inner(),
+        }
+    }
 }
 
 /// Rewrite every import form beyond a plain name; see the module docs.
@@ -330,7 +395,7 @@ fn expand_aliases(segments: Vec<Ident>, env: &Env, index: &Index) -> Vec<Ident> 
 
 /// Classify one module's top-level imports, rewrite their bases to absolute
 /// paths, expand its globs, and return the rewrites its bodies need.
-fn plan_module(module: &mut Module, index: &mut Index, sink: &mut DiagnosticSink) -> Env {
+fn plan_module(module: &mut Module, index: &mut Index, sink: &mut DiagnosticSink) -> Env<'static> {
     let here = path_segments(&module.path);
     let here_str = here.join("::");
     let mut env = Env::default();
@@ -392,7 +457,7 @@ fn plan_module(module: &mut Module, index: &mut Index, sink: &mut DiagnosticSink
     // Pass 2: everything else, with aliases applied to the remaining bases.
     let mut globs: Vec<(Vec<String>, bool, Span)> = Vec::new();
     let mut explicit: HashSet<String> = locals.clone();
-    explicit.extend(env.aliases.keys().cloned());
+    explicit.extend(env.aliases.own.keys().cloned());
     for local in &locals {
         env.items
             .insert(local.clone(), format!("{here_str}::{local}"));
@@ -619,7 +684,7 @@ fn variant_target(
     module_path: &str,
     enum_name: &str,
     variant: &str,
-    items: &mut HashMap<String, String>,
+    items: &mut Names<String>,
 ) -> (Vec<String>, bool) {
     let full = format!("{module_path}::{enum_name}");
     let short = vec![enum_name.to_string(), variant.to_string()];
@@ -695,9 +760,9 @@ impl Rewriter<'_> {
             match item {
                 Item::Using(u) => {
                     if let UsingKind::Alias { ty, params, .. } = &mut u.kind {
-                        let mut inner = env.clone();
+                        let mut inner = env.inner();
                         for param in &params.params {
-                            inner.shadow.insert(param.name.text.clone());
+                            inner.shadow.insert(param.name.text.clone(), ());
                             inner.names.remove(&param.name.text);
                         }
                         self.params(params, &inner, sink);
@@ -752,14 +817,14 @@ impl Rewriter<'_> {
                     }
                 }
                 Item::Impl(im) => {
-                    let mut env = env.clone();
+                    let mut env = env.inner();
                     for member in &im.items {
                         match member {
                             ImplItem::Let(l) => {
-                                env.shadow.insert(l.name.text.clone());
+                                env.shadow.insert(l.name.text.clone(), ());
                             }
                             ImplItem::Fn(f) => {
-                                env.shadow.insert(f.name.text.clone());
+                                env.shadow.insert(f.name.text.clone(), ());
                             }
                             _ => {}
                         }
@@ -790,15 +855,15 @@ impl Rewriter<'_> {
                             ImplItem::Fn(f) => self.function(f, &env, sink),
                             ImplItem::Process(p) => self.block(&mut p.body, &env, sink),
                             ImplItem::Stmt(s) => {
-                                let mut scope = env.clone();
+                                let mut scope = env.inner();
                                 self.stmt(s, &mut scope, sink);
                             }
                             ImplItem::AttrBinding(b) => self.expr(&mut b.value, &env, sink),
                             ImplItem::Attr(a) => {
                                 self.ty(&mut a.ty, &env, sink);
                                 if let Some(value) = &mut a.default {
-                                    let mut scope = env.clone();
-                                    scope.shadow.insert("self".to_string());
+                                    let mut scope = env.inner();
+                                    scope.shadow.insert("self".to_string(), ());
                                     self.expr(value, &scope, sink);
                                 }
                             }
@@ -825,17 +890,17 @@ impl Rewriter<'_> {
     }
 
     fn function(&self, f: &mut FnDecl, env: &Env, sink: &mut DiagnosticSink) {
-        let mut env = env.clone();
+        let mut env = env.inner();
         self.params(&mut f.generics, &env, sink);
         for p in &mut f.params {
             if p.is_self {
-                env.shadow.insert("self".to_string());
+                env.shadow.insert("self".to_string(), ());
             }
             if let Some(ty) = &mut p.ty {
                 self.ty(ty, &env, sink);
             }
             if let Some(name) = &p.name {
-                env.shadow.insert(name.text.clone());
+                env.shadow.insert(name.text.clone(), ());
             }
         }
         if let Some(ret) = &mut f.ret {
@@ -855,7 +920,7 @@ impl Rewriter<'_> {
     }
 
     fn block(&self, block: &mut Block, env: &Env, sink: &mut DiagnosticSink) {
-        let mut scope = env.clone();
+        let mut scope = env.inner();
         for statement in &mut block.stmts {
             self.stmt(statement, &mut scope, sink);
         }
@@ -874,7 +939,7 @@ impl Rewriter<'_> {
                 if let Some(value) = &mut l.value {
                     self.expr(value, env, sink);
                 }
-                env.shadow.insert(l.name.text.clone());
+                env.shadow.insert(l.name.text.clone(), ());
                 env.names.remove(&l.name.text);
             }
             Stmt::Assign {
@@ -901,8 +966,8 @@ impl Rewriter<'_> {
                 var, range, body, ..
             } => {
                 self.expr(range, env, sink);
-                let mut inner = env.clone();
-                inner.shadow.insert(var.text.clone());
+                let mut inner = env.inner();
+                inner.shadow.insert(var.text.clone(), ());
                 inner.names.remove(&var.text);
                 self.block(body, &inner, sink);
             }
@@ -960,7 +1025,7 @@ impl Rewriter<'_> {
                 };
                 let is_enum = !self.index.modules.contains(&owner_str);
                 for name in glob_names {
-                    if env.shadow.contains(&name) || env.names.contains_key(&name) {
+                    if env.shadow.contains(&name) || env.names.contains(&name) {
                         continue;
                     }
                     let full = match owner.split_last() {
