@@ -474,9 +474,16 @@ impl Lower<'_, '_> {
                         self.shared.extend(call_spans(operand));
                     }
                 }
-                let equal = tuple_equality(lhs, rhs, &ty, *span, &mut offset);
+                let mut equal = tuple_equality(lhs, rhs, &ty, *span, &mut offset);
                 *e = match op {
-                    BinOp::Eq => equal,
+                    BinOp::Eq => {
+                        // The whole is the comparison written, which was
+                        // checked as a `Bool` and prints as one.
+                        if let Expr::Binary { span: whole, .. } = &mut equal {
+                            *whole = *span;
+                        }
+                        equal
+                    }
                     _ => Expr::Unary {
                         op: UnOp::Not,
                         rhs: Box::new(equal),

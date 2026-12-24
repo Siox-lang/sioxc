@@ -1467,3 +1467,21 @@ it widens by its range, as a local does.
 
 Open: a type argument keeps no range, so `Vec<Byte>` and `Option<Byte>` take
 any integer. An argument of a recursive value call is not checked.
+
+## 2026-12-24 - Bob: runtime arrays inside other values are values (#945)
+
+A `Vec` in a fixed array, tuple or struct, or in another `Vec`, is a 64-bit
+handle, and three places took the handle for the value:
+
+- `==` compared handles, so equal arrays were unequal. The CFG now expands the
+  element type's own `eq`. An active function is keyed by the type of its
+  store as well (`InlineFunctionKey::store`), since `eq` of a `Vec<Vec<T>>`
+  uses that of a `Vec<T>`. At most 8 instances nest.
+- `let b = a;` of a `[Vec<T>; N]` shared the elements: writing `b` changed
+  `a`. `copy_store_fields` now goes through fixed arrays too.
+- A slice of a `[String; N]` or `[Vec<T>; N]` did not lower.
+
+`std`'s `Vec<T>` still wants `T: Eq` as soon as a `Vec<Vec<T>>` is used, even
+where nothing is compared.
+
+`print!("{}", t == u)` of tuples printed `1`; it is a `Bool`.

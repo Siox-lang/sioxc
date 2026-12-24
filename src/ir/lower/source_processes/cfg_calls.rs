@@ -874,7 +874,10 @@ fn inline_call_once(
     // statement-level expansion has no means to keep (#392); its result is
     // an unread integer.
     let procedure = function.ret.is_none();
-    let key = operator.map_or_else(|| InlineFunctionKey::plain(function), FunctionInstance::key);
+    let store = receiver.and_then(|receiver| process_value_type(receiver, context));
+    let key = operator
+        .map_or_else(|| InlineFunctionKey::plain(function), FunctionInstance::key)
+        .of_store(store.as_ref());
     if context.active_function(key) {
         if let Some(frame) = context
             .frames
