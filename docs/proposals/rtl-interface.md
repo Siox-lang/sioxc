@@ -1140,6 +1140,20 @@ It should be to establish the correct architectural boundary.
 
 These questions affect representation details but not the central architectural decision.
 
+From the change that made simulation run every process as the code it is
+(2026-12-24), whose last step is this conversion:
+
+- Is a hardware process with a loop bound known only at run time an error when
+  converting to RTL? It simulates as written.
+- How do checks that hardware cannot make, such as an index out of range,
+  appear in RTL: as assertions, or dropped?
+
+The conversion starts from the same lowered processes as simulation: locals
+become values, loops unroll, joins become selects, and drivers, registers and
+memories are read out. Code that did much of this is in the history:
+`05a68312` is the last commit that has the evaluator, `6f96a75b` the last where
+simulation runs it.
+
 ## Non-goals
 
 - Replacing Vivado, Quartus, Yosys, or ASIC synthesis tools.

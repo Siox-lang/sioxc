@@ -1,5 +1,5 @@
 //! `core`: the compiler's own declarations, compiled into `sioxc`, found by
-//! lang items (proposals/core-std.md).
+//! lang items.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 

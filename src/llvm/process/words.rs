@@ -1,5 +1,4 @@
-//! Wide values a 64-bit word at a time (step 5 of
-//! `docs/proposals/packed-storage.md`).
+//! Wide values a 64-bit word at a time.
 //!
 //! A whole-value `and`, `not` or copy of an `i1024` already becomes SIMD code
 //! in LLVM, so it is left alone. An element at a run-time position is not:

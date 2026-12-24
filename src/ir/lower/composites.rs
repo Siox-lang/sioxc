@@ -1,5 +1,4 @@
-//! Arrays of vectors and structs in one signal, each element in a field
-//! (`docs/proposals/packed-storage.md`, step 6).
+//! Arrays of vectors and structs in one signal, each element in a field.
 //!
 //! An element holds its leaves side by side, as `storage::stored_leaves` lays
 //! them out: a vector its value plane and then its companion, a scalar its

@@ -1,5 +1,5 @@
 //! An array of an enum's values shares one register, each element in a field of
-//! it, or has a signal for each element (`docs/proposals/packed-storage.md`).
+//! it, or has a signal for each element.
 //! Its elements, its parts, what it prints and its waves are those of an array
 //! either way. Each expected line is worked out here from the elements, never
 //! from another form of the same design.

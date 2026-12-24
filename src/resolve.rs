@@ -2139,7 +2139,11 @@ impl<'a> Resolver<'a> {
             }
         }
         let mut reported: HashSet<DefId> = HashSet::new();
-        for &start in edges.keys() {
+        // In declaration order: by the map's, a cycle was reported at another
+        // of its names from run to run.
+        let mut starts: Vec<DefId> = edges.keys().copied().collect();
+        starts.sort_unstable_by_key(|id| id.0);
+        for start in starts {
             let mut seen: HashSet<DefId> = HashSet::new();
             let mut cur = start;
             while let Some(&(next, span, what)) = edges.get(&cur) {
@@ -4231,14 +4235,13 @@ impl<'a> Resolver<'a> {
                     )
             }))
             .chain(self.builtins.keys());
-        let mut best: Option<(usize, &String)> = None;
-        for cand in candidates {
-            let d = levenshtein(name, cand);
-            if (1..=2).contains(&d) && best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, cand));
-            }
-        }
-        best.map(|(_, s)| s.clone())
+        // Of equally close names the first by spelling: the scopes are hash
+        // maps, whose order named another one from run to run.
+        candidates
+            .map(|candidate| (levenshtein(name, candidate), candidate))
+            .filter(|(distance, _)| (1..=2).contains(distance))
+            .min()
+            .map(|(_, candidate)| candidate.clone())
     }
 
     /// Retain the selected enum only when the variant's parent is insufficient.

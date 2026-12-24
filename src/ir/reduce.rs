@@ -1,6 +1,6 @@
 //! The reduction: a testbench process's control flow, simplified by what its
 //! source fixes before it runs, so the IR LLVM is given is in proportion to
-//! the work. Step 1 of `docs/proposals/one-pipeline.md`.
+//! the work.
 //!
 //! The simulation compiles a process as the code it is written as, as GHDL
 //! and NVC do: loops stay loops, for LLVM to unroll where that pays. What

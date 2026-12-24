@@ -1,6 +1,6 @@
 //! A testbench process reads and writes the elements of an array of enums the
-//! same way whatever bits an element takes and however the array is stored
-//! (`docs/proposals/packed-storage.md`). Each expected line is worked out here
+//! same way whatever bits an element takes and however the array is stored.
+//! Each expected line is worked out here
 //! from the elements, never from another form of the same program.
 #![cfg(feature = "llvm")]
 

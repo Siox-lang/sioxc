@@ -106,6 +106,11 @@ struct Cli {
     /// side of its `extern "C"` declarations (repeatable).
     #[arg(long, value_name = "FILE")]
     link: Vec<PathBuf>,
+    /// Compile a test executable as up to N function partitions in parallel,
+    /// as rustc's `-C codegen-units` (default: the host's threads, at most
+    /// 4; 1 is serial). A single object or a `-g` build is one unit.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    codegen_units: Option<u32>,
 }
 
 fn module_source(value: &str) -> Result<ModuleSource, String> {
@@ -352,6 +357,9 @@ pub fn run() -> ExitCode {
         .with_cfg(cli.cfg)
         .with_library(cli.crate_type == CrateType::Lib)
         .with_tests(cli.test);
+    if let Some(units) = cli.codegen_units {
+        request = request.with_codegen_units(units as usize);
+    }
     if !cli.test_sources.is_empty() {
         request = request.with_test_sources(cli.test_sources);
     }

@@ -15,10 +15,11 @@ mod calls;
 mod emit;
 mod foreign;
 mod process;
+mod split;
 
 pub use aot::{
-    emit_assembly, emit_object, emit_object_checked, emit_object_with_debug,
-    emit_object_with_sources, emit_test_object,
+    default_codegen_units, emit_assembly, emit_link_objects, emit_object, emit_object_checked,
+    emit_object_with_debug, emit_object_with_sources,
 };
 pub(crate) use calls::choose_calls;
 pub use emit::{emit_module_ir, emit_module_ir_with_debug, emit_test_module_ir};

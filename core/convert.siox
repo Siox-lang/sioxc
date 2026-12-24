@@ -13,7 +13,7 @@ pub trait From<Source> {
 
 attr lang for From = "from";
 
-// Implicit conversion (docs/proposals/conversions.md): `impl Into<T> for S`
+// Implicit conversion (language.md 3.17): `impl Into<T> for S`
 // converts an `S` wherever a `T` is expected — a `let` initializer, an
 // assignment, an argument, a returned value — through its own `into` body.
 // Never an operator's operand: `a + b` dispatches on the operands' types, so a
