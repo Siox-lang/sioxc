@@ -31,12 +31,18 @@ fn compile(name: &str, source: &str) -> (bool, String, std::path::PathBuf) {
 fn a_discriminant_that_is_not_a_constant_integer_is_reported() {
     let (ok, text, _) = compile("bad", BAD);
     assert!(!ok, "{text}");
-    for variant in ["Str", "Float", "Arr", "Call"] {
+    for variant in ["Str", "Float", "Arr"] {
         assert!(
             text.contains(&format!("`State::{variant}` has the discriminant")),
             "{variant}: {text}"
         );
     }
+    // A pure function call is a constant expression (as a `const fn` call is
+    // in Rust): `compute()` folds to 42 and is not reported.
+    assert!(
+        !text.contains("`State::Call` has the discriminant"),
+        "{text}"
+    );
 }
 
 #[cfg(feature = "llvm")]
@@ -60,7 +66,7 @@ enum State {
     Str = "hello",       // non-integer string
     Float = 3.14,        // non-integer real
     Arr = [1, 2, 3],     // non-integer array
-    Call = compute(),    // non-constant function call
+    Call = compute(),    // pure function call: folds to 42
     Colliding = 0,       // collides with Str which defaulted to 0!
 }
 

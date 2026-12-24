@@ -16,7 +16,7 @@ use crate::ir::storage::{codes_held, companion_spans, stored_leaves, StoredLeaf}
 impl Lowering<'_> {
     /// The leaves of an element of an array of vectors or structs.
     pub(super) fn element_leaves(&self, element: &SourceLayout) -> Vec<StoredLeaf> {
-        let holds = codes_held(&self.logic_encodings);
+        let holds = codes_held(&self.out.logic_encodings);
         stored_leaves(element, &holds).unwrap_or_default()
     }
 
@@ -193,7 +193,7 @@ impl Lowering<'_> {
     /// Whether the packed `signal` is an array of vectors or structs whose
     /// vectors can hold metavalues, an array's in one of its fields too.
     pub(super) fn composite_holds_codes(&self, signal: SignalId) -> bool {
-        let holds = codes_held(&self.logic_encodings);
+        let holds = codes_held(&self.out.logic_encodings);
         (self.signal_composite(signal))
             .is_some_and(|element| !companion_spans(element, &holds).is_empty())
     }
@@ -805,12 +805,12 @@ impl Lowering<'_> {
     /// would coerce it: a character a `Char`'s code point or an enum's
     /// variant, a number a `real`'s bits.
     fn coerce_to_leaf(&self, value: Expr, layout: &SourceLayout, span: crate::diag::Span) -> Expr {
-        let LayoutKind::Scalar { domain, .. } = &layout.kind else {
+        let LayoutKind::Scalar { domain, owner, .. } = &layout.kind else {
             return value;
         };
         match (domain, value) {
-            (crate::ir::ScalarDomain::Enum(name), Expr::Logic(character)) => self
-                .char_disc(character, name)
+            (crate::ir::ScalarDomain::Enum(_), Expr::Logic(character)) => owner
+                .and_then(|owner| self.char_disc_of(character, (owner, None)))
                 .map_or(Expr::Logic(character), Expr::Const),
             (crate::ir::ScalarDomain::Character, Expr::Logic(character)) => {
                 Expr::Const(u64::from(u32::from(character)))
@@ -918,13 +918,13 @@ impl Lowering<'_> {
         path: String,
         out: &mut HashMap<String, ast::Expr>,
     ) -> Option<()> {
-        let LayoutKind::Struct { name, fields, .. } = &layout.kind else {
+        let LayoutKind::Struct { owner, fields, .. } = &layout.kind else {
             out.insert(path, value.clone());
             return Some(());
         };
         let folded = self.call_as_struct_literal(value);
         let value = folded.as_ref().unwrap_or(value);
-        let positional = self.positional_struct_args(name, value);
+        let positional = owner.and_then(|owner| self.positional_struct_args(owner, value));
         let args = match (value, &positional) {
             (_, Some(args)) => args.as_slice(),
             (ast::Expr::Construct { args, spread, .. }, None) if spread.is_none() => {
@@ -932,7 +932,7 @@ impl Lowering<'_> {
             }
             _ => return None,
         };
-        let declared = self.structs.get(name);
+        let declared = owner.and_then(|owner| self.structure_of(owner));
         for (k, arg) in args.iter().enumerate() {
             let field = match &arg.field {
                 Some(field) => Some(field.text.clone()),
@@ -981,38 +981,40 @@ impl Lowering<'_> {
                 }
             }
             // A plain array of codes, `[Logic; 4]`: each element's code.
-            LayoutKind::Packed {
-                family,
-                element_enum,
-                field,
-                ..
-            } if family.is_empty() => {
+            LayoutKind::Packed { family, field, .. } if family.is_empty() => {
+                let element = self.element_owner(&leaf.layout);
                 let words = match value {
                     ast::Expr::Array { elems, .. } => {
                         let codes: Option<Vec<u64>> = (elems.iter())
-                            .map(|elem| self.const_init_value(elem, element_enum.as_deref(), false))
+                            .map(|elem| self.const_init_value(elem, element, false))
                             .collect();
                         crate::ir::storage::joined(&codes?, *field)
                     }
-                    _ => self.const_init_words(value, element_enum.as_deref(), false)?,
+                    _ => match self.const_array_for(value) {
+                        Some(table) => {
+                            let codes = (table.values.iter())
+                                .map(|code| self.constant_expr(code).map(|code| code as u64));
+                            crate::ir::storage::joined(&codes.collect::<Option<Vec<_>>>()?, *field)
+                        }
+                        None => self.const_init_words(value, None, element, false)?.0,
+                    },
                 };
                 place_bits(stored, leaf.offset, &words, leaf.value);
             }
             LayoutKind::Packed { element_enum, .. } => {
-                let plane = self.const_init_words(value, None, false)?;
+                let (plane, codes) = self.const_init_words(value, None, None, false)?;
                 place_bits(stored, leaf.offset, &plane, leaf.value);
                 let encoding = element_enum.as_deref().and_then(|e| self.logic_encoding(e));
-                let codes = self.bit_string_words(value).and_then(|(_, codes)| codes);
-                if let (true, Some(encoding), Some(codes)) = (leaf.codes, encoding, codes) {
+                if let (true, Some(encoding), false) = (leaf.codes, encoding, codes.is_empty()) {
                     let (plane, companion) = encoding.packed(&codes);
                     place_bits(stored, leaf.offset, &plane, leaf.value);
                     let groups = leaf.bits() - leaf.value;
                     place_bits(stored, leaf.offset + leaf.value, &companion, groups);
                 }
             }
-            LayoutKind::Scalar { domain, .. } => {
+            LayoutKind::Scalar { domain, owner, .. } => {
                 let number = match domain {
-                    ScalarDomain::Enum(name) => self.const_init_value(value, Some(name), false)?,
+                    ScalarDomain::Enum(_) => self.const_init_value(value, *owner, false)?,
                     ScalarDomain::Character => self.const_init_value(value, None, true)?,
                     _ => self.const_init_value(value, None, false)?,
                 };
@@ -1043,7 +1045,12 @@ impl Lowering<'_> {
     /// Seed the array of vectors or structs `id`, the signal `name`, from the
     /// constant table `table`, which is folded leaf by leaf (`TABLE[0].a`).
     /// `false` when `id` is no such array or a leaf of it is not folded.
-    pub(super) fn seed_composite_leaves(&mut self, name: &str, id: SignalId, table: &str) -> bool {
+    pub(super) fn seed_composite_leaves(
+        &mut self,
+        name: &str,
+        id: SignalId,
+        table: &ConstMember,
+    ) -> bool {
         let Some(element) = self.signal_composite(id) else {
             return false;
         };
@@ -1058,7 +1065,7 @@ impl Lowering<'_> {
             for leaf in &leaves {
                 let value = self
                     .const_values
-                    .get(&format!("{table}[{label}]{}", leaf.path));
+                    .get(&(table.0, format!("{}[{label}]{}", table.1, leaf.path)));
                 let Some((words, width)) = value.and_then(|value| self.folded_leaf(value, leaf))
                 else {
                     return false;
@@ -1162,9 +1169,9 @@ impl Lowering<'_> {
         let [leaf] = leaves.as_slice() else {
             return false;
         };
-        let key = self.free_fns.constant_expr_key(value);
-        let table = (key.as_ref())
-            .and_then(|key| self.const_arrays.get(key).cloned())
+        let key = self.free_fns.constant_member(value);
+        let table = (self.const_array_for(value))
+            .map(|table| table.values.clone())
             .or(values);
         // Each element as a table of structs' leaves are: its codes too, where
         // it has metavalues (`["X1", 2]`), which its value plane alone lost.
@@ -1193,6 +1200,34 @@ impl Lowering<'_> {
             }
             None => false,
         }
+    }
+
+    /// The stored bits of the array of vectors or structs that `member` of the
+    /// constant `owner` is, of `layout`, from its folded leaves; and its
+    /// elements, where each is one value. `None` when a leaf is not folded.
+    pub(super) fn stored_const_array(
+        &self,
+        owner: DefId,
+        member: &str,
+        layout: &SourceLayout,
+    ) -> Option<(Option<Vec<Expr>>, Vec<u64>)> {
+        let leaves = self.element_leaves(layout.composite_element()?);
+        let range = layout.index_range()?;
+        let labels = loop_range(range.left, range.right);
+        let mut words = vec![0; layout.packed_width()?.div_ceil(64).max(1) as usize];
+        let mut values = Vec::new();
+        for (label, position) in labels.iter().zip((0..labels.len() as u32).rev()) {
+            for leaf in &leaves {
+                let key = (owner, format!("{member}[{label}]{}", leaf.path));
+                let value = self.const_values.get(&key)?;
+                let (bits, width) = self.folded_leaf(value, leaf)?;
+                let at = position * layout.field() + leaf.offset;
+                place_bits(&mut words, at, &bits, width);
+                values.push(value.clone());
+            }
+        }
+        let whole = matches!(leaves.as_slice(), [leaf] if leaf.path.is_empty());
+        Some((whole.then_some(values), words))
     }
 
     /// Seed the array of vectors `id` with `words`, its stored bits. A
@@ -1229,9 +1264,9 @@ impl Lowering<'_> {
     /// Whether `words`, elements of `element` side by side in fields of
     /// `field` bits (one element where that is 0), hold a code beyond a value
     /// plane: in a leaf, or in an element of an array in one.
-    fn stored_codes(&self, element: &SourceLayout, words: &[u64], field: u32) -> bool {
+    pub(super) fn stored_codes(&self, element: &SourceLayout, words: &[u64], field: u32) -> bool {
         let bit = |at: u32| (words.get(at as usize / 64)).is_some_and(|w| w >> (at % 64) & 1 == 1);
-        let spans = companion_spans(element, &codes_held(&self.logic_encodings));
+        let spans = companion_spans(element, &codes_held(&self.out.logic_encodings));
         let count = match field {
             0 => 1,
             field => (words.len() as u32 * 64).div_ceil(field),
@@ -1281,7 +1316,7 @@ impl Lowering<'_> {
     fn leaf_default(&self, layout: &SourceLayout) -> Vec<u64> {
         match &layout.kind {
             LayoutKind::Packed { family, width, .. } if !family.is_empty() => {
-                match self.new_defaults.get(family) {
+                match self.out.new_defaults.get(family) {
                     Some(&default) if *width <= 64 => vec![default],
                     _ => self.packed_default(layout),
                 }
@@ -1294,15 +1329,12 @@ impl Lowering<'_> {
                 domain: ScalarDomain::Enum(name),
                 ..
             } => {
-                let default = (self.new_defaults.get(name))
-                    .or_else(|| self.enum_first_disc.get(name))
-                    .copied();
-                vec![default.unwrap_or(0)]
+                vec![self.out.new_defaults.get(name).copied().unwrap_or(0)]
             }
             LayoutKind::Scalar {
                 nominal: Some(name),
                 ..
-            } => vec![self.new_defaults.get(name).copied().unwrap_or(0)],
+            } => vec![self.out.new_defaults.get(name).copied().unwrap_or(0)],
             _ => vec![0],
         }
     }

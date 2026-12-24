@@ -393,6 +393,16 @@ fn reuse(value: integer) -> integer {
     let second: integer = if value < 9 { local } else { 0 };
     return first + second;
 }
+const FOLDED: integer = reuse(30);
+enum Tag { '0' = 9, '1' }
+const TAG: Tag = '1';
+const LARGE_REAL: real = 18446744073709551615;
+const PACKED: std::bits::unsigned<8> = 165;
+fn wrapped(value: std::bits::unsigned<3>) -> integer {
+    let next: std::bits::unsigned<3> = value + 1;
+    return integer(next);
+}
+const WRAPPED: integer = wrapped(7);
 fn choose_pair(value: integer) -> Pair {
     if value > 0 {
         let local: Pair = { .first = value, .second = value + 1 };
@@ -435,6 +445,7 @@ impl T {
         let both: integer = reuse(input);
         let second_only: integer = reuse(negative_input);
         let first_only: integer = reuse(20);
+        let folded: integer = FOLDED;
         let unselected: integer = if input < 0 { reuse(input) } else { 0 };
         assert!(selected == 35 and inner == 12 and fallback == 100, "branch results");
         assert!(positive == 5 and negative == -5, "same operand returns");
@@ -443,6 +454,11 @@ impl T {
         assert!(narrow_result == -2 and next_result == 4, "shared declared integer results");
         assert!(both == 12 and second_only == -4 and first_only == 21, "shared alias results");
         assert!(unselected == 0, "inactive source call must not run");
+        assert!(folded == 31, "constant initializer calls must stay compile-time");
+        assert!(integer(TAG) == 10, "enum constants retain their declared literal context");
+        assert!(LARGE_REAL > 10000000000000000000.0, "real constants cannot reuse signed word encodings");
+        assert!(integer(PACKED) == 165, "packed constants retain their representation context");
+        assert!(WRAPPED == 0, "scalar queries cannot pretend packed arguments are integers");
     }
 }"#;
     for (increment, reuse) in [
@@ -450,17 +466,19 @@ impl T {
         ("always", "always"),
         ("never", "never"),
         ("always", "never"),
+        ("default", "default"),
     ] {
         let source = directory.join(format!("branches_{increment}_{reuse}.siox"));
+        let declaration = |hint: &str, name: &str| match hint {
+            "default" => format!("fn {name}"),
+            _ => format!("#[inline({hint})]\nfn {name}"),
+        };
         let text = text
             .replace(
                 "#[inline(never)]\nfn increment",
-                &format!("#[inline({increment})]\nfn increment"),
+                &declaration(increment, "increment"),
             )
-            .replace(
-                "#[inline(always)]\nfn reuse",
-                &format!("#[inline({reuse})]\nfn reuse"),
-            );
+            .replace("#[inline(always)]\nfn reuse", &declaration(reuse, "reuse"));
         std::fs::write(&source, &text).unwrap();
         let debug = directory.join("debug.bin");
         let ordinary = directory.join("ordinary.bin");
@@ -1162,15 +1180,16 @@ fn consume_small_tail(tag: integer, gain: real) -> real {
 }
 fn consume_subpair(tag: integer) -> integer {
     let value: SubPair = make_subpair(unsigned<3>(tag), signed<3>(tag));
-    return integer(value.first) + integer(value.second);
+    // `integer` reads raw bits; `sext` reads the signed subbyte value.
+    return integer(value.first) + sext(value.second);
 }
 fn consume_subtail(tag: integer, gain: real) -> real {
     let value: SubTail = make_subtail(unsigned<3>(tag), signed<3>(tag), gain);
-    return value.gain + real(integer(value.first)) + real(integer(value.second));
+    return value.gain + real(integer(value.first)) + real(sext(value.second));
 }
 fn consume_subnested(tag: integer, gain: real) -> real {
     let value: SubNested = make_subnested(unsigned<3>(tag), signed<3>(tag), gain);
-    return value.gain + real(integer(value.pair.first)) + real(integer(value.pair.second));
+    return value.gain + real(integer(value.pair.first)) + real(sext(value.pair.second));
 }
 fn consume_subarray(tag: integer) -> integer {
     let value: SubArray = make_subarray(unsigned<3>(tag));
@@ -4005,6 +4024,115 @@ assert int(gdb.parse_and_eval('$_exitcode')) == 0
 }
 
 #[test]
+fn real_suffix_self_helpers_keep_source_debug_frames() {
+    let directory =
+        std::env::temp_dir().join(format!("siox_dwarf_real_suffix_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("suffix.siox");
+    let text = r#"module dwarf_real_suffix;
+struct Rate(real);
+type Alias = Rate;
+fn adjust(value: real) -> real {
+    let result: real = value + 1.0;
+    return result; // helper return stop
+}
+impl Suffix<"units", real> for Alias {
+    static fn suffix(value: real) -> Self {
+        let scaled: real = value * 2.0;
+        return Self(adjust(scaled)); // suffix return stop
+    }
+}
+entity Dut { rate: Alias out }
+impl Dut { rate = 1.5units; }
+#[test] entity T {}
+impl T {
+    let dut: Dut = {};
+    process { await 1ns; assert!(real(dut.rate) == 4.0); }
+}"#;
+    std::fs::write(&source, text).unwrap();
+    let mut reference = None;
+    let mut debug_binary = None;
+    for debugging in [false, true] {
+        let binary = directory.join(if debugging {
+            "debug.bin"
+        } else {
+            "ordinary.bin"
+        });
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
+        command
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--std", "std", "--test"]);
+        if debugging {
+            command.arg("--debug");
+        }
+        success(
+            command
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap(),
+        );
+        let wave = binary.with_extension("vcd");
+        success(Command::new(&binary).arg("-o").arg(&wave).output().unwrap());
+        let wave = std::fs::read(wave).unwrap();
+        if let Some(reference) = &reference {
+            assert_eq!(&wave, reference);
+        } else {
+            reference = Some(wave);
+        }
+        if debugging {
+            debug_binary = Some(binary);
+        }
+    }
+    let helper = text
+        .lines()
+        .position(|line| line.contains("// helper return stop"))
+        .unwrap()
+        + 1;
+    let suffix = text
+        .lines()
+        .position(|line| line.contains("// suffix return stop"))
+        .unwrap()
+        + 1;
+    let file = source.to_string_lossy();
+    let python = format!(
+        r#"import gdb
+gdb.execute('set disable-randomization off')
+gdb.Breakpoint({file:?} + ':{helper}')
+gdb.Breakpoint({file:?} + ':{suffix}')
+gdb.execute('run', to_string=True)
+seen = set()
+while gdb.selected_thread() is not None:
+    frame = gdb.selected_frame()
+    line = frame.find_sal().line
+    if line == {helper}:
+        assert float(frame.read_var('value')) == 3.0
+        assert float(frame.read_var('result')) == 4.0
+        seen.add('helper')
+    elif line == {suffix}:
+        assert float(frame.read_var('value')) == 1.5
+        assert float(frame.read_var('scaled')) == 3.0
+        seen.add('suffix')
+    else:
+        raise AssertionError((line, frame.name()))
+    gdb.execute('continue', to_string=True)
+assert seen == {{'helper', 'suffix'}}, seen
+assert int(gdb.parse_and_eval('$_exitcode')) == 0
+"#
+    );
+    success(
+        Command::new("gdb")
+            .args(["--batch", "-q", "-ex", "set pagination off", "-ex"])
+            .arg(format!("python exec({python:?})"))
+            .arg(debug_binary.unwrap())
+            .output()
+            .unwrap(),
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn hardware_expression_calls_keep_source_frames() {
     let directory =
         std::env::temp_dir().join(format!("siox_dwarf_hardware_{}", std::process::id()));
@@ -4181,7 +4309,7 @@ fn formal_result(value: integer<-8..7>) -> integer {
     let converted: Count = Count(value);
     return converted.value + bounded(generic(value)) + integer(2ticks) + integer(real(1.5scale));
 }
-struct Word([Logic]);
+#[vector] struct Word([Logic]);
 impl Add<Word, Word> for Word {
     fn add(rhs: Self) -> Self {
         let sum: integer = self + rhs;

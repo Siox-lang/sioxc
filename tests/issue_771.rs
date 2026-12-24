@@ -66,16 +66,16 @@ const N: integer = 4;
 type MyBit = Bit;
 
 #[derive(Eq)]
-struct ConstArr([Bit; N]);
+#[vector] struct ConstArr([Bit; N]);
 
 #[derive(Eq)]
-struct HexArr([Bit; 0x4]);
+#[vector] struct HexArr([Bit; 0x4]);
 
 #[derive(Eq)]
-struct NegRange([Bit; -1..1]);
+#[vector] struct NegRange([Bit; -1..1]);
 
 #[derive(Eq)]
-struct AliasArr([MyBit; 4]);
+#[vector] struct AliasArr([MyBit; 4]);
 
 #[derive(Eq, Ord)]
 struct BitPair((Bit, Bit));
@@ -93,13 +93,13 @@ const RUN: &str = r#"module i771b;
 const N: integer = 4;
 type MyBit = Bit;
 #[derive(Eq)]
-struct ConstArr([Bit; N]);
+#[vector] struct ConstArr([Bit; N]);
 #[derive(Eq)]
-struct HexArr([Bit; 0x4]);
+#[vector] struct HexArr([Bit; 0x4]);
 #[derive(Eq)]
-struct NegRange([Bit; -1..1]);
+#[vector] struct NegRange([Bit; -1..1]);
 #[derive(Eq)]
-struct AliasArr([MyBit; 4]);
+#[vector] struct AliasArr([MyBit; 4]);
 #[derive(Eq, Ord)]
 struct IntPair((integer, integer));
 #[test] entity Tb {}

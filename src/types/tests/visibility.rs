@@ -3,6 +3,290 @@
 use super::*;
 
 #[test]
+fn static_field_metadata_does_not_expose_private_inherited_fields() {
+    let mut sources = [
+        (
+            "module model;
+          pub struct Base<N: integer> { secret: [integer; N], pub data: [integer; N] }
+          pub struct Derived(Base<4>);",
+            FileId(0),
+        ),
+        (
+            "module client;
+          fn hidden(value: model::Derived) -> integer { return value.secret::length; }
+          fn visible(value: model::Derived) -> integer { return value.data::length; }",
+            FileId(1),
+        ),
+    ];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::PRIVATE_MEMBER));
+        assert!(errors[0].message.contains("Base.secret"), "{errors:?}");
+        sources.reverse();
+    }
+}
+
+#[test]
+fn rejected_record_array_newtypes_do_not_inherit_element_fields_during_recovery() {
+    let model = "module model;
+        pub struct Record { secret: integer, pub visible: real }
+        #[vector] pub struct Family([Record]);";
+    let client = "module client;
+        fn direct_secret(value: model::Family) -> integer { return value.secret; }
+        fn direct_public(value: model::Family) -> real { return value.visible; }
+        fn indexed_public(value: model::Family) -> real { return value[0].visible; }
+        fn indexed_private(value: model::Family) -> integer { return value[0].secret; }";
+    let mut sources = [(model, FileId(0)), (client, FileId(1))];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 4, "{:?}", sink.diagnostics());
+        assert!(
+            errors.iter().any(|diagnostic| {
+                diagnostic.code == Some(codes::TYPE_MISMATCH)
+                    && diagnostic.message.contains("elements must be an enum")
+            }),
+            "{errors:?}"
+        );
+        let missing: Vec<_> = errors
+            .iter()
+            .filter(|diagnostic| diagnostic.code == Some(codes::UNKNOWN_NAME))
+            .collect();
+        assert_eq!(missing.len(), 2, "{errors:?}");
+        for field in ["secret", "visible"] {
+            assert!(
+                missing.iter().any(|diagnostic| diagnostic
+                    .message
+                    .contains(&format!("has no field `{field}`"))),
+                "{errors:?}"
+            );
+        }
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|diagnostic| diagnostic.code == Some(codes::PRIVATE_MEMBER))
+                .count(),
+            1,
+            "{errors:?}"
+        );
+        sources.reverse();
+    }
+}
+
+#[test]
+fn rejected_record_array_views_do_not_expose_element_fields_during_recovery() {
+    let sink = check_modules(&[(
+        "module model;
+         struct Record { pub value: integer }
+         #[vector] struct Family([Record]);
+         view Invalid for Family { value out }
+         view Valid for Record { value out }",
+        FileId(0),
+    )]);
+    let errors: Vec<_> = sink
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+    assert!(errors
+        .iter()
+        .all(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH)));
+    assert!(
+        errors
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("elements must be an enum")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("has no field `value`")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn borrowed_field_checks_do_not_add_missing_members_to_derivation_cycles() {
+    let sink = check_modules(&[(
+        "module model;
+         struct Left(Right);
+         struct Right(Left);
+         fn inspect(value: Left) -> integer { return value.missing; }",
+        FileId(0),
+    )]);
+    let errors: Vec<_> = sink
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+    assert!(
+        errors
+            .iter()
+            .all(|diagnostic| diagnostic.code == Some(codes::DUPLICATE_ITEM)
+                && diagnostic.message.contains("defined in terms of itself")),
+        "{errors:?}"
+    );
+    assert!(
+        !sink
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("has no field")),
+        "{:?}",
+        sink.diagnostics()
+    );
+}
+
+#[test]
+fn kernel_scalar_field_checks_include_natural() {
+    for scalar in ["integer", "natural", "real", "Char"] {
+        let source = format!(
+            "module model; fn inspect(value: {scalar}) -> integer {{ return value.missing; }}"
+        );
+        let sink = check_modules(&[(&source, FileId(0))]);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{scalar}: {:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::UNKNOWN_NAME));
+        assert!(errors[0].message.contains("has no field `missing`"));
+    }
+}
+
+#[test]
+fn inherited_field_contracts_keep_aliases_and_original_privacy_owners() {
+    let left = "module left;
+        pub struct Base { hidden: integer, pub visible: real }
+        pub type Alias = Base;
+        pub struct Derived(Alias);
+        pub view Source for Derived { hidden out, visible out }
+        pub entity Device { bus: Derived Source }
+        impl Device { bus.hidden = 7; bus.visible = 2.5; }";
+    let right = "module right;
+        pub struct Base { pub hidden: integer, visible: real }
+        pub type Alias = Base;
+        pub struct Derived(Alias);";
+    let client = "module client;
+        fn public_left(value: left::Derived) -> real { return value.visible; }
+        fn private_left(value: left::Derived) -> integer { return value.hidden; }
+        fn public_right(value: right::Derived) -> integer { return value.hidden; }
+        fn private_right(value: right::Derived) -> real { return value.visible; }
+        pub view Foreign for left::Derived { hidden in, visible in }";
+    let mut sources = [(left, FileId(0)), (right, FileId(1)), (client, FileId(2))];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 3, "{:?}", sink.diagnostics());
+        assert!(errors
+            .iter()
+            .all(|diagnostic| diagnostic.code == Some(codes::PRIVATE_MEMBER)));
+        assert!(errors
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("left::Base.hidden")));
+        assert!(errors
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("right::Base.visible")));
+        assert!(errors
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("cannot expose private field")));
+        assert!(errors.iter().all(|diagnostic| diagnostic.labels.len() == 1));
+        sources.reverse();
+    }
+}
+
+#[test]
+fn inherited_alias_literal_checks_keep_field_width_and_private_construction() {
+    let model = "module model;
+        pub struct Base { pub value: real, pub samples: [integer; 7..5] }
+        pub type Alias = Base;
+        pub struct Derived(Alias);
+        pub struct Secret { hidden: integer }
+        pub type SecretAlias = Secret;
+        pub struct Hidden(SecretAlias);";
+    let client = "module client;
+        fn check() {
+            let valid: model::Derived = { .value = 2.5, .samples = [1, 2, 3] };
+            let invalid: model::Derived = { .value = 'x', .samples = [1, 2] };
+            let hidden: model::Hidden = { .hidden = 7 };
+        }";
+    let mut sources = [(model, FileId(0)), (client, FileId(1))];
+    for _ in 0..2 {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 3, "{:?}", sink.diagnostics());
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|diagnostic| diagnostic.code == Some(codes::PRIVATE_MEMBER))
+                .count(),
+            1
+        );
+        for field in ["value", "samples"] {
+            assert!(
+                errors
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH)
+                        && diagnostic.message.contains(&format!("Derived.{field}"))),
+                "{:?}",
+                errors
+            );
+        }
+        sources.reverse();
+    }
+}
+
+#[test]
+fn equal_enum_and_struct_leaves_keep_distinct_member_contracts() {
+    let left = "module left; pub enum Mode { Low, High }";
+    let right = "module right; pub struct Mode { pub data: integer }";
+    let caller = "module caller;
+        use Scalar = left::Mode;
+        use Record = right::Mode;
+        fn valid(value: Record) -> integer { return value.data; }
+        fn invalid_field(value: Scalar) -> integer { return value.data; }
+        fn invalid_method(value: Scalar) { value.missing(); }";
+    for sources in [
+        [(left, FileId(0)), (right, FileId(1)), (caller, FileId(2))],
+        [(caller, FileId(2)), (right, FileId(1)), (left, FileId(0))],
+    ] {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+        assert!(errors
+            .iter()
+            .any(|diagnostic| diagnostic.code == Some(codes::UNKNOWN_NAME)));
+        assert!(errors
+            .iter()
+            .any(|diagnostic| diagnostic.code == Some(codes::INVALID_METHOD_CALL)));
+    }
+}
+
+#[test]
 /// Private struct members are scoped to the owning type's module, while
 /// `pub` ones cross the boundary.
 fn private_struct_members_are_type_scoped_and_pub_crosses_the_boundary() {
@@ -371,6 +655,126 @@ fn a_private_trait_keeps_its_implementation_methods_private() {
     assert!(sink.diagnostics().iter().any(|diagnostic| {
         diagnostic.code == Some(codes::PRIVATE_MEMBER) && diagnostic.message.contains("reveal")
     }));
+}
+
+#[test]
+fn inherited_trait_defaults_keep_the_traits_visibility() {
+    for public in [false, true] {
+        for reverse in [false, true] {
+            let visibility = if public { "pub " } else { "" };
+            let provider = format!(
+                "module model; pub struct Value(integer);
+                 {visibility}trait Hidden {{
+                     fn reveal() -> integer {{ return 7; }}
+                     static fn tag() -> integer {{ return 8; }}
+                 }}
+                 impl Hidden for Value {{}}
+                 fn local(value: Value) -> integer {{ return value.reveal() + Value::tag(); }}"
+            );
+            let consumer = "module user; use model::Value;
+                fn inspect(value: Value) -> integer { return value.reveal(); }
+                fn tag() -> integer { return Value::tag(); }";
+            let mut sources = vec![(provider.as_str(), FileId(0)), (consumer, FileId(1))];
+            if reverse {
+                sources.reverse();
+            }
+            let sink = check_modules(&sources);
+            let errors: Vec<_> = sink
+                .diagnostics()
+                .iter()
+                .filter(|d| d.severity == crate::diag::Severity::Error)
+                .collect();
+            assert_eq!(errors.len(), 2 * usize::from(!public), "{errors:?}");
+            if !public {
+                assert!(errors.iter().any(|d| d.message.contains("reveal")));
+                assert!(errors.iter().any(|d| d.message.contains("tag")));
+                for error in errors {
+                    assert_eq!(error.code, Some(codes::PRIVATE_MEMBER));
+                    assert_eq!(error.primary.unwrap().file, FileId(1));
+                    assert_eq!(error.labels[0].span.file, FileId(0));
+                    assert!(error.help.as_deref().unwrap().contains("trait `pub`"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inherited_trait_defaults_preserve_inherent_visibility_overrides() {
+    for public_default in [false, true] {
+        let trait_visibility = if public_default { "pub " } else { "" };
+        let method_visibility = if public_default { "" } else { "pub " };
+        let provider = format!(
+            "module model; pub struct Value(integer);
+             {trait_visibility}trait Defaulted {{ fn reveal() -> integer {{ return 7; }} }}
+             impl Defaulted for Value {{}}
+             impl Value {{ {method_visibility}fn reveal() -> integer {{ return 9; }} }}"
+        );
+        let consumer = "module user; use model::Value;
+            fn inspect(value: Value) -> integer { return value.reveal(); }";
+        for sources in [
+            [(provider.as_str(), FileId(0)), (consumer, FileId(1))],
+            [(consumer, FileId(1)), (provider.as_str(), FileId(0))],
+        ] {
+            let sink = check_modules(&sources);
+            let errors: Vec<_> = sink
+                .diagnostics()
+                .iter()
+                .filter(|d| d.severity == crate::diag::Severity::Error)
+                .collect();
+            assert_eq!(errors.len(), usize::from(public_default), "{errors:?}");
+            assert!(errors.iter().all(|d| d.code == Some(codes::PRIVATE_MEMBER)));
+        }
+    }
+}
+
+#[test]
+fn renamed_equal_trait_contracts_keep_requirements_and_defaults_separate() {
+    for missing in [false, true] {
+        let implementation = if missing {
+            ""
+        } else {
+            "fn required_left() -> integer { return 1; }"
+        };
+        let user = format!(
+            "module user; use Left = a::Contract; use Right = b::Contract;
+             struct One(integer); struct Two(real);
+             impl Left for One {{ {implementation} }}
+             impl Right for Two {{ fn required_right() -> real {{ return 2.5; }} }}
+             fn left(value: One) -> integer {{ return value.fallback(); }}
+             fn right(value: Two) -> real {{ return value.fallback(); }}"
+        );
+        let left = "module a; pub trait Contract {
+            fn required_left() -> integer;
+            fn fallback() -> integer { return 3; }
+        }";
+        let right = "module b; pub trait Contract {
+            fn required_right() -> real;
+            fn fallback() -> real { return 2.5; }
+        }";
+        let mut sources = [
+            (user.as_str(), FileId(0)),
+            (left, FileId(1)),
+            (right, FileId(2)),
+        ];
+        for reverse in [false, true] {
+            if reverse {
+                sources.reverse();
+            }
+            let sink = check_modules(&sources);
+            let errors: Vec<_> = sink
+                .diagnostics()
+                .iter()
+                .filter(|d| d.severity == crate::diag::Severity::Error)
+                .collect();
+            assert_eq!(errors.len(), usize::from(missing), "{errors:?}");
+            if missing {
+                assert_eq!(errors[0].code, Some(codes::TYPE_MISMATCH));
+                assert!(errors[0].message.contains("required_left"));
+                assert!(!errors[0].message.contains("required_right"));
+            }
+        }
+    }
 }
 
 #[test]

@@ -2,6 +2,139 @@
 
 use super::*;
 
+#[test]
+fn blanket_operators_keep_arity_and_the_resolved_element_requirement() {
+    let text = r#"module arrays;
+        struct Word(integer);
+        impl<T: UnaryOperator<"flip", T>> UnaryOperator<"flip", T> for [T] {
+            fn apply() -> [T] { return self; }
+        }
+        impl<T: BinaryOperator<"flip", T, T>> BinaryOperator<"flip", T, T> for [T] {
+            fn apply(rhs: [T]) -> [T] { return rhs; }
+        }
+        impl UnaryOperator<"flip", Word> for Word {
+            fn apply() -> Word { return self; }
+        }
+        impl BinaryOperator<"flip", Word, Word> for Word {
+            fn apply(rhs: Word) -> Word { return rhs; }
+        }
+        trait Other { fn apply(rhs: Word) -> Word; }
+        impl Other for Word { fn apply(rhs: Word) -> Word { return rhs; } }"#;
+    for reverse in [false, true] {
+        let mut sink = DiagnosticSink::new();
+        let mut modules = [crate::syntax::parse_module(FileId(0), text, &mut sink)];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let mut index = crate::ir::functions::FunctionIndex::new(&resolved);
+        let implementations: Vec<_> = modules[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ast::Item::Impl(implementation) => Some(implementation),
+                _ => None,
+            })
+            .collect();
+        for i in 0..implementations.len() {
+            let i = if reverse {
+                implementations.len() - 1 - i
+            } else {
+                i
+            };
+            index.insert_operator_impl(implementations[i]);
+        }
+        assert!(index.has_blanket_array_operator("flip", 0));
+        assert!(index.has_blanket_array_operator("flip", 1));
+        assert!(index.blanket_operator_accepts("flip", 0, implementations[2]));
+        assert!(index.blanket_operator_accepts("flip", 1, implementations[3]));
+        assert!(!index.blanket_operator_accepts("flip", 1, implementations[2]));
+        assert!(!index.blanket_operator_accepts("flip", 1, implementations[4]));
+    }
+}
+
+#[test]
+fn renamed_trait_hook_keeps_its_operator_without_granting_it_to_a_namesake() {
+    let sources = [
+        "module core::renamed;
+         pub trait Plus<Rhs, Out> { fn add(rhs: Rhs) -> Out; }
+         attr lang for Plus = \"add\";",
+        "module user;
+         use core::renamed::Plus;
+         struct Word { pub value: integer }
+         impl Plus<Word, integer> for Word {
+             fn add(rhs: Word) -> integer { return self.value + rhs.value; }
+         }
+         trait Add<Rhs, Out> { fn add(rhs: Rhs) -> Out; }
+         struct Plain { pub value: integer }
+         impl Add<Plain, integer> for Plain {
+             fn add(rhs: Plain) -> integer { return self.value - rhs.value; }
+         }
+         fn sum(x: Word, y: Word) -> integer { return x + y; }",
+    ];
+    for reverse in [false, true] {
+        let mut sink = DiagnosticSink::new();
+        let mut modules = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| crate::syntax::parse_module(FileId(i as u32), source, &mut sink))
+            .collect::<Vec<_>>();
+        if reverse {
+            modules.reverse();
+        }
+        crate::syntax::imports::desugar(&mut modules, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let typed = crate::types::check(&modules, &resolved, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let user = modules
+            .iter()
+            .find(|module| module.span.file == FileId(1))
+            .unwrap();
+        let mut index = crate::ir::FunctionIndex::new(&resolved);
+        for item in modules.iter().flat_map(|module| &module.items) {
+            index.insert_declaration(item);
+        }
+        for implementation in user.items.iter().filter_map(|item| match item {
+            ast::Item::Impl(implementation) => Some(implementation),
+            _ => None,
+        }) {
+            index.insert_operator_impl(implementation);
+            let owner = index.impl_owner(&implementation.target).unwrap();
+            let role = index
+                .trait_path_key(implementation.trait_.as_ref().unwrap())
+                .unwrap();
+            let executable = index
+                .select_binary_operator("+", owner, Some(&index.type_input(owner.0)))
+                .map(|selected| selected.function);
+            if role == "Add" {
+                let expected = implementation
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        ast::ImplItem::Fn(function) => Some(function),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(std::ptr::eq(executable.unwrap(), expected));
+            } else {
+                assert_eq!(role, "user::Add");
+                assert!(executable.is_none());
+            }
+        }
+        let ast::Item::Fn(sum) = user.items.last().unwrap() else {
+            panic!("sum fixture")
+        };
+        let ast::Stmt::Return {
+            value: Some(value), ..
+        } = &sum.body.as_ref().unwrap().stmts[0]
+        else {
+            panic!("return fixture")
+        };
+        assert_eq!(
+            typed.expr_type(ast::expr_span(value)),
+            Some(&crate::types::Ty::Integer)
+        );
+    }
+}
+
 /// These historical fixtures inspect small normalized expression bodies;
 /// production compiler products and dedicated projection tests retain IDs.
 fn lower(
@@ -60,6 +193,102 @@ fn equal_entity_leaves_lower_the_resolved_bodies() {
     assert!(names.contains("Top.right.z"));
     assert!(!names.contains("Top.left.z"));
     assert!(!names.contains("Top.right.y"));
+}
+
+#[test]
+fn impl_self_constructor_keys_follow_lexical_alias_owners() {
+    let mut sources = [
+        "module left; pub struct Rate(real); type Alias = Rate;
+         impl Suffix<\"leftunit\", real> for Alias {
+             static fn suffix(value: real) -> Self { return Self(value); }
+         }
+         fn ordinary(value: real) -> real { return value; }",
+        "module right; pub struct Rate(real); type Alias = Rate;
+         impl Suffix<\"rightunit\", real> for Alias {
+             static fn suffix(value: real) -> Self { return Self(value); }
+         }
+         fn ordinary(value: real) -> real { return value; }",
+    ];
+    for _ in 0..2 {
+        let mut sink = DiagnosticSink::new();
+        let mut modules: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+            })
+            .collect();
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let mut functions = FunctionIndex::new(&resolved);
+        for item in modules.iter().flat_map(|module| &module.items) {
+            functions.insert_declaration(item);
+        }
+        let mut owners = Vec::new();
+        for module in &modules {
+            let structure = module
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    ast::Item::Struct(declaration) => Some(declaration),
+                    _ => None,
+                })
+                .unwrap();
+            let expected = functions.struct_decl_key(&structure.name);
+            owners.push(expected.clone());
+            let suffix = module
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    ast::Item::Impl(implementation) => {
+                        implementation.items.iter().find_map(|item| match item {
+                            ast::ImplItem::Fn(function) => Some(function),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let ast::Type::Path(result) = suffix.ret.as_ref().unwrap() else {
+                panic!("Self result");
+            };
+            let ast::Stmt::Return {
+                value: Some(ast::Expr::Call { callee, .. }),
+                ..
+            } = &suffix.body.as_ref().unwrap().stmts[0]
+            else {
+                panic!("constructor return");
+            };
+            let ast::Expr::Path(constructor) = callee.as_ref() else {
+                panic!("Self constructor");
+            };
+            assert_eq!(functions.struct_path_key(result), Some(expected.clone()));
+            assert_eq!(
+                functions.struct_path_key(constructor),
+                Some(expected.clone())
+            );
+            assert_eq!(functions.type_owner_key(constructor), Some(expected));
+            let ordinary = module
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    ast::Item::Fn(function) => Some(function),
+                    _ => None,
+                })
+                .unwrap();
+            let ast::Stmt::Return {
+                value: Some(ast::Expr::Path(value)),
+                ..
+            } = &ordinary.body.as_ref().unwrap().stmts[0]
+            else {
+                panic!("ordinary parameter");
+            };
+            assert!(functions.struct_path_key(value).is_none());
+            assert!(functions.type_owner_key(value).is_none());
+        }
+        assert_ne!(owners[0], owners[1]);
+        sources.reverse();
+    }
 }
 
 #[test]
@@ -428,8 +657,8 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
     let source = "module m; \
             struct Stream { value: integer } struct Queue { value: integer } \
             view Port for Stream { value out } view Port for Queue { value out } \
-            impl Stream Port { fn drive() { self.value = 11; } } \
-            impl Queue Port { fn drive() { self.value = 22; } } \
+            impl Stream Port { pub fn drive() { self.value = 11; } } \
+            impl Queue Port { pub fn drive() { self.value = 22; } } \
             entity Top { stream: Stream Port, queue: Queue Port } \
             impl Top { stream.drive(); queue.drive(); }";
     let mut sink = DiagnosticSink::new();
@@ -460,6 +689,17 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
     };
     assert!(matches!(driven(".stream.value"), Some(Expr::Const(11))));
     assert!(matches!(driven(".queue.value"), Some(Expr::Const(22))));
+
+    let private = source.replacen("pub fn drive", "fn drive", 1);
+    let mut sink = DiagnosticSink::new();
+    let mut modules = [crate::syntax::parse_module(FileId(0), &private, &mut sink)];
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    crate::types::check(&modules, &resolved, &mut sink);
+    assert_eq!(sink.error_count(), 1, "{:#?}", sink.diagnostics());
+    assert!(sink.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code == Some(crate::diag::codes::PRIVATE_MEMBER)
+            && diagnostic.message.contains("m::Stream::drive")
+    }));
 }
 
 #[test]
@@ -560,12 +800,72 @@ fn equal_view_and_trait_leaves_keep_module_specific_semantics() {
 }
 
 #[test]
+fn borrowed_view_layouts_keep_normalized_roles_and_source_directions() {
+    let mut sources = [
+        "module common;
+         pub struct Bus { pub data: integer, pub ready: integer }
+         pub type Alias = Bus;",
+        "module roles;
+         pub view Source for common::Alias { data out, ready in }
+         pub type Port = common::Alias Source;",
+        "module user;
+         entity Top {
+             direct: common::Bus roles::Source,
+             backing_alias: common::Alias roles::Source,
+             role_alias: roles::Port,
+             lanes: [common::Alias; 2] roles::Source
+         }
+         impl Top {}",
+    ];
+    for _ in 0..2 {
+        let mut sink = DiagnosticSink::new();
+        let mut modules: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+            })
+            .collect();
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let typed = crate::types::check(&modules, &resolved, &mut sink);
+        let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
+        let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+        assert_eq!(sink.error_count(), 0, "{:?}", sink.diagnostics());
+        for field in [
+            "direct",
+            "backing_alias",
+            "role_alias",
+            "lanes[0]",
+            "lanes[1]",
+        ] {
+            let LayoutKind::Struct { view, fields, .. } =
+                &design.source_layouts[&format!("Top.{field}")].kind
+            else {
+                panic!("{field} must retain its structural interface");
+            };
+            assert_eq!(view.as_deref(), Some("Source@Bus"));
+            assert_eq!(
+                fields
+                    .iter()
+                    .map(|field| (&*field.name, field.direction.clone()))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("data", Some(LayoutDirection::Out)),
+                    ("ready", Some(LayoutDirection::In))
+                ]
+            );
+        }
+        sources.reverse();
+    }
+}
+
+#[test]
 /// A user trait named like a compiler hook keeps its own module identity and
 /// does not become the hook.
 fn custom_traits_named_like_hooks_keep_their_module_identity() {
     let sources = [
         (
-            "module std::ops; pub trait From { static fn from(value: Self) -> Self; }",
+            "module std::ops; pub trait From<Source> { static fn from(value: Source) -> Self; }",
             FileId(0),
         ),
         (
@@ -670,7 +970,10 @@ fn custom_logic_encoding_trait_cannot_create_backend_metadata() {
 fn nominal_array_shape_selects_array_family_not_a_trait_name() {
     let sources = [
         ("module scalar; pub struct Word(integer);", FileId(0)),
-        ("module arrays; pub struct Word([integer]);", FileId(1)),
+        (
+            "module arrays; #[vector] pub struct Word([integer]);",
+            FileId(1),
+        ),
     ];
     let mut sink = DiagnosticSink::new();
     let mut modules: Vec<Module> = sources
@@ -679,7 +982,10 @@ fn nominal_array_shape_selects_array_family_not_a_trait_name() {
         .collect();
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let fns = FunctionIndex::new(&resolved);
-    let families = array_families(&modules, &fns);
+    let families: std::collections::HashSet<String> = array_families(&modules, &fns)
+        .into_iter()
+        .filter_map(|family| fns.nominal_type_key(family))
+        .collect();
     assert_eq!(
         sink.error_count(),
         0,
@@ -688,6 +994,153 @@ fn nominal_array_shape_selects_array_family_not_a_trait_name() {
     );
     assert!(!families.contains("scalar::Word"));
     assert!(families.contains("arrays::Word"));
+}
+
+#[test]
+fn nominal_array_families_share_alias_and_applied_declaration_contracts() {
+    let mut sources = [
+        "module left;
+         pub enum Digit { '0' = 5, '1' = 17 }
+         pub type Storage = [Digit; 9..7];
+         #[vector] pub struct Words(Storage);
+         pub struct Chained(Words);
+         #[vector] pub struct Array<N: integer>([Digit; N]);
+         pub struct Applied(Array<3>);",
+        "module right;
+         pub struct Words { pub payload: real }
+         pub struct Chained(integer);
+         pub struct Array(integer);
+         pub struct Applied(real);",
+    ];
+    for _ in 0..2 {
+        let mut sink = DiagnosticSink::default();
+        let mut modules: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+            })
+            .collect();
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let functions = FunctionIndex::new(&resolved);
+        assert_eq!(
+            array_families(&modules, &functions)
+                .into_iter()
+                .filter_map(|family| functions.nominal_type_key(family))
+                .collect::<std::collections::HashSet<_>>(),
+            [
+                "left::Words",
+                "left::Chained",
+                "left::Array",
+                "left::Applied"
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<std::collections::HashSet<_>>(),
+        );
+        sources.reverse();
+    }
+}
+
+#[test]
+fn nominal_array_layouts_keep_scalar_elements_and_packed_enum_metadata() {
+    let mut sink = DiagnosticSink::default();
+    let mut modules = vec![
+        crate::syntax::parse_module(
+            FileId(0),
+            "module model;
+         enum Digit { '0' = 5, '1' = 17 }
+         type TextStorage = [Char; 9..7];
+         type NumberStorage = [integer; 6..4];
+         type RateStorage = [real; 12..10];
+         type DigitStorage = [Digit; 7..5];
+         #[vector] struct Digits(DigitStorage);
+         struct DigitChain(Digits);
+         #[vector] struct Store<N: integer>([Digit; N]);
+         struct Applied(Store<3>);
+         entity Top { text: TextStorage in, numbers: NumberStorage in,
+                      rates: RateStorage in, digits: DigitChain in, applied: Applied in }",
+            &mut sink,
+        ),
+        crate::syntax::parse_module(
+            FileId(1),
+            "module other; pub enum Digit { A = 31, B = 49 }",
+            &mut sink,
+        ),
+    ];
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    let typed = crate::types::check(&modules, &resolved, &mut sink);
+    let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let mut checked = 0;
+    for item in &modules[0].items {
+        let ast::Item::Struct(structure) = item else {
+            continue;
+        };
+        if !structure.params.params.is_empty() {
+            continue;
+        }
+        let owner = resolved.declared(structure.name.span).unwrap();
+        let layout = &design.type_layouts[&owner];
+        let expected_range = match structure.name.text.as_str() {
+            "Digits" | "DigitChain" => LayoutRange { left: 7, right: 5 },
+            "Applied" => LayoutRange { left: 0, right: 2 },
+            name => panic!("unexpected structure {name}"),
+        };
+        assert!(
+            matches!(&layout.kind, LayoutKind::Packed {
+                width: 3,
+                range: Some(range),
+                element_enum: Some(element), ..
+            } if element == "model::Digit" && range == &expected_range),
+            "{layout:?}"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 3);
+    for (name, range, domain, element_width) in [
+        (
+            "text",
+            LayoutRange { left: 9, right: 7 },
+            ScalarDomain::Character,
+            32,
+        ),
+        (
+            "numbers",
+            LayoutRange { left: 6, right: 4 },
+            ScalarDomain::Integer,
+            64,
+        ),
+        (
+            "rates",
+            LayoutRange {
+                left: 12,
+                right: 10,
+            },
+            ScalarDomain::Real,
+            64,
+        ),
+    ] {
+        let layout = &design.source_layouts[&format!("Top.{name}")];
+        let LayoutKind::Array {
+            range: actual,
+            element,
+        } = &layout.kind
+        else {
+            panic!("ordinary arrays must keep their scalar elements: {layout:?}")
+        };
+        assert_eq!(*actual, Some(range));
+        assert_eq!(layout.packed_width(), Some(element_width * 3));
+        assert!(
+            matches!(&element.kind, LayoutKind::Scalar {
+                width, domain: actual_domain, ..
+            } if *width == element_width && actual_domain == &domain),
+            "{element:?}"
+        );
+    }
 }
 
 #[test]
@@ -798,7 +1251,10 @@ fn equal_module_constant_leaves_lower_the_resolved_values() {
 /// A ranged module constant keeps its qualified width identity.
 fn module_range_constant_keeps_its_qualified_width_identity() {
     let design = lower_src(
-        "module widths; const SPAN: range = 7..0; \
+        "module core::widths;
+             struct Bounds { pub left: integer, pub right: integer }
+             attr lang for Bounds = \"range\";
+             const SPAN: range = 7..0; \
              entity Top { len: integer out } \
              impl Top { let bits: unsigned<SPAN>; len = bits::length; }",
     );
@@ -822,6 +1278,63 @@ fn module_range_constant_keeps_its_qualified_width_identity() {
             .map(|driver| &driver.expr),
         Some(Expr::Const(8))
     ));
+}
+
+#[test]
+fn evaluated_hardware_ranges_keep_identity_and_endpoint_order() {
+    let sources = [
+        "module core::range_fixture;
+         pub struct Bounds { pub left: integer, pub right: integer }
+         attr lang for Bounds = \"range\";",
+        "module first;
+         fn backwards() -> range { return 7..5; }
+         pub const SPAN: range = backwards();",
+        "module second; pub const SPAN: range = 2..5;",
+        "module user;
+         use first::SPAN;
+         const ALIAS: range = SPAN;
+         entity Child<N: integer> {}
+         impl<W: integer> Child<W> {
+             const WINDOW: range = (W + 2)..W;
+             let samples: [integer; WINDOW];
+         }
+         entity Top {}
+         impl Top {
+             let descending: [integer; ALIAS];
+             let ascending: [integer; second::SPAN];
+             let small: Child<3> = {};
+             let large: Child<10> = {};
+         }",
+    ];
+    for reversed in [false, true] {
+        let mut sink = DiagnosticSink::new();
+        let mut modules: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+            })
+            .collect();
+        if reversed {
+            modules.reverse();
+        }
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let typed = crate::types::check(&modules, &resolved, &mut sink);
+        let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
+        let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        for (path, left, right) in [
+            ("Top.descending", 7, 5),
+            ("Top.ascending", 2, 5),
+            ("Top.small.samples", 5, 3),
+            ("Top.large.samples", 12, 10),
+        ] {
+            assert_eq!(
+                design.source_layouts[path].index_range(),
+                Some(LayoutRange { left, right })
+            );
+        }
+    }
 }
 
 #[test]

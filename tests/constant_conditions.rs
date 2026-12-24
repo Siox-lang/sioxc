@@ -50,7 +50,8 @@ fn signed_shift_builds_only_the_doublings_its_width_takes() {
     for width in [8, 65] {
         let widest = widest_shift_value(width);
         assert!(
-            widest < 4 * width,
+            // An `integer` count takes 64 bits whatever the operand's width.
+            widest <= 64.max(4 * width - 1),
             "a signed<{width}> shift built a {widest}-bit value: \
              a constant `if self::length > k` lowered both of its branches"
         );

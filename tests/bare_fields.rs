@@ -46,6 +46,7 @@ fn a_static_fn_sees_no_fields() {
     assert!(text.contains("unknown value `value`"), "{text}");
 }
 
+#[cfg(feature = "llvm")]
 const GOOD: &str = r#"module probe;
 
 struct Counter { pub value: integer, pub step: integer }

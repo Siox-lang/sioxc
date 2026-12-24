@@ -274,7 +274,7 @@ fn processes(width: u32, body: &str) -> Vec<String> {
             && line.contains("@sx.process.")
             && !line.contains("@sx.process.stage")
         {
-            current = Some(String::new());
+            current = Some(format!("{line}\n"));
         } else if line.starts_with('}') {
             processes.extend(current.take());
         } else if let Some(process) = current.as_mut() {
@@ -319,8 +319,11 @@ fn wide_shifts(process: &str) -> Vec<&str> {
 fn a_run_time_element_reads_only_its_words() {
     let body = "q = a[i]; r = c[i];";
     let count = |width| {
+        // Not the function they read a word through: it has a case per wide
+        // signal, whatever is read of it.
         processes(width, body)
             .iter()
+            .filter(|p| !p.contains("@sx.process.read.at(i32 %0"))
             .map(|p| instructions(p))
             .sum::<usize>()
     };

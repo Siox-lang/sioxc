@@ -61,11 +61,7 @@ impl Spans {
     fn after(&mut self, file: FileId) -> Span {
         let end = self.lengths.get(&file).copied().unwrap_or(0);
         let next = self.next.entry(file).or_insert(end + 1);
-        let span = Span {
-            file,
-            start: *next,
-            end: *next + 1,
-        };
+        let span = Span::new(file, *next..*next + 1);
         *next += 1;
         span
     }
@@ -438,6 +434,7 @@ impl Hoist<'_> {
             },
             params: self.params.clone(),
             base: None,
+            vector: false,
             fields: members
                 .into_iter()
                 .map(|member| Field {

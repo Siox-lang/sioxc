@@ -100,7 +100,9 @@ fn a_parameter_substituted_index_is_reported() {
                impl Top { let e: E<N = 9> = {}; y = e.y; }\n";
     let out = diagnostics("param", src);
     assert!(
-        out.contains("element 9 is outside `0..3` of this 4-element array"),
+        // The substituted index is now caught at type check ("index 9 …"),
+        // before lowering would say "element 9 …"; either is the check.
+        out.contains("9 is outside `0..3` of this 4-element array"),
         "a parameter index should be checked, got:\n{out}"
     );
 }
