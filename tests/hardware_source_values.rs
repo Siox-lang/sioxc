@@ -568,12 +568,14 @@ fn hardware_float_inline_retains_shared_values_and_lexical_types() {
     let _ = std::fs::remove_dir_all(dir);
     let rendered = compilation.render_diagnostics();
     assert!(compilation.succeeded(), "{rendered}");
-    let design = compilation.design.unwrap();
+    let mut design = compilation.design.unwrap();
     assert!(design.validate().is_empty(), "{:?}", design.validate());
-    // 2,133 when measured (2026-12-21); the evaluator's drivers took under
-    // 2,000.
+    // The expansion itself, without the bodies that calls of it could share:
+    // 637 when measured (2026-12-24).
+    design.process_ir.functions.clear();
+    design.process_ir.calls.clear();
     assert!(
-        used_values(&design) < 2_200,
+        used_values(&design) < 700,
         "hardware multiply expanded to {} values",
         used_values(&design)
     );

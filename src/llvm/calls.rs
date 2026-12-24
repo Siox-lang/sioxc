@@ -31,7 +31,7 @@ use siox::ir::{
 /// Choose for each call of `design` whether it is made or run in place, and
 /// keep only the values that are then read. A debugger steps into a function
 /// as it is written and shows what it was given, so with `debug` a function
-/// called once is called too, and what is only shown is kept.
+/// of some size is called however often it is, and what is only shown is kept.
 pub(crate) fn choose_calls(
     design: &mut Design,
     calls: Calls,
@@ -60,8 +60,22 @@ pub(crate) fn choose_calls(
             callable && (calls != Calls::InPlace || recursive[call.function.0 as usize])
         })
         .collect();
-    // In place, one over constants only is a constant.
-    if calls == Calls::Chosen && !debug {
+    if calls == Calls::Chosen && debug {
+        // What is worth a frame of its own, with all it calls in place.
+        const FRAME: usize = 16;
+        let mut sizes = Sizes::new(ir, &vec![false; made.len()]);
+        let framed: Vec<bool> = (ir.functions.iter())
+            .map(|function| {
+                function.never_inline
+                    || recursive[function.id.0 as usize]
+                    || sizes.size(function.result, &[]) > FRAME
+            })
+            .collect();
+        for (call, made) in ir.calls.iter().zip(&mut made) {
+            *made &= framed[call.function.0 as usize];
+        }
+    } else if calls == Calls::Chosen {
+        // In place, one over constants only is a constant.
         let folds = Sizes::new(ir, &fixed_calls(ir, &made, &recursive)).folds;
         for (call, made) in ir.calls.iter().zip(&mut made) {
             let function = &ir.functions[call.function.0 as usize];

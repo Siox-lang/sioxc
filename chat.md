@@ -1518,3 +1518,6 @@ result is an aggregate built in place is never made.
 
 A function that reads an attribute of its receiver's signal (`self::event`) is
 no longer shared: a parameter is a value.
+
+With `-g` a function is called when its body is worth a frame, however often it
+is called, as before; that rule is now in the step too.
