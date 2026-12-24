@@ -149,7 +149,11 @@ pub(super) fn emit_state_helpers<'ctx>(
     let reset = module
         .get_function("sx.process.reset")
         .expect("process reset declaration");
-    builder.position_at_end(context.append_basic_block(reset, "entry"));
+    let entry = context.append_basic_block(reset, "entry");
+    let failed = context.append_basic_block(reset, "runtime.failed");
+    builder.position_at_end(failed);
+    builder.build_return(None).unwrap();
+    builder.position_at_end(entry);
     let selected_root = reset
         .get_first_param()
         .expect("process reset has a selected root")
@@ -566,6 +570,10 @@ pub(super) fn emit_state_helpers<'ctx>(
         cache.clear();
     }
     builder.build_return(None).unwrap();
+    if failed.get_first_use().is_none() {
+        // SAFETY: nothing branches to the block or refers to it after.
+        unsafe { failed.delete() }.expect("an unused block is deleted");
+    }
 
     let commit = module
         .get_function("sx.process.commit.storage")
