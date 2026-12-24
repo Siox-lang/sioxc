@@ -896,6 +896,17 @@ fn process_value_signed_here(
     if let ProcessValueKind::CheckedIndex { index, .. } = value.kind {
         return Err(vec![index]);
     }
+    // A literal past the kernel word is the non-negative number it spells,
+    // though the checker names it `integer`: sign-extended, `0x7FFF..F`
+    // (127 bits) read as -1 and `0x7FFF..F + 1` came out 0.
+    if matches!(
+        value.kind,
+        ProcessValueKind::Number(ProcessNumber::Integer(_))
+    ) && matches!(value.ty, None | Some(siox::types::Ty::Integer))
+        && value.bit_width.is_some_and(|width| width > 64)
+    {
+        return Ok(false);
+    }
     let event = matches!(
         value.kind,
         ProcessValueKind::Signal {
@@ -914,7 +925,11 @@ fn process_value_signed_here(
                 _ => {}
             }
         }
-        if value.ty.as_ref().is_some_and(process_type_is_signed) {
+        if value
+            .ty
+            .as_ref()
+            .is_some_and(|ty| process_type_is_signed(design, ty))
+        {
             return Ok(true);
         }
     }
@@ -1007,14 +1022,14 @@ pub(super) fn process_value_is_real(design: &Design, id: ProcessValueId) -> bool
     }
 }
 
-pub(super) fn process_type_is_signed(ty: &siox::types::Ty) -> bool {
+pub(super) fn process_type_is_signed(design: &Design, ty: &siox::types::Ty) -> bool {
     matches!(ty, siox::types::Ty::Integer)
         || matches!(
             ty,
             siox::types::Ty::Array {
                 family: Some(family),
                 ..
-            } if family.rsplit("::").next() == Some("signed")
+            } if design.signed_families.contains(family)
         )
 }
 
@@ -1059,7 +1074,7 @@ pub(super) fn process_layout_is_signed(layout: &SourceLayout) -> bool {
             value_range,
             ..
         } => value_range.is_none_or(|(left, _)| left < 0),
-        LayoutKind::Packed { family, .. } => family.rsplit("::").next() == Some("signed"),
+        LayoutKind::Packed { signed, .. } => *signed,
         _ => false,
     }
 }
@@ -1084,8 +1099,11 @@ pub(super) fn layout_for_type<'a>(
                 .filter_map(|local| local.layout.as_ref()),
         );
     let first = candidates.next()?;
+    // Same shape, declared in different places (`v: unsigned<8>` and a
+    // function's `-> unsigned<8>`), is one layout: spans only anchor
+    // diagnostics (#483).
     candidates
-        .all(|candidate| candidate == first)
+        .all(|candidate| candidate.kind == first.kind)
         .then_some(first)
 }
 
@@ -1341,16 +1359,9 @@ pub(super) fn process_layout_attribute(
     Some(u64::from_ne_bytes(signed.to_ne_bytes()))
 }
 
-/// Resolve a Boolean through the elaborated std enum table. The compiler may
-/// name `Bool`, but its source declaration owns both discriminants.
+/// A Boolean's discriminant, from the `bool` lang item lowering recorded.
 pub(super) fn process_bool_discriminant(design: &Design, value: bool) -> Option<u64> {
-    let symbol = if value { "true" } else { "false" };
-    design
-        .enum_syms
-        .get("core::primitive::Bool")
-        .or_else(|| design.enum_syms.get("Bool"))?
-        .iter()
-        .find_map(|(discriminant, candidate)| (candidate == symbol).then_some(*discriminant))
+    Some(design.bool_discriminants?[usize::from(value)])
 }
 
 pub(super) fn process_constant_i64(design: &Design, id: ProcessValueId) -> Option<i64> {
@@ -1397,12 +1408,14 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 domain: left_domain,
                 nominal: left_nominal,
                 value_range: left_range,
+                ..
             },
             LayoutKind::Scalar {
                 width: right_width,
                 domain: right_domain,
                 nominal: right_nominal,
                 value_range: right_range,
+                ..
             },
         ) => {
             left_width == right_width
@@ -1418,6 +1431,7 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 range: left_range,
                 element_enum: left_element,
                 element: left_composite,
+                ..
             },
             LayoutKind::Packed {
                 width: right_width,
@@ -1426,6 +1440,7 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 range: right_range,
                 element_enum: right_element,
                 element: right_composite,
+                ..
             },
         ) => {
             left_width == right_width
@@ -1453,11 +1468,13 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 name: left_name,
                 view: left_view,
                 fields: left_fields,
+                ..
             },
             LayoutKind::Struct {
                 name: right_name,
                 view: right_view,
                 fields: right_fields,
+                ..
             },
         ) => {
             left_name == right_name

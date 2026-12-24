@@ -69,7 +69,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word([Logic; 15..8]);
+#[vector] struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;
@@ -92,7 +92,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word([Logic; 15..8]);
+#[vector] struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;
@@ -116,7 +116,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word([Logic; 15..8]);
+#[vector] struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;
@@ -139,7 +139,7 @@ use std::bits::unsigned;
 struct Inner(unsigned<8>);
 struct Outer(Inner);
 
-struct Word([Logic; 15..8]);
+#[vector] struct Word([Logic; 15..8]);
 struct OuterWord(Word);
 
 type UnsizedAlias = unsigned;

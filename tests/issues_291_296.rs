@@ -124,6 +124,30 @@ impl T {
 "#,
         ),
         (
+            "295_indexed_shape",
+            r#"module indexed_shape;
+type Grid = [[integer; -2..1]; 5..2];
+entity Shape { grid: Grid in, length: integer out, left: integer out }
+impl Shape {
+    const ROW_LEN: integer = grid[5 - 2]::length;
+    const ROW_LEFT: integer = grid[2]::left;
+    length = ROW_LEN;
+    left = ROW_LEFT;
+}
+#[test] entity Tb {}
+impl Tb {
+    let grid: Grid;
+    let length: integer; let left: integer;
+    let dut: Shape = Shape { .grid = grid, .length = length, .left = left };
+    process {
+        await 1ns;
+        assert!(length == 4 and left == -2);
+        print!("indexed shape: {} {}", length, left);
+    }
+}
+"#,
+        ),
+        (
             "292_testbench",
             r#"module test;
 
@@ -142,7 +166,7 @@ impl TestTop {
     for (issue, source) in cases {
         let out = run(&format!("run_{issue}"), source);
         assert!(
-            out.contains("passed;") && !out.contains("FAILED"),
+            out.contains("test result: ok. 1 passed; 0 failed"),
             "#{issue}: {out}"
         );
     }

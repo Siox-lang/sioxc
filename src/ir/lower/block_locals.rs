@@ -99,11 +99,11 @@ impl<'a> Lowering<'a> {
                 }
             }
             ast::Stmt::If(conditional) => {
-                let Some(selected) = self.eval_const(&conditional.cond, &self.cur_env) else {
+                let Some(selected) = self.eval_condition(&conditional.cond, &self.cur_env) else {
                     seen.clear();
                     return;
                 };
-                if selected != 0 {
+                if selected {
                     for nested in &conditional.then.stmts {
                         self.lint_generated_dead_statement(nested, true, seen);
                     }
@@ -220,13 +220,7 @@ impl<'a> Lowering<'a> {
                 return layout.packed_width().unwrap_or(0);
             }
         }
-        type_width(
-            ty,
-            &self.cur_env,
-            &self.free_fns,
-            &self.structs,
-            &self.const_ranges,
-        )
+        type_width(ty, &self.cur_env, &self.free_fns)
     }
 
     /// Prefix a value's leaf names with `prefix` and append them to `out`.
@@ -242,25 +236,25 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The written type of a call argument: a block local's, or a port's of
-    /// the entity being lowered.
+    /// The written type of a call argument, retaining the generic arguments
+    /// of its lexical binding or resolved source declaration.
     pub(super) fn argument_written_type(&self, argument: &ast::Expr) -> Option<ast::Type> {
         // A compound operand (`(a + b).scale(2)`) is written as its
         // operator's or method's result, the impl's parameters bound
         // from its own operands (#888).
         let result = |function: &ast::FnDecl, base: &ast::Expr, args: &[ast::Expr]| {
-            self.impl_instance(function, base, args)
+            self.hardware_impl_instance(function, base, args)
                 .and_then(|instance| instance.ret)
                 .or_else(|| function.ret.clone())
         };
         let path = match argument {
             ast::Expr::Path(path) => path,
             ast::Expr::Binary { op, lhs, rhs, span } => {
-                let family = self.operand_type_name(lhs)?;
+                let family = self.operand_type(lhs)?;
                 let function = self.source_binary_operator(
                     crate::syntax::pretty::bin_op(op),
-                    &family,
-                    self.operand_type_name(rhs).as_deref(),
+                    family,
+                    self.operand_type(rhs),
                     *span,
                 )?;
                 return result(function, lhs, std::slice::from_ref(rhs));
@@ -269,31 +263,19 @@ impl<'a> Lowering<'a> {
                 let ast::Expr::Field { base, field, .. } = callee.as_ref() else {
                     return None;
                 };
-                let ty = self.operand_type_name(base)?;
-                let function = self.find_method(&ty, &field.text, None)?;
+                let ty = self.operand_type(base)?;
+                let function = self.find_method(ty, &field.text, None)?;
                 return result(function, base, args);
             }
             _ => return None,
         };
-        let [name] = path.segments.as_slice() else {
-            return None;
-        };
-        let id = self.lower_stack.last()?;
-        let entity = self.entities.get(id)?;
-        entity
-            .ports
-            .iter()
-            .find(|port| port.name.text == name.text)
-            .map(|port| port.ty.clone())
-            // An entity body's own `let swap: Matrix<..> = ..`.
-            .or_else(|| {
-                self.impls.get(id)?.iter().find_map(|im| {
-                    im.items.iter().find_map(|item| match item {
-                        ast::ImplItem::Let(l) if l.name.text == name.text => l.ty.clone(),
-                        _ => None,
-                    })
-                })
-            })
+        let declaration = self.resolved.resolved(path.span)?;
+        self.source_written_parameter(declaration).or_else(|| {
+            self.free_fns
+                .declarations()
+                .value_type(declaration)
+                .cloned()
+        })
     }
 }
 

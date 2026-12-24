@@ -146,7 +146,7 @@ impl Lowering<'_> {
         }
         let operand = |value, layout: &SourceLayout| OperatorOperand {
             value,
-            family: Self::source_layout_family(layout),
+            family: self.source_layout_family(layout),
             width: layout
                 .bit_width()
                 .and_then(|width| u32::try_from(width).ok())
@@ -160,13 +160,13 @@ impl Lowering<'_> {
                 let (rhs, layout) = rhs?;
                 let rhs = operand(rhs, &layout);
                 let spelling = crate::syntax::pretty::bin_op(op);
-                if let Some(function) = lhs.family.as_deref().and_then(|family| {
-                    self.source_binary_operator(spelling, family, rhs.family.as_deref(), span)
+                if let Some(function) = lhs.family.and_then(|family| {
+                    self.source_binary_operator(spelling, family, rhs.family, span)
                 }) {
-                    self.inline_source_operator(function, span, lhs, Some(rhs))?
+                    self.inline_source_operator(function, span, lhs, Some(rhs), HashMap::new())?
                 } else {
-                    let integer = lhs.family.as_deref() == Some("integer")
-                        || rhs.family.as_deref() == Some("integer");
+                    let integer = self.is_kernel(lhs.family, "integer")
+                        || self.is_kernel(rhs.family, "integer");
                     let (Val::Scalar(lhs), Val::Scalar(rhs)) = (lhs.value, rhs.value) else {
                         return None;
                     };
@@ -181,10 +181,9 @@ impl Lowering<'_> {
                 };
                 if let Some(function) = lhs
                     .family
-                    .as_deref()
                     .and_then(|family| self.source_unary_operator(spelling, family))
                 {
-                    self.inline_source_operator(function, span, lhs, None)?
+                    self.inline_source_operator(function, span, lhs, None, HashMap::new())?
                 } else {
                     let Val::Scalar(value) = lhs.value else {
                         return None;
@@ -229,11 +228,15 @@ impl Lowering<'_> {
         target: &SourceLayout,
         span: crate::diag::Span,
     ) -> Option<Val> {
-        let layout = ArrayCodes::of(target, &self.logic_encodings)?;
+        let layout = ArrayCodes::of(target, &self.out.logic_encodings)?;
         let encoding = self.logic_encoding(&layout.element)?;
-        let element = layout.element.as_str();
+        let mut stored = target;
+        while let Some(element) = stored.composite_element() {
+            stored = element;
+        }
+        let element = self.free_fns.impl_owner_of(self.element_owner(stored)?);
         // The table is of the impl the operator selects.
-        let first = |name: &str| (self.op_impls.get(name, element)?.first()).map(|(f, _)| *f);
+        let first = |name: &str| (self.op_impls.get(name, element)?.first()).map(|(f, ..)| *f);
         let same = |chosen: Option<&ast::FnDecl>, name: &str| {
             chosen
                 .zip(first(name))
@@ -244,7 +247,7 @@ impl Lowering<'_> {
         let operand = |value: &Val, kept: &SourceLayout| {
             let value = match value {
                 Val::Scalar(value) => {
-                    let codes = ArrayCodes::of(kept, &self.logic_encodings);
+                    let codes = ArrayCodes::of(kept, &self.out.logic_encodings);
                     (codes.as_ref() == Some(&layout)).then(|| value.clone())?
                 }
                 Val::Fields(_) => self.stored_literal(value, kept, target, span)?,
@@ -317,7 +320,7 @@ impl Lowering<'_> {
             return None;
         };
         let vector = target.composite_element()?;
-        let same = |layout: &SourceLayout| (layout.bit_width(), Self::source_layout_family(layout));
+        let same = |layout: &SourceLayout| (layout.bit_width(), self.source_layout_family(layout));
         if same(element) != same(vector) || range.len()? != target.index_range()?.len()? {
             return None;
         }

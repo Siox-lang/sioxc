@@ -62,22 +62,20 @@ impl<'a> Checker<'a> {
                     None
                 } else {
                     self.type_attr(base, a, sym)
-                        .map(|(owner, declaration)| (owner, declaration.clone()))
                 };
-                if let Some((owner, declaration)) = &type_attr {
-                    // `Box1<16>::w` keeps its written arguments.
-                    let on = self
-                        .written_type_base(base)
-                        .map(|written| self.ast_ty(&written))
-                        .unwrap_or_else(|| self.type_of(base, sym));
-                    self.check_type_attr_read(owner, declaration, *span, Some(&on));
+                if let Some((owner, declaration, _)) = &type_attr {
+                    let receiver = self.type_attr_receiver(base, sym);
+                    self.check_type_attr_read(*owner, declaration, *span, receiver.as_ref());
                 }
                 // Metadata reads were folded after resolution; one left here
                 // already failed with its reason.
                 if type_attr.is_none()
                     && !PHASE2_ATTRS.contains(&a)
                     && !SYS_ATTRS.contains(&a)
-                    && !self.attr_value_kinds.contains_key(a)
+                    && !self
+                        .resolved
+                        .resolved(attr.span)
+                        .is_some_and(|id| self.attr_value_kinds.contains_key(&id))
                 {
                     // The edge helpers are ordinary trait methods now, so this
                     // is the one wrong attribute worth a migration hint.
@@ -108,10 +106,10 @@ impl<'a> Checker<'a> {
                 ) {
                     let base_ty = self.type_of(base, sym);
                     let shapeless = match &base_ty {
-                        Ty::Tuple(_) => Some(ty_name(&base_ty)),
-                        Ty::Named(..) => self
-                            .ty_head(&base_ty)
-                            .filter(|head| !self.base_struct_fields_named(head).is_empty()),
+                        Ty::Tuple(_) => Some(self.ty_name(&base_ty)),
+                        Ty::Named(owner, _) if !self.base_struct_fields_of(*owner).is_empty() => {
+                            self.ty_head(&base_ty)
+                        }
                         _ => None,
                     };
                     if let Some(name) = shapeless {
@@ -139,7 +137,7 @@ impl<'a> Checker<'a> {
                             format!(
                                 "`::{}` requires a digital value, found {}",
                                 attr.text,
-                                ty_name(&base_ty)
+                                self.ty_name(&base_ty)
                             ),
                         );
                     }
@@ -269,7 +267,7 @@ impl<'a> Checker<'a> {
                     let t = self.type_of(rhs, sym);
                     if let Some(owner) = self.ty_head(&t) {
                         let key = crate::syntax::ast::unary_operator_key(symbol);
-                        if !self.has_impl(&key, &owner) {
+                        if !self.has_operator_capability(&key, &t) {
                             self.error(
                                 codes::TYPE_MISMATCH,
                                 *span,
@@ -295,7 +293,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                     if let Some(owner) = self.ty_head(&t) {
-                        if !self.has_impl("not", &owner) {
+                        if !self.implements_role(&t, "not") {
                             self.error(
                                 codes::TYPE_MISMATCH,
                                 *span,
@@ -307,16 +305,15 @@ impl<'a> Checker<'a> {
                 // A struct negates only through its own `Neg` impl: `-z` on a
                 // `Complex` was accepted and computed nonsense.
                 if matches!(op, UnOp::Neg) {
-                    if let Ty::Named(definition, ..) = self.type_of(rhs, sym) {
+                    if let Ty::Named(definition, _) = self.type_of(rhs, sym) {
                         let owner = self.resolved.def(definition).map(|d| d.name.clone());
                         let is_struct = self.resolved.kind_of(definition) == Some(DefKind::Struct);
                         // Impls are keyed by the qualified name: the bare
                         // one found none, so `-p` was refused (#171).
-                        let key = self.definition_key(definition).unwrap_or_default();
                         if let Some(owner) = owner.filter(|_| {
                             is_struct
-                                && !self.is_packed_array_newtype(&key)
-                                && !self.has_impl("Neg", &key)
+                                && !self.is_array_family(definition)
+                                && !self.implements_role(&Ty::named(definition), "neg")
                         }) {
                             self.error(
                                 codes::TYPE_MISMATCH,
@@ -490,7 +487,10 @@ impl<'a> Checker<'a> {
                 // A constant zero divisor is always a mistake: hardware has no
                 // trap for it, so today it just yields 0 with no complaint. A
                 // named constant (`10 / ZERO`) is one too (#233).
-                if matches!(op, BinOp::Div | BinOp::Rem) && self.constant_value(rhs) == Some(0) {
+                if matches!(op, BinOp::Div | BinOp::Rem)
+                    && !self.packed_value(rhs)
+                    && self.constant_value(rhs) == Some(0)
+                {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(rhs),
@@ -554,7 +554,10 @@ impl<'a> Checker<'a> {
                             .array_operand_element(&lhs_ty)
                             .zip(self.array_operand_element(&rhs_ty))
                             .is_some_and(|(left, right)| {
-                                left == right && self.has_operator_impl(symbol, &left)
+                                self.checked_nominal_owner(left).is_some_and(|owner| {
+                                    self.checked_nominal_owner(right) == Some(owner)
+                                        && self.has_operator_impl(symbol, left)
+                                })
                             });
                     if !matching && !lifted {
                         self.error(
@@ -575,7 +578,7 @@ impl<'a> Checker<'a> {
                     for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
                         // A char literal reads through the other operand's
                         // enum, as in a comparison (`l and '0'`).
-                        if let (Expr::CharLit { ch, .. }, Ty::Named(id, ..)) =
+                        if let (Expr::CharLit { ch, .. }, Ty::Named(id, _)) =
                             (operand.as_ref(), self.type_of(other, sym))
                         {
                             if self.enum_has_char_variant(id, *ch) {
@@ -661,7 +664,7 @@ impl<'a> Checker<'a> {
                                     | BinOp::Shl
                                     | BinOp::Shr
                             ))
-                            && self.is_packed_array_newtype(&name);
+                            && self.is_packed_array_newtype(&self.type_of(lhs, sym));
                         if !intrinsic_enum_equality && !intrinsic_vector_operator {
                             let operator = if is_comparison(op) {
                                 super::operators::comparison_symbol(op)
@@ -698,6 +701,7 @@ impl<'a> Checker<'a> {
                 bang,
                 span,
                 qualifier,
+                ..
             } => {
                 // `Box<integer>::make()` instantiates `impl<T> Box<T>` as a
                 // `let b: Box<integer>` does (#482).
@@ -715,10 +719,18 @@ impl<'a> Checker<'a> {
                 if let Expr::Field { base, field, .. } = callee.as_ref() {
                     let receiver = self.type_of(base, sym);
                     let ids = self
-                        .method_head(&receiver)
-                        .and_then(|head| self.method_ids.get(&(head, field.text.clone())))
-                        .cloned()
-                        .unwrap_or_default();
+                        .receiver_method_head(base, &receiver)
+                        .and_then(|head| {
+                            self.method_overloads.get(&(Some(head), field.text.clone()))
+                        })
+                        .or_else(|| {
+                            let (_, head) = self.receiver_method_backing(base, &receiver)?;
+                            self.method_overloads.get(&(Some(head), field.text.clone()))
+                        })
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|method| self.resolved.declared(method.function.name.span))
+                        .collect::<Vec<_>>();
                     for id in ids {
                         if self.in_fn_body.get() {
                             if let Some(current) = self.current_fn.get() {
@@ -857,6 +869,14 @@ impl<'a> Checker<'a> {
                 // A method callee is a `Field` node, but its name is a method,
                 // not a field — check the receiver and let `check_method_exists`
                 // judge the name, so one mistake yields one diagnostic.
+                let default = args.is_empty()
+                    && consteval::Source::new(&self.declarations)
+                        .default_target(callee, type_args)
+                        .is_some();
+                let alias_default = default
+                    && matches!(callee.as_ref(), Expr::Path(path)
+                        if self.resolved.resolved(path.span)
+                            .is_some_and(|id| self.resolved.kind_of(id) == Some(DefKind::TypeAlias)));
                 match callee.as_ref() {
                     Expr::Field { base, field, .. } => {
                         self.check_expr(base, sym);
@@ -871,32 +891,29 @@ impl<'a> Checker<'a> {
                         // took whichever impl came last (#192). As in rustc,
                         // the call must name its trait.
                         let receiver = self.type_of(base, sym);
-                        if let Some(owner) = self.ty_head(&receiver) {
-                            if let Some(traits) =
-                                self.method_traits.get(&(owner.clone(), field.text.clone()))
-                            {
-                                if traits.len() > 1 {
-                                    let names = traits
-                                        .iter()
-                                        .map(|t| {
-                                            format!(
-                                                "`{}::{}(..)`",
-                                                t.rsplit("::").next().unwrap_or(t),
-                                                field.text
-                                            )
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join(" or ");
-                                    self.error_with_help(
-                                        codes::UNKNOWN_NAME,
-                                        field.span,
-                                        format!(
-                                            "`{}` is defined by more than one trait for `{owner}`",
-                                            field.text
-                                        ),
-                                        format!("name the trait: {names}"),
-                                    );
-                                }
+                        if let Some(owner) = self.receiver_method_head(base, &receiver) {
+                            let mut seen = HashSet::new();
+                            let traits: Vec<_> = self
+                                .method_trait_ids(owner, &field.text)
+                                .filter(|id| seen.insert(*id))
+                                .collect();
+                            if traits.len() > 1 {
+                                let mut names: Vec<_> = traits
+                                    .into_iter()
+                                    .filter_map(|id| self.resolved.qualified_name(id))
+                                    .map(|name| format!("`{name}::{}(..)`", field.text))
+                                    .collect();
+                                names.sort_unstable();
+                                self.error_with_help(
+                                    codes::UNKNOWN_NAME,
+                                    field.span,
+                                    format!(
+                                        "`{}` is defined by more than one trait for `{}`",
+                                        field.text,
+                                        self.method_owner_name(Some(owner))
+                                    ),
+                                    format!("name the trait: {}", names.join(" or ")),
+                                );
                             }
                         }
                     }
@@ -915,24 +932,19 @@ impl<'a> Checker<'a> {
                         // family's; an array of scalars or structs has none,
                         // and the call did not lower (#223).
                         if let Expr::Path(path) = base.as_ref() {
-                            let key = self.path_key(path);
-                            let kernel = path.segments.len() == 1
-                                && matches!(
-                                    path.segments[0].text.as_str(),
-                                    "integer" | "natural" | "real" | "Bool" | "Char"
-                                );
-                            let record = key.as_ref().is_some_and(|key| {
-                                self.structs
-                                    .get(key)
-                                    .is_some_and(|(_, fields)| !fields.is_empty())
-                            });
+                            let kernel = self.names_kernel_scalar(path)
+                                || matches!(self.path_ty(path), Ty::Named(id, _)
+                                    if self.resolved.lang_of(id) == Some("bool"));
+                            let record = self
+                                .resolved
+                                .resolved(path.span)
+                                .and_then(|owner| self.declarations.structure(owner))
+                                .is_some_and(|structure| !structure.fields.is_empty());
                             // `[Bit; 4](x)`, `[Logic; 4](x)`: an array of an enum
                             // has no constructor either (#324). A `[Logic]`
                             // takes a vector family implicitly, by `Into`.
-                            let enumeration = key
-                                .as_ref()
-                                .is_some_and(|key| self.enum_variants.contains_key(key));
-                            if kernel || record || enumeration {
+                            let enumeration = self.is_enum_ty(&self.path_ty(path));
+                            if !default && (kernel || record || enumeration) {
                                 let help = if enumeration && path.segments[0].text == "Logic" {
                                     "store the vector into a `[Logic; N]` (`let v: [Logic; 4] = u;`), \
                                      which converts it, or slice or build the array"
@@ -975,19 +987,23 @@ impl<'a> Checker<'a> {
                     // name no conversion: `T(x)` is for a named type. Typed
                     // as an error, they passed silently and did not lower
                     // (#180).
-                    Expr::Tuple { .. } => self.error(
+                    Expr::Tuple { .. } if !default => self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(callee),
                         "a tuple type cannot be called: write the tuple itself, `(a, b)`"
                             .to_string(),
                     ),
-                    Expr::Index { base, .. } if matches!(base.as_ref(), Expr::Index { .. }) => self
-                        .error(
+                    Expr::Index { base, .. }
+                        if !default && matches!(base.as_ref(), Expr::Index { .. }) =>
+                    {
+                        self.error(
                             codes::TYPE_MISMATCH,
                             expr_span(callee),
                             "an array type cannot be called: write the array itself, `[a, b]`"
                                 .to_string(),
-                        ),
+                        )
+                    }
+                    Expr::Tuple { .. } | Expr::Index { .. } if default => {}
                     _ => self.check_expr(callee, sym),
                 }
                 for a in args {
@@ -996,9 +1012,7 @@ impl<'a> Checker<'a> {
                 // A kernel conversion's argument is typed too: `real(x)` and
                 // `signed<16>(x)` dispatch to `impl From<S> for T` by `x`'s type.
                 if matches!(callee.as_ref(), Expr::Index { .. })
-                    || matches!(callee.as_ref(), Expr::Path(path)
-                    if matches!(path.segments.as_slice(), [only]
-                        if matches!(only.text.as_str(), "real" | "integer" | "natural" | "Char")))
+                    || matches!(callee.as_ref(), Expr::Path(path) if self.names_kernel_scalar(path))
                 {
                     for a in args {
                         self.type_of(a, sym);
@@ -1008,7 +1022,9 @@ impl<'a> Checker<'a> {
                     self.check_format_arity(callee, args, sym);
                 } else if matches!(callee.as_ref(), Expr::Field { .. }) {
                     self.check_method_call(callee, args, sym);
-                } else if matches!(callee.as_ref(), Expr::Path(path) if path.segments.len() > 1) {
+                } else if !alias_default
+                    && matches!(callee.as_ref(), Expr::Path(path) if path.segments.len() > 1)
+                {
                     self.check_associated_call(callee, qualifier.as_deref(), args, sym);
                 }
                 // Reset assertion is normally level-sensitive inside the
@@ -1040,6 +1056,7 @@ impl<'a> Checker<'a> {
                 // range checks later (with the S3 reporting machinery).
                 self.check_conversion_fit(callee, args, e);
                 self.check_conversion_arity(callee, args);
+                self.check_applied_array_from(e, sym);
                 self.check_conversion_route(callee, args, sym);
                 self.check_composite_conversion(callee, args, sym);
                 self.check_generic_bounds(callee, args, sym);
@@ -1048,11 +1065,13 @@ impl<'a> Checker<'a> {
                 // read as "unknown function `name`".
                 let failed_macro = *bang
                     && matches!(callee.as_ref(), Expr::Path(path)
-                        if path.segments.last().is_some_and(|name| !self.callee_is_declared(&name.text)));
-                if !failed_macro {
+                        if !self.callee_is_declared(path));
+                if !failed_macro && !alias_default {
                     self.check_call_arity(callee, args, sym);
                 }
-                self.check_runtime_call_contract(callee, type_args, args, *bang, sym);
+                if !alias_default {
+                    self.check_runtime_call_contract(callee, type_args, args, *bang, sym);
+                }
             }
             Expr::Construct {
                 ty, args, spread, ..
@@ -1065,12 +1084,8 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = ty {
                     let expected = self.ast_ty(ty);
                     if let Some(head) = self.type_key(ty) {
-                        if self.structs.contains_key(&head) {
-                            let bound = self.push_literal_bindings(ty, &head);
+                        if self.struct_type_id(ty).is_some() {
                             self.check_struct_literal_for_head(&expected, &head, e, sym);
-                            if bound {
-                                self.literal_bindings.borrow_mut().pop();
-                            }
                         }
                     }
                 }
@@ -1116,7 +1131,15 @@ impl<'a> Checker<'a> {
                         .parse::<f64>()
                         .is_ok_and(|value| (value * scale as f64).fract() == 0.0)
                 });
-                if text.contains('.') && self.integer_suffixes.contains(&suffix.text) && !whole {
+                let integer_input = self
+                    .suffix_types
+                    .get(&suffix.text)
+                    .and_then(|contracts| match contracts.as_slice() {
+                        [implementation] => Some(*implementation),
+                        _ => None,
+                    })
+                    .is_some_and(|implementation| self.suffix_requires_integer(implementation));
+                if text.contains('.') && integer_input && !whole {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         *span,
@@ -1132,7 +1155,12 @@ impl<'a> Checker<'a> {
                     Some(tys) => {
                         let list = tys
                             .iter()
-                            .map(|t| format!("{t}::{}", suffix.text))
+                            .map(|implementation| {
+                                let ty = self.ast_ty(&implementation.target);
+                                let name =
+                                    self.ty_head(&ty).unwrap_or_else(|| self.ty_display(&ty));
+                                format!("{name}::{}", suffix.text)
+                            })
                             .collect::<Vec<_>>()
                             .join(", ");
                         self.error(
@@ -1155,23 +1183,32 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::BitStrLit { base, digits, span } => {
-                // std owns which prefixes exist (`impl Prefix<sym, _> for T`): when it is
-                // in scope, a prefix it doesn't declare is unknown. When std is
-                // absent (some unit tests) the compiler still recognizes its
-                // intrinsic radix prefixes — mirroring the suffix fs/Hz fallback.
-                // (A plain string `"1X10"` needs no prefix; `b"…"` is gone.)
-                if !self.prefix_types.is_empty()
-                    && !self.prefix_types.contains_key(&base.to_string())
-                {
-                    self.error(
-                        codes::TYPE_MISMATCH,
-                        *span,
-                        format!(
-                            "unknown bit-string prefix `{base}` — no `impl Prefix` declares it"
-                        ),
-                    );
-                    return;
-                }
+                let target = match self.prefix_types.get(&base.to_string()).map(Vec::as_slice) {
+                    Some([target]) => *target,
+                    Some(targets) if targets.len() > 1 => {
+                        let names = targets
+                            .iter()
+                            .map(|target| self.ty_display(&self.ast_ty(target)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            *span,
+                            format!("bit-string prefix `{base}` is ambiguous: {names}"),
+                        );
+                        return;
+                    }
+                    _ => {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            *span,
+                            format!(
+                                "unknown bit-string prefix `{base}` — no `impl Prefix` declares it"
+                            ),
+                        );
+                        return;
+                    }
+                };
                 // Evaluation is a compiler intrinsic until const string ops
                 // exist, so only the known radix prefixes carry an alphabet.
                 // The alphabet follows from the radix rather than being listed
@@ -1197,9 +1234,21 @@ impl<'a> Checker<'a> {
                         *span,
                         format!("invalid {kind} bit-string literal `{base}\"{digits}\"`"),
                     );
+                    return;
+                }
+                if self.radix_literal_type(*base, digits) == Ty::Error
+                    && self.ast_ty(target) != Ty::Error
+                {
+                    self.sink.emit(Diagnostic::error(format!(
+                        "bit-string prefix `{base}` target cannot represent this literal's width and element shape"
+                    )).with_code(codes::TYPE_MISMATCH).at(*span)
+                        .label(type_span(target), "prefix result type declared here"));
                 }
             }
             Expr::Path(path) => {
+                if path.is_boolean_literal() && self.resolved.resolved(path.span).is_none() {
+                    return; // Resolution already diagnosed the missing provider/variant.
+                }
                 let local = path
                     .segments
                     .first()
@@ -1209,12 +1258,17 @@ impl<'a> Checker<'a> {
                 // they are known values even without a span -> DefId entry.
                 let unqualified_variant = path.segments.first().is_some_and(|name| {
                     path.segments.len() == 1
-                        && self
-                            .enum_variants
-                            .values()
-                            .any(|variants| variants.contains(&name.text))
+                        && self.enum_values.owners().any(|owner| {
+                            self.enum_member_names(owner).is_some_and(|mut variants| {
+                                variants.any(|variant| variant == name.text)
+                            })
+                        })
                 });
-                if !local && !unqualified_variant && self.resolved.resolved(path.span).is_none() {
+                if !local
+                    && !unqualified_variant
+                    && self.resolved.resolved(path.span).is_none()
+                    && self.declarations.enum_owner(path).is_none()
+                {
                     self.error(
                         codes::UNKNOWN_NAME,
                         path.span,
@@ -1263,6 +1317,38 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+    }
+
+    /// Read the input domain from the selected declaration, not a second suffix registry.
+    fn suffix_requires_integer(&self, implementation: &ImplDecl) -> bool {
+        let Some(contract) = implementation
+            .trait_
+            .as_ref()
+            .and_then(|path| self.resolved.resolved(path.span))
+            // std's `Suffix` resolves to the builtin fallback; its role names
+            // the declared core trait (#612).
+            .map(|id| self.resolved.canonical_lang_item(id))
+            .and_then(|id| self.declarations.trait_decl(id))
+        else {
+            return false;
+        };
+        let Some(input) = contract
+            .params
+            .params
+            .get(1)
+            .and_then(|parameter| self.resolved.declared(parameter.name.span))
+        else {
+            return false;
+        };
+        let Ok(arguments) = self
+            .declarations
+            .arguments(&contract.params, &implementation.trait_args)
+        else {
+            return false;
+        };
+        arguments
+            .type_argument(input)
+            .is_some_and(|ty| matches!(self.ast_ty(ty), Ty::Integer))
     }
 }
 
@@ -1327,10 +1413,13 @@ impl Checker<'_> {
         // which reads the element's declared range.
         // ponytail: an ascending element's partial slice keeps the written
         // reading; record element labels if that matters.
-        let (left, right) = match declared_labels_of(base, &self.array_bounds) {
+        let (left, right) = match self.declared_array_labels(base) {
             Some(labels) => labels,
             None if family.is_none() && matches!(base, Expr::Path(_)) => {
-                (low, low + i64::from(len) - 1)
+                let Some(right) = low.checked_add(i64::from(len) - 1) else {
+                    return;
+                };
+                (low, right)
             }
             None => return,
         };

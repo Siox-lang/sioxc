@@ -79,6 +79,8 @@ use std::sim::time;
 pub struct Bytes(integer);
 impl Suffix<"kB", integer> for Bytes { static fn suffix(v: integer) -> Bytes { return Bytes(v * 1024); } }
 const MEM: Bytes = 4kB;
+const NEGATIVE: Bytes = Bytes(-7);
+const ZERO: Bytes = Bytes(0);
 const HALF: time = 1.5ns;
 entity Top { b: integer out, t: time out, }
 impl Top { b = integer(MEM); t = HALF; }
@@ -90,13 +92,13 @@ impl T {
         let local: time = HALF;
         await 1ns;
         assert!(t == local, "same");
-        print!("{} {}\n", b, integer(MEM));
+        print!("{} {} {} {}\n", b, integer(MEM), integer(NEGATIVE), integer(ZERO));
         await local;
         print!("done\n");
     }
 }
 "#,
-            &[r#"4096 4096"#, r#"done"#],
+            &[r#"4096 4096 -7 0"#, r#"done"#],
         ),
         (
             "249",
@@ -139,7 +141,7 @@ fn widths_and_histories_are_checked() {
             r#"module test_repro_word_width;
 use std::logic::Logic;
 
-pub struct Word([Logic; 15..8]); // 8-bit vector
+#[vector] pub struct Word([Logic; 15..8]); // 8-bit vector
 
 fn takes_word(w: Word) -> Logic {
     return w[10];
@@ -163,7 +165,7 @@ impl Top {
             r#"module test_tb_word_width;
 use std::logic::Logic;
 
-pub struct Word([Logic; 15..8]);
+#[vector] pub struct Word([Logic; 15..8]);
 
 #[test]
 entity Top {}
@@ -182,7 +184,7 @@ impl Top {
             r#"module test_repro_word_bounds;
 use std::logic::Logic;
 
-pub struct Word([Logic; 15..8]);
+#[vector] pub struct Word([Logic; 15..8]);
 
 #[test]
 entity Top {}

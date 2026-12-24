@@ -23,7 +23,17 @@ fn run(name: &str, source: &str) -> String {
         "{}",
         compilation.render_diagnostics()
     );
-    String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).replace('\n', "")
+    let output = Command::new(&binary)
+        .output()
+        .expect("run the emitted linalg test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{name}: native test exited {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout.replace('\n', "")
 }
 
 #[test]
@@ -170,15 +180,26 @@ impl Mul<M, M> for M {
         return r;
     }
 }
+impl Mul<integer, M> for M {
+    fn mul(rhs: integer) -> M {
+        let r: M;
+        for i in 0..1 { for j in 0..1 { r.m[i][j] = self.m[i][j] * rhs; } }
+        return r;
+    }
+}
 #[test] entity Tb {}
 impl Tb { process {
     let q: M = M { .m = [[1, 2], [3, 4]] };
     let p: M = q * q;
-    print!("<{}>", p.m);
+    let s: M = q * 3;
+    print!("<{} {}>", p.m, s.m);
 } }
 "#,
     );
-    assert!(out.contains("<[[7, 10], [15, 22]]>"), "{out}");
+    assert!(
+        out.contains("<[[7, 10], [15, 22]] [[3, 6], [9, 12]]>"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -227,6 +248,7 @@ pub entity Rotate {
     k: Vector<unsigned<8>, 2> out,
     d: unsigned<8> out,
     p: Matrix<unsigned<8>, 2, 2> out,
+    q: Matrix<unsigned<8>, 2, 3> out,
 }
 impl Rotate {
     let swap: Matrix<unsigned<8>, 2, 2> = [[0, 1], [1, 0]];
@@ -236,6 +258,8 @@ impl Rotate {
     d = v.dot(v);
     let m: Matrix<unsigned<8>, 2, 2> = [[1, 2], [3, 4]];
     p = m * m;
+    let n: Matrix<unsigned<8>, 2, 3> = [[2, 0, 1], [1, 5, 2]];
+    q = m * n;
 }
 #[test] entity Tb {}
 impl Tb {
@@ -245,17 +269,20 @@ impl Tb {
     let k: Vector<unsigned<8>, 2>;
     let d: unsigned<8>;
     let p: Matrix<unsigned<8>, 2, 2>;
-    let dut: Rotate = Rotate { .v = v, .y = y, .s = s, .k = k, .d = d, .p = p };
+    let q: Matrix<unsigned<8>, 2, 3>;
+    let dut: Rotate = Rotate { .v = v, .y = y, .s = s, .k = k, .d = d, .p = p, .q = q };
     process {
         await 1ns;
         print!("<{} {} {} {} {} {}>", y.0[0], y.0[1], s.0[0], s.0[1], k.0[0], k.0[1]);
         print!("<{} {} {} {} {}>", d, p.0[0][0], p.0[0][1], p.0[1][0], p.0[1][1]);
+        print!("<{} {} {} {} {} {}>", q.0[0][0], q.0[0][1], q.0[0][2], q.0[1][0], q.0[1][1], q.0[1][2]);
     }
 }
 "#,
     );
     assert!(out.contains("<7 3 6 14 9 21>"), "{out}");
     assert!(out.contains("<58 7 10 15 22>"), "{out}");
+    assert!(out.contains("<4 10 5 10 20 11>"), "{out}");
 }
 
 #[test]
@@ -316,6 +343,46 @@ impl Tb {
 "#,
     );
     assert!(out.contains("<5 9 3>"), "{out}");
+}
+
+#[test]
+fn explicit_array_from_keeps_rank_and_checked_dimensions() {
+    let out = run(
+        "array_from_tensor",
+        r#"module m;
+use std::linalg::Tensor;
+#[test] entity Tb {}
+impl Tb { process {
+    let values: [[[integer; 2]; 1]; 2] = [[[1, 2]], [[3, 4]]];
+    let t: Tensor<integer, 2, 1, 2> = Tensor<integer, 2, 1, 2>(values);
+    print!("<{}>", t.0);
+} }
+"#,
+    );
+    assert!(out.contains("<[[[1, 2]], [[3, 4]]]>"), "{out}");
+
+    for dimensions in ["[integer; 4]", "[[integer; 1]; 4]"] {
+        let source = format!(
+            "module m; use std::linalg::Matrix;
+             fn wrong(values: {dimensions}) -> Matrix<integer, 2, 2> {{
+                 return Matrix<integer, 2, 2>(values);
+             }}"
+        );
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory("array_from_wrong.siox", source),
+                Emit::Metadata,
+            ),
+        );
+        assert!(!compilation.succeeded());
+        assert!(
+            compilation
+                .render_diagnostics()
+                .contains("no array conversion"),
+            "{}",
+            compilation.render_diagnostics()
+        );
+    }
 }
 
 #[test]

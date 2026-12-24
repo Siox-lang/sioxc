@@ -55,11 +55,7 @@ impl Spans {
         self.text.push_str(label);
         let end = self.text.len() as u32;
         self.text.push('\n');
-        Span {
-            file: self.file,
-            start,
-            end,
-        }
+        Span::new(self.file, start..end)
     }
 
     fn ident(&mut self, text: &str) -> Ident {

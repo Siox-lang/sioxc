@@ -8,6 +8,110 @@ fn scratch() -> std::path::PathBuf {
     dir
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn raw_resize_scalar_inputs_keep_native_values_and_debug_waveforms() {
+    use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+
+    let directory = scratch().join("resize_scalar");
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = r#"module raw_resize_api;
+const WIDTH: integer = 8;
+use std::ffi::c_int;
+extern "C" { fn putchar(value: c_int) -> c_int; }
+entity Device { input: integer in, narrow: unsigned<8> out, wide: unsigned<16> out }
+impl Device { narrow = resize(input, WIDTH); wide = resize(input, 16); }
+#[test] entity Probe {}
+impl Probe {
+    let input: integer = 13;
+    let narrow: unsigned<8>; let wide: unsigned<16>;
+    let device: Device = { .input = input, .narrow = narrow, .wide = wide };
+    process {
+        let local: unsigned<8> = resize(input, WIDTH);
+        let expanded: unsigned<128> = resize(input, 128);
+        let effect: unsigned<8> = resize(putchar(35), WIDTH);
+        assert!(integer(effect) == 35);
+        assert!(integer(expanded[63..0]) == 13 and integer(expanded[127..64]) == 0);
+        assert!(integer(local) == 13);
+        await 1ns;
+        assert!(integer(narrow) == 13 and integer(wide) == 13);
+        input = 257;
+        await 1ns;
+        local = resize(input, WIDTH);
+        expanded = resize(input, 128);
+        assert!(integer(expanded[63..0]) == 257 and integer(expanded[127..64]) == 0);
+        assert!(integer(local) == 1);
+        assert!(integer(narrow) == 1 and integer(wide) == 257);
+    }
+}"#;
+    let mut reference = None;
+    for debug in [false, true] {
+        let binary = directory.join(if debug { "debug.bin" } else { "ordinary.bin" });
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory(directory.join("input.siox"), source),
+                Emit::TestExecutable,
+            )
+            .with_output(&binary)
+            .with_debug(debug),
+        );
+        let mismatches: Vec<_> = compilation
+            .design
+            .iter()
+            .flat_map(|design| {
+                design
+                    .process_ir
+                    .values
+                    .iter()
+                    .zip(&design.process_ir.value_layouts)
+                    .enumerate()
+            })
+            .filter(|(_, (value, layout))| {
+                value
+                    .bit_width
+                    .zip(
+                        layout
+                            .as_ref()
+                            .and_then(siox::ir::SourceLayout::packed_width),
+                    )
+                    .is_some_and(|(actual, required)| actual != required)
+            })
+            .collect();
+        assert!(
+            compilation.succeeded(),
+            "{}\n{:?}\nrepresentation mismatches: {mismatches:#?}\nretained: {}",
+            compilation.render_diagnostics(),
+            compilation.failure,
+            directory.display()
+        );
+        let waveform = binary.with_extension("vcd");
+        let output = Command::new(&binary)
+            .arg("-o")
+            .arg(&waveform)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}\nretained: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+            directory.display()
+        );
+        assert_eq!(
+            output.stdout.iter().filter(|byte| **byte == b'#').count(),
+            1
+        );
+        let waveform = std::fs::read(waveform).unwrap();
+        assert!(!waveform.is_empty());
+        if let Some(reference) = &reference {
+            assert_eq!(&waveform, reference, "ordinary/debug waveform parity");
+        } else {
+            reference = Some(waveform);
+        }
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 /// Build `source` as a test binary and run it, returning everything printed.
 fn run(name: &str, source: &str) -> String {
     let dir = scratch();

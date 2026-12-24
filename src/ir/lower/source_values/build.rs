@@ -536,8 +536,11 @@ mod tests {
                 width: 128,
                 field: 1,
                 family: "UserWord".into(),
+                owner: None,
+                signed: false,
                 element_enum: None,
                 element: None,
+                element_owner: None,
                 range: Some(LayoutRange {
                     left: 127,
                     right: 0,

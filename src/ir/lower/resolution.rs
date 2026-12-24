@@ -25,7 +25,7 @@ impl<'a> Lowering<'a> {
         let ast::Type::Generic { args, .. } = ty else {
             return out;
         };
-        let decl = self.entities.get(&entity_id);
+        let decl = self.free_fns.entity(entity_id);
         for (i, a) in args.iter().enumerate() {
             match a {
                 ast::GenericArg::Named { name, value } => {
@@ -60,7 +60,7 @@ impl<'a> Lowering<'a> {
         entity_id: DefId,
     ) -> HashMap<String, ast::Type> {
         let mut out = HashMap::new();
-        let (Some(decl), ast::Type::Generic { args, .. }) = (self.entities.get(&entity_id), ty)
+        let (Some(decl), ast::Type::Generic { args, .. }) = (self.free_fns.entity(entity_id), ty)
         else {
             return out;
         };
@@ -240,34 +240,37 @@ impl<'a> Lowering<'a> {
     }
 
     /// The element type whose `Resolve` folds a packed vector element-wise.
-    fn element_resolve(&self, signal: u32) -> Option<String> {
-        self.out
-            .array_element_enums
+    fn element_resolve(&self, signal: u32) -> Option<ImplOwner> {
+        self.sig_type
             .get(&signal)
+            .and_then(|family| self.family_element(*family))
             .filter(|element| {
-                self.blanket_array_impls
-                    .get("Resolve")
-                    .is_some_and(|requirement| self.op_impls.contains(requirement, element))
+                self.operator_impls("Resolve", *element)
+                    .is_some_and(|functions| {
+                        functions.iter().any(|(_, _, implementation)| {
+                            self.free_fns
+                                .blanket_operator_accepts("Resolve", 1, implementation)
+                        })
+                    })
             })
-            .cloned()
     }
 
     /// Whether several drivers of a signal fold through a `Resolve` impl,
     /// its own or its elements'.
     pub(super) fn resolves(&self, signal: u32) -> bool {
-        let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
-        self.op_impls.contains("Resolve", &ty)
+        self.sig_type
+            .get(&signal)
+            .is_some_and(|ty| self.operator_impls("Resolve", *ty).is_some())
             || self.element_resolve(signal).is_some()
             || self.code_resolve(signal).is_some()
     }
 
     /// The element type whose `Resolve` folds each element of an array of
     /// codes, as it does a signal of its own.
-    fn code_resolve(&self, signal: u32) -> Option<String> {
+    fn code_resolve(&self, signal: u32) -> Option<ImplOwner> {
         (self.code_elements.get(&signal))
-            .map(|(element, _)| element)
-            .filter(|element| self.op_impls.contains("Resolve", element))
-            .cloned()
+            .map(|&(element, _)| (element, None))
+            .filter(|element| self.operator_impls("Resolve", *element).is_some())
     }
 
     /// Lead with the mistake (several sources driving one signal), not its
@@ -315,10 +318,11 @@ impl<'a> Lowering<'a> {
             d = d.at(declared.declaration_span);
         }
         // A kernel type has no recorded name: `` for `integer` (#154).
-        let element = self.signal_element(signal);
-        let ty = element.or_else(|| self.sig_type.get(&signal.0));
-        let ty = ty.map_or("", String::as_str);
-        let ty = match ty {
+        let ty = self
+            .signal_element(signal)
+            .or_else(|| Some(self.type_key(*self.sig_type.get(&signal.0)?)))
+            .unwrap_or_default();
+        let ty = match ty.as_str() {
             "" if declared.integer => "integer",
             "" if declared.real => "real",
             "" if declared.char => "Char",
@@ -366,7 +370,9 @@ impl<'a> Lowering<'a> {
             if ctxs.len() < 2 {
                 continue;
             }
-            let ty = self.sig_type.get(t).cloned().unwrap_or_default();
+            let owner = self.sig_type.get(t).copied();
+            // The type's name, for output tables and messages only.
+            let ty = owner.map(|owner| self.type_key(owner)).unwrap_or_default();
             let element_resolve = self.element_resolve(*t);
             // An array of vectors in one signal resolves where its contexts
             // write the same element, and only there.
@@ -405,13 +411,17 @@ impl<'a> Lowering<'a> {
                         {
                             self.hardware.context_paths.insert(resolved_ctx, owner);
                         }
-                        match self.resolve_composite_contexts(SignalId(*t), ctxs, &element) {
+                        match self.resolve_composite_contexts(SignalId(*t), ctxs, element) {
                             Some(value) => {
                                 // What the drivers disagree on is a metavalue.
                                 self.composite_inputs.insert(*t);
                                 replaced.push((*t, value, labels, resolved_ctx));
                             }
-                            None => self.report_no_resolve(&element, &path, declaration_span),
+                            None => self.report_no_resolve(
+                                &self.type_key(element),
+                                &path,
+                                declaration_span,
+                            ),
                         }
                         continue;
                     }
@@ -441,7 +451,8 @@ impl<'a> Lowering<'a> {
                 // hoisted rather than deep-copied `width` times. Nothing
                 // between the arm and the flush creates a signal.
                 self.arm_meta_temps(resolved_ctx, declaration_span, None);
-                let folded = self.resolve_vector_contexts(ctxs, width, &element);
+                let folded = self.resolve_vector_contexts(ctxs, width, element);
+                let element = self.type_key(element);
                 self.flush_meta_temps();
                 if let Some((value, meta)) = folded {
                     let explicit = source_values::ExplicitMeta {
@@ -466,9 +477,11 @@ impl<'a> Lowering<'a> {
             }
 
             if let Some(element) = self.code_resolve(*t) {
-                match self.resolve_code_contexts(SignalId(*t), ctxs, &element) {
+                match self.resolve_code_contexts(SignalId(*t), ctxs, element) {
                     Some(value) => replaced.push((*t, value, labels, resolved_ctx)),
-                    None => self.report_no_resolve(&element, &path, declaration_span),
+                    None => {
+                        self.report_no_resolve(&self.type_key(element), &path, declaration_span);
+                    }
                 }
                 continue;
             }
@@ -496,7 +509,10 @@ impl<'a> Lowering<'a> {
             let mut folded = it.next().unwrap();
             for c in it {
                 let layout = self.out.source_layouts.get(&path);
-                match self.resolve_pair(&ty, folded.clone(), c, declaration_span, layout) {
+                let resolved = owner.and_then(|owner| {
+                    self.resolve_pair(owner, folded.clone(), c, declaration_span, layout)
+                });
+                match resolved {
                     Some(r) => folded = r,
                     None => {
                         self.report_no_resolve(&ty, &path, declaration_span);
@@ -554,11 +570,12 @@ impl<'a> Lowering<'a> {
                 .or_else(|| self.code_resolve(signal))
                 .or_else(|| self.composite_resolve(signal));
             let neutral = match element {
-                Some(element) => (self.logic_encoding(&element))
+                Some(element) => (self.logic_encoding(&self.type_key(element)))
                     .filter(|encoding| encoding.binary_ops.contains_key("resolve"))
                     .and_then(LogicEncoding::high_impedance_value),
                 None if shared => {
-                    let ty = self.sig_type.get(&signal).cloned().unwrap_or_default();
+                    let ty = self.sig_type.get(&signal).copied();
+                    let ty = ty.map(|ty| self.type_key(ty)).unwrap_or_default();
                     Some(self.neutral_code(&ty))
                 }
                 None => None,
@@ -643,7 +660,7 @@ impl<'a> Lowering<'a> {
     fn neutral_code(&self, ty: &str) -> u64 {
         self.logic_encoding(ty)
             .and_then(LogicEncoding::high_impedance_value)
-            .or_else(|| self.new_defaults.get(ty).copied())
+            .or_else(|| self.out.new_defaults.get(ty).copied())
             .unwrap_or(0)
     }
 
@@ -651,14 +668,15 @@ impl<'a> Lowering<'a> {
     /// a logic enum, or through the inlined impl for any other type.
     fn resolve_pair(
         &self,
-        ty: &str,
+        ty: ImplOwner,
         left: Expr,
         right: Expr,
         span: crate::diag::Span,
         layout: Option<&SourceLayout>,
     ) -> Option<Expr> {
-        let table =
-            (self.logic_encoding(ty)).and_then(|encoding| encoding.binary_ops.get("resolve"));
+        let table = self
+            .logic_encoding(&self.type_key(ty))
+            .and_then(|encoding| encoding.binary_ops.get("resolve"));
         match table {
             Some(table) => {
                 let mut arena = self.source_values.borrow_mut();
@@ -675,7 +693,7 @@ impl<'a> Lowering<'a> {
         &self,
         signal: SignalId,
         contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
-        element: &str,
+        element: ImplOwner,
     ) -> Option<Expr> {
         let span = self.out.signals[signal.0 as usize].declaration_span;
         let field = self.signal_field(signal);
@@ -707,7 +725,7 @@ impl<'a> Lowering<'a> {
                 _ => parts.push((ElementSpan::one(position, field), writers)),
             }
         }
-        let neutral = Expr::Const(self.neutral_code(element));
+        let neutral = Expr::Const(self.neutral_code(&self.type_key(element)));
         let layout = self.named_source_layout(element, span);
         let mut joined: Option<Expr> = None;
         for (part, writers) in parts {
@@ -767,23 +785,18 @@ impl<'a> Lowering<'a> {
     /// The element type whose `Resolve` folds each vector of an array of
     /// vectors in one signal, as it does a vector of its own: one when every
     /// leaf of its element is a vector of codes of it.
-    fn composite_resolve(&self, signal: u32) -> Option<String> {
+    fn composite_resolve(&self, signal: u32) -> Option<ImplOwner> {
         let leaves = self.element_leaves(self.signal_composite(SignalId(signal))?);
-        let mut found: Option<String> = None;
+        let mut found: Option<DefId> = None;
         for leaf in &leaves {
-            let LayoutKind::Packed {
-                element_enum: Some(element),
-                ..
-            } = &leaf.layout.kind
-            else {
-                return None;
-            };
-            if !leaf.codes || found.as_ref().is_some_and(|known| known != element) {
+            let element = self.element_owner(&leaf.layout)?;
+            if !leaf.codes || found.is_some_and(|known| known != element) {
                 return None;
             }
-            found = Some(element.clone());
+            found = Some(element);
         }
-        found.filter(|element| self.op_impls.contains("Resolve", element))
+        let element = self.free_fns.impl_owner_of(found?);
+        self.operator_impls("Resolve", element).map(|_| element)
     }
 
     /// The value of an array of vectors in one signal that several contexts
@@ -794,12 +807,12 @@ impl<'a> Lowering<'a> {
         &self,
         signal: SignalId,
         contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
-        element: &str,
+        element: ImplOwner,
     ) -> Option<Expr> {
         let span = self.out.signals[signal.0 as usize].declaration_span;
         let field = self.signal_field(signal);
         let count = self.out.signals[signal.0 as usize].width / field;
-        let encoding = self.logic_encoding(element)?;
+        let encoding = self.enum_encoding(element.0)?;
         let z = encoding.high_impedance_value()?;
         let leaves = self.element_leaves(self.signal_composite(signal)?);
         // An element no context drives: each vector all high impedance.
@@ -988,9 +1001,9 @@ impl<'a> Lowering<'a> {
         &self,
         contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
         width: u32,
-        element: &str,
+        element: ImplOwner,
     ) -> Option<(Expr, Expr)> {
-        let encoding = self.logic_encoding(element)?;
+        let encoding = self.logic_encoding(&self.type_key(element))?;
         let z = encoding.high_impedance_value()?;
         let span = self.meta_temps.borrow().anchor;
         let mut contributions = Vec::new();
@@ -1003,7 +1016,7 @@ impl<'a> Lowering<'a> {
                     let mut temps = self.meta_temps.borrow_mut();
                     let outer = temps.cond.clone();
                     let outer_guard = temps.guard;
-                    let outer_element = temps.element.replace(element.to_string());
+                    let outer_element = temps.element.replace(self.type_key(element));
                     self.set_meta_guard(&mut temps, driver.cond.clone());
                     let metadata = self.codes(&driver.expr, width, &mut temps);
                     temps.cond = outer;
@@ -1032,10 +1045,10 @@ impl<'a> Lowering<'a> {
         &self,
         contributions: &[Expr],
         width: u32,
-        element: &str,
+        element: ImplOwner,
         span: crate::diag::Span,
     ) -> Option<(Expr, Expr)> {
-        let encoding = self.logic_encoding(element)?;
+        let encoding = self.enum_encoding(element.0)?;
         let table = encoding.binary_ops.get("resolve");
         if let Some(resolved) =
             table.and_then(|table| self.resolve_groups(contributions, width, encoding, table, span))
@@ -1113,14 +1126,14 @@ impl<'a> Lowering<'a> {
     /// Inline `impl Resolve for <ty>` over two already-lowered expressions.
     pub(super) fn inline_resolve(
         &self,
-        ty: &str,
+        ty: ImplOwner,
         a: Expr,
         b: Expr,
         span: crate::diag::Span,
         layout: Option<&SourceLayout>,
     ) -> Option<Expr> {
-        let fns = self.op_impls.get("Resolve", ty)?;
-        let (f, _) = fns.first()?;
+        let fns = self.operator_impls("Resolve", ty)?;
+        let (f, _, _) = fns.first()?;
         f.body.as_ref()?;
         let mut env: HashMap<String, Val> = HashMap::new();
         env.insert("self".to_string(), Val::Scalar(a));
@@ -1142,9 +1155,7 @@ impl<'a> Lowering<'a> {
         for name in env.keys() {
             saved_types.push((
                 name.clone(),
-                self.param_types
-                    .borrow_mut()
-                    .insert(name.clone(), ty.to_string()),
+                self.param_types.borrow_mut().insert(name.clone(), ty),
             ));
             if let Some(w) = width.filter(|&w| w > 0) {
                 saved_widths.push((

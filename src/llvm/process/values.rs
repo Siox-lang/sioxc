@@ -1111,6 +1111,24 @@ fn process_value_built<'ctx>(
         | ProcessValueKind::BitString { words, .. } => ty.const_int_arbitrary_precision(words),
         ProcessValueKind::Number(ProcessNumber::Real(bits)) => ty.const_int(*bits, false),
         ProcessValueKind::Char(character) => ty.const_int(u64::from(u32::from(*character)), false),
+        // A packed logic string (a constant's bit pattern) is its vector.
+        ProcessValueKind::String(_)
+            if process_value_layout(design, id)
+                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. })) =>
+        {
+            let layout = process_value_layout(design, id)?;
+            process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )?
+        }
         ProcessValueKind::String(text) => {
             let characters = text.chars().collect::<Vec<_>>();
             let expected = u32::try_from(characters.len()).ok()?.checked_mul(32)?;
@@ -1273,7 +1291,7 @@ fn process_value_built<'ctx>(
         }
         ProcessValueKind::BitSlice { base, high, low } => {
             // A slice introduced for a packed conversion is a raw resize even
-            // when its family is named `signed`; its high bit is data. A
+            // when its family is `signed`; its high bit is data. A
             // kernel-integer expression, including the select synthesized by
             // `sext`, is mathematical and must instead keep its sign while it
             // is evaluated at the selected width.
@@ -1847,22 +1865,47 @@ fn process_value_built<'ctx>(
                     Some(siox::types::Ty::Array {
                         family: Some(family),
                         ..
-                    }) if family.rsplit("::").next() == Some("signed")
+                    }) if design.signed_families.contains(family)
                 );
             // A ranged `integer` kept in fewer bits than the kernel word is
             // still its number: converted, `integer<-8..7>` -3 is what
             // `integer` -3 is. Its two's complement widens to the word first.
             let ranged_negative = integer && declared_negative_integer(design, *operand);
-            let operand = process_value(
-                context,
-                module,
-                builder,
-                design,
-                *operand,
-                active,
-                index_sites,
-                cache,
-            )?;
+            // A logic string literal (`Word<8>("10XZ")`) has its value bits
+            // only in its packed layout; as a bare value it is text.
+            let literal_layout = process_value_layout(design, *operand).filter(|_| {
+                matches!(
+                    design
+                        .process_ir
+                        .values
+                        .get(operand.0 as usize)
+                        .map(|v| &v.kind),
+                    Some(ProcessValueKind::String(_))
+                )
+            });
+            let operand = match literal_layout {
+                Some(layout) => process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    layout,
+                    active,
+                    index_sites,
+                    cache,
+                )?,
+                None => process_value(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    active,
+                    index_sites,
+                    cache,
+                )?,
+            };
             let operand = if ranged_negative && operand.get_type().get_bit_width() < 64 {
                 fit_signed(builder, operand, 64)?
             } else {

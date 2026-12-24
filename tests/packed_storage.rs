@@ -238,7 +238,7 @@ fn a_literal_spells_its_vectors_own_elements() {
             r#"module literals;
 {imports}
 use std::logic::{{Bit, ClockLike}};
-struct Word([{element}]);
+#[vector] struct Word([{element}]);
 struct Pair {{ pub v: Word<4>, pub n: integer }}
 fn pick(c: Bool, v: Word<4>) -> Word<4> {{ return if c {{ v }} else {{ "ZZ01" }}; }}
 entity E {{
@@ -353,6 +353,7 @@ impl Not<Q> for Q {
         return 'X';
     }
 }
+#[vector]
 struct Word([Q]);
 entity E {
     a: Word<4> in, b: Word<4> in,
@@ -557,7 +558,7 @@ impl T {
 #[cfg(feature = "llvm")]
 #[test]
 fn a_literal_with_another_types_symbol_is_refused() {
-    let source = "module bits;\nuse std::logic::Bit;\nstruct Word([Bit]);\n\
+    let source = "module bits;\nuse std::logic::Bit;\n#[vector] struct Word([Bit]);\n\
                   entity E { y: Word<4> out }\nimpl E { y = \"1X10\"; }\n";
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
         CompileRequest::new(SourceInput::memory("bits.siox", source), Emit::Metadata),

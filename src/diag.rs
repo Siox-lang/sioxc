@@ -27,6 +27,12 @@ pub struct Span {
     pub start: u32,
     /// Exclusive end byte offset.
     pub end: u32,
+    /// The macro expansion that generated the spanned code: 0 for written
+    /// source, otherwise `n` for the `n`th expansion made (the compiler's
+    /// expansion log at `n - 1`). Two expansions of one macro reuse the
+    /// body's byte ranges, so this keeps their nodes apart wherever later
+    /// stages key facts by span, and lets a diagnostic name the invocation.
+    pub expansion: u32,
 }
 
 impl Span {
@@ -36,16 +42,21 @@ impl Span {
             file,
             start: range.start,
             end: range.end,
+            expansion: 0,
         }
     }
 
     /// Smallest span covering both `self` and `other` (must share a file).
+    /// A node covering a macro argument and the body around it belongs to
+    /// the expansion; nested expansions are numbered after their parents,
+    /// so the larger id is the innermost.
     pub fn to(self, other: Span) -> Span {
         debug_assert_eq!(self.file, other.file);
         Span {
             file: self.file,
             start: self.start.min(other.start),
             end: self.end.max(other.end),
+            expansion: self.expansion.max(other.expansion),
         }
     }
 }
@@ -411,6 +422,9 @@ pub struct DiagnosticSink {
     /// Source regions whose diagnostics all get a note, such as a macro's
     /// body: "in an expansion of `name!`".
     regions: Vec<(Span, String)>,
+    /// Each macro expansion's call and macro name, indexed by
+    /// [`Span::expansion`] - 1.
+    expansions: Vec<(Span, String)>,
 }
 
 impl DiagnosticSink {
@@ -431,6 +445,24 @@ impl DiagnosticSink {
                     diag.notes.push(note.clone());
                 }
             }
+            // The invocations that produced the code, innermost first, as
+            // rustc's "in this macro invocation".
+            let mut id = primary.expansion;
+            while let Some((call, name)) = self.expansions.get((id as usize).wrapping_sub(1)) {
+                let message = format!("in this invocation of `{name}!`");
+                if !diag
+                    .labels
+                    .iter()
+                    .any(|l| l.span == *call && l.message == message)
+                {
+                    diag = diag.label(*call, message);
+                }
+                // A call was written before the expansion it makes.
+                if call.expansion >= id {
+                    break;
+                }
+                id = call.expansion;
+            }
         }
         let diag = match &mut self.lints {
             Some(levels) => match levels.apply(diag) {
@@ -446,6 +478,13 @@ impl DiagnosticSink {
     /// lies inside `region`.
     pub fn note_inside(&mut self, region: Span, note: impl Into<String>) {
         self.regions.push((region, note.into()));
+    }
+
+    /// Record the next macro expansion, the call at `call` to the macro
+    /// `name`; code it generates carries the returned [`Span::expansion`].
+    pub fn record_expansion(&mut self, call: Span, name: impl Into<String>) -> u32 {
+        self.expansions.push((call, name.into()));
+        self.expansions.len() as u32
     }
 
     /// Apply lint levels from the command line and the source's directives
@@ -684,9 +723,12 @@ pub mod codes {
     pub const NON_EXHAUSTIVE_MATCH_VALUE: &str = "E-P039";
     /// The retired apostrophe attribute accessor; attributes now use `::`.
     pub const RETIRED_ATTRIBUTE_ACCESS: &str = "E-P041";
-    /// The retired postfix array type `T[N]`; arrays are `[T; N]`, and a
-    /// vector's bounds go in angle brackets (`unsigned<8>`, not `unsigned[8]`).
+    /// Postfix array types now use `[T; N]`, or `Family<N>` for vector bounds.
     pub const RETIRED_ARRAY_SUFFIX: &str = "E-P042";
+    /// Vector-family syntax (`Word<8>`) on a struct that does not declare
+    /// `#[vector]`, or `#[vector]` on a declaration that is not a newtype
+    /// over an array.
+    pub const VECTOR_FAMILY: &str = "E-P043";
 
     // Warnings
     // W-P001 retired: parallel drivers are legal when their type implements
@@ -706,12 +748,10 @@ pub mod codes {
     /// A match that does not cover every value of the
     /// scrutinee's type and has no wildcard arm.
     pub const NON_EXHAUSTIVE_MATCH: &str = "W-P007";
-    /// A comparison against a metavalue that cannot behave
-    /// as written — `x == 'X'` is never true in `std_logic_1164`, which
-    /// defines no ordinary equality against an unknown.
+    /// An enum-valued operand compared to a bare integer literal, which
+    /// compares its discriminant rather than a source value/variant literal.
     pub const SUSPICIOUS_LOGIC_COMPARE: &str = "W-P008";
-    /// A reset branch that does not put the design in a known
-    /// state, such as one leaving registers undriven.
+    /// A reset checked through an edge helper instead of its asserted level.
     pub const SUSPICIOUS_RESET: &str = "W-P009";
     /// A combinational cycle with no register in it, which has
     /// no settled value and makes the delta-cycle loop oscillate.
@@ -748,7 +788,7 @@ pub mod codes {
     /// construction and no port write reaches: it is built, and simulates on
     /// its default inputs.
     pub const UNWIRED_INSTANCE: &str = "W-P021";
-    /// Retired: `unsigned[8]` for `unsigned<8>` is now [`RETIRED_ARRAY_SUFFIX`].
+    /// Retired: vector bounds in square brackets now produce E-P042.
     /// Kept so the `deprecated_syntax` lint name still parses.
     pub const DEPRECATED_SYNTAX: &str = "W-P022";
     }

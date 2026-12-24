@@ -1,6 +1,87 @@
 use super::*;
 
 #[test]
+fn storage_events_fit_boolean_layouts_without_inheriting_storage_width() {
+    let span = Span::new(siox::diag::FileId(0), 0..1);
+    let mut design = Design {
+        process_ir: ProcessIr {
+            storages: vec![siox::ir::ProcessStorage {
+                id: ProcessStorageId(0),
+                owner: siox::elab::InstanceId(0),
+                name: "counter".into(),
+                source: None,
+                span,
+                ty: Some(siox::types::Ty::Integer),
+                layout: Some(SourceLayout {
+                    span,
+                    kind: LayoutKind::Scalar {
+                        width: 64,
+                        domain: siox::ir::ScalarDomain::Integer,
+                        nominal: None,
+                        owner: None,
+                        value_range: None,
+                    },
+                }),
+                initializer: None,
+                bindings: Vec::new(),
+            }],
+            values: vec![ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::StorageState {
+                    storage: ProcessStorageId(0),
+                    state: ProcessSignalState::Event,
+                },
+            }],
+            ..ProcessIr::default()
+        },
+        ..Design::default()
+    };
+    let layout = |width| SourceLayout {
+        span,
+        kind: LayoutKind::Scalar {
+            width,
+            domain: siox::ir::ScalarDomain::Enum("Condition".into()),
+            nominal: Some("Condition".into()),
+            owner: None,
+            value_range: None,
+        },
+    };
+    let supported = supported_process_values(&design);
+    assert!(supported[0], "the arena already supports this event value");
+    assert!(process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(1),
+        &supported
+    ));
+    assert!(!process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(2),
+        &supported
+    ));
+    design.process_ir.values[0].bit_width = Some(2);
+    let supported = supported_process_values(&design);
+    assert!(!process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(1),
+        &supported
+    ));
+    design.process_ir.values[0].bit_width = Some(1);
+    design.process_ir.storages.clear();
+    let supported = supported_process_values(&design);
+    assert!(!process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(1),
+        &supported
+    ));
+}
+
+#[test]
 #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
 fn string_return_boundary_preserves_array_types_and_payload_widths() {
     use siox::ir::{ProcessValueInline, ScalarDomain};
@@ -32,6 +113,7 @@ fn string_return_boundary_preserves_array_types_and_payload_widths() {
                         width: 32,
                         domain: ScalarDomain::Character,
                         nominal: Some("Char".into()),
+                        owner: None,
                         value_range: None,
                     },
                 }),
@@ -239,6 +321,8 @@ fn shared_return_boundary_preserves_canonical_bits() {
             kind: LayoutKind::Struct {
                 name: "Pair".into(),
                 view: None,
+                owner: None,
+                overlay: false,
                 fields: fields
                     .into_iter()
                     .enumerate()
@@ -251,6 +335,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
                                 width,
                                 domain,
                                 nominal: None,
+                                owner: None,
                                 value_range: None,
                             },
                         },
@@ -433,6 +518,8 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                     kind: siox::ir::LayoutKind::Struct {
                         name: "Bundle".into(),
                         view: None,
+                        owner: None,
+                        overlay: false,
                         fields: ["used", "unused"]
                             .into_iter()
                             .map(|name| siox::ir::LayoutField {
@@ -444,6 +531,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                                         width: 64,
                                         domain: siox::ir::ScalarDomain::Integer,
                                         nominal: None,
+                                        owner: None,
                                         value_range: None,
                                     },
                                 },
@@ -726,6 +814,8 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
         kind: LayoutKind::Struct {
             name: "FixtureRecord".into(),
             view: None,
+            owner: None,
+            overlay: false,
             fields: vec![
                 siox::ir::LayoutField {
                     name: "count".into(),
@@ -736,6 +826,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                             width: 64,
                             domain: siox::ir::ScalarDomain::Integer,
                             nominal: None,
+                            owner: None,
                             value_range: None,
                         },
                     },
@@ -753,12 +844,15 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                                     width,
                                     field: 1,
                                     family: "FixtureWord".into(),
+                                    owner: None,
+                                    signed: false,
                                     range: Some(LayoutRange {
                                         left: i64::from(width) - 1,
                                         right: 0,
                                     }),
                                     element_enum: Some("FixtureElement".into()),
                                     element: None,
+                                    element_owner: None,
                                 },
                             }),
                         },
@@ -856,12 +950,15 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
             width: 128,
             field: 1,
             family: "FixtureWord".into(),
+            owner: None,
+            signed: false,
             range: Some(LayoutRange {
                 left: 127,
                 right: 0,
             }),
             element_enum: Some("FixtureElement".into()),
             element: None,
+            element_owner: None,
         },
     };
     let sites = HashMap::new();
@@ -1114,6 +1211,7 @@ fn branch_cache_retains_values_not_replaced_keys_or_invalidated_reads() {
             width: 64,
             domain: siox::ir::ScalarDomain::Integer,
             nominal: None,
+            owner: None,
             value_range: None,
         },
     };

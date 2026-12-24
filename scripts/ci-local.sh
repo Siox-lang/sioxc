@@ -17,6 +17,8 @@ pin=$(grep -oE 'rust-toolchain@[0-9]+\.[0-9]+(\.[0-9]+)?' \
     "$(dirname "$0")/../.github/workflows/ci.yml" | head -1 | cut -d@ -f2)
 if [ -n "$pin" ] && rustup toolchain list 2>/dev/null | grep -q "^${pin}-"; then
     cargo=(cargo "+$pin")
+    # The test and corpus scripts call plain `cargo`; keep them on the pin.
+    export RUSTUP_TOOLCHAIN="$pin"
 else
     cargo=(cargo)
     echo "warning: CI pins Rust ${pin:-<unknown>}; this run uses the default" \
@@ -101,6 +103,7 @@ step() {
     return 1
 }
 step "fmt"                       "${cargo[@]}" fmt --all --check
+step "registry ratchet"          python3 "$(dirname "$0")/check_registries.py"
 step "diagnostic runners"        python3 -m unittest discover -s "$(dirname "$0")" -p '*_test.py' -v
 step "Phase 1 example artifacts" python3 "$(dirname "$0")/check-phase1-examples.py" "$corpus"
 step "check (frontend only)"     "${cargo[@]}" check --locked --no-default-features --lib
@@ -110,8 +113,9 @@ step "clippy (frontend only)"    "${cargo[@]}" clippy --locked --no-default-feat
 # code that is no longer in the tree — a green line for a red run.
 built=0
 step "build" "${cargo[@]}" build --locked && built=1
-step "test"                      "${cargo[@]}" test --locked
-step "test (bitpack)"            "${cargo[@]}" test --locked --features bitpack
+# Test binaries run several at a time (scripts/test-parallel.sh).
+step "test"                      bash "$(dirname "$0")/test-parallel.sh" --locked
+step "test (bitpack)"            bash "$(dirname "$0")/test-parallel.sh" --locked --features bitpack
 step "clippy (all targets)"      "${cargo[@]}" clippy --locked --all-targets --all-features -- -D warnings
 if [ "$built" = 1 ]; then
     step "corpus"                bash "$(dirname "$0")/test-corpus.sh" "$corpus"

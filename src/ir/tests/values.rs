@@ -2,6 +2,174 @@
 
 use super::*;
 
+#[test]
+fn constant_storage_queries_use_each_declared_layout() {
+    let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
+    let values = [
+        ProcessValue {
+            span,
+            ty: None,
+            bit_width: None,
+            kind: ProcessValueKind::Number(ProcessNumber::Integer(vec![u64::MAX])),
+        },
+        ProcessValue {
+            span,
+            ty: None,
+            bit_width: None,
+            kind: ProcessValueKind::Number(ProcessNumber::Integer(vec![1])),
+        },
+        ProcessValue {
+            span,
+            ty: None,
+            bit_width: None,
+            kind: ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::Add,
+                left: ProcessValueId(0),
+                right: ProcessValueId(1),
+            },
+        },
+        ProcessValue {
+            span,
+            ty: None,
+            bit_width: None,
+            kind: ProcessValueKind::RawResize {
+                operand: ProcessValueId(2),
+            },
+        },
+    ];
+    for (domain, expected) in [(ScalarDomain::Bits, Some(0)), (ScalarDomain::Natural, None)] {
+        let layouts = [
+            None,
+            None,
+            None,
+            Some(SourceLayout {
+                span,
+                kind: LayoutKind::Scalar {
+                    width: 64,
+                    domain,
+                    nominal: None,
+                    owner: None,
+                    value_range: None,
+                },
+            }),
+        ];
+        assert_eq!(
+            arena_constant_integer_with_layouts(ProcessValueId(3), &values, &layouts),
+            expected
+        );
+    }
+    let values = [
+        values[0].clone(),
+        ProcessValue {
+            span,
+            ty: None,
+            bit_width: None,
+            kind: ProcessValueKind::RawResize {
+                operand: ProcessValueId(0),
+            },
+        },
+    ];
+    for width in [1, 3, 8, 64, 81, 128, 257] {
+        let layouts = [
+            None,
+            Some(SourceLayout {
+                span,
+                kind: LayoutKind::Packed {
+                    width,
+                    field: 1,
+                    family: "UserWord".to_string(),
+                    owner: None,
+                    signed: false,
+                    range: None,
+                    element_enum: None,
+                    element: None,
+                    element_owner: None,
+                },
+            }),
+        ];
+        let expected = if width < 64 {
+            (1u64 << width) - 1
+        } else {
+            u64::MAX
+        };
+        assert_eq!(
+            arena_constant_integer_with_layouts(ProcessValueId(1), &values, &layouts),
+            Some(i128::from(expected)),
+            "width={width}"
+        );
+    }
+    let mut values = values;
+    values[1].ty = Some(crate::types::Ty::Integer);
+    assert_eq!(arena_constant_integer(ProcessValueId(1), &values), Some(-1));
+    let layouts = [
+        None,
+        Some(SourceLayout {
+            span,
+            kind: LayoutKind::Scalar {
+                width: 64,
+                domain: ScalarDomain::Integer,
+                nominal: None,
+                owner: None,
+                value_range: Some((0, 7)),
+            },
+        }),
+    ];
+    assert_eq!(
+        arena_constant_integer_with_layouts(ProcessValueId(1), &values, &layouts),
+        None,
+        "a ranged numeric cannot silently narrow an out-of-range value"
+    );
+}
+
+#[test]
+fn narrow_constant_queries_never_wrap_wide_words_into_small_values() {
+    let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
+    let mut padded = vec![0; 128];
+    padded[0] = 17;
+    for (words, expected) in [
+        (vec![1, 0, 1], None),
+        (vec![0, u64::MAX], None),
+        (vec![0, 0, 0, 1], None),
+        (vec![0, 1u64 << 63], None),
+        (vec![u64::MAX, i64::MAX as u64], Some(i128::MAX)),
+        (padded, Some(17)),
+    ] {
+        let value = ProcessValue {
+            span,
+            ty: None,
+            bit_width: None,
+            kind: ProcessValueKind::Number(ProcessNumber::Integer(words)),
+        };
+        assert_eq!(
+            arena_constant_integer(ProcessValueId(0), &[value]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn kernel_number_queries_keep_sign_without_reinterpreting_raw_words() {
+    for integer in [-2i64, i64::MIN, i64::MAX] {
+        for typed in [false, true] {
+            let value = ProcessValue {
+                span: crate::diag::Span::new(crate::diag::FileId(0), 0..1),
+                ty: typed.then_some(crate::types::Ty::Integer),
+                bit_width: crate::types::Ty::Integer.bit_width(),
+                kind: ProcessValueKind::Number(ProcessNumber::Integer(vec![integer as u64])),
+            };
+            let expected = if typed {
+                i128::from(integer)
+            } else {
+                i128::from(integer as u64)
+            };
+            assert_eq!(
+                arena_constant_integer(ProcessValueId(0), &[value]),
+                Some(expected)
+            );
+        }
+    }
+}
+
 /// `{ ..base, .z = 7 }` copied one value per *top-level* field, so a field
 /// holding a struct read as a scalar (Unknown) and every leaf under it was
 /// silently dropped — the spread carried over nothing nested.
@@ -265,19 +433,24 @@ fn wide_metavalue_initializers_have_no_element_limit() {
     );
 }
 
-/// Constant evaluation is best-effort and must never let host integer
-/// overflow abort the compiler. The exact expression remains available to
-/// arbitrary-width lowering even when it does not fit the narrow
-/// elaboration evaluator.
+/// Constant evaluation must never let host integer overflow abort the
+/// compiler. An `integer` is a 64-bit mathematical number whose overflow is
+/// an error (only `unsigned`/`signed` wrap): `1 << 64` is reported at the
+/// constant, not folded.
 #[test]
 fn overflowing_narrow_constant_evaluation_does_not_panic() {
-    let design = lower_src(
+    let diags = lower_diags(
         "module m;\n\
              const FAR: integer = 1 << 64;\n\
              entity E { y: unsigned<128> out, }\n\
              impl E { y = FAR; }\n",
     );
-    assert!(written_to(&design, "E.y").is_some());
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.contains("E-P021") && d.contains("`FAR` overflows its type `integer`")),
+        "{diags:?}"
+    );
 }
 
 #[test]

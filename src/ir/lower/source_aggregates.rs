@@ -16,14 +16,10 @@ impl Lowering<'_> {
             range: Some(range), ..
         } = &layout.kind
         {
-            if let Some(values) = self
-                .free_fns
-                .constant_expr_key(expression)
-                .and_then(|key| self.const_arrays.get(&key))
-            {
+            if let Some(table) = self.const_array_for(expression) {
                 let fields = loop_range(range.left, range.right)
                     .into_iter()
-                    .zip(values)
+                    .zip(&table.values)
                     .map(|(index, value)| (format!("[{index}]"), value.clone()))
                     .collect();
                 return self.bind_value_layout(
@@ -39,10 +35,8 @@ impl Lowering<'_> {
                 Some(Ok(values)) if layout.composite_element().is_some() => Some(values),
                 _ => None,
             };
-            let constant = self
-                .free_fns
-                .constant_expr_key(expression)
-                .and_then(|key| self.const_arrays.get(&key))
+            let constant = (self.const_array_for(expression))
+                .map(|table| &table.values)
                 .or(part.as_ref());
             if let Some(values) = constant {
                 let span = ast::expr_span(expression);
@@ -96,11 +90,11 @@ impl Lowering<'_> {
                 LayoutKind::Packed {
                     width,
                     field: field @ 2..,
-                    element_enum: Some(element),
+                    element_enum: Some(_),
                     ..
                 },
             ) => {
-                let codes = self.literal_codes(expression, element, width / field);
+                let codes = self.literal_codes(expression, layout, width / field);
                 let words = words_const(crate::ir::storage::joined(&codes, *field));
                 self.bind_value_layout(
                     Val::Scalar(words),
@@ -112,11 +106,11 @@ impl Lowering<'_> {
                 ast::Expr::Concat { parts, span },
                 LayoutKind::Packed {
                     field: field @ 2..,
-                    element_enum: Some(element),
+                    element_enum: Some(_),
                     ..
                 },
             ) => {
-                let value = self.packed_concat(parts, env, element, *field, *span);
+                let value = self.packed_concat(parts, env, layout, *field, *span);
                 self.bind_value_layout(Val::Scalar(value), layout.clone(), *span)
             }
             (ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. }, LayoutKind::Packed { .. }) => {
@@ -140,12 +134,13 @@ impl Lowering<'_> {
                     family,
                     width,
                     field,
-                    element_enum: Some(element),
+                    element_enum: Some(_),
                     ..
                 },
             ) if family.is_empty() => {
                 let element = self
-                    .named_source_layout(element, *span)
+                    .element_owner(layout)
+                    .and_then(|element| self.named_source_layout((element, None), *span))
                     .filter(|_| elems.len() == (width / field) as usize);
                 let value = match element {
                     Some(element) => self.packed_literal(elems, env, &element, *span),
@@ -378,8 +373,13 @@ impl Lowering<'_> {
                                 && !has_open_parameter(source)
                                 && !matches!(source.kind, LayoutKind::Array { range: None, .. })
                         }) {
-                        Some(source) => reindex_aggregate_value(value, &source, layout)
-                            .unwrap_or(Val::Scalar(Expr::Unknown)),
+                        // A constant keeps a packed array's elements apart.
+                        Some(source) => {
+                            let span = ast::expr_span(expression);
+                            let value = self.fit_packed_leaves(value, &source, span);
+                            reindex_aggregate_value(value, &source, layout)
+                                .unwrap_or(Val::Scalar(Expr::Unknown))
+                        }
                         None => value,
                     };
                     self.bind_value_layout(value, layout.clone(), ast::expr_span(expression))
@@ -409,7 +409,9 @@ impl Lowering<'_> {
         // `v = [a, b]`, `v = Vector<..>([a, b])` on a newtype over an array
         // store the array in its position: `v.0 = [a, b]`. The literal lowers
         // unconverted, as it does inside its own `into`.
-        if let Some(LayoutKind::Struct { name, .. }) = self
+        if let Some(LayoutKind::Struct {
+            owner: Some(owner), ..
+        }) = self
             .folded_elem_path(target)
             .or_else(|| expr_path(target))
             .and_then(|path| self.persisted_layout(&path))
@@ -421,7 +423,9 @@ impl Lowering<'_> {
                     value: Some(array),
                     ..
                 }],
-            ) = self.newtype_array_args(name, value).as_deref()
+            ) = self
+                .newtype_array_args((owner.1.unwrap_or(owner.0), None), value)
+                .as_deref()
             {
                 let at = ast::expr_span(target);
                 let position = ast::Expr::Field {
@@ -664,24 +668,30 @@ impl Lowering<'_> {
     ) -> Expr {
         match self.lower_shaped_source(value, env, layout) {
             Val::Scalar(value) => {
-                self.resolve_char_literal(Self::source_layout_family(layout).as_deref(), value)
+                self.resolve_char_literal(self.source_layout_family(layout), value)
             }
             Val::Fields(_) => Expr::Unknown,
         }
     }
 
     /// The codes a string (`"10XZ"`) or a bit string (`x"A5"`) names as `count`
-    /// values of `element`, the first one first.
-    fn literal_codes(&self, literal: &ast::Expr, element: &str, count: u32) -> Vec<u64> {
+    /// elements of the packed `layout`, the first one first.
+    fn literal_codes(&self, literal: &ast::Expr, layout: &SourceLayout, count: u32) -> Vec<u64> {
+        let element = self.element_owner(layout);
         let mut codes: Vec<u64> = match literal {
             ast::Expr::StrLit { text, .. } => text
                 .chars()
-                .map(|ch| self.char_disc(ch, element).unwrap_or(0))
+                .map(|ch| {
+                    element
+                        .and_then(|element| self.char_disc_of(ch, (element, None)))
+                        .unwrap_or(0)
+                })
                 .collect(),
             _ => {
                 let words = self.bit_string_words(literal).map(|words| words.0);
                 let words = words.unwrap_or_default();
-                let encoding = self.logic_encoding(element);
+                let key = element.and_then(|element| self.free_fns.enum_id_key(element));
+                let encoding = key.and_then(|key| self.logic_encoding(&key));
                 let bit = |at: u32| {
                     let word = words.get(at as usize / 64).copied().unwrap_or(0);
                     let one = word >> (at % 64) & 1 == 1;
@@ -695,16 +705,19 @@ impl Lowering<'_> {
         codes
     }
 
-    /// `{a, b}` as an array of `element`s: each part is one, or an array.
+    /// `{a, b}` as the packed array `layout`: each part is an element, or an array.
     fn packed_concat(
         &self,
         parts: &[ast::Expr],
         env: &HashMap<String, Val>,
-        element: &str,
+        layout: &SourceLayout,
         field: u32,
         span: crate::diag::Span,
     ) -> Expr {
-        let Some(element) = self.named_source_layout(element, span) else {
+        let Some(element) = self
+            .element_owner(layout)
+            .and_then(|element| self.named_source_layout((element, None), span))
+        else {
             return Expr::Unknown;
         };
         let part = |part| {
@@ -793,10 +806,7 @@ impl Lowering<'_> {
         expression: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Expr> {
-        let constant = || {
-            let key = self.free_fns.constant_expr_key(expression)?;
-            self.const_arrays.get(&key)
-        };
+        let constant = || self.const_array_for(expression);
         let literal = matches!(
             expression,
             ast::Expr::Array { .. }
@@ -822,13 +832,12 @@ impl Lowering<'_> {
         let crate::types::Ty::Named(element, ..) = elem.as_ref() else {
             return None;
         };
-        let element = self.free_fns.nominal_type_key(*element)?;
-        let element = self.named_source_layout(&element, span)?;
+        let element = self.named_source_layout(self.free_fns.impl_owner_of(*element), span)?;
         let range = crate::ir::LayoutRange {
             left: 0,
             right: i64::from(*len) - 1,
         };
-        let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+        let holds = crate::ir::storage::codes_held(&self.out.logic_encodings);
         let layout = SourceLayout::array(span, Some(range), element, &holds);
         // Anything else of one-bit elements is worked out on their bits.
         let array = matches!(expression, ast::Expr::Array { .. }) || constant().is_some();
@@ -846,14 +855,16 @@ impl Lowering<'_> {
     /// layout as a stored value is: its leaves by suffix (`[1][0]`, `.arr[1]`).
     /// `leaves` are the port's `(name, signal, direction)`, named from `port`.
     /// Only one level of struct or array literal was matched, and a nested
-    /// one drove nothing (#355).
+    /// one drove nothing (#355). Any other value that is not a signal path
+    /// (`.x = a.transpose().apply(v)`) is shaped the same way; only literals
+    /// were, and a call result left the port at its default.
     pub(super) fn port_literal_leaves(
         &self,
         value: &ast::Expr,
         leaves: &[(String, SignalId, Option<ast::Direction>)],
         port: &str,
     ) -> Option<HashMap<String, Expr>> {
-        if !matches!(value, ast::Expr::Construct { .. } | ast::Expr::Array { .. }) {
+        if matches!(value, ast::Expr::Path(_)) {
             return None;
         }
         let (name, signal, _) = leaves.first()?;
@@ -1123,6 +1134,7 @@ mod tests {
                 width: 8,
                 domain: ScalarDomain::Bits,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         }

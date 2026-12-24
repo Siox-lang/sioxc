@@ -21,8 +21,13 @@ use std::numeric::{Overflow, Rounding};
 // the nearest step and saturates, VHDL's `resize` defaults. Inside these impls the operands read as
 // kernel words: `self * rhs` is the full product, which the shift by the
 // fraction width brings back to the format before it is stored.
+#[vector]
 pub struct ufixed<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
+#[vector]
 pub struct sfixed<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
+// The fixed-point rung of the numeric promotion ladder (spec 3.17).
+attr lang for ufixed = "unsigned_fixed";
+attr lang for sfixed = "signed_fixed";
 
 // --- ufixed ------------------------------------------------------------------
 

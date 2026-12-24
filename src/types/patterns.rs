@@ -39,14 +39,14 @@ impl<'a> Checker<'a> {
         if width == 0 || width > 127 {
             return None;
         }
-        match family.as_deref().map(|name| self.key_leaf(name)) {
-            Some("signed") => {
+        match numeric_rung(self.resolved, (*family)?)? {
+            (1, true) => {
                 let half = 1i128 << (width - 1);
                 Some((-half, half - 1))
             }
             // `2^width - 1` without the shift into the sign bit, which
             // overflowed at 127 bits (#409).
-            Some("unsigned") => Some((0, i128::MAX >> (127 - width))),
+            (1, false) => Some((0, i128::MAX >> (127 - width))),
             _ => None,
         }
     }
@@ -245,24 +245,30 @@ impl<'a> Checker<'a> {
                     self.ty_display(ty)
                 ),
             ),
-            Pattern::Path(path) if path.segments.len() == 2 => {
-                let qualifier = &path.segments[0];
+            Pattern::Path(path)
+                if path.segments.len() >= 2
+                    && (path.segments.len() == 2
+                        || self.declarations.enum_owner(path).is_some()) =>
+            {
+                let qualifier = &path.segments[path.segments.len() - 2];
+                let variant = path.segments.last().unwrap();
                 let qualifier_key = self
-                    .ident_key(qualifier)
+                    .declarations
+                    .enum_owner(path)
+                    .and_then(|id| self.definition_key(id))
+                    .or_else(|| self.ident_key(qualifier))
                     .unwrap_or_else(|| qualifier.text.clone());
-                // `true`/`false` desugar to `Bool::…` with one span for both
-                // segments, so the qualifier resolves as the variant (#256).
-                let desugared = qualifier.span == path.span;
+                if path.is_boolean_literal() && self.resolved.enum_owner(path).is_none() {
+                    return; // Resolution already diagnosed the missing provider/variant.
+                }
                 match self.enum_operand_name(ty) {
                     Some(expected) if qualifier_key == expected => {}
-                    Some(expected)
-                        if desugared && expected.rsplit("::").next() == Some(qualifier.text.as_str()) => {}
                     Some(expected) => self.error_with_help(
                         codes::TYPE_MISMATCH,
                         path.span,
                         format!(
                             "pattern `{}` belongs to enum `{}`, but the matched value is `{expected}`",
-                            path.segments[1].text, qualifier.text
+                            variant.text, qualifier_key
                         ),
                         format!(
                             "use a `{}::…` variant in this match",
@@ -274,14 +280,14 @@ impl<'a> Checker<'a> {
                         path.span,
                         format!(
                             "enum pattern `{}::{}` cannot match a {} value",
-                            qualifier.text,
-                            path.segments[1].text,
+                            qualifier_key,
+                            variant.text,
                             self.ty_display(ty)
                         ),
                     ),
                 }
             }
-            // Bare/deeper paths receive their spelling diagnostic from
+            // Bare/unresolved deeper paths receive their spelling diagnostic from
             // `check_pattern_form`; avoid adding a dependent type error.
             Pattern::Path(_) => {}
             Pattern::Range { span, .. } => {
@@ -315,9 +321,7 @@ impl<'a> Checker<'a> {
                             ..
                         }
                     )
-                    || self
-                        .type_kind_name(ty)
-                        .is_some_and(|name| self.has_impl("Ord", &name));
+                    || self.implements_role(ty, "ord");
                 if !ordered {
                     self.error(
                         codes::TYPE_MISMATCH,
@@ -399,16 +403,14 @@ impl<'a> Checker<'a> {
         if matches!(ty, Ty::Char) {
             return;
         }
-        let variants = match ty {
-            Ty::Named(id, ..) => self
-                .definition_key(*id)
-                .and_then(|name| self.enum_variants.get(&name).map(|v| (name, v.clone()))),
+        let enum_name = match ty {
+            Ty::Named(id, _) if self.is_enum_ty(ty) => self.definition_key(*id),
             _ => None,
         };
         let mut bad: Vec<(char, Span)> = Vec::new();
         collect_char_patterns(pattern, &mut bad);
         for (ch, span) in bad {
-            match &variants {
+            match &enum_name {
                 None => self.error(
                     codes::TYPE_MISMATCH,
                     span,
@@ -416,8 +418,8 @@ impl<'a> Checker<'a> {
                      through an encoding table (std::text)"
                         .to_string(),
                 ),
-                Some((name, vs)) if !vs.iter().any(|v| v == &format!("'{ch}'")) => self
-                    .error_with_help(
+                Some(name) if !matches!(ty, Ty::Named(id, _) if self.enum_has_char_variant(*id, ch)) => {
+                    self.error_with_help(
                         codes::INVALID_PATTERN,
                         span,
                         format!("`'{ch}'` is not a variant of enum `{name}`"),
@@ -425,7 +427,8 @@ impl<'a> Checker<'a> {
                             "`{name}` names its variants without quotes; a character pattern \
                              only matches an enum declared with character literals, like `Logic`"
                         ),
-                    ),
+                    )
+                }
                 Some(_) => {}
             }
         }
@@ -467,7 +470,7 @@ impl<'a> Checker<'a> {
             self.check_pattern_bounds(&ty, &arm.pattern, sym);
         }
         self.check_char_patterns(&ty, arms);
-        let Ty::Named(id, ..) = ty else {
+        let Ty::Named(id, _) = ty else {
             // A numeric scrutinee has a domain rather than a variant list.
             // Only enums were ever checked, so `match s { 0 => .. }` on an
             // `unsigned<2>` passed silently while the same hole over an enum
@@ -478,7 +481,7 @@ impl<'a> Checker<'a> {
         let Some(enum_name) = self.definition_key(id) else {
             return;
         };
-        let Some(variants) = self.enum_variants.get(&enum_name).cloned() else {
+        let Some(variants) = self.enum_member_names(id) else {
             return;
         };
 
@@ -493,8 +496,8 @@ impl<'a> Checker<'a> {
             covered.extend(vars);
         }
         let missing: Vec<String> = variants
-            .into_iter()
-            .filter(|v| !covered.contains(v.as_str()))
+            .filter(|v| !covered.contains(*v))
+            .map(str::to_owned)
             .collect();
         // Every variant is named: a target every arm assigns is no latch.
         if missing.is_empty() {
@@ -537,7 +540,9 @@ impl<'a> Checker<'a> {
                         ),
                 );
             }
-            Pattern::Path(path) if path.segments.len() != 2 => {
+            Pattern::Path(path)
+                if path.segments.len() != 2 && self.declarations.enum_owner(path).is_none() =>
+            {
                 self.sink.emit(
                     Diagnostic::error("an enum pattern must be written as `Type::Variant`")
                         .with_code(codes::INVALID_PATTERN)
@@ -711,152 +716,15 @@ impl<'a> Checker<'a> {
 
     /// The variant names of an enum type, `'0'`-quoted for a character enum.
     fn enum_variant_names(&self, ty: &Ty) -> Option<Vec<String>> {
-        let Ty::Named(id, ..) = ty else { return None };
-        self.enum_variants.get(&self.definition_key(*id)?).cloned()
+        let Ty::Named(id, _) = ty else { return None };
+        Some(self.enum_member_names(*id)?.map(str::to_owned).collect())
     }
 
     /// An integer constant expression's value: literals, named constants and
     /// integer arithmetic over them. Anything else (a signal, a typed
     /// literal, an overflow) is unknown.
     pub(super) fn const_int(&self, e: &Expr) -> Option<i128> {
-        self.const_int_at(e, 0)
-    }
-
-    fn const_int_at(&self, e: &Expr, depth: u8) -> Option<i128> {
-        // A constant defined through itself is a resolve error; stop anyway.
-        if depth > 32 {
-            return None;
-        }
-        match e {
-            Expr::Int { text, .. } => unsigned_lit_text(text).map(i128::from),
-            Expr::Unary {
-                op: UnOp::Neg, rhs, ..
-            } => self.const_int_at(rhs, depth + 1)?.checked_neg(),
-            Expr::Binary { op, lhs, rhs, .. } => {
-                let (a, b) = (
-                    self.const_int_at(lhs, depth + 1)?,
-                    self.const_int_at(rhs, depth + 1)?,
-                );
-                match op {
-                    BinOp::Add => a.checked_add(b),
-                    BinOp::Sub => a.checked_sub(b),
-                    BinOp::Mul => a.checked_mul(b),
-                    BinOp::Div => a.checked_div(b),
-                    BinOp::Rem => a.checked_rem(b),
-                    BinOp::Shl => a.checked_shl(u32::try_from(b).ok()?),
-                    BinOp::Shr => a.checked_shr(u32::try_from(b).ok()?),
-                    _ => None,
-                }
-            }
-            Expr::Path(p) => {
-                let id = self.const_def(p)?;
-                self.const_int_at(self.const_values.get(&id)?, depth + 1)
-            }
-            // `WIDTHS[0]` of a constant array and `CFG.width` of a constant
-            // struct are constants too: as widths they read as unknown and
-            // left the design parametric (#459).
-            Expr::Index { base, index, .. } => {
-                let Expr::Array { elems, .. } = self.const_aggregate(base, depth + 1)? else {
-                    return None;
-                };
-                let position = usize::try_from(self.const_int_at(index, depth + 1)?).ok()?;
-                self.const_int_at(elems.get(position)?, depth + 1)
-            }
-            Expr::Field { base, field, .. } => {
-                let Expr::Construct { args, .. } = self.const_aggregate(base, depth + 1)? else {
-                    return None;
-                };
-                let value = args
-                    .iter()
-                    .find(|arg| {
-                        arg.field
-                            .as_ref()
-                            .is_some_and(|name| name.text == field.text)
-                    })?
-                    .value
-                    .as_ref()?;
-                self.const_int_at(value, depth + 1)
-            }
-            // `integer(State::Done)` is the number the source declares.
-            Expr::Call { callee, args, .. } => match (callee.as_ref(), args.as_slice()) {
-                (Expr::Path(target), [value]) if matches!(target.segments.as_slice(), [name] if name.text == "integer") => {
-                    self.variant_number(value, depth + 1)
-                        .or_else(|| self.const_int_at(value, depth + 1))
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// The number of the variant that `e` names, itself or as a constant,
-    /// unless an `impl From` of its enum says what `integer(e)` is.
-    fn variant_number(&self, e: &Expr, depth: u8) -> Option<i128> {
-        if depth > 32 {
-            return None;
-        }
-        let Expr::Path(path) = e else {
-            return None;
-        };
-        if let Some(constant) = self.const_def(path) {
-            return self.variant_number(self.const_values.get(&constant)?, depth + 1);
-        }
-        let variant = self.resolved.def(self.resolved.resolved(path.span)?)?;
-        if variant.kind != DefKind::EnumVariant {
-            return None;
-        }
-        let key = self.definition_key(variant.parent?)?;
-        if (self.conversion_sigs).contains(&("integer".to_string(), key.clone())) {
-            return None;
-        }
-        let names = self.own_variants.get(&key)?;
-        let mut number = -1i128;
-        for (name, written) in names.iter().zip(self.own_numbers.get(&key)?) {
-            number = match written {
-                Some(value) => {
-                    Self::fit_literal(value).or_else(|| self.const_int_at(value, depth + 1))?
-                }
-                None => number.checked_add(1)?,
-            };
-            if *name == variant.name {
-                return Some(number);
-            }
-        }
-        None
-    }
-
-    /// The literal a constant aggregate is declared with, through nested
-    /// projections (`TABLE[1]`, `CFG.inner`).
-    fn const_aggregate<'e>(&'e self, e: &'e Expr, depth: u8) -> Option<&'e Expr> {
-        if depth > 32 {
-            return None;
-        }
-        match e {
-            Expr::Path(p) => {
-                let id = self.const_def(p)?;
-                self.const_values.get(&id)
-            }
-            Expr::Index { base, index, .. } => {
-                let Expr::Array { elems, .. } = self.const_aggregate(base, depth + 1)? else {
-                    return None;
-                };
-                elems.get(usize::try_from(self.const_int_at(index, depth + 1)?).ok()?)
-            }
-            Expr::Field { base, field, .. } => {
-                let Expr::Construct { args, .. } = self.const_aggregate(base, depth + 1)? else {
-                    return None;
-                };
-                args.iter()
-                    .find(|arg| {
-                        arg.field
-                            .as_ref()
-                            .is_some_and(|name| name.text == field.text)
-                    })?
-                    .value
-                    .as_ref()
-            }
-            _ => None,
-        }
+        consteval::evaluate(e, &self.constant_environment(), 0).ok()
     }
 
     /// Append the value ranges a numeric pattern covers, folding constant
@@ -916,7 +784,7 @@ impl<'a> Checker<'a> {
                         None
                     }
                     Pattern::Path(p) if p.segments.len() >= 2 => {
-                        let var = p.segments[1].text.clone();
+                        let var = p.segments.last().unwrap().text.clone();
                         (!seen.insert(var.clone()))
                             .then(|| format!("`{var}` is already matched by an earlier arm"))
                     }
@@ -1023,11 +891,6 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Whether a type implements `Boolean`, so it may be used as a condition.
-    pub(super) fn implements_boolean(&self, name: &str) -> bool {
-        self.has_impl("Boolean", name)
-    }
-
     /// The name a type is keyed by in the trait-impl table (`unsigned<8>` and
     /// `unsigned` share `unsigned`). `Void`/`Error`/array types have no name.
     pub(super) fn type_kind_name(&self, t: &Ty) -> Option<String> {
@@ -1036,11 +899,12 @@ impl<'a> Checker<'a> {
             Ty::Natural => Some("natural".to_string()),
             Ty::Real => Some("real".to_string()),
             Ty::Char => Some("Char".to_string()),
-            Ty::Named(id, ..) => self.definition_key(*id),
+            Ty::Named(id, _) => self.definition_key(*id),
             Ty::Array {
-                family: Some(name), ..
-            } => Some(name.clone()),
-            Ty::Array { .. } | Ty::Tuple(_) | Ty::Void | Ty::Value(_) | Ty::Error => None,
+                family: Some(family),
+                ..
+            } => self.definition_key(*family),
+            Ty::Array { .. } | Ty::Tuple(_) | Ty::Void | Ty::Error => None,
         }
     }
 }
@@ -1095,17 +959,6 @@ fn bit_pattern_width(text: &str) -> Option<u32> {
         .filter(|c| *c != '_')
         .count();
     u32::try_from(count).ok()?.checked_mul(per)
-}
-
-impl Checker<'_> {
-    /// The constant a path names. An impl's own constant is bound in its
-    /// body as a local at the declaration, and that local is the identity
-    /// its value is registered under (#657).
-    pub(super) fn const_def(&self, path: &Path) -> Option<DefId> {
-        let id = self.resolved.resolved(path.span)?;
-        (self.resolved.kind_of(id) == Some(DefKind::Const) || self.const_values.contains_key(&id))
-            .then_some(id)
-    }
 }
 
 /// A tuple type's leaf element types, nested tuples flattened in order.

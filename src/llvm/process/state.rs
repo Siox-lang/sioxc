@@ -602,17 +602,11 @@ pub(super) fn extract_companion_words<'ctx>(
             Some(words) => (words, start),
             None => (*words, 0),
         };
-        let offset = companion_offset(builder, position, part)?;
-        let offset = match start {
-            0 => offset,
-            _ => builder
-                .build_int_sub(
-                    offset,
-                    offset.get_type().const_int(u64::from(start), false),
-                    "pv.meta.offset",
-                )
-                .ok()?,
+        let within = CompanionPart {
+            whole: part.whole - start,
+            ..part
         };
+        let offset = companion_offset(builder, position, within)?;
         let straddle = can_straddle(part.width, 0);
         let bits = read_window(builder, &words, offset, part.width, straddle, true)?;
         Some((bits, part.alone))
@@ -1191,7 +1185,12 @@ pub(super) fn process_storage_state_value<'ctx>(
                 .get(storage.0 as usize)
                 .is_some_and(|storage| {
                     storage.layout.as_ref().map_or_else(
-                        || storage.ty.as_ref().is_some_and(process_type_is_signed),
+                        || {
+                            storage
+                                .ty
+                                .as_ref()
+                                .is_some_and(|ty| process_type_is_signed(design, ty))
+                        },
                         process_layout_is_signed,
                     )
                 });
@@ -1678,6 +1677,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             | ProcessValueKind::Signal { .. }
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
+            | ProcessValueKind::Associated { .. }
             | ProcessValueKind::Default
             | ProcessValueKind::Attribute { .. }
             | ProcessValueKind::Invalid => false,

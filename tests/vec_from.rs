@@ -16,15 +16,19 @@ fn total(v: Vec<integer>) -> integer {
     for x in v { sum = sum + x; }
     return sum;
 }
+fn word_count(v: Vec<String>) -> integer {
+    return v.len();
+}
 #[test] entity Tb {}
 impl Tb { process {
     let v: Vec<integer> = Vec<integer>([1, 2, 3]);
     v.push(4);
     let none: Vec<integer> = [];
     let words: Vec<String> = Vec<String>(["a", "bc"]);
+    let fixed: [String; 2] = ["d", "ef"];
     let rows: Vec<Vec<integer>> = [[1], [2, 3]];
     let w: Vec<integer> = [7];
-    print!("<{} {} {} {} {} {} {}>", v, none.len(), words, rows.len(), rows[1], total(Vec<integer>([5, 6])), w);
+    print!("<{} {} {} {} {} {} {} {}>", v, none.len(), words, rows.len(), rows[1], total(Vec<integer>([5, 6])), w, word_count(Vec<String>(fixed)));
 } }
 "#;
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
@@ -41,7 +45,7 @@ impl Tb { process {
     );
     let out = String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).into_owned();
     assert!(
-        out.contains("<[1, 2, 3, 4] 0 [a, bc] 2 [2, 3] 11 [7]>"),
+        out.contains("<[1, 2, 3, 4] 0 [a, bc] 2 [2, 3] 11 [7] 2>"),
         "{out}"
     );
 }

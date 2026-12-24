@@ -86,6 +86,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
                         width: 8, // A byte for each element's code.
                         domain: ScalarDomain::Enum(name.clone()),
                         nominal: Some(name.clone()),
+                        owner: None,
                         value_range: None,
                     },
                 }),
@@ -98,6 +99,8 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
                 LayoutKind::Struct {
                     name: format!("{name} bit positions"),
                     view: None,
+                    owner: None,
+                    overlay: false,
                     fields: vec![siox::ir::LayoutField {
                         name: "bits".into(),
                         direction: None,

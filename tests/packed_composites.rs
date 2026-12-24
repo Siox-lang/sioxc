@@ -297,6 +297,7 @@ fn an_array_of_vectors_is_one_signal() {
     let source = r#"module t;
 use std::bits::unsigned;
 use std::logic::Bit;
+#[vector]
 struct W([Bit]);
 struct P { pub x: unsigned<3>, pub f: Bit }
 struct B { pub s: Bit, pub r: Bit }

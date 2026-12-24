@@ -11,7 +11,7 @@ use std::process::Command;
 fn run(name: &str, vector: &str, element: &str, body: &str) -> (Vec<String>, usize) {
     let source = format!(
         "module {name};\nuse std::logic::{{Bit, Logic, ClockLike}};\nuse std::bits::unsigned;\n\
-         struct Bits([Bit]);\n{}",
+         #[vector] struct Bits([Bit]);\n{}",
         body.replace("VEC", vector).replace("ELEM", element)
     );
     let form = vector.replace(|c: char| !c.is_alphanumeric(), "");
