@@ -961,3 +961,12 @@ Also from the merge: a constant function may leave a local at its default and
 write a part of one (`let r: [Bit; 70]; r[0] = '1';`), as the stack's constants
 do. Negative enum numbers stay legal, so `ui/enum_phase_values` in the corpus
 needs its two E-P003 lines removed when this lands.
+
+### 2026-12-24 — Claude — elements of a packed array shown by their types
+
+`fix/array-elements-shown`, on top of `feat/enum-backend`, local until the owner
+approves a push. Since an array of vectors or structs is one signal, `{:?}` of
+one whose elements are tuples or structs printed one number, and a waveform
+showed an enum, a `Logic`, a `real` or an array of an enum in an element as the
+bits of its code. Both go by `SourceLayout::composite_element` and the leaf's
+own layout again.

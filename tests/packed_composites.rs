@@ -1170,3 +1170,114 @@ impl T {
         ]
     );
 }
+
+/// An array of tuples or structs prints as its elements, a local of the
+/// testbench and a signal alike; stored as one value, it printed as one
+/// number.
+#[test]
+fn arrays_of_structs_print_their_elements() {
+    let printed = run(
+        "prints",
+        r#"module t;
+use std::bits::unsigned;
+enum K { Idle, Run }
+struct S { pub k: K, pub n: unsigned<4>, pub ks: [K; 2] }
+#[test] entity T {}
+impl T {
+    let sig: [S; 2];
+    run: process {
+        let pairs: [(Logic, Logic); 2] = [('1', '0'), ('Z', '1')];
+        let kinds: [(unsigned<4>, K); 2] = [(3, K::Run), (4, K::Idle)];
+        let nested: [[(K, Logic); 1]; 2] = [[(K::Run, '1')], [(K::Idle, 'X')]];
+        sig[1] = S { .k = K::Run, .n = 8, .ks = [K::Idle, K::Run] };
+        await 1ns;
+        print!("| {:?}", pairs);
+        print!("| {:?}", kinds);
+        print!("| {:?}", nested);
+        print!("| {:?}", sig[1]);
+        print!("| {:?}", [sig[1], sig[1]]);
+    }
+}
+"#,
+    );
+    let s = "S { k: Run, n: 8, ks: [Idle, Run] }";
+    let twice = format!("[{s}, {s}]");
+    let expected = [
+        "[(1, 0), (Z, 1)]",
+        "[(3, Run), (4, Idle)]",
+        "[[(Run, 1)], [(Idle, X)]]",
+        s,
+        &twice,
+    ];
+    assert_eq!(printed, expected);
+}
+
+/// A waveform shows an enum, a `Logic`, a `real` and an array of an enum in
+/// an element of an array of structs as it shows a signal of that type, not
+/// as the bits of its code.
+#[test]
+fn waveforms_show_the_fields_of_elements_by_their_types() {
+    let dir = build(
+        "typed_waves",
+        r#"module t;
+enum K { Idle, Run }
+struct In { pub kind: K, pub mark: Logic }
+struct P { pub on: Bool, pub inner: In, pub r: real, pub ks: [K; 2] }
+entity E { p: [P; 2] in, all: [P; 2] out }
+impl E { all = p; }
+#[test] entity T {}
+impl T {
+    let p: [P; 2] = [
+        { .on = true, .inner = { .kind = K::Run, .mark = 'Z' }, .r = 1.5, .ks = [K::Run, K::Idle] },
+        { .on = false, .inner = { .kind = K::Idle, .mark = '1' }, .r = -2.25, .ks = [K::Idle, K::Run] }
+    ];
+    let all: [P; 2];
+    let e: E = { .p = p, .all = all };
+    run: process { await 1ns; p[1].r = 0.5; await 1ns; }
+}
+"#,
+    );
+    let wave = dir.join("waves.vcd");
+    let status = Command::new(dir.join("test")).arg("-o").arg(&wave).output();
+    assert!(status.unwrap().status.success());
+    let text = std::fs::read_to_string(wave).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    // What the variable at `path` is declared as, and its last value.
+    let shown = |path: &str| {
+        let mut open = Vec::new();
+        let mut found = None;
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.as_slice() {
+                ["$scope", "module", scope, "$end"] => open.push(*scope),
+                ["$upscope", "$end"] => {
+                    open.pop();
+                }
+                ["$var", kind, _, id, name, "$end"]
+                    if format!("{}.{name}", open.join(".")).ends_with(path) =>
+                {
+                    assert!(found.replace((kind.to_string(), *id)).is_none(), "{text}");
+                }
+                _ => {}
+            }
+        }
+        let (kind, id) = found.unwrap_or_else(|| panic!("no {path}: {text}"));
+        let values = text.lines().filter(|line| !line.starts_with('$'));
+        let last = values.filter_map(|line| line.strip_suffix(id)).next_back();
+        format!("{kind} {}", last.unwrap_or("none").trim_end())
+    };
+    for (path, expected) in [
+        ("all[0].on", "string strue"),
+        ("all[0].inner.kind", "string sRun"),
+        ("all[0].inner.mark", "wire z"),
+        ("all[0].r", "real r1.5"),
+        ("all[0].ks[0]", "string sRun"),
+        ("all[0].ks[1]", "string sIdle"),
+        ("all[1].on", "string sfalse"),
+        ("all[1].inner.mark", "wire 1"),
+        ("all[1].r", "real r0.5"),
+        ("all[1].ks[1]", "string sRun"),
+    ] {
+        assert_eq!(shown(path), expected, "{path}\n{text}");
+    }
+}
