@@ -369,3 +369,34 @@ fn a_function_with_loops_is_called() {
     assert_eq!(run("bodies_called", Calls::Called, false), expanded);
     assert_eq!(run("bodies_debug", Calls::Chosen, true), expanded);
 }
+
+/// An argument outside the range of its parameter is reported at the call that
+/// passes it, whichever call the body was built from.
+#[test]
+fn a_call_checks_the_range_of_what_it_passes() {
+    let source = r#"module calls;
+fn times(x: integer<0..7>, n: integer) -> integer { let t: integer = 0; for i in 1..n { t = t + x * i; if t > 900 { return t; } } return t; }
+#[test] entity T {}
+impl T { process {
+    let k: integer = 3; print!("{} {}", times(k, 2), times(k + 1, 3));
+    k = 9;
+    print!("{}", times(k, 4));
+} }
+"#;
+    for (name, calls) in [
+        ("range_chosen", Calls::Chosen),
+        ("range_called", Calls::Called),
+        ("range_in_place", Calls::InPlace),
+    ] {
+        let (binary, _) = compile_source(name, source, Emit::TestExecutable, calls, false);
+        let output = Command::new(&binary).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains("9 24\n"), "{name}: {text}");
+        assert!(
+            text.contains("value 9 is outside declared range 0..7"),
+            "{name}: {text}"
+        );
+        assert!(text.contains("calls.siox:7:24"), "{name}: {text}");
+    }
+}

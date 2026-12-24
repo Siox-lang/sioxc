@@ -997,7 +997,14 @@ pub(super) fn inline_call_once(
             callee,
             receiver,
         };
-        if let Some(result) = bodies::call_body(&called, &operands, process, *block, context) {
+        // What a call passes out of range is reported at that call.
+        let mut passed = operands.clone();
+        for (argument, parameter) in passed[count..].iter_mut().zip(&parameters) {
+            if !function_writes_parameter(function, Some(parameter)) {
+                *argument = ranges::declared(*argument, parameter.ty.as_ref(), context);
+            }
+        }
+        if let Some(result) = bodies::call_body(&called, &passed, process, *block, context) {
             return Some(result);
         }
         arguments = operands.split_off(count).into();
@@ -1034,7 +1041,8 @@ pub(super) fn inline_call_once(
             lowered_arguments.to_mut()[position] = argument;
         }
         let written = function_writes_parameter(function, Some(parameter)) || owned;
-        let argument = if written {
+        // A body's parameter was checked by its caller.
+        let argument = if written || expand {
             argument
         } else {
             ranges::declared(argument, parameter.ty.as_ref(), context)
