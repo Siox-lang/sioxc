@@ -347,3 +347,13 @@ impl T {
     }
 }
 "#;
+
+/// Where an operand is missing the parser puts a number with no digits: the
+/// missing operand is the error, and that number is none.
+#[test]
+fn a_missing_operand_is_not_a_literal_that_does_not_fit() {
+    let source = "module gap;\nmacro broken($x: expr) { $x + }\nfn f() -> integer { return broken!(1); }\nfn g() -> integer { return 1 + ; }\n";
+    let (ok, text, _) = compile("gap", source);
+    assert!(!ok, "{text}");
+    assert!(!text.contains("does not fit"), "{text}");
+}

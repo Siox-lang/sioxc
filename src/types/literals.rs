@@ -94,7 +94,8 @@ impl<'a> Checker<'a> {
     /// `0xFFFF_FFFF_FFFF_FFFF` is -1. A packed vector is checked against its
     /// width where it is stored.
     fn type_literal(&mut self, ty: &Ty, text: &str, negative: bool, span: Span, site: LiteralSite) {
-        if text.contains('.') {
+        // No digits: where the parser reported a missing operand.
+        if text.contains('.') || matches!(text, "" | "0x" | "0X" | "0b" | "0B") {
             return;
         }
         let magnitude = consteval::Wide::parse_literal(text);
