@@ -107,7 +107,7 @@ macro_rules! walk {
                 if let Some(value) = & $($mutable)? declaration.value { expr(value, types, expressions); }
             }
 
-            fn block(block: & $($mutable)? Block, types: &mut impl FnMut(& $($mutable)? Type), expressions: &mut impl FnMut(& $($mutable)? Expr)) {
+            pub(crate) fn block(block: & $($mutable)? Block, types: &mut impl FnMut(& $($mutable)? Type), expressions: &mut impl FnMut(& $($mutable)? Expr)) {
                 for s in & $($mutable)? block.stmts { statement(s, types, expressions); }
             }
 

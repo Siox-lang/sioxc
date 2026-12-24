@@ -306,7 +306,7 @@ impl<'a> Checker<'a> {
         let Expr::Field { base, field, span } = callee else {
             return;
         };
-        // A `Vec<T>` takes `Vec`'s methods and a runtime array's `push`.
+        // A `Vec<T>` takes `Vec`'s methods.
         let declared = self.type_of(base, sym);
         let recv = runtime_view(&declared, self.resolved.lang("vec"));
         if let Some(method) = self.specialized_receiver_method(&recv, &field.text) {
@@ -416,38 +416,22 @@ impl<'a> Checker<'a> {
         {
             self.vec_char_unsupported(field.span, &format!("`Vec<Char>::{}`", field.text));
         }
-        // A runtime array (`[T]`) grows by `push`, as a Rust `Vec` does.
-        if let Ty::Array {
-            elem,
-            len: 0,
-            family: None,
-            ..
-        } = &recv
-        {
-            if !vec_method {
-                match (field.text.as_str(), args) {
-                    ("push", [value]) => {
-                        if !self.assignable(elem, value, sym) {
-                            self.error(
-                                codes::TYPE_MISMATCH,
-                                expr_span(value),
-                                format!(
-                                    "cannot push {} onto {}",
-                                    self.ty_display(&self.type_of(value, sym)),
-                                    self.ty_display(&recv)
-                                ),
-                            );
-                        }
-                    }
-                    _ => self.error_with_help(
-                        codes::INVALID_METHOD_CALL,
-                        *span,
-                        format!("a runtime array has no method `{}`", field.text),
-                        "a runtime array has `push(value)`; its length is `xs::length`".to_string(),
-                    ),
-                }
-                return;
+        if matches!(
+            &recv,
+            Ty::Array {
+                len: 0,
+                family: None,
+                ..
             }
+        ) && !vec_method
+        {
+            self.error_with_help(
+                codes::INVALID_METHOD_CALL,
+                *span,
+                format!("a runtime array has no method `{}`", field.text),
+                "a runtime array has `Vec`'s methods; its length is `xs::length`".to_string(),
+            );
+            return;
         }
         // A fixed array has only its blanket methods, and a tuple none:
         // `xs.push(4)` and `p.foo()` passed and did not lower (#205). A

@@ -136,8 +136,7 @@ void sx_runtime_array_index_words(uint64_t handle, uint64_t index,
                                   uint64_t *words, uint32_t count);
 uint64_t sx_runtime_array_copy(uint64_t handle, uint64_t depth);
 uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right);
-uint64_t sx_runtime_array_in_range(uint64_t handle, uint64_t low, uint64_t high,
-                                   uint64_t depth, uint64_t offset, uint64_t width);
+uint64_t sx_runtime_array_walk(uint64_t handle, const uint64_t *map, uint64_t length);
 uint64_t sx_runtime_array_text(uint64_t handle, uint32_t kind, uint32_t width,
                                uint32_t debug);
 uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
@@ -148,6 +147,8 @@ uint64_t sx_runtime_string_from_utf8(const char *text);
 uint64_t sx_runtime_string_from_bytes(const char *text, uint64_t length);
 uint64_t sx_runtime_array_push(uint64_t handle, const uint64_t *words,
                                uint32_t count);
+uint64_t sx_runtime_array_resize(uint64_t handle, uint64_t length,
+                                 uint64_t words);
 void sx_runtime_array_store(uint64_t handle, uint64_t index,
                             const uint64_t *words, uint32_t count);
 uint64_t sx_runtime_file_exists(const char *path);

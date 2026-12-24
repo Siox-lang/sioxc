@@ -2721,9 +2721,23 @@ fn host_call_value<'ctx>(
                 ],
             )
         }
-        ProcessHostValueOp::ArrayInRange => (
-            "sx_runtime_array_in_range",
-            i64.fn_type(&[i64.into(); 6], false),
+        ProcessHostValueOp::ArrayWalk => {
+            let (handle, map) = arguments.split_first()?;
+            let map = constant_numbers(design, map)?;
+            let table = private_u64_table(context, module, &format!("sx.host.map.{}", id.0), &map);
+            (
+                "sx_runtime_array_walk",
+                i64.fn_type(&[i64.into(), pointer.into(), i64.into()], false),
+                vec![
+                    scalar_argument(*handle, cache)?,
+                    table.into(),
+                    i64.const_int(map.len() as u64, false).into(),
+                ],
+            )
+        }
+        ProcessHostValueOp::ArrayResize => (
+            "sx_runtime_array_resize",
+            i64.fn_type(&[i64.into(); 3], false),
             (arguments.iter())
                 .map(|argument| scalar_argument(*argument, cache))
                 .collect::<Option<_>>()?,
@@ -2828,7 +2842,8 @@ fn host_call_value<'ctx>(
             | ProcessHostValueOp::ReadSymbols
             | ProcessHostValueOp::ArrayCopy
             | ProcessHostValueOp::ArraySlice
-            | ProcessHostValueOp::ArrayInRange
+            | ProcessHostValueOp::ArrayWalk
+            | ProcessHostValueOp::ArrayResize
     ) {
         emit_host_read_check(context, module, builder, value.span)?;
     }

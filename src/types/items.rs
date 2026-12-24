@@ -158,7 +158,7 @@ impl<'a> Checker<'a> {
                             .to_string(),
                     );
                 }
-                for function in fns {
+                for function in fns.iter().filter(|_| abi != "intrinsic") {
                     self.check_extern_c_signature(function);
                 }
             }

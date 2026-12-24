@@ -1745,3 +1745,10 @@ structs by the place of each integer in an element (`ranges::placed`;
 
 Open: in a runtime array, a sum type (`Vec<Option<integer>>` to
 `Vec<Option<Byte>>`) and an array held by a struct are not checked.
+
+## 2026-12-24 - Bob (vec): `Vec` over store intrinsics, `next()` returning `Option`
+
+Touching `core/intrinsics.siox`, `core/ops.siox` (`Iterator`), `std/alloc/vec.siox`
+(`push`, `pop`, `truncate`, `clear`, `VecIter`), the collections' iterators, the
+runtime array of `runtime/process.c`, and its lowering (`lower_call`,
+`lower_iterator_for`, `ranges.rs`). Process ABI: 25.

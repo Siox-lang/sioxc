@@ -40,6 +40,11 @@ pub enum Intrinsic {
     Pow,
     /// `to_bits(x)`: a real's IEEE-754 bit pattern, as a `natural`.
     ToBits,
+    /// `array_push(xs, v)`: one more element in a runtime array.
+    ArrayPush,
+    /// `array_resize(xs, n)`: a runtime array's first `n` elements, those
+    /// added being zero bits.
+    ArrayResize,
 }
 
 /// Functions available to lowering and constant evaluation.
@@ -77,6 +82,8 @@ pub struct FunctionIndex<'a> {
     /// Functions of an `extern "intrinsic"` block (`core::intrinsics`): the
     /// compiler emits them natively instead of calling a foreign symbol.
     intrinsics: std::collections::HashSet<DefId>,
+    /// What [`Self::shrinks_arrays_named`] found, by name.
+    shrinking: std::cell::RefCell<HashMap<String, bool>>,
     /// The modules declaring each struct, enum and view name, built on first
     /// use: a nominal key looked for namesakes by scanning every definition,
     /// std's included, on each call.
@@ -90,6 +97,15 @@ pub struct FunctionIndex<'a> {
     /// implementation's constants to the instance being lowered; every width
     /// environment reads them by identity, never by a declaration's name.
     pub(in crate::ir) constant_words: HashMap<ConstMember, i64>,
+}
+
+/// The last name of what a call of `callee` calls.
+fn called_name(callee: &ast::Expr) -> Option<String> {
+    match callee {
+        ast::Expr::Path(path) => path.segments.last().map(|name| name.text.clone()),
+        ast::Expr::Field { field, .. } => Some(field.text.clone()),
+        _ => None,
+    }
 }
 
 /// The owner of associated functions: the implementing owner (`None` for a
@@ -115,6 +131,7 @@ impl<'a> FunctionIndex<'a> {
             blanket_array_operators: HashMap::new(),
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
+            shrinking: Default::default(),
             namesakes: std::sync::OnceLock::new(),
             enum_codes: std::cell::OnceCell::new(),
             constant_words: HashMap::new(),
@@ -243,8 +260,92 @@ impl<'a> FunctionIndex<'a> {
         match function.name.text.as_str() {
             "pow" => Some(Intrinsic::Pow),
             "to_bits" => Some(Intrinsic::ToBits),
+            "array_push" => Some(Intrinsic::ArrayPush),
+            "array_resize" => Some(Intrinsic::ArrayResize),
             name => crate::ir::RealFunction::from_name(name).map(Intrinsic::Real),
         }
+    }
+
+    /// Whether a call in `block` may take elements out of the runtime array
+    /// `array` where they are (`array_resize`): one that names a variable of
+    /// it, or a method of its own.
+    pub(crate) fn shrinks_array_of(&self, array: &ast::Expr, block: &ast::Block) -> bool {
+        use crate::syntax::visit::read;
+        let names = |expression: &ast::Expr| {
+            let mut names = Vec::new();
+            read::expr(expression, &mut |_| {}, &mut |part| {
+                if let ast::Expr::Path(path) = part {
+                    names.extend(path.segments.first().map(|name| name.text.clone()));
+                }
+            });
+            names
+        };
+        let array = names(array);
+        let mut called = Vec::new();
+        read::block(block, &mut |_| {}, &mut |expression| {
+            let ast::Expr::Call { callee, .. } = expression else {
+                return;
+            };
+            let own = matches!(callee.as_ref(), ast::Expr::Path(_)) && self.get(callee).is_none();
+            if own || names(expression).iter().any(|name| array.contains(name)) {
+                called.extend(called_name(callee));
+            }
+        });
+        self.calls_resize(called)
+    }
+
+    /// Whether a call in `block` that names the variable `name` may take
+    /// elements out of an array it holds.
+    pub(crate) fn shrinks_variable(&self, name: &str, block: &ast::Block) -> bool {
+        use crate::syntax::visit::read;
+        let mut called = Vec::new();
+        read::block(block, &mut |_| {}, &mut |expression| {
+            let ast::Expr::Call { callee, .. } = expression else {
+                return;
+            };
+            let mut named = false;
+            read::expr(expression, &mut |_| {}, &mut |part| {
+                named |= matches!(part, ast::Expr::Path(path)
+                    if path.segments.first().is_some_and(|first| first.text == name));
+            });
+            if named {
+                called.extend(called_name(callee));
+            }
+        });
+        self.calls_resize(called)
+    }
+
+    /// Whether a function or method `name` may take elements out of an array.
+    pub(crate) fn shrinks_arrays_named(&self, name: &str) -> bool {
+        if let Some(known) = self.shrinking.borrow().get(name) {
+            return *known;
+        }
+        let shrinks = self.calls_resize(vec![name.to_string()]);
+        (self.shrinking.borrow_mut()).insert(name.to_string(), shrinks);
+        shrinks
+    }
+
+    fn calls_resize(&self, mut pending: Vec<String>) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let free = self.declarations.functions();
+            let associated = self.associated.values().filter_map(|it| it.get(&name));
+            let named = free.filter(|it| it.name.text == name);
+            for function in named.chain(associated.copied()) {
+                if self.intrinsic(function) == Some(Intrinsic::ArrayResize) {
+                    return true;
+                }
+                crate::syntax::visit::read::function(function, &mut |_| {}, &mut |expression| {
+                    if let ast::Expr::Call { callee, .. } = expression {
+                        pending.extend(called_name(callee));
+                    }
+                });
+            }
+        }
+        false
     }
 
     /// Register a module-level or foreign function declaration.

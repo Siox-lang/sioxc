@@ -10,7 +10,7 @@
 use super::*;
 
 /// The range `layout` declares of an integer.
-fn declared_range(layout: &SourceLayout) -> Option<(i64, i64)> {
+pub(super) fn declared_range(layout: &SourceLayout) -> Option<(i64, i64)> {
     match layout.kind {
         LayoutKind::Scalar {
             domain: crate::ir::ScalarDomain::Integer,
@@ -72,9 +72,10 @@ fn own_layout(
         ProcessValueKind::HostCall {
             operation:
                 ProcessHostValueOp::ArrayPush
+                | ProcessHostValueOp::ArrayResize
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
-                | ProcessHostValueOp::ArrayInRange,
+                | ProcessHostValueOp::ArrayWalk,
             arguments,
         } => own_layout(arguments[0], process, context),
         // That of an array in another is found from the outer one: the inner
@@ -89,7 +90,7 @@ fn own_layout(
 
 /// Whether every value of layout `own` is one of `wanted`: each range
 /// `wanted` declares contains the one `own` has there.
-fn in_ranges(own: &SourceLayout, wanted: &SourceLayout) -> bool {
+pub(super) fn in_ranges(own: &SourceLayout, wanted: &SourceLayout) -> bool {
     if !holds_range(wanted) {
         return true;
     }
@@ -256,7 +257,11 @@ pub(super) fn laid_out(
             if own_layout(value, process, context).is_some_and(|own| in_ranges(&own, layout)) {
                 return value;
             }
-            return array_in_range(value, element, process, context);
+            if context.process_ir.values[value.0 as usize].bit_width != Some(64) {
+                return value;
+            }
+            let own = element_layout(value, process, context);
+            return elements::in_range(value, own.as_ref(), element, context);
         }
         // Another struct: each field. Which a sum type has depends on its tag.
         (_, LayoutKind::Struct { fields, .. }) => {
@@ -276,103 +281,6 @@ pub(super) fn laid_out(
     let node = context.process_ir.values[value.0 as usize].clone();
     let own = context.process_ir.value_layouts[value.0 as usize].clone();
     push_alike(crate::ir::ProcessValue { kind, ..node }, own, context)
-}
-
-/// An integer in an element of a runtime array: its first bit and width there,
-/// and the range it is to be in.
-type Placed = (u32, u32, (i64, i64));
-
-/// Add to `found` the integers of an element laid out as `own`, from bit
-/// `offset` of it, that may lie outside the ranges `wanted` declares.
-fn placed(own: &SourceLayout, wanted: &SourceLayout, offset: u32, found: &mut Vec<Placed>) {
-    if in_ranges(own, wanted) {
-        return;
-    }
-    match (&own.kind, &wanted.kind) {
-        (LayoutKind::Struct { fields: own, .. }, LayoutKind::Struct { fields, .. })
-            if own.len() == fields.len() && !wanted.is_overlay() =>
-        {
-            let mut offset = offset;
-            for (own, field) in own.iter().zip(fields) {
-                placed(&own.layout, &field.layout, offset, found);
-                let Some(width) = own.layout.field_width() else {
-                    return;
-                };
-                offset += width;
-            }
-        }
-        (
-            LayoutKind::Array {
-                range: Some(range),
-                element: own,
-            },
-            LayoutKind::Array { element, .. },
-        ) => {
-            let (Some(count), Some(width)) = (range.len(), own.field_width()) else {
-                return;
-            };
-            for position in 0..count as u32 {
-                placed(own, element, offset + position * width, found);
-            }
-        }
-        _ => {
-            if let (Some(range), Some(width @ 1..=64)) = (declared_range(wanted), own.field_width())
-            {
-                found.push((offset, width, range));
-            }
-        }
-    }
-}
-
-/// The runtime array `handle`, stopping the run where an integer in it lies
-/// outside the range `element` declares.
-fn array_in_range(
-    handle: ProcessValueId,
-    element: &SourceLayout,
-    process: &ProcessCfg,
-    context: &mut LoweringContext<'_>,
-) -> ProcessValueId {
-    let mut own = element_layout(handle, process, context);
-    let (mut element, mut depth) = (element, 0);
-    while let LayoutKind::Array {
-        range: None,
-        element: inner,
-    } = &element.kind
-    {
-        (element, depth) = (inner, depth + 1);
-        own = own.and_then(|own| match own.kind {
-            LayoutKind::Array { element, .. } => Some(*element),
-            _ => None,
-        });
-    }
-    let mut found = Vec::new();
-    match own {
-        Some(own) => placed(&own, element, 0, &mut found),
-        // A whole integer, if nothing says otherwise.
-        None => found.extend(declared_range(element).map(|range| (0, 64, range))),
-    }
-    let node = &context.process_ir.values[handle.0 as usize];
-    if node.bit_width != Some(64) {
-        return handle;
-    }
-    let (span, ty) = (node.span, node.ty.clone());
-    let layout = context.process_ir.value_layouts[handle.0 as usize].clone();
-    let mut checked = handle;
-    for (offset, width, (low, high)) in found {
-        let mut arguments = vec![checked];
-        for number in [low, high, depth, i64::from(offset), i64::from(width)] {
-            let kind = ProcessValueKind::Number(ProcessNumber::Integer(vec![number as u64]));
-            let ty = Some(crate::types::Ty::Integer);
-            arguments.push(push_value(span, ty, Some(64), kind, context));
-        }
-        let kind = ProcessValueKind::HostCall {
-            operation: ProcessHostValueOp::ArrayInRange,
-            arguments,
-        };
-        checked = push_value(span, ty.clone(), Some(64), kind, context);
-        context.process_ir.value_layouts[checked.0 as usize] = layout.clone();
-    }
-    checked
 }
 
 /// The sum value `value`, of which the payload its tag selects is checked as

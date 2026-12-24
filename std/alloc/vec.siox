@@ -2,9 +2,13 @@ module std::alloc::vec;
 
 // `Vec<T>`: a growable array, as Rust's `alloc::vec::Vec`. Its elements live in
 // the simulator, so a vector is testbench storage: it has no hardware form.
-// `push`, indexing (`v[i]`), `v::length` and `for x in v` are built in;
-// the methods below are ordinary siox over them. std.md (siox-paper) is
-// the reference.
+// It is a runtime array `[T]` that can change its length. The array's own
+// operations are the language's, as a slice's are in Rust: `v[i]`, `v[a..b]`,
+// `v::length`, `for x in v`, a copy on assignment. Its length is changed by
+// two intrinsics, and everything else is here. std.md (siox-paper) is the
+// reference.
+
+use core::intrinsics::{array_push, array_resize};
 
 pub struct Vec<T> {}
 
@@ -22,6 +26,11 @@ impl<T, N: integer> From<[T; N]> for Vec<T> {
 }
 
 impl<T> Vec<T> {
+    // Appends an element.
+    pub fn push(value: T) {
+        array_push(self, value);
+    }
+
     // The number of elements.
     pub fn len() -> integer {
         return self::length;
@@ -42,17 +51,13 @@ impl<T> Vec<T> {
     pub fn pop() -> Option<T> {
         if self::length == 0 { return None; }
         let last: T = self[self::length - 1];
-        if self::length == 1 {
-            self = [];
-        } else {
-            self = self[0 .. self::length - 2];
-        }
+        array_resize(self, self::length - 1);
         return Some(last);
     }
 
     // Removes every element.
     pub fn clear() {
-        self = [];
+        array_resize(self, 0);
     }
 
     // Inserts an element at `index`, shifting the ones after it up; an
@@ -144,9 +149,9 @@ impl<T> Vec<T> {
     // Shortens it to `length` elements; a longer `length` changes nothing.
     pub fn truncate(length: integer) {
         if length <= 0 {
-            self = [];
+            array_resize(self, 0);
         } else if length < self::length {
-            self = self[0 .. length - 1];
+            array_resize(self, length);
         }
     }
 }
