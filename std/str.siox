@@ -1,5 +1,6 @@
 module std::str;
 
+use core::intrinsics::pow;
 use core::num::{IntErrorKind, ParseFloatError, ParseIntError};
 
 // Values read from text, as Rust's `std::str`. `text.parse()` is how a
@@ -100,5 +101,230 @@ impl FromStr for Bool {
         if s == "true" { return Ok(true); }
         if s == "false" { return Ok(false); }
         return Err(ParseBoolError::Invalid);
+    }
+}
+
+// --- real ----------------------------------------------------------------------
+
+// The decimal `0.d0 d1 d2 .. * 10^point`, exact: what a real is rounded from
+// once. Digits past the 800th only matter by being there, as the longest
+// halfway case between two reals has 767.
+struct Decimal {
+    digits: Vec<integer>,
+    point: integer
+}
+
+fn no_float() -> ParseFloatError { return ParseFloatError::Invalid; }
+
+// The most one step shifts: a digit and its carry stay inside an `integer`.
+const SHIFT: integer = 56;
+
+impl Decimal {
+    static fn new() -> Decimal { return Decimal { .digits = [], .point = 0 }; }
+
+    // Append a digit; zeros in front of the first other one are no digits.
+    fn append(digit: integer) {
+        if digit == 0 and self.digits.len() == 0 {
+            self.point = self.point - 1;
+        } else if self.digits.len() < 800 {
+            self.digits.push(digit);
+        } else if digit != 0 and self.digits.len() == 800 {
+            self.digits.push(1);
+        }
+    }
+
+    // Divide by `2^by`, `by` at most `SHIFT`.
+    fn halve(by: integer) {
+        let quotient: Vec<integer> = [];
+        let rest: integer = 0;
+        let at: integer = 0;
+        let unit: integer = 1 << by;
+        while at < self.digits.len() or rest != 0 {
+            rest = rest * 10;
+            if at < self.digits.len() { rest = rest + self.digits[at]; }
+            let digit: integer = rest / unit;
+            rest = rest % unit;
+            if digit != 0 or quotient.len() != 0 {
+                quotient.push(digit);
+            } else {
+                self.point = self.point - 1;
+            }
+            at = at + 1;
+        }
+        self.digits = quotient;
+    }
+
+    // Multiply by `2^by`, `by` at most `SHIFT`.
+    fn double(by: integer) {
+        let product: Vec<integer> = [];
+        let carry: integer = 0;
+        let left: integer = self.digits.len();
+        while left > 0 or carry != 0 {
+            if left > 0 {
+                left = left - 1;
+                carry = carry + (self.digits[left] << by);
+            } else {
+                self.point = self.point + 1;
+            }
+            // No zeros behind the last other digit: `rounded` counts on it.
+            if carry % 10 != 0 or product.len() != 0 { product.push(carry % 10); }
+            carry = carry / 10;
+        }
+        product.reverse();
+        self.digits = product;
+    }
+
+    // Multiply by `2^by`, negative to divide, in as many steps as it takes.
+    fn scale(by: integer) {
+        let left: integer = by;
+        while left > 0 {
+            let step: integer = left;
+            if step > SHIFT { step = SHIFT; }
+            self.double(step);
+            left = left - step;
+        }
+        while left < 0 {
+            let step: integer = -left;
+            if step > SHIFT { step = SHIFT; }
+            self.halve(step);
+            left = left + step;
+        }
+    }
+
+    // The nearest integer, a half to the even one; below 2^54.
+    fn rounded() -> integer {
+        let n: integer = 0;
+        let at: integer = 0;
+        while at < self.point {
+            n = n * 10;
+            if at < self.digits.len() { n = n + self.digits[at]; }
+            at = at + 1;
+        }
+        if self.point < 0 or self.point >= self.digits.len() { return n; }
+        let next: integer = self.digits[self.point];
+        // The last digit is never 0, so more digits are more than a half.
+        let half: Bool = next == 5 and self.point + 1 == self.digits.len();
+        if next > 5 or (next == 5 and not half) or (half and n % 2 == 1) { return n + 1; }
+        return n;
+    }
+
+    // The nearest real, a half to the even one; `inf` past the largest.
+    fn to_real() -> real {
+        while self.digits.len() > 0 and self.digits[self.digits.len() - 1] == 0 {
+            self.digits.truncate(self.digits.len() - 1);
+        }
+        if self.digits.len() == 0 or self.point < -330 { return 0.0; }
+        if self.point > 310 { return 1.0 / 0.0; }
+        // Scale by powers of two into [0.5, 1).
+        let exponent: integer = 0;
+        while self.point > 0 {
+            let step: integer = 1;
+            if self.point > 1 { step = self.point * 3; }
+            if step > SHIFT { step = SHIFT; }
+            self.scale(-step);
+            exponent = exponent + step;
+        }
+        while self.point < 0 or self.digits[0] < 5 {
+            let step: integer = 1;
+            if self.point < 0 { step = -self.point * 3; }
+            if step > SHIFT { step = SHIFT; }
+            self.scale(step);
+            exponent = exponent - step;
+        }
+        // 53 bits, fewer where the exponent has reached its lowest.
+        let bits: integer = 53;
+        if exponent < -1021 { bits = 53 - (-1021 - exponent); }
+        if bits < 0 { return 0.0; }
+        self.scale(bits);
+        let mantissa: integer = self.rounded();
+        exponent = exponent - bits;
+        if exponent > 971 or (exponent == 971 and mantissa == 9007199254740992) { return 1.0 / 0.0; }
+        return real(mantissa) * pow(2.0, real(exponent));
+    }
+
+    // The digits of `src` from `start` to its end as a real, without a sign.
+    pub static fn read(src: String, start: integer) -> Result<real, ParseFloatError> {
+        let decimal: Decimal = Decimal::new();
+        // The digits as one word, while they fit in the 53 bits of a real.
+        let word: integer = 0;
+        let digits: integer = 0;
+        let places: integer = 0;
+        let at: integer = start;
+        let after_point: Bool = false;
+        let scanning: Bool = true;
+        while scanning and at < src::length {
+            let c: Char = src[at];
+            if c == '.' and not after_point {
+                after_point = true;
+                at = at + 1;
+            } else if c.is_digit(10) {
+                let digit: integer = c.to_digit(10).unwrap_or(0);
+                if after_point { places = places + 1; } else { decimal.point = decimal.point + 1; }
+                decimal.append(digit);
+                if digits < 15 { word = word * 10 + digit; }
+                digits = digits + 1;
+                at = at + 1;
+            } else {
+                scanning = false;
+            }
+        }
+        if digits == 0 { return Err(no_float()); }
+        let exponent: integer = 0;
+        if at < src::length {
+            if src[at] != 'e' and src[at] != 'E' { return Err(no_float()); }
+            at = at + 1;
+            let minus: Bool = false;
+            if at < src::length and (src[at] == '-' or src[at] == '+') {
+                minus = src[at] == '-';
+                at = at + 1;
+            }
+            if at == src::length { return Err(no_float()); }
+            while at < src::length {
+                let digit: integer = src[at].to_digit(10).unwrap_or(-1);
+                if digit < 0 { return Err(no_float()); }
+                // Far past what a real reaches it only has to stay there.
+                if exponent < 1000000000 { exponent = exponent * 10 + digit; }
+                at = at + 1;
+            }
+            if minus { exponent = -exponent; }
+        }
+        // Both the digits and the power of ten are exact, so one operation rounds
+        // once.
+        let power: integer = exponent - places;
+        if digits <= 15 and power >= -22 and power <= 22 {
+            let ten: real = 1.0;
+            let left: integer = power;
+            if left < 0 { left = -left; }
+            while left > 0 { ten = ten * 10.0; left = left - 1; }
+            if power < 0 { return Ok(real(word) / ten); }
+            return Ok(real(word) * ten);
+        }
+        decimal.point = decimal.point + exponent;
+        return Ok(decimal.to_real());
+    }
+}
+
+// `3`, `-0.5`, `.5`, `1.`, `2.5e-3`, `inf`, `infinity` and `NaN` in any case;
+// the nearest real, a half to the even one.
+impl FromStr for real {
+    type Err = ParseFloatError;
+    static fn from_str(s: String) -> Result<real, ParseFloatError> {
+        if s::length == 0 { return Err(ParseFloatError::Empty); }
+        let start: integer = after_sign(s, true);
+        let minus: Bool = s[0] == '-';
+        let name: String = s.to_lowercase();
+        if start == 1 { name = name[1..name::length - 1]; }
+        let value: real = 0.0;
+        if name == "inf" or name == "infinity" {
+            value = 1.0 / 0.0;
+        } else if name == "nan" {
+            value = 0.0 / 0.0;
+        } else {
+            let read: Result<real, ParseFloatError> = Decimal::read(s, start);
+            if read.is_err() { return read; }
+            value = read.unwrap();
+        }
+        if minus { return Ok(-value); }
+        return Ok(value);
     }
 }

@@ -18271,7 +18271,7 @@ fn inline_value_statements(
             let text = return_type
                 .as_ref()
                 .filter(|ty| is_runtime_string_ty(ty, context))
-                .filter(|_| !process_value_is_runtime_string(value, process, context));
+                .filter(|_| needs_string(value, process, context));
             let value = match text {
                 Some(ty) => runtime_array_copy(value, Some(ty), context),
                 None => value,
@@ -18314,7 +18314,7 @@ fn inline_value_statements(
             let text = declared
                 .as_ref()
                 .is_some_and(|ty| is_runtime_string_ty(ty, context))
-                && !process_value_is_runtime_string(value, process, context);
+                && needs_string(value, process, context);
             let value = if text || runtime_array_element(declared.as_ref()).is_some() {
                 runtime_array_copy(value, declared.as_ref(), context)
             } else {
@@ -18365,6 +18365,20 @@ fn inline_value_statements(
         Stmt::Match(statement) => inline_value_match(statement, rest, process, context),
         _ => None,
     }
+}
+
+/// Whether `value` is fixed text, to be made a runtime string where one is
+/// declared. The empty literal is one already: the handle 0.
+fn needs_string(
+    value: ProcessValueId,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> bool {
+    let empty = matches!(
+        &context.process_ir.values[value.0 as usize].kind,
+        ProcessValueKind::String(text) if text.is_empty()
+    );
+    !empty && !process_value_is_runtime_string(value, process, context)
 }
 
 /// `kind` as a value of the packed type `ty`, with that type's layout.

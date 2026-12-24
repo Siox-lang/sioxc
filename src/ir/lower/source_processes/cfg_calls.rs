@@ -2258,6 +2258,14 @@ pub(super) fn text_for_string_parameter(
     }) {
         return argument;
     }
+    // A written one gets a string of its own where it is captured, and the
+    // empty literal is a string already.
+    if written == string
+        && (function_writes_parameter(function, Some(parameter))
+            || !needs_string(argument, process, context))
+    {
+        return argument;
+    }
     let fixed = process_value_is_string_literal(argument, context)
         || matches!(process_value_type(argument, context),
             Some(crate::types::Ty::Array { elem, len, family: None, .. })

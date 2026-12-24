@@ -622,9 +622,10 @@ impl<'a> Checker<'a> {
         }
         let mut known: Vec<&str> = self
             .methods
-            .keys()
-            .filter(|(h, _)| *h == Some(owner))
-            .map(|(_, m)| m.as_str())
+            .iter()
+            // `T::from_str(s)` is called on the type, not on a value.
+            .filter(|((h, _), method)| *h == Some(owner) && !method.function.is_static)
+            .map(|((_, m), _)| m.as_str())
             .collect();
         known.sort();
         // Named as written (`String`), as the field message names a type.
