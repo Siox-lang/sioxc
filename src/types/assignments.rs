@@ -1122,7 +1122,10 @@ impl<'a> Checker<'a> {
         }
         self.implements_trait(ty, trait_id)
             || (!matches!(ty, Ty::Named(..)) && builtin)
-            || self.is_string(ty) && self.resolved.lang_of(trait_id) == Some("eq")
+            // `==` compares text and an enum's variants without an impl.
+            || (self.is_string(ty)
+                || matches!(ty, Ty::Named(id, _) if self.resolved.kind_of(*id) == Some(DefKind::Enum)))
+                && self.resolved.lang_of(trait_id) == Some("eq")
     }
 }
 

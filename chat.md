@@ -1757,3 +1757,12 @@ in `src/types/members.rs`, `src/resolve.rs` (inherent impls on kernel types in
 core and std), and in `src/ir/lower/source_processes.rs` the width of an inlined
 `let` over a parameter's length, of an operator's result and of a literal beside
 an open `signed`.
+
+## 2026-12-24 - Bob (std): methods of fixed arrays
+
+`core::array` declares `Array<T>` with `attr lang for Array = "array"`: a fixed
+array takes its methods as a runtime array takes those of `Vec` (`contains`,
+`position`, `count`, `reverse`, `fill`, `swap`, `sum`, `min`, `max`, `sort`,
+`binary_search`). `Vec` gained the ones it lacked, at the end of its impls.
+Compiler: a literal passed to a parameter written `T` has the type the receiver
+or another argument gives `T`; an enum satisfies `Eq`.

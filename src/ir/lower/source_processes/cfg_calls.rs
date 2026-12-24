@@ -2089,6 +2089,26 @@ fn bind_call_pattern(
                 }
             }
         }
+        // `[T; N]` and `[T]` take the methods of the `array` and `vec` items.
+        (
+            ast::Type::Generic { base, args, .. },
+            Ty::Array {
+                elem,
+                len,
+                family: None,
+                ..
+            },
+        ) if declarations.scalar_type_id(base).is_some_and(|owner| {
+            context
+                .resolved
+                .lang(if *len == 0 { "vec" } else { "array" })
+                == Some(owner)
+        }) =>
+        {
+            if let Some(pattern) = args.first().and_then(|arg| arg.as_type()) {
+                bind_call_pattern(&pattern, elem, parameters, bind, context);
+            }
+        }
         (ast::Type::Generic { base, args, .. }, Ty::Tuple(actual))
             if tuple_type_base(base) == Some(actual.len()) =>
         {

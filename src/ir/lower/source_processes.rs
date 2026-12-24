@@ -5256,6 +5256,11 @@ fn inline_process_procedure_call(
             )
             .filter(|ty| !matches!(ty, crate::types::Ty::Error))
             .or_else(|| process_declared_type(ty, context))
+            .or_else(|| {
+                literal_parameter_type(
+                    parameter, argument, function, arguments, receiver, process, context,
+                )
+            })
         });
         let argument = value_ref_with_type(argument, process, context, parameter_type.as_ref());
         give_literal_parameter_layout(parameter, argument, process, context);
@@ -11719,7 +11724,20 @@ fn process_method_owner(
                 context,
             )
         })
-    // None: a fixed array has the blanket impls' methods only.
+        // A fixed array takes the methods of the `array` lang item.
+        .or_else(|| {
+            matches!(
+                process_value_type(receiver, context),
+                Some(crate::types::Ty::Array {
+                    len: 1..,
+                    family: None,
+                    ..
+                })
+            )
+            .then(|| context.resolved.lang("array"))
+            .flatten()
+            .map(|array| context.functions.impl_owner_of(array))
+        })
 }
 
 fn inline_signal_state(
@@ -15286,7 +15304,10 @@ fn inline_process_call(
         )
         .zip(args)
         .map(|((ty, parameter), argument)| {
-            ty.or_else(|| {
+            let literal = literal_parameter_type(
+                parameter, argument, function, args, receiver, process, context,
+            );
+            ty.or(literal).or_else(|| {
                 let ast::Type::Indexed {
                     base,
                     vector: false,
@@ -16649,10 +16670,82 @@ fn receiver_type_argument(
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
 ) -> Option<crate::types::Ty> {
+    // The `integer` of a `Vec<String>`'s `-> Option<integer>` is no parameter,
+    // and never the element.
+    let id = context.resolved.resolved(parameter.span)?;
+    if context.resolved.parameter_kind(id) != Some(crate::resolve::ParameterKind::Type) {
+        return None;
+    }
     match receiver_argument(receiver, parameter, function, context) {
-        Some(crate::types::TypeArgument::Type(ty)) if is_concrete_type(&ty, context) => Some(ty),
+        Some(crate::types::TypeArgument::Type(ty)) if is_concrete_type(&ty, context) => {
+            return Some(ty)
+        }
+        _ => {}
+    }
+    match process_value_type(receiver, context) {
+        // A fixed array binds its element, as the `array` lang item's methods
+        // are written.
+        Some(crate::types::Ty::Array {
+            elem,
+            len: 1..,
+            family: None,
+            ..
+        }) if (context.functions.owner(function)).is_some_and(|owner| {
+            (owner.params.params.iter())
+                .any(|param| context.resolved.declared(param.name.span) == Some(id))
+        }) =>
+        {
+            Some(*elem)
+        }
         _ => store_element_type(receiver, process, context),
     }
+}
+
+/// The type a literal argument has in a parameter written as a type parameter:
+/// `'1'` of `bits.contains('1')` is the element's variant, and of `same(b[0],
+/// '1')` the one of the type the other argument gives `T`. Text for a `String`
+/// is left to [`cfg_calls::text_for_string_parameter`].
+fn literal_parameter_type(
+    parameter: &ast::FnParam,
+    argument: &ast::Expr,
+    function: &ast::FnDecl,
+    args: &[ast::Expr],
+    receiver: Option<ProcessValueId>,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let literal = |argument: &ast::Expr| {
+        matches!(
+            argument,
+            ast::Expr::CharLit { .. } | ast::Expr::StrLit { .. }
+        )
+    };
+    let written = |parameter: &ast::FnParam| match parameter.ty.as_ref()? {
+        ast::Type::Path(path) => context.resolved.resolved(path.span),
+        _ => None,
+    };
+    let Some(ast::Type::Path(path)) = parameter.ty.as_ref().filter(|_| literal(argument)) else {
+        return None;
+    };
+    let id = written(parameter)?;
+    if context.resolved.parameter_kind(id) != Some(crate::resolve::ParameterKind::Type) {
+        return None;
+    }
+    let own = (function.generics.params.iter())
+        .any(|param| context.resolved.declared(param.name.span) == Some(id));
+    let bound = if own {
+        (function.params.iter())
+            .filter(|parameter| !parameter.is_self)
+            .zip(args)
+            .filter(|(other, argument)| written(other) == Some(id) && !literal(argument))
+            .find_map(|(_, argument)| context.typed.expr_type(ast::expr_span(argument)))
+            .filter(|ty| is_concrete_type(ty, context))
+            .cloned()
+    } else {
+        receiver
+            .and_then(|receiver| receiver_type_argument(receiver, path, function, process, context))
+    }?;
+    (!is_runtime_string_ty(&bound, context)).then_some(bound)
 }
 
 /// The generic struct a function is written to return (`Option` of
@@ -20684,8 +20777,7 @@ fn value_ref_with_type_inner(
             let function = match (selected, callee_expression) {
                 (Some(id), _) => context.functions.impl_method(*id),
                 (None, ast::Expr::Field { field, .. }) => receiver
-                    .and_then(|receiver| process_value_type(receiver, context))
-                    .and_then(|ty| process_impl_owner(&ty, context))
+                    .and_then(|receiver| process_method_owner(receiver, process, context))
                     .and_then(|owner| {
                         context.functions.get_associated_of(Some(owner), &field.text)
                     }),
@@ -20699,7 +20791,8 @@ fn value_ref_with_type_inner(
                         .params
                         .iter()
                         .filter(|parameter| !parameter.is_self)
-                        .map(|parameter| {
+                        .zip(args)
+                        .map(|(parameter, argument)| {
                             let ty = parameter.ty.as_ref()?;
                             // `bounce<unsigned<8>>(42)`: a parameter of type
                             // `T` takes the written type argument (#389).
@@ -20716,6 +20809,12 @@ fn value_ref_with_type_inner(
                                 _ => None,
                             };
                             process_declared_type(explicit.as_ref().unwrap_or(ty), context)
+                                .or_else(|| {
+                                    literal_parameter_type(
+                                        parameter, argument, function, args, receiver, process,
+                                        context,
+                                    )
+                                })
                         })
                         .collect::<Vec<_>>()
                 }

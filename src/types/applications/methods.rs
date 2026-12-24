@@ -289,17 +289,18 @@ impl<'a> Checker<'a> {
                 Type::Generic { base, args, .. },
                 Ty::Array {
                     elem,
-                    len: 0,
+                    len,
                     family: None,
                     ..
                 },
             ) if self
                 .resolved
-                .lang("vec")
+                .lang(if *len == 0 { "vec" } else { "array" })
                 .is_some_and(|vec| self.declarations.scalar_type_id(base) == Some(vec)) =>
             {
-                // Runtime arrays use Vec's methods without manufacturing a nominal application.
-                let vec = self.resolved.lang("vec")?;
+                // An array uses Vec's or Array's methods without manufacturing
+                // a nominal application.
+                let vec = self.declarations.scalar_type_id(base)?;
                 let vec_parameters = self.declarations.layout_params(vec)?;
                 let [element] = vec_parameters.params.as_slice() else {
                     return None;

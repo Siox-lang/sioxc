@@ -728,8 +728,22 @@ impl<'a> Checker<'a> {
                 // when hardware calls it (#384).
                 if let Expr::Field { base, field, .. } = callee.as_ref() {
                     let receiver = self.type_of(base, sym);
-                    let ids = self
-                        .receiver_method_head(base, &receiver)
+                    // The `[T; N]` of a generic entity or function has an open
+                    // length here, as a runtime array does; hardware has fixed
+                    // arrays only, whose methods are these.
+                    let array = matches!(
+                        receiver,
+                        Ty::Array {
+                            len: 0,
+                            family: None,
+                            ..
+                        }
+                    )
+                    .then(|| self.array_owner())
+                    .flatten()
+                    .filter(|owner| self.has_method(*owner, &field.text));
+                    let ids = array
+                        .or_else(|| self.receiver_method_head(base, &receiver))
                         .and_then(|head| {
                             self.method_overloads.get(&(Some(head), field.text.clone()))
                         })

@@ -489,7 +489,14 @@ impl<'a> Checker<'a> {
         // `xs.push(4)` and `p.foo()` passed and did not lower (#205). A
         // string (`[Char]`) is one too: any method passed (#472).
         let fixed_array = matches!(recv, Ty::Array { family: None, .. });
-        if (fixed_array && !vec_method && !self.array_methods.contains(&field.text))
+        let array_method = fixed_array
+            && self
+                .array_owner()
+                .is_some_and(|owner| self.has_method(owner, &field.text));
+        if (fixed_array
+            && !vec_method
+            && !array_method
+            && !self.array_methods.contains(&field.text))
             || matches!(recv, Ty::Tuple(_))
         {
             let string = matches!(&recv, Ty::Array { elem, len: 0, .. } if matches!(elem.as_ref(), Ty::Char));
@@ -514,6 +521,9 @@ impl<'a> Checker<'a> {
                     "a tuple has fields `.0`, `.1`, ..., not methods".to_string()
                 },
             );
+            return;
+        }
+        if fixed_array && !vec_method && !array_method {
             return;
         }
         let Some(owner) = self.receiver_method_head(base, &recv) else {
@@ -999,6 +1009,23 @@ impl Checker<'_> {
         recv: &Ty,
         method: &str,
     ) -> Option<(String, String, String)> {
+        // A fixed array is bounded as the `Array<T>` whose methods it takes.
+        let array = match recv {
+            Ty::Array {
+                elem,
+                len: 1..,
+                family: None,
+                ..
+            } => self.array_owner().and_then(|(array, _)| {
+                let [slot] = self.resolved.definition_parameters(array) else {
+                    return None;
+                };
+                let element = TypeArgument::Type(elem.as_ref().clone());
+                Some(Ty::Named(array, Some(vec![(*slot, element)].into())))
+            }),
+            _ => None,
+        };
+        let recv = array.as_ref().unwrap_or(recv);
         let Ty::Named(owner, Some(arguments)) = recv else {
             return None;
         };

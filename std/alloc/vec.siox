@@ -149,6 +149,22 @@ impl<T> Vec<T> {
             self = self[0 .. length - 1];
         }
     }
+
+    // Every element becomes `value`.
+    pub fn fill(value: T) {
+        let k: integer = 0;
+        while k < self::length {
+            self[k] = value;
+            k = k + 1;
+        }
+    }
+
+    // The elements at `a` and `b` trade places.
+    pub fn swap(a: integer, b: integer) {
+        let kept: T = self[a];
+        self[a] = self[b];
+        self[b] = kept;
+    }
 }
 
 // The methods of a `Vec` whose elements compare.
@@ -177,6 +193,23 @@ impl<T: Eq<T>> Vec<T> {
         }
         return false;
     }
+
+    // The first index whose element equals `value`, `None` without one.
+    pub fn position(value: T) -> Option<integer> {
+        let k: integer = 0;
+        while k < self::length {
+            if self[k] == value { return Some(k); }
+            k = k + 1;
+        }
+        return None;
+    }
+
+    // How many elements equal `value`.
+    pub fn count(value: T) -> integer {
+        let counted: integer = 0;
+        for x in self { if x == value { counted = counted + 1; } }
+        return counted;
+    }
 }
 
 // The methods of a `Vec` whose elements are ordered.
@@ -198,6 +231,40 @@ impl<T: Ord<T>> Vec<T> {
                 self[at] = value;
             }
         }
+    }
+
+    // The least element, or `None` when it is empty.
+    pub fn min() -> Option<T> {
+        if self::length == 0 { return None; }
+        let least: T = self[0];
+        for x in self { if x < least { least = x; } }
+        return Some(least);
+    }
+
+    // The greatest one.
+    pub fn max() -> Option<T> {
+        if self::length == 0 { return None; }
+        let greatest: T = self[0];
+        for x in self { if greatest < x { greatest = x; } }
+        return Some(greatest);
+    }
+
+    // In a sorted vector, `Ok` with an index whose element equals `value`, or
+    // `Err` with the index where it would go.
+    pub fn binary_search(value: T) -> Result<integer, integer> {
+        let first: integer = 0;
+        let past: integer = self::length;
+        while first < past {
+            let middle: integer = first + (past - first) / 2;
+            if self[middle] < value {
+                first = middle + 1;
+            } else if value < self[middle] {
+                past = middle;
+            } else {
+                return Ok(middle);
+            }
+        }
+        return Err(first);
     }
 }
 
@@ -250,5 +317,20 @@ impl<T> IntoIterator for Vec<T> {
         // method left the iterator's layout without the field's width.
         let start: integer = 0;
         return VecIter { .items = self, .at = start };
+    }
+}
+
+impl<T: Add<T, T>> Vec<T> {
+    // The sum, in the elements' own type, so it wraps where `+` does; the
+    // default value of an empty one.
+    pub fn sum() -> T {
+        let total: T = T::default();
+        if self::length > 0 { total = self[0]; }
+        let k: integer = 1;
+        while k < self::length {
+            total = total + self[k];
+            k = k + 1;
+        }
+        return total;
     }
 }
