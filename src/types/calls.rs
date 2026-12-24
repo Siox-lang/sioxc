@@ -1483,7 +1483,7 @@ impl<'a> Checker<'a> {
 
     fn await_operand_is_time(&self, operand: &Expr, sym: &HashMap<String, Ty>) -> bool {
         let ty = self.type_of(operand, sym);
-        is_time_operand(operand, Some(&ty), self.resolved)
+        is_time_operand(Some(&ty), self.resolved)
     }
 
     /// Whether a bare call name is something the language declares somewhere:

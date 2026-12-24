@@ -1178,16 +1178,12 @@ impl<'a> Checker<'a> {
                             format!("literal suffix `{}` is ambiguous: {list}", suffix.text),
                         );
                     }
-                    // No Suffix impl in scope: the fixed fs/Hz table backs
-                    // bare files (spec 3.24).
                     None => {
-                        if suffix_scale(&suffix.text).is_none() {
-                            self.error(
-                                codes::UNKNOWN_NAME,
-                                *span,
-                                format!("unknown literal suffix `{}`", suffix.text),
-                            );
-                        }
+                        self.error(
+                            codes::UNKNOWN_NAME,
+                            *span,
+                            format!("unknown literal suffix `{}`", suffix.text),
+                        );
                     }
                 }
             }

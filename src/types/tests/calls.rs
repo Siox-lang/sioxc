@@ -1232,7 +1232,7 @@ fn runtime_functions_enforce_types_results_and_removed_forms() {
     );
     assert_eq!(check_src(&tb("finish(1);")), 1, "finish is nullary");
     assert_eq!(
-        check_src(&tb("clock('0', 1ns);")),
+        check_src(&tb("clock('0', 1);")),
         1,
         "removed clock sugar is rejected before code generation"
     );

@@ -1695,34 +1695,3 @@ pub fn is_reserved_operator(sym: &str) -> bool {
 pub fn is_comparison_operator(sym: &str) -> bool {
     matches!(sym, "<" | ">" | "==" | "!=" | "<=" | ">=")
 }
-
-/// Native scheduler scale for the std-defined physical suffixes: femtoseconds
-/// for time units and hertz for frequency units.
-///
-/// Expression typing and value construction come from `std::sim`'s `Suffix`
-/// impls; this table exists only to convert durations at the generated
-/// scheduler boundary. `None` for a suffix that is not a physical unit.
-pub fn suffix_scale(s: &str) -> Option<u128> {
-    duration_suffix_scale(s).or_else(|| {
-        Some(match s {
-            "Hz" => 1,
-            "kHz" => 1_000,
-            "MHz" => 1_000_000,
-            "GHz" => 1_000_000_000,
-            _ => return None,
-        })
-    })
-}
-
-/// Built-in duration units used when checking without a registered std time type.
-pub(crate) fn duration_suffix_scale(s: &str) -> Option<u128> {
-    Some(match s {
-        "fs" => 1,
-        "ps" => 1_000,
-        "ns" => 1_000_000,
-        "us" => 1_000_000_000,
-        "ms" => 1_000_000_000_000,
-        "s" => 1_000_000_000_000_000,
-        _ => return None,
-    })
-}

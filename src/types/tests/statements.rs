@@ -297,7 +297,7 @@ fn stimulus_outside_a_testbench_is_reported() {
             "module m;\nentity E {{ y: unsigned<8> out, }}\nimpl E {{ y = 1; {body} }}\n"
         ))
     };
-    assert_eq!(hw("await 1ns;"), 1, "await needs simulation time");
+    assert_eq!(hw("await y == 1;"), 1, "await needs simulation time");
     assert_eq!(
         hw(r#"assert!(y == 1, "x");"#),
         1,
@@ -309,7 +309,7 @@ fn stimulus_outside_a_testbench_is_reported() {
     // All of it is exactly what a testbench is for.
     let tb = check_src(
             "module m;\n#[test] entity T {}\n\
-             impl T { let y: unsigned<8> = 1; await 1ns; assert!(y == 1, \"x\"); print!(\"hi\"); }\n",
+             impl T { let y: unsigned<8> = 1; await y == 1; assert!(y == 1, \"x\"); print!(\"hi\"); }\n",
         );
     assert_eq!(tb, 0, "a testbench may drive and check");
 }

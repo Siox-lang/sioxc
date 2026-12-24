@@ -1975,9 +1975,12 @@ const CORE: &[(&str, &str)] = &[
 ];
 
 #[cfg(test)]
+type CoreEdit = Box<dyn Fn(&str) -> &'static str>;
+
+#[cfg(test)]
 thread_local! {
     /// The `core` a test compiles against instead of the embedded one.
-    static TEST_CORE: std::cell::RefCell<Option<Box<dyn Fn(&str) -> &'static str>>> =
+    static TEST_CORE: std::cell::RefCell<Option<CoreEdit>> =
         const { std::cell::RefCell::new(None) };
 }
 

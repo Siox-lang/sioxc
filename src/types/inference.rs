@@ -95,7 +95,7 @@ impl<'a> Checker<'a> {
                 self.joined_value_type(&values, sym)
             }
             // A suffix defined by `impl Suffix for T` types the literal as T;
-            // the fixed fs/Hz table backs bare files as integer.
+            // an unknown one is reported where the literal is checked.
             Expr::SuffixLit { suffix, .. } => {
                 if let Some(targets) = self.suffix_types.get(&suffix.text) {
                     return match targets.as_slice() {
@@ -103,11 +103,7 @@ impl<'a> Checker<'a> {
                         _ => Ty::Error,
                     };
                 }
-                if suffix_scale(&suffix.text).is_some() {
-                    Ty::Integer
-                } else {
-                    Ty::Error
-                }
+                Ty::Error
             }
             Expr::BitStrLit { base, digits, .. } => self.radix_literal_type(*base, digits),
             // A char literal defaults to `Char`; an annotation/target

@@ -4562,7 +4562,6 @@ fn assignment_drives_design_value(target: ProcessValueId, process_ir: &ProcessIr
 /// Classify the scheduler meaning before source syntax is discarded.
 fn await_is_time(argument: &ast::Expr, context: &LoweringContext<'_>) -> bool {
     crate::types::is_time_operand(
-        argument,
         context.typed.expr_type(ast::expr_span(argument)),
         context.resolved,
     )

@@ -249,13 +249,9 @@ pub(crate) fn is_signed_word(resolved: &Resolved, family: DefId) -> bool {
 }
 
 /// The scheduler's delay operand follows the registered duration type.
-pub(crate) fn is_time_operand(operand: &Expr, ty: Option<&Ty>, resolved: &Resolved) -> bool {
-    if let Some(time) = resolved.lang("time") {
-        return matches!(ty, Some(Ty::Named(owner, _)) if *owner == time);
-    }
-    // Bare frontends have no std provider; only built-in duration units qualify.
-    matches!((operand, ty), (Expr::SuffixLit { suffix, .. }, Some(Ty::Integer) | None)
-        if duration_suffix_scale(&suffix.text).is_some())
+pub(crate) fn is_time_operand(ty: Option<&Ty>, resolved: &Resolved) -> bool {
+    let time = resolved.lang("time");
+    time.is_some() && matches!(ty, Some(Ty::Named(owner, _)) if Some(*owner) == time)
 }
 
 /// Outcome of type checking: a type for every expression/signal, ready for the
