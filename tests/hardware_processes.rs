@@ -252,6 +252,75 @@ impl T {
     );
 }
 
+/// An element only one process writes holds, whoever writes the elements
+/// beside it; one that several write is released by each that does not write
+/// it; and one that nothing writes stays released.
+#[test]
+fn each_element_holds_or_releases_by_who_writes_it() {
+    runs(
+        "lanes_held",
+        "module lanes_held;
+use std::logic::{Bit, Logic};
+use std::bits::unsigned;
+// Two parts of one process.
+entity B { en: Logic in, d: unsigned<8> in, r: unsigned<8> out }
+impl B { process { if en == '1' { r[3..0] = d[3..0]; } r[7..4] = d[7..4]; } }
+// A part each of two processes, and `r[3]` of neither.
+entity C { en: Logic in, d: unsigned<8> in, r: unsigned<8> out }
+impl C {
+    process { if en == '1' { r[7..4] = d[7..4]; } }
+    process { r[2..0] = d[2..0]; }
+}
+// Each element under an enable of its own.
+entity D { en: unsigned<8> in, d: unsigned<8> in, r: unsigned<8> out }
+impl D { process { for k in 0..7 { if en[k] == '1' { r[k] = d[k]; } } } }
+// Bits 5..2 of both, and the rest of one.
+entity G { en: Logic in, e2: Logic in, d: unsigned<8> in, r: unsigned<8> out }
+impl G {
+    process { if en == '1' { r[7..2] = d[7..2]; } }
+    process { if e2 == '1' { r[5..0] = not d[5..0]; } }
+}
+// The same of an array of codes, labelled upwards.
+entity A { en: Logic in, e2: Logic in, d: [Logic; 4] in, r: [Logic; 4] out }
+impl A {
+    process { if en == '1' { r[0] = d[0]; r[1] = d[1]; } }
+    process { if e2 == '1' { r[1] = d[2]; r[2] = d[2]; } r[3] = d[3]; }
+}
+#[test] entity T {}
+impl T {
+    let en: Logic = '1'; let e2: Logic = '0'; let ev: unsigned<8> = 0xF0; let d: unsigned<8> = 0xA5;
+    let e: [Logic; 4] = ['1', '0', '1', '0'];
+    let b: unsigned<8>; let c: unsigned<8>; let l: unsigned<8>; let g: unsigned<8>; let a: [Logic; 4];
+    let ib: B = { .en = en, .d = d, .r = b };
+    let ic: C = { .en = en, .d = d, .r = c };
+    let id: D = { .en = ev, .d = d, .r = l };
+    let ig: G = { .en = en, .e2 = e2, .d = d, .r = g };
+    let ia: A = { .en = en, .e2 = e2, .d = e, .r = a };
+    process {
+        await 1ns; ev = 0x0F; await 1ns;
+        print!(\"on b {:?} c {:?} d {:?}\", b, [c[7], c[6], c[5], c[4], c[3], c[2], c[1], c[0]], l);
+        print!(\"on g {:?} a {:?}\", [g[7], g[6], g[5], g[4], g[3], g[2]], a);
+        en = '0'; ev = 0; await 1ns;
+        print!(\"off b {:?} c {:?} d {:?}\", b, [c[7], c[6], c[5], c[4], c[3], c[2], c[1], c[0]], l);
+        print!(\"off g {:?} a {:?}\", [g[7], g[6], g[5], g[4], g[3], g[2]], a);
+        e2 = '1'; await 1ns;
+        print!(\"two g {:?} a {:?}\", [g[7], g[6], g[5], g[4], g[3], g[2], g[1], g[0]], a);
+        e2 = '0'; await 1ns;
+        print!(\"end g {:?} a {:?}\", [g[7], g[6], g[5], g[4], g[3], g[2], g[1], g[0]], a);
+    }
+}
+",
+        &[
+            "on b 165 c 1010Z101 d 165",
+            "on g 101001 a 10U0",
+            "off b 165 c 1010Z101 d 165",
+            "off g 10ZZZZ a 1ZU0",
+            "two g 10011010 a 1110",
+            "end g 10ZZZZ10 a 1Z10",
+        ],
+    );
+}
+
 /// Every element an index may select has the process for its driver, which
 /// holds the ones written before; an element it writes nowhere stays `Z`.
 #[test]

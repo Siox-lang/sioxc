@@ -38,10 +38,22 @@ pub struct ProceduralItem {
     /// the port's own signal, which nothing uses, and the net's. The item
     /// writes and reads the net.
     pub aliases: Vec<(SignalId, SignalId)>,
-    /// What every activation starts by writing `code` to each element of:
-    /// its contribution to a resolved signal it writes continuously beside
-    /// other drivers. An element it does not write contributes nothing.
-    pub neutral: Vec<(SignalId, u64)>,
+    /// What every activation starts by releasing: its contribution to a
+    /// resolved signal it writes continuously, where others write it too.
+    /// An element it does not write then contributes nothing.
+    pub neutral: Vec<NeutralStart>,
+}
+
+/// Elements an activation of a procedural item starts by releasing.
+#[derive(Clone, Debug)]
+pub struct NeutralStart {
+    /// The item's contribution.
+    pub signal: SignalId,
+    /// The code of an element that drives nothing.
+    pub code: u64,
+    /// The bits `(high, low)` of the elements it releases: every one of the
+    /// signal's where this is empty.
+    pub part: Vec<(u32, u32)>,
 }
 
 impl Design {

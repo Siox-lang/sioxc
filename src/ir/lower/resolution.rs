@@ -559,9 +559,10 @@ impl<'a> Lowering<'a> {
     /// writes one continuously starts its contribution from the neutral
     /// value: beside others, it contributes nothing where it does not write.
     ///
-    /// Alone, a process holds what it wrote, as a VHDL driver does, whether
-    /// or not an activation writes it again. The elements it writes nowhere
-    /// have no driver, and start and stay neutral.
+    /// An element only one process writes holds what it wrote, as a VHDL
+    /// driver does, whether or not an activation writes it again and whoever
+    /// writes the elements beside it. The elements nothing writes have no
+    /// driver, and start and stay neutral.
     pub(super) fn split_procedural_contributions(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
         let mut contexts: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
@@ -595,29 +596,93 @@ impl<'a> Lowering<'a> {
                 }
                 None => None,
             };
-            for (n, index) in items.into_iter().enumerate() {
-                let written = SignalId(signal);
+            let written = SignalId(signal);
+            let overlaps: Vec<_> = (items.iter())
+                .map(|&index| self.bits_others_write(written, index, &items))
+                .collect();
+            for ((n, index), overlap) in items.into_iter().enumerate().zip(overlaps) {
                 let continuous = self.out.procedural_items[index].writes.contains(&written);
                 let neutral = neutral.filter(|_| continuous);
-                if shared {
-                    let target = self.contribution_signal(written, index, n);
-                    if let Some(code) = neutral {
-                        (self.out.procedural_items[index].neutral).push((target, code));
-                    }
-                } else if let Some(code) = neutral {
-                    let parts = &self.out.procedural_items[index].parts;
-                    let part = parts.iter().find(|(signal, _)| *signal == written);
-                    if let Some((_, bits)) = part {
-                        self.release_unwritten(written, &bits.clone(), code);
-                    }
+                // Its elements that it writes nowhere drive nothing.
+                let driven = match shared {
+                    true => self.contribution_signal(written, index, n),
+                    false => written,
+                };
+                let Some(code) = neutral else {
+                    continue;
+                };
+                let parts = &self.out.procedural_items[index].parts;
+                let part = parts.iter().find(|(signal, _)| *signal == written);
+                if let Some((_, bits)) = part {
+                    self.release_unwritten(written, driven, &bits.clone(), code);
+                }
+                if let Some(part) = overlap {
+                    (self.out.procedural_items[index].neutral).push(NeutralStart {
+                        signal: driven,
+                        code,
+                        part,
+                    });
                 }
             }
         }
     }
 
-    /// Start the elements of `signal` outside `written`, bits `(high, low)`
-    /// from the lowest on, as `code`: nothing drives them.
-    fn release_unwritten(&mut self, signal: SignalId, written: &[(u32, u32)], code: u64) {
+    /// The bits `(high, low)` of `signal` that the procedural item `index`,
+    /// one of the `items` that write it, writes beside another item or a
+    /// driver: empty for all of it, and `None` where it writes alone.
+    fn bits_others_write(
+        &self,
+        signal: SignalId,
+        index: usize,
+        items: &[usize],
+    ) -> Option<Vec<(u32, u32)>> {
+        let width = self.out.signals[signal.0 as usize].width;
+        let all = |part: &[(u32, u32)]| match part {
+            [] => vec![(width.saturating_sub(1), 0)],
+            part => part.to_vec(),
+        };
+        let written = |index: usize| {
+            let parts = &self.out.procedural_items[index].parts;
+            let part = parts.iter().find(|(written, _)| *written == signal);
+            all(part.map_or(&[], |(_, bits)| bits))
+        };
+        let others = (items.iter().filter(|&&other| other != index))
+            .flat_map(|&other| written(other))
+            .chain(
+                (self.hardware.drivers.iter())
+                    .filter(|driver| driver.target == signal)
+                    .flat_map(|driver| all(&driver.part)),
+            );
+        let own = written(index);
+        let mut shared = Vec::new();
+        for (high, low) in others {
+            for &(own_high, own_low) in &own {
+                let (high, low) = (high.min(own_high), low.max(own_low));
+                if low <= high {
+                    add_bits(&mut shared, (high, low));
+                }
+            }
+        }
+        match shared.as_slice() {
+            [] => None,
+            [(high, 0)] if high + 1 == width => Some(Vec::new()),
+            _ => {
+                shared.sort_unstable();
+                Some(shared)
+            }
+        }
+    }
+
+    /// Start the elements of `signal` outside `written`, bits `(high, low)`,
+    /// as `code` in `driven`, the signal itself or a contribution to it:
+    /// nothing drives them there.
+    fn release_unwritten(
+        &mut self,
+        signal: SignalId,
+        driven: SignalId,
+        written: &[(u32, u32)],
+        code: u64,
+    ) {
         let width = self.out.signals[signal.0 as usize].width;
         let field = self.signal_field(signal);
         let codes = vec![code; (width / field) as usize];
@@ -642,9 +707,12 @@ impl<'a> Lowering<'a> {
             let (value, companion) = encoding.packed(&codes);
             (value, Some(companion))
         };
+        let mut runs = Vec::new();
+        written.iter().for_each(|&bits| add_bits(&mut runs, bits));
+        runs.sort_unstable();
         let mut unwritten = Vec::new();
         let mut from = 0;
-        for &(high, low) in written {
+        for (high, low) in runs {
             if from < low {
                 unwritten.push((from, low - from));
             }
@@ -653,7 +721,7 @@ impl<'a> Lowering<'a> {
         if from < width {
             unwritten.push((from, width - from));
         }
-        let init = &mut self.out.signals[signal.0 as usize].init;
+        let init = &mut self.out.signals[driven.0 as usize].init;
         init.resize(init.len().max(width.div_ceil(64) as usize), 0);
         for &(low, bits) in &unwritten {
             copy_bits(&value, low, init, low, bits);
@@ -661,7 +729,7 @@ impl<'a> Lowering<'a> {
         let Some(companion) = companion else {
             return;
         };
-        let stored = self.driven_companion(signal);
+        let stored = self.driven_companion(driven);
         let stored = &mut self.out.signals[stored as usize];
         let words = stored.width.div_ceil(64) as usize;
         stored.init.resize(stored.init.len().max(words), 0);

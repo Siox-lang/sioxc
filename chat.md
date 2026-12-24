@@ -1164,3 +1164,8 @@ owner approves a push. A process alone on a vector released it to `Z` whenever
 its condition was false, where main and VHDL hold it. Now it drives every
 element it writes anywhere, and only the elements it writes nowhere are `Z`,
 from the signal's initial value.
+
+The same rule goes by element where several processes write a signal: one that
+a process writes alone holds, one that several write is released by each that
+does not write it (`NeutralStart::part`). A shared element of an array of
+vectors, which was never released, is too.
