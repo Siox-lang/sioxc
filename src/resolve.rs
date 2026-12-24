@@ -598,6 +598,21 @@ fn rewrite_attribute_accesses(modules: &mut [Module], resolved: &Resolved) {
     }
 }
 
+/// The declared module of every source file, a `#[derive]`d impl's file
+/// included: it belongs to the module it was written for, so what is private
+/// there is not foreign to it.
+pub(crate) fn file_modules(modules: &[Module]) -> HashMap<crate::diag::FileId, String> {
+    modules
+        .iter()
+        .flat_map(|module| {
+            let path = crate::syntax::item_names::module_name(module);
+            std::iter::once(module.span.file)
+                .chain(module.derived_files.iter().copied())
+                .map(move |file| (file, path.clone()))
+        })
+        .collect()
+}
+
 fn resolve_names(
     modules: &[Module],
     sink: &mut DiagnosticSink,
@@ -637,22 +652,7 @@ fn resolve_names(
                 .join("::")
         })
         .collect();
-    r.file_modules = modules
-        .iter()
-        .flat_map(|m| {
-            let path = m
-                .path
-                .segments
-                .iter()
-                .map(|s| s.text.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
-            // A derived impl's file belongs to the module it was written for.
-            std::iter::once(m.span.file)
-                .chain(m.derived_files.iter().copied())
-                .map(move |file| (file, path.clone()))
-        })
-        .collect();
+    r.file_modules = file_modules(modules);
     for m in modules {
         r.set_current_module(m);
         for item in &m.items {
