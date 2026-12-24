@@ -1631,3 +1631,17 @@ A called body is written as a shared one is: its function is
 `declare_state` and the reset have nothing of it. The comparison of
 `shared.rs` leaves it out: no entry stands for it. Two processes that call are
 equal when they call the same body. `sx_settle` runs scheduled processes only.
+
+## 2026-12-24 - Bob (function calls): recursion with loops is native
+
+A call of a function whose body is being built calls that body
+(`CalledBodies.building`), if its type arguments and what it takes are the
+same. Such a body asks for stack room first, as a recursive value function
+does, and is never put in place. So a type that holds itself through a `Vec`
+compares by value; a body may read through runtime handles, not write.
+
+The frame stack stays, for recursion that waits, drives, calls C or writes a
+parameter, and for `-g`. There a body, without debug information, runs only
+what no frame can. Recursion with loops now ends at the native stack (about
+320000 deep for a small function, was 500000), and the message names the
+function.

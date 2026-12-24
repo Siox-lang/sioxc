@@ -603,7 +603,7 @@ fn leading_values(
 
 /// Bit width of `layout` in process-local storage, including 64-bit runtime
 /// handles (`String`, `Vec<T>`) and aggregates containing them (#848).
-fn layout_storage_width(layout: &SourceLayout) -> Option<u32> {
+pub(super) fn layout_storage_width(layout: &SourceLayout) -> Option<u32> {
     if let Some(width) = layout.packed_width() {
         return Some(width);
     }
@@ -817,9 +817,16 @@ fn inline_call(
     *block = start_block;
     *memo = saved_memo.clone();
     context.frame_functions.insert(function);
-    let framed = inline_call_once(call, callee, arguments, block, process, context, memo);
+    let mut run = inline_call_once(call, callee, arguments, block, process, context, memo);
     context.frame_functions.remove(&function);
-    match framed {
+    if run.is_none() && context.keep_calls && context.body_functions.insert(function) {
+        rollback(process, context);
+        *block = start_block;
+        *memo = saved_memo.clone();
+        run = inline_call_once(call, callee, arguments, block, process, context, memo);
+        context.body_functions.remove(&function);
+    }
+    match run {
         Some(result) => {
             // The plain attempt's recursion is solved; drop its reports.
             context.recursive_calls.borrow_mut().truncate(recursions);
@@ -938,45 +945,21 @@ pub(super) fn inline_call_once(
     let key = operator
         .map_or_else(|| InlineFunctionKey::plain(function), FunctionInstance::key)
         .of_store(store.as_ref());
-    if context.active_function(key) {
-        if let Some(frame) = context
-            .frames
-            .iter()
-            .rposition(|frame| frame.function == function.span && frame.receiver == receiver)
-        {
-            if let Some(result) =
-                recursive_frame_call(frame, call, arguments, block, process, context, memo)
-            {
-                let span = context.process_ir.values[call.0 as usize].span;
-                (context.notes.borrow_mut().frame_calls).insert(span, function.name.text.clone());
-                return Some(result);
-            }
-        }
-        context.recursive_calls.borrow_mut().push((
-            function.name.text.clone(),
-            context.process_ir.values[call.0 as usize].span,
-            function.span,
-            false,
-        ));
-        return None;
-    }
     let parameters = function
         .params
         .iter()
         .filter(|parameter| !parameter.is_self)
         .collect::<Vec<_>>();
-    if parameters.len() != arguments.len()
-        || function.params.iter().any(|parameter| parameter.is_self) != receiver.is_some()
-    {
-        return None;
-    }
+    let complete = parameters.len() == arguments.len()
+        && function.params.iter().any(|parameter| parameter.is_self) == receiver.is_some();
     let mut arguments = std::borrow::Cow::Borrowed(arguments);
     let mut receiver = receiver;
     let expand = std::mem::take(&mut context.building_body);
-    if !expand
+    if complete
+        && !expand
         && !procedure
         && !context.frame_functions.contains(&function.span)
-        && bodies::calls_bodies(process, context)
+        && bodies::calls_bodies(key, process, context)
     {
         // Evaluated here either way, each before a call in a later one.
         let count = receiver.iter().len();
@@ -1011,6 +994,31 @@ pub(super) fn inline_call_once(
         receiver = operands.pop();
     }
     let arguments = arguments.as_ref();
+    if context.active_function(key) {
+        if let Some(frame) = context
+            .frames
+            .iter()
+            .rposition(|frame| frame.function == function.span && frame.receiver == receiver)
+        {
+            if let Some(result) =
+                recursive_frame_call(frame, call, arguments, block, process, context, memo)
+            {
+                let span = context.process_ir.values[call.0 as usize].span;
+                (context.notes.borrow_mut().frame_calls).insert(span, function.name.text.clone());
+                return Some(result);
+            }
+        }
+        context.recursive_calls.borrow_mut().push((
+            function.name.text.clone(),
+            context.process_ir.values[call.0 as usize].span,
+            function.span,
+            false,
+        ));
+        return None;
+    }
+    if !complete {
+        return None;
+    }
     let receiver = match receiver {
         Some(receiver) => {
             let receiver = normalize_value(receiver, true, block, process, context, memo)?;
@@ -1158,6 +1166,9 @@ pub(super) fn inline_call_once(
             .packed_width()
             .or_else(|| runtime_handle_width(Some(&layout)));
         context.process_ir.value_layouts[result.0 as usize] = Some(layout);
+    }
+    if expand {
+        bodies::returns(result, process, context);
     }
     declare_result(result, process, *block, context);
     let resume = process.push_block();

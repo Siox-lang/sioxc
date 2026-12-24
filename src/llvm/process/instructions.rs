@@ -831,8 +831,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
             });
             builder.build_call(runtime, arguments, "").ok()?;
             if is_called(&design.process_ir.processes[process.0 as usize]) {
-                let set = context.i32_type().const_int(1, false);
-                builder.build_store(process_stop(module), set).ok()?;
+                stop_process(context, module, builder)?;
             }
             builder.build_unconditional_branch(failed_block).ok()?;
         }

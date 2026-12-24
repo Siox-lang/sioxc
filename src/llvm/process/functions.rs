@@ -231,6 +231,44 @@ fn shared_result_value<'ctx>(
     }
 }
 
+/// Whether the native stack has room for another frame of the function
+/// `named`, called `name` in the module. The runtime reports that it has not.
+pub(super) fn frame_room<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    name: &str,
+    named: &str,
+) -> Option<IntValue<'ctx>> {
+    let named = private_string(context, module, &format!("{name}.name"), named);
+    let byte = context.i8_type();
+    let room = module
+        .get_function("sx_runtime_frame_room")
+        .unwrap_or_else(|| {
+            let pointer = context.ptr_type(AddressSpace::default());
+            module.add_function(
+                "sx_runtime_frame_room",
+                byte.fn_type(&[pointer.into()], false),
+                Some(Linkage::External),
+            )
+        });
+    let inkwell::values::ValueKind::Basic(room) = builder
+        .build_call(room, &[named.into()], "pv.frame.room")
+        .ok()?
+        .try_as_basic_value()
+    else {
+        return None;
+    };
+    builder
+        .build_int_compare(
+            IntPredicate::NE,
+            room.into_int_value(),
+            byte.const_zero(),
+            "pv.frame.ok",
+        )
+        .ok()
+}
+
 fn shared_function<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -292,38 +330,7 @@ fn shared_function<'ctx>(
     // deep for the native stack returns at once with the test's error set,
     // which the calling process reports, instead of crashing the executable.
     if shared.recursive {
-        let name = private_string(
-            context,
-            module,
-            &format!("sx.fn.name.{}", shared.id.0),
-            &shared.name,
-        );
-        let room = module
-            .get_function("sx_runtime_frame_room")
-            .unwrap_or_else(|| {
-                module.add_function(
-                    "sx_runtime_frame_room",
-                    context
-                        .i8_type()
-                        .fn_type(&[context.ptr_type(AddressSpace::default()).into()], false),
-                    Some(Linkage::External),
-                )
-            });
-        let inkwell::values::ValueKind::Basic(room) = builder
-            .build_call(room, &[name.into()], "pv.frame.room")
-            .ok()?
-            .try_as_basic_value()
-        else {
-            return None;
-        };
-        let room = builder
-            .build_int_compare(
-                IntPredicate::NE,
-                room.into_int_value(),
-                context.i8_type().const_zero(),
-                "pv.frame.ok",
-            )
-            .ok()?;
+        let room = frame_room(context, module, &builder, &name, &shared.name)?;
         let enter = context.append_basic_block(function, "frame.enter");
         let refuse = context.append_basic_block(function, "frame.refuse");
         builder.build_conditional_branch(room, enter, refuse).ok()?;

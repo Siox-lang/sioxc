@@ -6,11 +6,15 @@
 //! locals that stand for its parameters, by the same expansion; that call and
 //! the later ones of the signature then run the body.
 //!
+//! A function called while its body is being built calls that body: recursion
+//! is that of the native code.
+//!
 //! Only a body that is all of the call is one: it reads and writes nothing but
 //! its own locals, never waits and drives nothing. Any other
 //! is expanded where it is called, as is every one in hardware, whose blocks
 //! the scheduler and an export read, and in a debug build, where the debugger
-//! shows the expansion as the calls it is written as.
+//! shows the expansion as the calls it is written as. There only a recursion
+//! that no frame can keep runs by its body.
 
 use super::*;
 use std::collections::HashMap;
@@ -25,11 +29,45 @@ pub(super) struct BodyCall<'a> {
     pub(super) receiver: Option<ProcessValueId>,
 }
 
-/// Whether calls in `process` may run bodies.
-pub(super) fn calls_bodies(process: &ProcessCfg, context: &LoweringContext<'_>) -> bool {
-    context.called_bodies.borrow().enabled
-        && !context.keep_calls
+/// A body being built, which a call of its function in it calls again.
+pub(super) struct Building {
+    key: InlineFunctionKey,
+    /// What such a call must have in common with the one it is built for.
+    signature: String,
+    id: ProcessId,
+    /// The local with its result and the read of it, once it has one.
+    result: Option<(ProcessLocal, ProcessValueId)>,
+}
+
+/// Whether a call of `key` in `process` may run a body. A function that is
+/// being expanded can only by its own, being built.
+pub(super) fn calls_bodies(
+    key: InlineFunctionKey,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> bool {
+    let bodies = context.called_bodies.borrow();
+    bodies.enabled
+        && (!context.keep_calls || context.body_functions.contains(&key.declaration))
+        && (!context.active_function(key)
+            || (bodies.building.iter()).any(|building| building.key == key))
         && process.region == ProcessRegion::Procedural
+}
+
+/// The body being built in `process` returns `result`.
+pub(super) fn returns(
+    result: ProcessValueId,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) {
+    let ProcessValueKind::Local { local, .. } = context.process_ir.values[result.0 as usize].kind
+    else {
+        unreachable!("a call's result is a local")
+    };
+    let declared = process.locals[local.0 as usize].clone();
+    if let Some(building) = context.called_bodies.borrow_mut().building.last_mut() {
+        building.result = Some((declared, result));
+    }
 }
 
 /// The local a parameter is in a body: what a call passes, at the whole width
@@ -55,7 +93,7 @@ fn parameter_local(
         ),
     };
     let width = match &layout {
-        Some(layout) => layout.packed_width().filter(|width| *width > 0)?,
+        Some(layout) => cfg_calls::layout_storage_width(layout).filter(|width| *width > 0)?,
         None => 64,
     };
     (node.bit_width? <= width).then_some(())?;
@@ -83,40 +121,25 @@ pub(super) fn call_body<'a>(
     let parameters = (arguments.iter().enumerate())
         .map(|(index, argument)| parameter_local(index, *argument, process, context))
         .collect::<Option<Vec<_>>>()?;
-    let signature = signature(called, &parameters, context);
-    let known = context
-        .called_bodies
-        .borrow()
-        .known
-        .get(&signature)
-        .copied();
-    let body = match known {
-        Some(body) => body?,
-        None => {
-            let recursions = context.recursive_calls.borrow().len();
-            let values = context.process_ir.values.len();
-            let body = build_body(called, parameters, process, context);
-            if body.is_none() {
-                truncate_process_values(context, values);
-            }
-            // One found recursive here may be found otherwise elsewhere.
-            if body.is_some() || context.recursive_calls.borrow().len() == recursions {
-                (context.called_bodies.borrow_mut().known).insert(signature, body);
-            }
-            context.recursive_calls.borrow_mut().truncate(recursions);
-            body?
-        }
-    };
-    let (declared, node, layout) = {
+    let taken = taken(called, arguments, &parameters, process, context);
+    let (body, declared, result) = if context.active_function(called.key) {
         let bodies = context.called_bodies.borrow();
-        let (body, result) = &bodies.bodies[body as usize];
-        let node = context.process_ir.values[result.0 as usize].clone();
-        let ProcessActivation::Called { result: local, .. } = body.activation else {
+        let building = (bodies.building.iter().rev())
+            .find(|building| building.key == called.key && building.signature == taken)?;
+        let (declared, result) = building.result.clone()?;
+        (building.id, declared, result)
+    } else {
+        let body = known_body(called, parameters, taken, process, context)?;
+        let bodies = context.called_bodies.borrow();
+        let (built, result) = &bodies.bodies[body as usize];
+        let ProcessActivation::Called { result: local, .. } = built.activation else {
             unreachable!("built as one")
         };
-        let layout = context.process_ir.value_layouts[result.0 as usize].clone();
-        (body.locals[local.0 as usize].clone(), node, layout)
+        let declared = built.locals[local.0 as usize].clone();
+        (ProcessId(BODIES + body), declared, *result)
     };
+    let node = context.process_ir.values[result.0 as usize].clone();
+    let layout = context.process_ir.value_layouts[result.0 as usize].clone();
     let span = context.process_ir.values[called.call.0 as usize].span;
     let push = |kind, context: &mut LoweringContext<'_>| {
         let value = push_value(span, node.ty.clone(), node.bit_width, kind, context);
@@ -125,7 +148,7 @@ pub(super) fn call_body<'a>(
     };
     let run = push(
         ProcessValueKind::BodyCall {
-            body: ProcessId(BODIES + body),
+            body,
             arguments: arguments.to_vec(),
         },
         context,
@@ -151,32 +174,76 @@ pub(super) fn call_body<'a>(
     Some(push(kind, context))
 }
 
-/// What the expansion of a call depends on besides its arguments' values.
-fn signature(
+/// The body `called` runs, built if it is the first of its signature. `None`
+/// when its function is to be expanded.
+fn known_body<'a>(
+    called: &BodyCall<'a>,
+    parameters: Vec<ProcessLocal>,
+    taken: String,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'a>,
+) -> Option<u32> {
+    let call = called.call.0 as usize;
+    let signature = format!(
+        "{:?}{:?}->{:?}{:?}{taken}",
+        called.key,
+        context.generic_arguments,
+        context.process_ir.values[call].ty,
+        (context.process_ir.value_layouts[call].as_ref()).map(|layout| &layout.kind),
+    );
+    let known = (context.called_bodies.borrow().known)
+        .get(&signature)
+        .copied();
+    if let Some(body) = known {
+        return body;
+    }
+    let recursions = context.recursive_calls.borrow().len();
+    let values = context.process_ir.values.len();
+    let body = build_body(called, parameters, taken, process, context);
+    if body.is_none() {
+        truncate_process_values(context, values);
+    }
+    // One found recursive here may be found otherwise elsewhere.
+    if body.is_some() || context.recursive_calls.borrow().len() == recursions {
+        (context.called_bodies.borrow_mut().known).insert(signature, body);
+    }
+    context.recursive_calls.borrow_mut().truncate(recursions);
+    body
+}
+
+/// What the expansion of a call depends on of what it is given: its type
+/// arguments, and the types and layouts of the others.
+fn taken(
     called: &BodyCall<'_>,
+    arguments: &[ProcessValueId],
     parameters: &[ProcessLocal],
+    process: &ProcessCfg,
     context: &LoweringContext<'_>,
 ) -> String {
-    let call = called.call.0 as usize;
-    let shape = |layout: Option<&SourceLayout>| layout.map(|layout| format!("{:?}", layout.kind));
-    let mut signature = format!(
-        "{:?}->{:?}{:?}{:?}",
-        called.key,
-        context.process_ir.values[call].ty,
-        shape(context.process_ir.value_layouts[call].as_ref()),
-        context.generic_arguments,
+    let span = context.process_ir.values[called.call.0 as usize].span;
+    let (receiver, arguments) = arguments.split_at(called.receiver.iter().len());
+    let mut types = cfg_calls::call_generic_arguments(
+        called.function,
+        receiver.first().copied(),
+        arguments,
+        process,
+        context,
+        span,
     );
+    types.sort_by_key(|(parameter, _)| parameter.0);
+    let mut taken = format!("{types:?}");
     for parameter in parameters {
-        let shape = shape(parameter.layout.as_ref());
-        signature.push_str(&format!("|{:?}/{shape:?}", parameter.ty));
+        let shape = parameter.layout.as_ref().map(|layout| &layout.kind);
+        taken.push_str(&format!("|{:?}/{shape:?}", parameter.ty));
     }
-    signature
+    taken
 }
 
 /// Expand `called` into a body of its own, over `parameters`.
 fn build_body<'a>(
     called: &BodyCall<'a>,
     parameters: Vec<ProcessLocal>,
+    signature: String,
     caller: &ProcessCfg,
     context: &mut LoweringContext<'a>,
 ) -> Option<u32> {
@@ -246,6 +313,13 @@ fn build_body<'a>(
     let returns = std::mem::take(&mut context.inline_return_blocks);
     let scope = context.inline_scope.take();
     let mut block = body.entry;
+    let own = Building {
+        key: called.key,
+        signature,
+        id: building,
+        result: None,
+    };
+    context.called_bodies.borrow_mut().building.push(own);
     context.building_body = true;
     let result = cfg_calls::inline_call_once(
         call,
@@ -257,6 +331,7 @@ fn build_body<'a>(
         &mut HashMap::new(),
     );
     context.building_body = false;
+    context.called_bodies.borrow_mut().building.pop();
     context.frames = frames;
     context.inline_return_blocks = returns;
     context.inline_scope = scope;
@@ -277,7 +352,9 @@ fn build_body<'a>(
     let index = called.bodies.len() as u32;
     body.id = ProcessId(BODIES + index);
     for value in &mut context.process_ir.values[first..] {
-        if let ProcessValueKind::Local { process, .. } = &mut value.kind {
+        if let ProcessValueKind::Local { process, .. }
+        | ProcessValueKind::BodyCall { body: process, .. } = &mut value.kind
+        {
             if *process == building {
                 *process = body.id;
             }
@@ -307,10 +384,9 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
             _ => break false,
         }
     };
-    // A runtime handle's object outlives the activation or is dropped by it,
-    // which is its caller's to do.
+    // A handle is one of them: what it names lives as long as the test.
     let plain = body.locals.iter().all(|local| match &local.layout {
-        Some(layout) => layout.packed_width().is_some(),
+        Some(layout) => cfg_calls::layout_storage_width(layout).is_some(),
         None => local.ty.as_ref().is_some_and(|ty| ty.bit_width().is_some()),
     });
     if !plain {
@@ -358,10 +434,21 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
             ProcessValueKind::Signal { .. }
             | ProcessValueKind::Storage(_)
             | ProcessValueKind::StorageState { .. }
-            | ProcessValueKind::HostCall { .. }
             | ProcessValueKind::ForeignCall { .. }
             | ProcessValueKind::Format { .. }
             | ProcessValueKind::Invalid => return false,
+            // What a handle names is its caller's, to read only.
+            ProcessValueKind::HostCall { operation, .. }
+                if !matches!(
+                    operation,
+                    ProcessHostValueOp::StringLength
+                        | ProcessHostValueOp::StringIndex
+                        | ProcessHostValueOp::StringEquals
+                        | ProcessHostValueOp::StringEqualsUtf8
+                ) =>
+            {
+                return false
+            }
             ProcessValueKind::Attribute { attribute, .. } if attribute != "length" => return false,
             kind => crate::ir::process::for_each_process_value_dependency(kind, |operand| {
                 pending.push(operand)

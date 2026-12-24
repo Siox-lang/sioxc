@@ -143,6 +143,8 @@ struct CalledBodies {
     /// How long the value arena was when each was complete.
     ends: Vec<usize>,
     known: std::collections::HashMap<String, Option<u32>>,
+    /// Those being built, the innermost last: a call of one calls itself.
+    building: Vec<bodies::Building>,
 }
 
 struct LoweringContext<'a> {
@@ -234,6 +236,8 @@ struct LoweringContext<'a> {
     /// Functions to expand with a frame stack: a plain expansion found them
     /// recursive.
     frame_functions: std::collections::HashSet<crate::diag::Span>,
+    /// Functions a debug build calls by a body too: no frame can run them.
+    body_functions: std::collections::HashSet<crate::diag::Span>,
 }
 
 /// What lowering notes of the source for a report made from a process: a
@@ -1586,6 +1590,7 @@ impl<'a> Procedures<'a> {
             notes: &self.notes,
             frames: Vec::new(),
             frame_functions: Default::default(),
+            body_functions: Default::default(),
         }
     }
 
@@ -22373,6 +22378,7 @@ mod tests {
             notes: &Default::default(),
             frames: vec![],
             frame_functions: Default::default(),
+            body_functions: Default::default(),
         };
         let ast::Item::Fn(function) = modules[0].items.last().unwrap() else {
             panic!("expected shape parameters");
@@ -23050,6 +23056,7 @@ mod tests {
             notes: &std::cell::RefCell::new(SourceNotes::default()),
             frames: Vec::new(),
             frame_functions: Default::default(),
+            body_functions: Default::default(),
         };
 
         let result = inherit_receiver_layout(ProcessValueId(1), ProcessValueId(0), &mut context);

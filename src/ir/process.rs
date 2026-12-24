@@ -1549,6 +1549,26 @@ pub(crate) fn arena_constant_integer_with_layouts(
 }
 
 impl ProcessIr {
+    /// Whether the body `id` calls itself, by itself or through others.
+    #[cfg(feature = "llvm")]
+    pub(crate) fn body_recurs(&self, id: ProcessId) -> bool {
+        let mut seen = vec![false; self.processes.len()];
+        let mut pending = vec![id];
+        while let Some(at) = pending.pop() {
+            let blocks = &self.processes[at.0 as usize].blocks;
+            for instruction in blocks.iter().flat_map(|block| &block.instructions) {
+                match self.body_call(instruction) {
+                    Some((body, _)) if body == id => return true,
+                    Some((body, _)) if !std::mem::replace(&mut seen[body.0 as usize], true) => {
+                        pending.push(body);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
     /// The body `instruction` calls, and with what: a call is only ever what
     /// a declaration starts with, so it is made once, where it is written.
     pub(crate) fn body_call(

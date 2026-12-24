@@ -1386,6 +1386,17 @@ pub(super) fn process_stop<'ctx>(module: &Module<'ctx>) -> PointerValue<'ctx> {
     stop.as_pointer_value()
 }
 
+/// Have what called the body being written leave too.
+pub(super) fn stop_process<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+) -> Option<()> {
+    let set = context.i32_type().const_int(1, false);
+    builder.build_store(process_stop(module), set).ok()?;
+    Some(())
+}
+
 /// Give the next test a stop of its own, once every process is emitted: one
 /// left set ended that test at its first check, and passed it.
 pub(super) fn reset_process_stop(context: &Context, module: &Module<'_>) {

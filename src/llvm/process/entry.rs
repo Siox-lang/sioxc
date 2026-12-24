@@ -254,8 +254,16 @@ pub(super) fn process_entry<'ctx>(
     }
     let scope = debug.map(|debug| debug.process(module, design, process, function, &builder));
     if called {
-        enter_body(module, &builder, design, process, function)
-            .expect("a body's parameters are its locals");
+        enter_body(
+            context,
+            module,
+            &builder,
+            design,
+            process,
+            function,
+            runtime_failed,
+        )
+        .expect("a body's parameters are its locals");
     }
     // The runtime enters at the initial block or where a suspension resumes,
     // nowhere else. Dispatching to every block made each one an entry, so
@@ -1562,7 +1570,7 @@ pub(super) fn process_entry_table<'ctx>(
     let place_free = place_free_process_values(design);
     let effect_values = effect_sensitive_process_values(design);
     let planes = StatePlanes::new(design);
-    let write = |process: &ProcessCfg, function| {
+    let write = |process: &ProcessCfg, function, debug| {
         process_entry(
             context,
             module,
@@ -1585,7 +1593,8 @@ pub(super) fn process_entry_table<'ctx>(
     for body in called {
         let function = body_function(context, module, design, body);
         let function = function.expect("a body has a signature");
-        write(body, function);
+        // A debugger steps over it: a source call it shows is an expansion.
+        write(body, function, None);
         shared::clear_slots(context, function);
     }
     let values = (scheduled.iter())
@@ -1596,7 +1605,7 @@ pub(super) fn process_entry_table<'ctx>(
                 Some(Linkage::Internal),
             );
             if let Some(function) = bodies.body(context, module, process) {
-                write(process, function);
+                write(process, function, debug);
             }
             entry.as_global_value().as_pointer_value()
         })

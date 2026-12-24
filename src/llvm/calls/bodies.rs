@@ -26,7 +26,7 @@ pub(super) fn choose_bodies(design: &mut Design, calls: Calls) {
         (ir.processes.iter().zip(&sites))
             .map(|(process, sites)| {
                 is_body(process)
-                    && !calls_itself(ir, process)
+                    && !ir.body_recurs(process.id)
                     && (calls == Calls::InPlace || !saves(&mut sizes, process, *sites))
             })
             .collect()
@@ -88,13 +88,6 @@ fn sites(ir: &ProcessIr) -> Vec<usize> {
         }
     }
     sites
-}
-
-fn calls_itself(ir: &ProcessIr, body: &ProcessCfg) -> bool {
-    (body.blocks.iter().flat_map(|block| &block.instructions)).any(|instruction| {
-        ir.body_call(instruction)
-            .is_some_and(|(called, _)| called == body.id)
-    })
 }
 
 /// Whether `body` and `sites` calls of it are less code than its blocks at

@@ -128,14 +128,29 @@ pub(super) fn body_function<'ctx>(
     Some(module.add_function(&name, ty, Some(Linkage::Internal)))
 }
 
-/// Give the parameters of `body` what it was called with.
+/// Give the parameters of `body` what it was called with. One that calls
+/// itself leaves by `failed` when the native stack has no room for it.
 pub(super) fn enter_body<'ctx>(
+    context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
     body: &ProcessCfg,
     function: FunctionValue<'ctx>,
+    failed: BasicBlock<'ctx>,
 ) -> Option<()> {
+    if design.process_ir.body_recurs(body.id) {
+        let name = shared::body_name(body.id);
+        let named = body.label.as_deref().unwrap_or_default();
+        let room = frame_room(context, module, builder, &name, named)?;
+        let refuse = context.append_basic_block(function, "frame.refuse");
+        let enter = context.append_basic_block(function, "frame.enter");
+        builder.build_conditional_branch(room, enter, refuse).ok()?;
+        builder.position_at_end(refuse);
+        stop_process(context, module, builder)?;
+        builder.build_unconditional_branch(failed).ok()?;
+        builder.position_at_end(enter);
+    }
     let mut given = function
         .get_param_iter()
         .map(|given| given.into_int_value());
