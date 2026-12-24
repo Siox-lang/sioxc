@@ -49,7 +49,7 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
     // Each impl's types by its position, and each concrete trait impl's by
     // its type (module, name) for `IntSrc::Item`.
     let mut impls: HashMap<(usize, usize), HashMap<String, Type>> = HashMap::new();
-    let mut owned: Vec<((String, String), Ident, Type)> = Vec::new();
+    let mut owned: Vec<Owned> = Vec::new();
     for (m, module) in modules.iter_mut().enumerate() {
         let at = module_name(module);
         for (i, item) in module.items.iter_mut().enumerate() {
@@ -130,14 +130,22 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             if named.is_empty() {
                 continue;
             }
-            if let (Some(_), Type::Path(target)) = (&implementation.trait_, &implementation.target)
+            if let (Some(path), Type::Path(target)) =
+                (&implementation.trait_, &implementation.target)
             {
-                if let Some(key) = types.resolve_path(&at, &target.segments) {
+                let of = traits.resolve_path(&at, &path.segments);
+                if let (Some(key), Some(of)) = (types.resolve_path(&at, &target.segments), of) {
                     for (name, ty) in &named {
                         let Some(ident) = names.get(name) else {
                             continue;
                         };
-                        owned.push((key.clone(), ident.clone(), ty.clone()));
+                        owned.push(Owned {
+                            target: key.clone(),
+                            of: of.clone(),
+                            at: at.clone(),
+                            name: ident.clone(),
+                            ty: ty.clone(),
+                        });
                     }
                 }
             }
@@ -151,7 +159,7 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             let Item::Fn(function) = item else {
                 continue;
             };
-            let bounds: HashMap<String, (String, Vec<String>)> = function
+            let bounds: HashMap<String, Bound> = function
                 .generics
                 .params
                 .iter()
@@ -161,7 +169,7 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
                     };
                     let key = traits.resolve_path(&at, &bound.segments)?;
                     let names = declared.get(&key)?.clone();
-                    Some((param.name.text.clone(), (key.1, names)))
+                    Some((param.name.text.clone(), (key, names)))
                 })
                 .collect();
             if bounds.is_empty() {
@@ -174,23 +182,42 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             crate::syntax::walk::visit_fn(function, &mut check);
         }
     }
-    // Each concrete impl's types also stay as hidden aliases beside its type,
-    // `type IntSrc$Item = integer;`, which the checker reads for `S::Item`
-    // once a generic `S` is bound to `IntSrc` (#901).
-    for ((at, target), name, ty) in &owned {
-        let Some(module) = modules.iter_mut().find(|module| module_name(module) == *at) else {
+    // Each concrete impl's types also stay as hidden aliases, which the
+    // checker reads for `S::Item` once a generic `S` is bound to `IntSrc`
+    // (#901). Named for the type, the trait and the item, as one type may
+    // implement two traits that each have an `Item`, and declared beside the
+    // impl, where the type it names is in scope (#947).
+    let mut hidden: HashMap<(String, String), String> = HashMap::new();
+    for found in &owned {
+        let text = format!(
+            "{}${}",
+            hidden_name(&found.target),
+            associated_name(&found.of, &found.name.text)
+        );
+        // Two impls of one generic trait: the first of equal types stands
+        // for both, and different ones leave the projection to neither.
+        let written = crate::syntax::pretty::type_str(&found.ty);
+        if let Some(earlier) = hidden.insert((found.at.clone(), text.clone()), written.clone()) {
+            if earlier != written {
+                if let Some(module) = modules.iter_mut().find(|m| module_name(m) == found.at) {
+                    module.items.retain(|item| {
+                        !matches!(item, Item::Using(Using { kind: UsingKind::Alias { name, .. }, .. })
+                            if name.text == text)
+                    });
+                }
+            }
+            continue;
+        }
+        let Some(module) = modules.iter_mut().find(|m| module_name(m) == found.at) else {
             continue;
         };
-        let span = name.span;
+        let span = found.name.span;
         module.items.push(Item::Using(Using {
             is_pub: true,
             kind: UsingKind::Alias {
-                name: Ident {
-                    text: format!("{target}${}", name.text),
-                    span,
-                },
+                name: Ident { text, span },
                 params: Params { params: Vec::new() },
-                ty: ty.clone(),
+                ty: found.ty.clone(),
             },
             span,
         }));
@@ -198,11 +225,24 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
     for (m, module) in modules.iter_mut().enumerate() {
         let at = module_name(module);
         // `IntSrc::Item` where `IntSrc` means the impl's type.
-        let projected: HashMap<String, Type> = owned
-            .iter()
-            .filter(|(key, _, _)| types.resolve(&at, &key.1).as_ref() == Some(key))
-            .map(|((_, target), name, ty)| (format!("{target}::{}", name.text), ty.clone()))
-            .collect();
+        // Two traits' `Item`s of different types leave it ambiguous, as in
+        // Rust: neither is meant.
+        let mut projected: HashMap<String, Type> = HashMap::new();
+        let mut ambiguous: Vec<String> = Vec::new();
+        for found in &owned {
+            if types.resolve(&at, &found.target.1).as_ref() != Some(&found.target) {
+                continue;
+            }
+            let name = format!("{}::{}", found.target.1, found.name.text);
+            let same = |ty: &Type| {
+                crate::syntax::pretty::type_str(ty) == crate::syntax::pretty::type_str(&found.ty)
+            };
+            if projected.get(&name).is_some_and(|earlier| !same(earlier)) {
+                ambiguous.push(name.clone());
+            }
+            projected.insert(name, found.ty.clone());
+        }
+        projected.retain(|name, _| !ambiguous.contains(name));
         for (i, item) in module.items.iter_mut().enumerate() {
             let mut named = projected.clone();
             if let Some(own_types) = impls.get(&(m, i)) {
@@ -214,6 +254,138 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             item_types(item, &named);
         }
     }
+}
+
+/// An impl's own constant by its type: `Self::K`, `S::K`, and `Box1<W>::K`
+/// in `impl<W: integer> Box1<W>`, where the parser reads a name after an
+/// applied type as an attribute (#946). Each is the bare `K` later stages
+/// know, unless the function has a local of that name, which bare would
+/// mean. ponytail: another application's constant (`Box1<4>::K`) stays
+/// unknown; the impl would have to be instantiated for it.
+pub fn own_constants(modules: &mut [Module]) {
+    let written = crate::syntax::pretty::type_str;
+    for item in modules.iter_mut().flat_map(|module| &mut module.items) {
+        let Item::Impl(implementation) = item else {
+            continue;
+        };
+        let constants: Vec<String> = (implementation.items.iter())
+            .filter_map(|member| match member {
+                ImplItem::Const(constant) => Some(constant.name.text.clone()),
+                _ => None,
+            })
+            .collect();
+        if constants.is_empty() {
+            continue;
+        }
+        let own = written(&implementation.target);
+        for member in &mut implementation.items {
+            let ImplItem::Fn(function) = member else {
+                continue;
+            };
+            let mut locals: Vec<String> = (function.params.iter())
+                .filter_map(|parameter| Some(parameter.name.as_ref()?.text.clone()))
+                .collect();
+            if let Some(body) = &function.body {
+                block_locals(body, &mut locals);
+            }
+            let mut to_bare = |e: &mut Expr| {
+                let (head, name, span) = match &*e {
+                    Expr::Path(path) => {
+                        let Some((name, head)) = path.segments.split_last() else {
+                            return true;
+                        };
+                        let head: Vec<&str> = head.iter().map(|s| s.text.as_str()).collect();
+                        (head.join("::"), name.clone(), path.span)
+                    }
+                    Expr::SysAttr { base, attr, span } => match base.as_ref() {
+                        Expr::Call {
+                            callee,
+                            type_args,
+                            args,
+                            ..
+                        } if args.is_empty() => {
+                            let Expr::Path(head) = callee.as_ref() else {
+                                return true;
+                            };
+                            let applied = Type::Generic {
+                                base: Box::new(Type::Path(head.clone())),
+                                args: type_args.clone(),
+                                span: head.span,
+                            };
+                            (written(&applied), attr.clone(), *span)
+                        }
+                        _ => return true,
+                    },
+                    _ => return true,
+                };
+                let ours = head == "Self" || head == own;
+                if !ours || !constants.contains(&name.text) || locals.contains(&name.text) {
+                    return true;
+                }
+                *e = Expr::Path(Path {
+                    segments: vec![name],
+                    span,
+                });
+                false
+            };
+            crate::syntax::walk::visit_fn(function, &mut to_bare);
+        }
+    }
+}
+
+/// Every name a block's statements bind, at any depth.
+fn block_locals(block: &Block, names: &mut Vec<String>) {
+    for statement in &block.stmts {
+        match statement {
+            Stmt::Let(declaration) => names.push(declaration.name.text.clone()),
+            Stmt::For { var, body, .. } => {
+                names.push(var.text.clone());
+                block_locals(body, names);
+            }
+            Stmt::While { body, .. } => block_locals(body, names),
+            Stmt::If(statement) => if_locals(statement, names),
+            Stmt::Match(statement) => {
+                for arm in &statement.arms {
+                    block_locals(&arm.body, names);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn if_locals(statement: &IfStmt, names: &mut Vec<String>) {
+    block_locals(&statement.then, names);
+    match statement.else_.as_deref() {
+        Some(ElseBranch::Block(block)) => block_locals(block, names),
+        Some(ElseBranch::If(nested)) => if_locals(nested, names),
+        None => {}
+    }
+}
+
+/// One associated type a concrete trait impl names.
+struct Owned {
+    /// The implementing type, by module and name.
+    target: (String, String),
+    /// The trait.
+    of: (String, String),
+    /// The impl's module.
+    at: String,
+    name: Ident,
+    ty: Type,
+}
+
+/// A bounded parameter's trait and the associated types it declares.
+type Bound = ((String, String), Vec<String>);
+
+/// A declaration's qualified name inside a hidden alias's.
+pub(crate) fn hidden_name((module, name): &(String, String)) -> String {
+    format!("{module}::{name}").replace("::", ".")
+}
+
+/// `S::Item` with `S: Source` as the checker looks it up: the trait's `Item`.
+fn associated_name(of: &(String, String), item: &str) -> String {
+    format!("{}${item}", hidden_name(of))
 }
 
 /// An impl's own types as `Self::Name`.
@@ -422,8 +594,8 @@ fn argument_types(argument: &mut GenericArg, named: &HashMap<String, Type>) {
 
 /// Reports `S::Nope` where `S`'s trait bound declares no `Nope` (#901).
 struct UndeclaredProjections<'a> {
-    /// Each bounded parameter's trait name and associated types.
-    bounds: &'a HashMap<String, (String, Vec<String>)>,
+    /// Each bounded parameter's trait and associated types.
+    bounds: &'a HashMap<String, Bound>,
     sink: &'a mut DiagnosticSink,
 }
 
@@ -436,11 +608,14 @@ impl crate::syntax::walk::Visit for UndeclaredProjections<'_> {
         let Type::Path(path) = ty else {
             return;
         };
-        let [param, name] = path.segments.as_slice() else {
+        let [param, name] = path.segments.as_mut_slice() else {
             return;
         };
         if let Some((bound, names)) = self.bounds.get(&param.text) {
-            if !names.contains(&name.text) {
+            if names.contains(&name.text) {
+                name.text = associated_name(bound, &name.text);
+            } else if !name.text.contains('$') {
+                let bound = &bound.1;
                 self.sink.emit(
                     Diagnostic::error(format!("`{bound}` has no associated type `{}`", name.text))
                         .with_code(codes::TYPE_MISMATCH)

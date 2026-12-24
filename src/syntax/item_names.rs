@@ -81,10 +81,8 @@ impl ItemNames {
         if self.declared.contains(&key) {
             return Some(key);
         }
-        if let Some(imported) = self.uses.get(from).and_then(|uses| uses.get(name)) {
-            if self.declared.contains(imported) {
-                return Some(imported.clone());
-            }
+        if let Some(declared) = self.imported(&key, 16) {
+            return Some(declared);
         }
         let globbed = self.globs.get(from).into_iter().flatten();
         only(globbed.filter_map(|module| self.declared.get(&(module.clone(), name.to_string()))))
@@ -101,6 +99,27 @@ impl ItemNames {
             })
     }
 
+    /// The declaration a name of a module reaches through its imports: `pub
+    /// use m_orig::Msg;` makes `m_reexport::Msg` that `Msg` (#951). `depth`
+    /// ends a cycle of re-exports.
+    fn imported(&self, key: &(String, String), depth: u32) -> Option<(String, String)> {
+        let follow = |next: (String, String)| {
+            if self.declared.contains(&next) {
+                return Some(next);
+            }
+            self.imported(&next, depth.checked_sub(1)?)
+        };
+        let named = self.uses.get(&key.0).and_then(|uses| uses.get(&key.1));
+        if let Some(found) = named.and_then(|next| follow(next.clone())) {
+            return Some(found);
+        }
+        // Through a re-exporting glob, when they agree on one declaration.
+        let mut globbed = (self.globs.get(&key.0).into_iter().flatten())
+            .filter_map(|module| follow((module.clone(), key.1.clone())));
+        let first = globbed.next()?;
+        globbed.all(|other| other == first).then_some(first)
+    }
+
     /// The item a path means in module `from`: `m1::Pt` by its prefix, `Pt`
     /// as [`Self::resolve`] finds it.
     pub fn resolve_path(&self, from: &str, segments: &[Ident]) -> Option<(String, String)> {
@@ -114,6 +133,9 @@ impl ItemNames {
             let key = (module, last.text.clone());
             if self.declared.contains(&key) {
                 return Some(key);
+            }
+            if let Some(declared) = self.imported(&key, 16) {
+                return Some(declared);
             }
         }
         self.resolve(from, &last.text)

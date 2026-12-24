@@ -46,7 +46,8 @@ struct Cli {
     /// The root entity to build (default: the sole uninstantiated entity).
     #[arg(long)]
     top: Option<String>,
-    /// Output path for a native object or test executable.
+    /// Output path: a native object, a test executable, or the text of an
+    /// `--emit` mode that otherwise prints it.
     #[arg(short, long)]
     out: Option<PathBuf>,
     /// Write Make-format source dependencies alongside a successful compilation.
@@ -338,6 +339,7 @@ pub fn run() -> ExitCode {
     if !cli.test_sources.is_empty() {
         request = request.with_test_sources(cli.test_sources);
     }
+    let output = cli.out.clone();
     if let Some(output) = cli.out {
         request = request.with_output(output);
     }
@@ -392,6 +394,14 @@ pub fn run() -> ExitCode {
 
     if let Some(artifact) = &compilation.artifact {
         match artifact {
+            // A text artifact honours `--out` as a file does (#963).
+            Artifact::Text(text) if output.is_some() => {
+                let path = output.as_deref().expect("checked by the guard");
+                if let Err(error) = std::fs::write(path, text) {
+                    eprintln!("sioxc: cannot write `{}`: {error}", path.display());
+                    return ExitCode::FAILURE;
+                }
+            }
             Artifact::Text(text) => match emit {
                 // Preserve the historical token trace on stderr; other
                 // textual compiler artifacts are ordinary stdout.

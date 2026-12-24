@@ -215,8 +215,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `S::Item` with `S` a generic parameter: the type its binding's trait
-    /// impl names, kept by `syntax::assoc` as the hidden alias `IntSrc$Item`
-    /// (#901). Unbound, as in a generic body checked on its own, it is
+    /// impl names, kept by `syntax::assoc` as the hidden alias
+    /// `app.IntSrc$app.Source$Item` (#901, #947). Unbound, as in a generic body checked on its own, it is
     /// opaque.
     fn parameter_projection(&self, p: &Path) -> Option<Ty> {
         let [first, name] = p.segments.as_slice() else {
@@ -229,11 +229,13 @@ impl<'a> Checker<'a> {
         let Ty::Named(definition, _) = self.named_ty(first.span) else {
             return Some(Ty::Error);
         };
-        let key = format!(
-            "{}${}",
-            self.resolved.qualified_name_str(definition)?,
-            name.text
-        );
+        // Declared beside the impl under the type's and the trait's names;
+        // `syntax::assoc` wrote the bound's trait into the name read here.
+        let owner = self
+            .resolved
+            .qualified_name_str(definition)?
+            .replace("::", ".");
+        let key = format!("{owner}${}", name.text);
         let alias = self
             .resolved
             .defs()
@@ -241,9 +243,7 @@ impl<'a> Checker<'a> {
             .enumerate()
             .find_map(|(index, def)| {
                 let id = DefId(u32::try_from(index).ok()?);
-                (def.kind == DefKind::TypeAlias
-                    && self.resolved.qualified_name_str(id) == Some(key.as_str()))
-                .then_some(id)
+                (def.kind == DefKind::TypeAlias && def.name == key).then_some(id)
             });
         Some(
             alias
