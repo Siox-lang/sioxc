@@ -17,6 +17,7 @@
 //! | [`elab`]    | 5 | elaboration: parameter substitution, instance hierarchy |
 //! | [`ir`]      | 6 | source lowering plus canonical process/control, value, layout, and digital simulation IR |
 //!
+//! [`library`] writes what stages 1 to 4 made of a program and reads it back.
 //! [`compiler`] is the presentation-neutral embedding boundary that composes
 //! those stages for editors, build tools, and `sioxc`. The native LLVM AOT
 //! backend is available as `siox::llvm` when the `llvm` feature is enabled.

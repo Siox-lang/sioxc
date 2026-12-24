@@ -10,7 +10,9 @@
 //! all of it before it decodes anything.
 //!
 //! What is written is listed once, a line per type, in `trees.rs`, `resolved.rs`
-//! and `typed.rs`; see [`wire`](self) for how. Session numbers (files, definitions,
+//! and `typed.rs`; `wire.rs` says how. The last two are children of `resolve` and
+//! `types`, whose tables are private to them, so `wire` is below those stages
+//! though it stands here. Session numbers (files, definitions,
 //! macro expansions) count from zero inside a library, and the reader adds
 //! [`Offsets`]. What a library uses of another one is written by its persistent
 //! identity and looked up in [`Outside`].

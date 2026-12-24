@@ -7,7 +7,7 @@
 //! `SIOX_LIBRARY_CORPUS=DIR` for every program below a directory, and `measure`.
 #![cfg(feature = "llvm")]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -197,7 +197,7 @@ fn described(session: &Session) -> String {
 }
 
 /// Panics naming the first line that differs, not the megabytes around it.
-fn same(what: &str, left: &str, right: &str) {
+fn same_text(what: &str, left: &str, right: &str) {
     if left != right {
         let line = left.lines().zip(right.lines()).find(|(l, r)| l != r);
         panic!("{what} differs: {line:?}");
@@ -256,10 +256,10 @@ fn round_trip(session: &Session, directory: &Path) {
     copy.add(read(&bytes, copy.base(), &Outside::default()).unwrap());
     let again = encode(&copy.program(), None, &unit("demo")).unwrap();
     assert!(bytes == again, "the read program is written otherwise");
-    same("the tree", &described(session), &described(&copy));
+    same_text("the tree", &described(session), &described(&copy));
     assert!(session.typed.expr_types() == copy.typed.expr_types());
     assert!(session.typed.promotions() == copy.typed.promotions());
-    same("the output", &original, &copy.output(None, directory));
+    same_text("the output", &original, &copy.output(None, directory));
 
     // Every number moves: files, definitions and expansions of something else first.
     let mut shifted = Session::of(checked(
@@ -272,7 +272,7 @@ fn round_trip(session: &Session, directory: &Path) {
     assert!(first.files > 0 && first.definitions > 0 && first.expansions > 0);
     shifted.add(read(&bytes, first, &Outside::default()).unwrap());
     let moved = shifted.output(None, directory);
-    same(
+    same_text(
         "the moved output",
         &unnumbered(&original, Some(Offsets::default())),
         &unnumbered(&moved, Some(first)),
@@ -359,7 +359,15 @@ impl Tb {
 fn a_program_is_the_same_after_writing_and_reading() {
     for (name, source) in PROGRAMS {
         println!("{name}");
-        with_stack(|| round_trip(&Session::of(checked(source)), Path::new("/")));
+        let session = Session::of(checked(source));
+        with_stack(|| round_trip(&session, Path::new("/")));
+        // Another run of the compiler has other hash maps.
+        let [first, second] = [session, Session::of(checked(source))]
+            .map(|session| encode(&session.program(), None, &unit("demo")).unwrap());
+        assert!(
+            first == second,
+            "{name}: two compilations wrote other bytes"
+        );
     }
 }
 
@@ -426,7 +434,7 @@ impl Counter {
         .map(|session| with_stack(|| session.output(Some("Counter"), Path::new("/"))))
         .map(|output| unnumbered(&output, None));
     assert!(outputs[0].contains("define"), "{}", outputs[0]);
-    same("the output", &outputs[0], &outputs[1]);
+    same_text("the output", &outputs[0], &outputs[1]);
 
     // Without the rest it cannot be read, and says what is missing.
     let missing = read(&bytes, Offsets::default(), &Outside::default()).unwrap_err();
@@ -462,6 +470,23 @@ fn programs(directory: &Path, into: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether the program's own modules can be written and read as one library, or why
+/// they cannot yet.
+fn without_the_library(session: &Session) -> String {
+    let own = (0..session.modules.len())
+        .filter(|index| {
+            let root = &session.modules[*index].path.segments[0].text;
+            !matches!(root.as_str(), "core" | "std")
+        })
+        .collect();
+    let result = encode(&session.program(), Some(&own), &unit("demo"))
+        .and_then(|bytes| read(&bytes, session.base(), &session.outside()));
+    match result {
+        Ok(_) => "read".into(),
+        Err(error) => error.to_string(),
+    }
+}
+
 #[test]
 #[ignore = "needs SIOX_LIBRARY_CORPUS, a directory of programs"]
 fn every_program_of_a_corpus_is_the_same() {
@@ -470,6 +495,7 @@ fn every_program_of_a_corpus_is_the_same() {
     programs(Path::new(&directory), &mut paths);
     paths.sort();
     let (mut same, mut rejected, mut failed) = (0, 0, Vec::new());
+    let mut alone = BTreeMap::<String, usize>::new();
     for path in &paths {
         let compilation = compiler().compile(request(SourceInput::path(path)));
         if compilation.diagnostics.has_errors() || compilation.typed.is_none() {
@@ -478,8 +504,16 @@ fn every_program_of_a_corpus_is_the_same() {
             continue;
         }
         let session = Session::of(compilation);
+        *alone.entry(without_the_library(&session)).or_default() += 1;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             with_stack(|| round_trip(&session, path.parent().unwrap()));
+            let again = Session::of(compiler().compile(request(SourceInput::path(path))));
+            let [first, second] = [&session, &again]
+                .map(|session| encode(&session.program(), None, &unit("demo")).unwrap());
+            if first != second {
+                same_text("two compilations", &described(&session), &described(&again));
+                panic!("two compilations wrote other tables");
+            }
         }));
         match result {
             Ok(()) => same += 1,
@@ -491,6 +525,7 @@ fn every_program_of_a_corpus_is_the_same() {
         paths.len(),
         failed.len()
     );
+    println!("written without `core` and `std`: {alone:#?}");
     assert!(same > 0 && failed.is_empty(), "{failed:#?}");
 }
 
@@ -504,7 +539,7 @@ fn median(mut run: impl FnMut() -> Duration) -> Duration {
 #[test]
 #[ignore = "a measurement, for a release build"]
 fn measure() {
-    let mut large = "module demo; use std::bits::unsigned;\n".to_string();
+    let mut large = "module blocks; use std::bits::unsigned;\n".to_string();
     for n in 0..400 {
         large += &format!(
             "pub entity Block{n} {{
@@ -540,33 +575,64 @@ impl Block{n} {{
 "
         );
     }
-    large += PROGRAMS[0].1.trim_start_matches("module demo; ");
-    for (name, source) in [("one line", PROGRAMS[0].1), ("400 entities", &large)] {
+    let uses = "module demo; use blocks::Block7; use std::bits::unsigned;
+        #[test] entity Tb {} impl Tb { let dut: Block7; process { assert!(1 + 1 == 2); } }";
+    let blocks = ModuleSource::new("blocks", SourceInput::memory("/blocks.siox", large));
+    for (name, source, modules, alone) in [
+        ("one line, everything", PROGRAMS[0].1, vec![], false),
+        (
+            "400 entities, everything",
+            uses,
+            vec![blocks.clone()],
+            false,
+        ),
+        ("400 entities, their module", uses, vec![blocks], true),
+    ] {
+        let checked = || {
+            let input = SourceInput::memory("/demo.siox", source);
+            compiler().compile(request(input).with_module_sources(modules.clone()))
+        };
         let frontend = median(|| {
             let start = Instant::now();
-            checked(source);
+            checked();
             start.elapsed()
         });
-        let session = Session::of(checked(source));
-        let written = encode(&session.program(), None, &unit("demo")).unwrap();
+        let compilation = checked();
+        let errors = compilation.diagnostics.has_errors();
+        assert!(!errors, "{}", compilation.render_diagnostics());
+        let session = Session::of(compilation);
+        let own = (0..session.modules.len())
+            .filter(|index| session.modules[*index].path.segments[0].text == "blocks")
+            .collect();
+        let write = || encode(&session.program(), alone.then_some(&own), &unit("demo")).unwrap();
+        let written = write();
         let encoding = median(|| {
             let start = Instant::now();
-            encode(&session.program(), None, &unit("demo")).unwrap();
+            write();
             start.elapsed()
         });
-        let decoding = median(|| {
+        let index = median(|| {
             let start = Instant::now();
-            let library = read(&written, Offsets::default(), &Outside::default()).unwrap();
+            session.outside();
+            start.elapsed()
+        });
+        let outside = session.outside();
+        let mut adding = Vec::new();
+        let decoding = median(|| {
+            let mut copy = Session::default();
+            let start = Instant::now();
+            let library = read(&written, copy.base(), &outside).unwrap();
             let time = start.elapsed();
-            drop(library);
+            let start = Instant::now();
+            copy.add(library);
+            adding.push(start.elapsed());
             time
         });
-        let text: usize = session.sources.iter().map(|file| file.text.len()).sum();
         println!(
-            "{name}: {} modules, {text} bytes of source, {} bytes written, \
-             frontend {frontend:?}, encode {encoding:?}, decode {decoding:?}",
-            session.modules.len(),
+            "{name}: {} bytes, frontend of the program {frontend:?}, encode {encoding:?}, \
+             decode {decoding:?}, add to an empty session {:?}, index of a session {index:?}",
             written.len(),
+            adding.iter().min().unwrap(),
         );
         for entry in siox::library::header(&written).unwrap().contents {
             println!("  {:?}: {:?}", entry.section, entry.length);
