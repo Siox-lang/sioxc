@@ -936,13 +936,18 @@ fn inline_call_once(
         if argument != *original {
             lowered_arguments.to_mut()[position] = argument;
         }
+        let written = function_writes_parameter(function, Some(parameter)) || owned;
+        let argument = if written {
+            argument
+        } else {
+            ranges::declared(argument, parameter.ty.as_ref(), context)
+        };
         let argument = if framed {
             frame_arguments.push(argument);
             let copy = frame_copy(argument, process, context, *block);
             frame_parameters.push(copy);
             copy
         } else {
-            let written = function_writes_parameter(function, Some(parameter)) || owned;
             capture_parameter_argument(argument, written, context, process, *block)
         };
         bindings.insert(definition, argument);

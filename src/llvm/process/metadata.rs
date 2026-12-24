@@ -574,6 +574,10 @@ pub(super) fn emit_source_locations<'ctx>(
         .iter()
         .map(|site| site.right as u64)
         .collect::<Vec<_>>();
+    let index_values = index_sites
+        .iter()
+        .map(|site| u64::from(site.value))
+        .collect::<Vec<_>>();
     let index_locations = index_sites
         .iter()
         .map(|site| {
@@ -590,6 +594,7 @@ pub(super) fn emit_source_locations<'ctx>(
     );
     u64_table(context, module, "sx_index_site_left", &index_left);
     u64_table(context, module, "sx_index_site_right", &index_right);
+    u64_table(context, module, "sx_index_site_value", &index_values);
     string_table(
         context,
         module,

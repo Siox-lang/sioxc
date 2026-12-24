@@ -3637,6 +3637,7 @@ mod demand_tests {
                 left: 0,
                 right: 1,
                 span,
+                value: false,
             },
             ProcessValueKind::Local {
                 process: siox::ir::ProcessId(0),
@@ -3717,6 +3718,7 @@ mod demand_tests {
                 left: 0,
                 right: 2,
                 span,
+                value: false,
             }));
         assert_eq!(constant_selector(&design, ProcessValueId(4)), Some(2));
         design
@@ -3734,6 +3736,7 @@ mod demand_tests {
             left: 0,
             right: 2,
             span,
+            value: false,
         });
         assert_eq!(constant_selector(&design, ProcessValueId(4)), None);
         assert_eq!(constant_selector(&design, ProcessValueId(5)), None);

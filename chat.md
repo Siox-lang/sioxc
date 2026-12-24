@@ -1455,6 +1455,23 @@ A result nothing reads (`abs(-3);`, a `c_int`) lost its width in this step: its
 local had it from a value that is now dropped, and the call did not lower. Such
 a local is as wide as what it is declared with.
 
+## 2026-12-24 - Bob: ranges are checked where a value is held in part or passed (#975)
+
+`integer<0..255>` was checked only where a whole local, storage or signal is
+written. A struct's field, an array's or tuple's element, a parameter, a
+result and a value function's `let` took any number: 300 was 44 in a packed
+field and 300 elsewhere. `src/ir/lower/source_processes/ranges.rs` now wraps
+such a value in a `CheckedIndex` with `value: true`, which reports a value
+rather than an index and is dropped where the range is known. Arguments and
+results are checked outside a shared body, so it stays shareable. The process
+ABI is 21: the runtime reads `sx_index_site_value`.
+
+A ranged field read into a wider integer (`c = h.b`) had no native lowering;
+it widens by its range, as a local does.
+
+Open: a type argument keeps no range, so `Vec<Byte>` and `Option<Byte>` take
+any integer. An argument of a recursive value call is not checked.
+
 ## 2026-12-24 - Bob: calls shared by a tuple comparison go with their attempt
 
 `draw() == (a, a) and draw() == (b, b)` crashed the compiler, and a third one

@@ -1660,6 +1660,7 @@ signed main(void) {
                     left: 0,
                     right: 3,
                     span: checked_site,
+                    value: false,
                 },
             },
             ProcessValue {

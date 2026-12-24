@@ -146,6 +146,8 @@ pub struct IndexSite {
     pub left: i64,
     /// The declaration's written right bound.
     pub right: i64,
+    /// Whether a value of a ranged type is checked, not an index.
+    pub value: bool,
 }
 
 /// How a scheduled process is driven.
@@ -375,6 +377,7 @@ impl Design {
                         span: *span,
                         left: *left,
                         right: *right,
+                        value: false,
                     };
                     if seen.insert(site) {
                         sites.push(site);
@@ -442,10 +445,19 @@ impl Design {
         // dependency ordered, and the set removes cloned accesses.
         for value in &self.process_ir.values {
             if let crate::ir::process::ProcessValueKind::CheckedIndex {
-                left, right, span, ..
+                left,
+                right,
+                span,
+                value,
+                ..
             } = value.kind
             {
-                let site = IndexSite { span, left, right };
+                let site = IndexSite {
+                    span,
+                    left,
+                    right,
+                    value,
+                };
                 if seen.insert(site) {
                     sites.push(site);
                 }
