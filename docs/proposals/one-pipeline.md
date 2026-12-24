@@ -1,7 +1,8 @@
 # One pipeline for hardware and testbenches
 
-Status: **proposal** (2026-12-19, revised 2026-12-20). Step 1 is under way
-on `feat/one-pipeline`; nothing else is implemented.
+Status: **implemented for simulation** (2026-12-24): steps 1 to 3 are done.
+Step 4, the conversion to RTL, is a proposal of its own. "Today" below is how
+it was on 2026-12-19.
 
 In VHDL a testbench is an entity like any other, and a simulator compiles
 every process the same way: sequential code that runs until it waits. A
@@ -160,10 +161,34 @@ debugger suites green.
    simulated as processes that wait on what they read. Compare every
    testbench of the corpus with both: the same results and waveforms, and
    simulation and compile time within 10%.
+   Done. The switch lasted only as long as the comparison did.
 3. **The default.** The switch flips. The evaluator no longer takes part in
    simulation.
+
+   Done, and the evaluator is removed. What followed the switch:
+
+   - **Wiring.** Connections and the resolution of several drivers are
+     processes too, and checks and lints read what processes write
+     (`ItemFacts`). A connection of a part or with a conversion takes no
+     delta: the commit runs it (`src/ir/wiring.rs`), as NVC's `SOURCE_PORT`.
+   - **Waits.** `await` of a condition wakes when something it reads changes,
+     and no longer in every delta.
+   - **Instances.** Equal instances share one compiled body
+     (`src/llvm/process/shared.rs`). 256 equal registers build in 0.8 s, was
+     4.5 s.
+   - **Calls.** A function is called where that is less code than running it
+     in place (`src/llvm/calls.rs`), with loops and recursion as well
+     (`source_processes/bodies.rs`). The choice is made on the finished
+     design, so hardware does not depend on it.
+   - **Ranges.** Checked where a value is held or passed, in part and whole
+     (`source_processes/ranges.rs`).
+
+   Over 301 programs, LLVM lines before LLVM's passes fall from 704,019 to
+   about 440,000, with the same output.
 4. **RTL conversion**, its own proposal: from the lowered processes to the
-   representation of `rtl-interface.md`, starting from the evaluator.
+   representation of `rtl-interface.md`, starting from the evaluator. Its code
+   is in the history: `05a68312` is the last commit that has it, `6f96a75b`
+   the last where simulation runs it.
 
 ## Risks
 
