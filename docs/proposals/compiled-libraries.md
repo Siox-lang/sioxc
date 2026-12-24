@@ -2,7 +2,8 @@
 
 Status: **in progress** (owner, 2026-12-24). It replaces section 6 of
 `compiler-foundations.md` and the plan in siox-paper's
-`docs/rustc-compiled-units` branch of October. No step has landed yet.
+`docs/rustc-compiled-units` branch of October. Step 3, the format, is implemented
+(`src/library/`); no build uses it yet.
 
 A library is compiled once. A build that uses it reads the result, and does not
 read, expand, resolve or check the library's source again. Rust does this with
@@ -184,11 +185,20 @@ Each is its own pull request, with the corpus green in both configurations.
 3. **The format.** A writer and a reader for the trees and the tables, listed in
    one place by a macro, about a line per field, without a new crate. *Accepted
    when* every module of the corpus, core and std comes back equal, and any cut or
-   changed byte gives an error or an equal value, never a crash.
+   changed byte gives an error or an equal value, never a crash. **Done:** 308
+   programs of the corpus come back with the same IR, LLVM text and diagnostics.
+   Reading and adding to a session takes 1.0 ms where the frontend takes 11 (a
+   one-line test, with core and std), and 4.7 ms where it takes 107 (a generated
+   library of 400 entities).
 4. **Loading.** `--emit metadata`, `--extern`, `-L dependency`, and stages that
    take imported modules as done. *Accepted when* a consumer builds after the
    library's source files are deleted, no library file is read, and output and
-   waveforms are the source build's.
+   waveforms are the source build's. Known from step 3: the passes before resolution
+   need other modules as they were after parsing (macros, enums with a payload,
+   associated types, entity methods), so the file gets one more section; tuple
+   structs live in one generated module per program and need an identity that two
+   libraries share; and a place inside a macro expansion made in another library
+   cannot be written yet.
 5. **Stored constants and logic tables.** *Accepted when* results are equal and
    the one-line test is measurably faster.
 6. **Wafer and the language server.** *Accepted when* a change to one library
