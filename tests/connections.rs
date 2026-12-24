@@ -338,3 +338,30 @@ impl T {
     );
     assert!(out.contains("1 6 11\n1 8 15"), "{out}");
 }
+
+/// An array literal on a newtype port of a slot (#958).
+#[test]
+fn a_test_wires_newtype_ports_of_instance_arrays() {
+    let out = run(
+        "newtype_slots",
+        r#"module newtype_slots;
+use std::linalg::Vector;
+entity Sub { a: Vector<integer, 3> in, y: integer out }
+impl Sub { y = a[0] + a[1] + a[2]; }
+#[test] entity T {}
+impl T {
+    let ys: [integer; 2]; let zs: [integer; 2]; let x: integer = 5;
+    let subs: [Sub; 2]; let fixed: [Sub; 2];
+    for k in 0..1 {
+        subs[k] = Sub { .a = [10, 20, x + k], .y = ys[k] };
+        fixed[k] = Sub { .a = [10, 20, 30], .y = zs[k] };
+    }
+    process {
+        await 1ns; print!("{} {} {} {}", ys[0], ys[1], zs[0], zs[1]);
+        x = 30; await 1ns; print!("{} {}", ys[0], ys[1]);
+    }
+}
+"#,
+    );
+    assert!(out.contains("35 36 60 60\n60 61\n"), "{out}");
+}
