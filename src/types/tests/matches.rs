@@ -2,6 +2,43 @@
 
 use super::*;
 
+#[test]
+fn aliased_enum_matches_use_only_the_selected_domain() {
+    let left = "module left;
+        pub enum Base { Low = 9, High = 17 }
+        pub enum Mode(Base);
+        pub type Alias = Mode;";
+    let right = "module right; pub enum Mode { Low = 3, High = 4, Extra = 5 }";
+    let caller = "module caller;
+        use Local = left::Alias;
+        use Remote = right::Mode;
+        const HIGH: Local = Local::High;
+        fn constant() -> Local { return HIGH; }
+        fn expression(value: Local) -> integer {
+            return match value { Local::Low => 1, Local::High => 2 };
+        }
+        fn statements(value: Local) -> integer {
+            match value { Local::Low => return 1, Local::High => return 2 }
+        }
+        fn incomplete(value: Remote) -> integer {
+            return match value { Remote::Low => 1, Remote::High => 2 };
+        }";
+    for sources in [
+        [(left, FileId(0)), (right, FileId(1)), (caller, FileId(2))],
+        [(caller, FileId(2)), (right, FileId(1)), (left, FileId(0))],
+    ] {
+        let sink = check_modules(&sources);
+        let errors: Vec<_> = sink
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
+        assert_eq!(errors[0].code, Some(codes::NON_EXHAUSTIVE_MATCH_VALUE));
+        assert!(errors[0].message.contains("Extra"), "{errors:?}");
+    }
+}
+
 /// Exhaustiveness was only ever computed over enum variants, so a hole in
 /// a numeric match was silent. Warnings do not count as errors here, so
 /// these assert on the diagnostic text.
@@ -17,12 +54,12 @@ fn a_numeric_match_reports_the_range_it_leaves_out() {
     for (arms, expected) in cases {
         let src = format!(
             "module m;\nentity F {{ s: unsigned<2> in, z: unsigned<8> out }}\n\
-                 impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
+                 impl F {{ z = match s {{ {arms} }}; }}\n"
         );
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let mut modules = numeric_modules(&src, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         let found = sink
             .diagnostics()
             .iter()
@@ -47,12 +84,12 @@ fn a_numeric_match_covering_its_domain_is_quiet() {
     ] {
         let src = format!(
             "module m;\nentity F {{ s: unsigned<2> in, z: unsigned<8> out }}\n\
-                 impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
+                 impl F {{ z = match s {{ {arms} }}; }}\n"
         );
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let mut modules = numeric_modules(&src, &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         let warned = sink
             .diagnostics()
             .iter()
@@ -259,9 +296,10 @@ fn a_character_pattern_needs_a_character_valued_enum() {
     let count = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| {
@@ -548,7 +586,7 @@ fn range_arms_union_coverage_and_shared_endpoints() {
 /// Constant bounds and open ends count towards a sized vector's coverage.
 fn constant_range_bounds_cover_the_domain() {
     let src = "module m;\nconst DEPTH: integer = 8;\nentity E { y: Bit out, }\nimpl E {\n  let n: signed<8>;\n  match n {\n    ..-1 => { y = '0'; }\n    0..DEPTH - 1 => { y = '1'; }\n    DEPTH.. => { y = '0'; }\n  }\n}\n";
-    assert_eq!(warnings(src, codes::NON_EXHAUSTIVE_MATCH), 0);
+    assert_eq!(numeric_warnings(src, codes::NON_EXHAUSTIVE_MATCH), 0);
     let gap = src.replace("DEPTH..", "DEPTH + 1..");
-    assert_eq!(warnings(&gap, codes::NON_EXHAUSTIVE_MATCH), 1);
+    assert_eq!(numeric_warnings(&gap, codes::NON_EXHAUSTIVE_MATCH), 1);
 }

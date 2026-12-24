@@ -59,6 +59,7 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [E-P040](E-P040.md) | Unsupported derived implementation |
 | [E-P041](E-P041.md) | Retired apostrophe attribute accessor |
 | [E-P042](E-P042.md) | Retired postfix array type |
+| [E-P043](E-P043.md) | Vector family not declared with `#[vector]` |
 | [W-P002](W-P002.md) | Possible combinational latch |
 | [W-P003](W-P003.md) | Unused internal signal |
 | [W-P004](W-P004.md) | Unused generic parameter |

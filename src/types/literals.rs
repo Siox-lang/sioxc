@@ -3,9 +3,6 @@
 use super::*;
 
 impl<'a> Checker<'a> {
-    /// Field names and values in a struct literal, against the declared type.
-    /// Instance construction reuses `Construct`, so this only fires when the
-    /// target names a known struct — an entity is not in `structs`.
     /// An instance's connection to a newtype port (`a: Vector<integer, 3>`)
     /// is a store site, as a `let` is: `.a = [1, 2, 3]` or `.a = arr`
     /// converts through an `Into`, recorded for lowering, and a value with
@@ -15,12 +12,14 @@ impl<'a> Checker<'a> {
         let Some(Expr::Construct { args, .. }) = &l.value else {
             return;
         };
-        let head = match (&l.ty, &l.value) {
-            (Some(ty), _) => self.type_key(ty),
-            (None, Some(Expr::Construct { ty: Some(ty), .. })) => self.type_key(ty),
+        let entity = match (&l.ty, &l.value) {
+            (Some(ty), _) => self.declarations.entity_type_id(ty),
+            (None, Some(Expr::Construct { ty: Some(ty), .. })) => {
+                self.declarations.entity_type_id(ty)
+            }
             _ => None,
         };
-        let Some(ports) = head.and_then(|head| self.entities.get(&head)).cloned() else {
+        let Some(ports) = entity.and_then(|id| self.entities.get(&id)).cloned() else {
             return;
         };
         for (position, argument) in args.iter().enumerate() {
@@ -37,12 +36,11 @@ impl<'a> Checker<'a> {
             if port.dir == Some(Direction::Out) || matches!(value, Expr::Construct { .. }) {
                 continue;
             }
-            let newtype = matches!(&port.ty, Ty::Named(..))
-                && self.ty_head(&port.ty).is_some_and(|key| {
-                    self.structs.get(&key).is_some_and(|(base, fields)| {
-                        base.is_some() && fields.is_empty() || fields == &["0"]
-                    })
-                });
+            let newtype = matches!(&port.ty, Ty::Named(owner, _) if
+            self.declarations.structure(*owner).is_some_and(|structure| {
+                structure.base.is_some() && structure.fields.is_empty()
+                    || matches!(&structure.fields[..], [field] if field.name.text == "0")
+            }));
             if !newtype || self.site_assignable(&port.ty, value, sym) {
                 continue;
             }
@@ -67,6 +65,7 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Validate construction only when the target names a resolved struct.
     pub(super) fn check_struct_literal_fields(&mut self, l: &LetDecl, sym: &HashMap<String, Ty>) {
         let Some(ty) = &l.ty else { return };
         let Some(value) = &l.value else { return };
@@ -87,49 +86,17 @@ impl<'a> Checker<'a> {
         if !matches!(value, Expr::Construct { .. } | Expr::Concat { .. }) {
             return;
         }
-        let Some(ty) = self.resolve_alias_type(declared) else {
+        let Some(ty) = self.declarations.normalize_type(declared) else {
             return;
         };
         let Some(head) = self.type_key(&ty) else {
             return;
         };
-        if !self.structs.contains_key(&head) {
+        if self.struct_type_id(&ty).is_none() {
             return;
         }
         let expected = self.ast_ty(&ty);
-        let bound = self.push_literal_bindings(&ty, &head);
         self.check_struct_literal_for_head(&expected, &head, value, sym);
-        if bound {
-            self.literal_bindings.borrow_mut().pop();
-        }
-    }
-
-    /// Bind an instantiated generic struct's parameters to its arguments
-    /// (`Box<integer>`: `T` to `integer`) for its literal's field checks.
-    /// Whether anything was pushed.
-    pub(super) fn push_literal_bindings(&self, ty: &Type, head: &str) -> bool {
-        let Type::Generic { args, .. } = ty else {
-            return false;
-        };
-        let Some(params) = self.struct_params.get(head) else {
-            return false;
-        };
-        let mut bindings = HashMap::new();
-        for (position, arg) in args.iter().enumerate() {
-            let name = match arg {
-                GenericArg::Named { name, .. } | GenericArg::NamedType { name, .. } => {
-                    Some(name.text.clone())
-                }
-                _ => params.get(position).cloned(),
-            };
-            if let Some(name) = name {
-                bindings.insert(name, arg.clone());
-            }
-        }
-        self.literal_bindings
-            .borrow_mut()
-            .push((head.to_string(), bindings));
-        true
     }
 
     /// Validate a contextual struct literal when only the consumer's semantic
@@ -146,13 +113,13 @@ impl<'a> Checker<'a> {
         if !matches!(value, Expr::Construct { .. } | Expr::Concat { .. }) {
             return false;
         }
-        let Ty::Named(id, ..) = expected else {
+        let Ty::Named(id, _) = expected else {
             return false;
         };
         let Some(head) = self.definition_key(*id) else {
             return false;
         };
-        if !self.structs.contains_key(&head) {
+        if self.declarations.structure(*id).is_none() {
             return false;
         }
         self.check_struct_literal_for_head(expected, &head, value, sym);
@@ -168,7 +135,10 @@ impl<'a> Checker<'a> {
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) {
-        let fields = self.base_struct_fields_named(head);
+        let Ty::Named(owner, _) = expected else {
+            return;
+        };
+        let fields = self.base_struct_fields_of(*owner);
         if fields.is_empty() {
             return;
         }
@@ -184,7 +154,7 @@ impl<'a> Checker<'a> {
         } = value
         {
             let actual = self.ast_ty(actual);
-            if !compatible(expected, &actual) {
+            if !compatible(expected, &actual, self.resolved.lang("vec")) {
                 self.error(
                     codes::TYPE_MISMATCH,
                     *span,
@@ -198,17 +168,16 @@ impl<'a> Checker<'a> {
             }
         }
 
-        let literal_span = expr_span(value);
         if !self
             .checked_struct_literals
             .borrow_mut()
-            .insert(literal_span)
+            .insert(value as *const Expr as usize)
         {
             return;
         }
 
         if let Some(private) = fields.iter().find_map(|field| {
-            let visibility = self.field_visibility_for(head, field)?;
+            let visibility = self.field_visibility_for(*owner, field)?;
             (!visibility.is_pub && !self.member_access_allowed(&visibility, expr_span(value)))
                 .then_some(visibility)
         }) {
@@ -245,7 +214,7 @@ impl<'a> Checker<'a> {
                     );
                 }
                 for (field, value) in fields.iter().zip(parts) {
-                    self.check_struct_field_value(head, field, value, sym);
+                    self.check_struct_field_value(expected, field, value, sym);
                 }
                 // `{ 42 }` for a two-field struct leaves the rest at the
                 // default, as a named literal does (#566).
@@ -301,13 +270,13 @@ impl<'a> Checker<'a> {
                 Some(f) => {
                     seen.insert(f.text.clone());
                     if let Some(value) = &c.value {
-                        self.check_struct_field_value(head, &f.text, value, sym);
+                        self.check_struct_field_value(expected, &f.text, value, sym);
                     }
                 }
                 None => {
                     positional = true;
                     if let (Some(field), Some(value)) = (fields.get(position), &c.value) {
-                        self.check_struct_field_value(head, field, value, sym);
+                        self.check_struct_field_value(expected, field, value, sym);
                     }
                 }
             }
@@ -353,51 +322,39 @@ impl<'a> Checker<'a> {
     /// Check one field's value against the field's declared type.
     pub(super) fn check_struct_field_value(
         &mut self,
-        owner: &str,
+        receiver: &Ty,
         field: &str,
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) {
-        let Some(mut declared) = self.field_decl_ty(owner, field) else {
+        let Ty::Named(display_owner, _) = receiver else {
             return;
         };
-        let substituted = if let Some((_, bindings)) = self
-            .literal_bindings
-            .borrow()
-            .last()
-            .filter(|(head, _)| head == owner)
-        {
-            crate::syntax::imports::substitute_type(&mut declared, bindings);
-            true
-        } else {
-            false
+        let Some((owner, declaration)) = self.applied_field_contract(receiver, field) else {
+            return;
         };
-        // An unbound struct parameter (`A` of `Pair { .a = p.b }`) is the
-        // struct's own, not a same-named one of the generic function being
-        // checked (`swap_pair<A, B>` returning `Pair<B, A>`, #886).
-        let expected = match self.struct_params.get(owner).filter(|_| !substituted) {
-            Some(parameters) => {
-                let mut bindings = self.type_bindings.borrow().clone();
-                for name in parameters {
-                    bindings.insert(name.clone(), Ty::Error);
-                }
-                let saved = self.type_bindings.replace(bindings);
-                let expected = self.ast_ty(&declared);
-                self.type_bindings.replace(saved);
-                expected
-            }
-            None => self.ast_ty(&declared),
+        let Ty::Named(_, arguments) = &owner else {
+            return;
         };
+        let saved = self.bind_arguments(arguments.as_deref());
+        self.check_bound_struct_field(*display_owner, &declaration.ty, field, value, sym);
+        self.restore_arguments(saved);
+    }
+
+    fn check_bound_struct_field(
+        &mut self,
+        owner: DefId,
+        declared: &Type,
+        field: &str,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) {
+        let expected = self.ast_ty(declared);
 
         // A name-less nested literal gets its type from this field. Recurse so
         // every nested leaf is contextualized, instead of accepting it merely
         // because an unknown expression type suppresses compatibility checks.
-        let nested_struct = self
-            .resolve_alias_type(&declared)
-            .and_then(|ty| self.type_key(&ty))
-            .is_some_and(|head| self.structs.contains_key(&head));
-        if nested_struct && matches!(value, Expr::Construct { .. } | Expr::Concat { .. }) {
-            self.check_struct_literal_value(&declared, value, sym);
+        if self.check_struct_literal_for_ty(&expected, value, sym) {
             return;
         }
 
@@ -405,6 +362,9 @@ impl<'a> Checker<'a> {
         // `let` (conversions proposal).
         if !matches!(expected, Ty::Error) && !self.site_assignable(&expected, value, sym) {
             let actual = self.type_of(value, sym);
+            let Some(owner) = self.definition_key(owner) else {
+                return;
+            };
             self.error_with_help(
                 codes::TYPE_MISMATCH,
                 expr_span(value),
@@ -426,18 +386,18 @@ impl<'a> Checker<'a> {
 
     /// The inclusive labels of a packed vector or data-array declaration:
     /// `unsigned<15..8>` is `(8, 15)`, while `unsigned<8>` and
-    /// `[unsigned<8>; 4]` are `(0, 7)` and `(0, 3)`. Instance arrays and
-    /// parametric bounds return `None`.
+    /// `[unsigned<8>; 4]` are `(0, 7)` and `(0, 3)`. Instance arrays use the
+    /// same declared labels; unknown parametric bounds return `None`.
     pub(super) fn declared_index_bounds(&self, decl_ty: &Type) -> Option<(i64, i64)> {
-        let resolved = self.resolve_alias_type(decl_ty)?;
+        let resolved = self.declarations.normalize_type(decl_ty)?;
         let Type::Indexed {
             index: Some(ix), ..
-        } = &resolved
+        } = resolved.as_ref()
         else {
             return None;
         };
         match self.ast_ty(&resolved) {
-            Ty::Array { elem, .. } if !self.is_entity_ty(&elem) => {}
+            Ty::Array { .. } => {}
             _ => return None,
         }
         // In written order, `'left` then `'right`: an open range's omitted
@@ -487,21 +447,7 @@ impl<'a> Checker<'a> {
     /// Check a value against a ranged numeric's declared domain, so an
     /// out-of-range constant is rejected at compile time.
     pub(super) fn check_value_range(&mut self, decl_ty: &Type, value: &Expr) {
-        let Some(resolved) = self.resolve_alias_type(decl_ty) else {
-            return;
-        };
-        let t = &resolved;
-        let Type::Generic { base, args, .. } = t else {
-            return;
-        };
-        let Type::Path(p) = base.as_ref() else { return };
-        if p.segments.last().map(|s| s.text.as_str()) != Some("integer") {
-            return;
-        }
-        let [GenericArg::Positional(Expr::Range { lo, hi, .. })] = args.as_slice() else {
-            return;
-        };
-        let (Some(a), Some(b)) = (signed_lit(lo), signed_lit(hi)) else {
+        let Some((a, b)) = self.declared_range(decl_ty) else {
             return;
         };
         let (min, max) = (a.min(b), a.max(b));

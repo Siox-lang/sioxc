@@ -57,6 +57,7 @@ fn while_loops_run_in_testbenches_and_their_functions() {
     assert!(text.contains("test probe::Loops ... ok"), "{text}");
 }
 
+#[cfg(feature = "llvm")]
 const GOOD: &str = r#"module probe;
 
 fn collatz_steps(start: integer) -> integer {

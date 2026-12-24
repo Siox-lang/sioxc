@@ -195,7 +195,8 @@ impl ElementInput {
 
 impl PartialEq for ElementInput {
     fn eq(&self, other: &Self) -> bool {
-        self.layout == other.layout
+        // Spans only anchor diagnostics.
+        self.layout.kind == other.layout.kind
             && (self.id == other.id || self.place.is_some() && self.place == other.place)
     }
 }

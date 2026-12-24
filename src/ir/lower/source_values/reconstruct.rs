@@ -226,7 +226,13 @@ impl SourceValues {
                 None => layout,
             };
             let original = self.push_node(value, layout);
-            if element_call.is_some() {
+            // A checked mux selects whole enum elements, not their former value bits.
+            let element_selection = matches!(
+                self.ir.values[original.0 as usize].kind,
+                ProcessValueKind::Select { then_value, else_value, .. }
+                    if elements.contains(&then_value) || elements.contains(&else_value)
+            );
+            if element_call.is_some() || element_selection {
                 elements.insert(original);
             }
             if raw_bit {
@@ -640,6 +646,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Integer,
                 nominal: Some("integer".into()),
+                owner: None,
                 value_range: Some((-8, 7)),
             },
         };
@@ -658,5 +665,119 @@ mod tests {
         assert_eq!(arena.ir.value_layouts[root.0 as usize], Some(layout));
         assert_eq!(arena.reads[root.0 as usize].as_ref(), &[SignalId(0)]);
         assert!(arena.ir.validate(1).is_empty());
+    }
+
+    fn evaluate(expression: &Expr, frames: &[[u64; 3]; 2]) -> u64 {
+        match expression {
+            Expr::Const(value) => *value,
+            Expr::Current(signal) => frames[0][signal.0 as usize],
+            Expr::Old(signal) => frames[1][signal.0 as usize],
+            Expr::Slice { base, hi, lo } => {
+                (evaluate(base, frames) >> lo) & ((1 << (hi - lo + 1)) - 1)
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let left = evaluate(lhs, frames);
+                let right = evaluate(rhs, frames);
+                match op {
+                    BinOp::And => left & right,
+                    BinOp::Or => left | right,
+                    BinOp::Xor => left ^ right,
+                    BinOp::Add => left.wrapping_add(right),
+                    BinOp::Mul => left.wrapping_mul(right),
+                    BinOp::Shl => left.checked_shl(right as u32).unwrap_or(0),
+                    BinOp::Shr => left.checked_shr(right as u32).unwrap_or(0),
+                    BinOp::Eq => u64::from(left == right),
+                    BinOp::Ne => u64::from(left != right),
+                    BinOp::SLt => u64::from((left as i64) < (right as i64)),
+                    _ => panic!("unexpected test operation: {op:?}"),
+                }
+            }
+            Expr::Select { cond, then, els } => evaluate(
+                if evaluate(cond, frames) != 0 {
+                    then
+                } else {
+                    els
+                },
+                frames,
+            ),
+            Expr::CheckedIndex { index, valid, .. } => {
+                assert_ne!(evaluate(valid, frames), 0);
+                evaluate(index, frames)
+            }
+            _ => panic!("unexpected test expression: {expression:?}"),
+        }
+    }
+
+    #[test]
+    fn selected_elements_keep_discriminants_but_raw_selections_keep_bits() {
+        let span = crate::diag::Span::new(crate::diag::FileId(0), 10..20);
+        // Codes as they are stored: `'0'` and `'1'` are 0 and 1, and the
+        // lowest bit of any other is its value bit.
+        let encoding = LogicEncoding {
+            value_bits: [(0, false), (1, true), (10, false), (13, true)].into(),
+            binary: [0, 1].into(),
+            ..Default::default()
+        };
+        for raw in [false, true] {
+            let mut arena = SourceValues::default();
+            let signal = arena.signal(SignalId(0), ProcessSignalState::Current, span);
+            let index =
+                arena.checked_index(&Expr::Current(SignalId(2)), &Expr::Const(1), 0, 1, span);
+            let mut selected = Expr::Const(0);
+            for label in [1, 0] {
+                let condition = arena.binary(BinOp::Eq, &index, &Expr::Const(label), span);
+                let element = if raw {
+                    arena.raw_slice(&signal, label as u32, label as u32, span)
+                } else {
+                    arena.slice(&signal, label as u32, label as u32, span)
+                };
+                selected = arena.select(&condition, &element, &selected, span);
+            }
+            let root = arena.bind_layout(
+                &selected,
+                SourceLayout {
+                    span,
+                    kind: LayoutKind::Scalar {
+                        width: 1,
+                        domain: ScalarDomain::Bits,
+                        nominal: None,
+                        owner: None,
+                        value_range: None,
+                    },
+                },
+                span,
+            );
+            let mapped = arena.reconstruct_metavalues(
+                &[(0, 1)].into(),
+                &[(1, 2)].into(),
+                &[(1, encoding.clone())].into(),
+                None,
+                &HashMap::new(),
+                &HashMap::new(),
+            );
+            let root = mapped[root.0 as usize];
+            assert_eq!(
+                matches!(
+                    arena.ir.values[root.0 as usize].kind,
+                    ProcessValueKind::RawResize { .. }
+                ),
+                raw,
+                "only a reconstructed element selection outgrows its one-bit binding"
+            );
+            let expression =
+                crate::ir::derive::materialize_digital_expression(&arena.ir, root).unwrap();
+            for left in [0, 1, 10, 13] {
+                for right in [0, 1, 10, 13] {
+                    let (value, companion) = encoding.packed(&[left, right]);
+                    for index in 0..2 {
+                        let code = if index == 0 { left } else { right };
+                        let expected = if raw { code & 1 } else { code };
+                        let frame = [value[0], companion[0], index];
+                        assert_eq!(evaluate(&expression, &[frame, frame]), expected);
+                    }
+                }
+            }
+            assert!(arena.ir.validate(3).is_empty());
+        }
     }
 }

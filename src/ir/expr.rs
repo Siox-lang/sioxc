@@ -2,13 +2,6 @@
 
 use super::SignalId;
 
-/// The std type a bare, otherwise-untyped logic literal defaults to. Its
-/// variants (`'0','1','Z','X','U','W','L','H','-'`) and their positions come
-/// from `std/logic.siox` — the compiler names the type but holds no value
-/// table of its own. A typed context (an enum signal/local or a comparison
-/// counterpart) overrides this via `enum_variants`.
-pub const DEFAULT_LOGIC_TYPE: &str = "ULogic";
-
 /// Stable index into [`super::Design::lookup_tables`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LookupTableId(pub usize);
@@ -219,13 +212,15 @@ impl CScalar {
         alias: impl Fn(&crate::syntax::ast::Path) -> Option<&'t crate::syntax::ast::Type>,
     ) -> Option<Self> {
         let mut ty = ty;
-        // The bound stops an alias cycle, which the checker reports.
-        for _ in 0..64 {
+        // Original source nodes detect cycles without truncating valid alias chains.
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(ty as *const crate::syntax::ast::Type) {
             let crate::syntax::ast::Type::Path(path) = ty else {
                 return None;
             };
             if let Some(role) = resolved
                 .resolved(path.span)
+                .or_else(|| resolved.declared(path.span))
                 .and_then(|id| resolved.lang_of(id))
             {
                 return Self::from_lang(role);

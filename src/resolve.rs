@@ -32,6 +32,17 @@ use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
 use crate::syntax::Module;
 
+pub mod attributes;
+pub(crate) mod declarations;
+mod families;
+
+/// Materialize alias applications/constructors after resolution and before metadata
+/// attachment/type checking. Copied paths retain their definition-site IDs;
+/// this pass never resolves generated names in the caller's scope.
+pub fn normalize_aliases(modules: &mut [Module], resolved: &Resolved, sink: &mut DiagnosticSink) {
+    declarations::expand::normalize_aliases(modules, resolved, sink);
+}
+
 /// Trait names the compiler itself provides: the hooks expression syntax
 /// dispatches to, including the named operator traits (`Add`, … `Not`, spec
 /// 3.25) and `BinaryOperator` for user symbols. They stay reachable as
@@ -115,12 +126,16 @@ const PRELUDES: [&str; 2] = ["core::prelude", "std::prelude"];
 /// the lang item (or builtin fallback) for one of the compiler's traits. A
 /// matching leaf in a user module is an ordinary namespaced trait, just as it
 /// would be in Rust; spelling alone must not grant compiler semantics.
+pub(crate) fn compiler_trait_key(resolved: &Resolved, id: DefId) -> Option<&'static str> {
+    let role = resolved.lang_of(id)?;
+    COMPILER_TRAITS
+        .iter()
+        .copied()
+        .find(|name| trait_role(name) == Some(role))
+}
+
 pub(crate) fn is_compiler_trait(resolved: &Resolved, id: DefId) -> bool {
-    resolved.lang_of(id).is_some_and(|role| {
-        COMPILER_TRAITS
-            .iter()
-            .any(|name| trait_role(name) == Some(role))
-    })
+    compiler_trait_key(resolved, id).is_some()
 }
 
 /// Whether an applied attribute is the `#[test]` directive. Directives are
@@ -178,6 +193,13 @@ pub enum DefKind {
     Local,
 }
 
+/// Whether an explicit generic binder denotes a type or an elaboration value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParameterKind {
+    Type,
+    Value,
+}
+
 /// Metadata for one declaration.
 #[derive(Clone, Debug)]
 pub struct DefInfo {
@@ -229,21 +251,116 @@ pub struct Resolved {
     qualified: Vec<String>,
     /// Name-use site, keyed by span, to the definition it resolves to.
     uses: HashMap<Span, DefId>,
+    /// Selected enum owners that differ from the inherited variant's parent.
+    /// Ordinary variants need no entry: their declaration already owns the fact.
+    variant_owner_overrides: HashMap<Span, DefId>,
+    /// Resolved members, including inheritance; identity needs no numeric encoding.
+    enum_variants: HashMap<DefId, HashMap<String, DefId>>,
+    /// Kernel declarations retain their resolver identities after library loading.
+    builtins: HashMap<String, DefId>,
     /// Declaration site, keyed by span, to the definition it introduces.
     declarations: HashMap<Span, DefId>,
+    /// Known kinds of explicit generic binders; absent recovery bindings stay unknown.
+    parameter_kinds: HashMap<DefId, ParameterKind>,
+    /// Signature binders in declaration order, used by portable type applications.
+    definition_parameters: HashMap<DefId, Vec<DefId>>,
+    /// Views with one module-local name share an overload-group identity.
+    view_groups: HashMap<DefId, DefId>,
+    /// Entity interface members, distinct even when modules/types share names.
+    ports: HashMap<(DefId, String), DefId>,
     /// Lang items: the role name `core`/`std` gave a declaration with
     /// `attr lang for X = "role";`, to that declaration.
     lang: HashMap<String, DefId>,
     /// The reverse of `lang`, including the builtin fallbacks.
     lang_of: HashMap<DefId, String>,
-    /// Bare field names inside a member with a receiver (`value` for
-    /// `self.value`), keyed by the name's span, to the field they name.
+    /// Compiler-provided attribute fallbacks, distinct from source declarations.
+    builtin_attrs: HashMap<String, DefId>,
+    /// Transparent aliases whose normalized head denotes an entity.
+    entity_aliases: HashMap<DefId, DefId>,
+    /// Bare receiver fields retained by source span until AST rewriting.
     implicit_fields: HashMap<Span, String>,
     /// Qualified accesses selected as attributes rather than namespace members.
     attribute_accesses: HashSet<Span>,
+    /// The generated struct each tuple arity lowers to.
+    tuple_structs: HashMap<usize, DefId>,
 }
 
 impl Resolved {
+    pub(crate) fn parameter_kind(&self, parameter: DefId) -> Option<ParameterKind> {
+        self.parameter_kinds.get(&parameter).copied()
+    }
+
+    pub(crate) fn definition_parameters(&self, owner: DefId) -> &[DefId] {
+        self.definition_parameters
+            .get(&owner)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn port(&self, owner: DefId, name: &str) -> Option<DefId> {
+        self.ports.get(&(owner, name.to_owned())).copied()
+    }
+
+    pub(crate) fn view_group(&self, view: DefId) -> Option<DefId> {
+        self.view_groups.get(&view).copied()
+    }
+
+    fn insert_definition(&mut self, definition: DefInfo) -> DefId {
+        let id = DefId(self.defs.len() as u32);
+        if definition.kind == DefKind::View {
+            self.view_groups.insert(id, id);
+        }
+        if let Some(span) = definition.span {
+            self.declarations.insert(span, id);
+        }
+        self.qualified.push(match &definition.module {
+            Some(module) => format!("{module}::{}", definition.name),
+            None => definition.name.clone(),
+        });
+        self.defs.push(definition);
+        id
+    }
+
+    /// Extend phase facts for compiler-generated declarations without renumbering source IDs.
+    pub(crate) fn register_generated_definition(
+        &mut self,
+        definition: DefInfo,
+        parameter_kind: Option<ParameterKind>,
+    ) -> DefId {
+        debug_assert_eq!(definition.kind == DefKind::Param, parameter_kind.is_some());
+        let id = self.insert_definition(definition);
+        if let Some(kind) = parameter_kind {
+            self.parameter_kinds.insert(id, kind);
+        }
+        id
+    }
+
+    /// Record the generated struct a tuple of `arity` elements lowers to.
+    pub(crate) fn register_tuple_struct(&mut self, arity: usize, id: DefId) {
+        self.tuple_structs.insert(arity, id);
+    }
+
+    /// The generated struct a tuple of `arity` elements lowers to.
+    pub(crate) fn tuple_struct(&self, arity: usize) -> Option<DefId> {
+        self.tuple_structs.get(&arity).copied()
+    }
+
+    /// Generated references have their own source spans, distinct from checked user uses.
+    pub(crate) fn register_generated_use(&mut self, span: Span, id: DefId) {
+        debug_assert!(self.def(id).is_some());
+        let previous = self.uses.insert(span, id);
+        debug_assert!(previous.is_none() || previous == Some(id));
+    }
+
+    pub(crate) fn entity_id(&self, id: DefId) -> Option<DefId> {
+        if self.kind_of(id) == Some(DefKind::Entity) {
+            Some(id)
+        } else {
+            self.entity_aliases.get(&id).copied()
+        }
+    }
+    pub(crate) fn builtin_attribute(&self, name: &str) -> Option<DefId> {
+        self.builtin_attrs.get(name).copied()
+    }
     /// The receiver field a bare name at `span` stands for, if it is one:
     /// `value` inside a method of a struct with a `value` field.
     pub fn implicit_field(&self, span: Span) -> Option<&str> {
@@ -294,9 +411,25 @@ impl Resolved {
         self.lang.get(role).copied()
     }
 
+    /// Bind a lang role in a unit-test fixture that declares its library
+    /// types in a user module, where `attr lang` is reserved.
+    #[cfg(test)]
+    pub(crate) fn bind_lang(&mut self, role: &str, id: DefId) {
+        self.lang.insert(role.to_string(), id);
+        self.lang_of.insert(id, role.to_string());
+    }
+
     /// The compiler role `id` plays, if it is a lang item.
     pub fn lang_of(&self, id: DefId) -> Option<&str> {
         self.lang_of.get(&id).map(String::as_str)
+    }
+
+    /// A compiler fallback and the declaration that registered its role
+    /// share a semantic hook. Ordinary declarations keep their own IDs.
+    pub(crate) fn canonical_lang_item(&self, id: DefId) -> DefId {
+        self.lang_of(id)
+            .and_then(|role| self.lang(role))
+            .unwrap_or(id)
     }
 
     /// Metadata for `id`, or `None` if it is not from this resolution.
@@ -338,6 +471,34 @@ impl Resolved {
     pub fn kind_of(&self, id: DefId) -> Option<DefKind> {
         self.def(id).map(|d| d.kind)
     }
+
+    /// The enum selected by a variant path, including inherited variants and
+    /// Boolean literals whose compiler role is independent of lexical scope.
+    pub(crate) fn enum_owner(&self, path: &Path) -> Option<DefId> {
+        let variant = self.def(self.resolved(path.span)?)?;
+        if variant.kind != DefKind::EnumVariant {
+            return None;
+        }
+        self.variant_owner_overrides
+            .get(&path.span)
+            .copied()
+            .or(variant.parent)
+    }
+
+    pub(crate) fn enum_variant(&self, owner: DefId, name: &str) -> Option<DefId> {
+        self.enum_variants.get(&owner)?.get(name).copied()
+    }
+
+    pub(crate) fn builtin(&self, name: &str) -> Option<DefId> {
+        self.builtins.get(name).copied()
+    }
+
+    /// The kernel name `id` declares, when it is a kernel builtin: a user
+    /// declaration spelled like one is not.
+    pub(crate) fn builtin_name(&self, id: DefId) -> Option<&str> {
+        let name = self.def(id)?.name.as_str();
+        (self.builtin(name) == Some(id)).then_some(name)
+    }
 }
 
 /// Resolve a crate's worth of parsed modules.
@@ -366,9 +527,31 @@ pub fn resolve_with_module_crates(
     crate_identity: &CrateIdentity,
     module_crates: &HashMap<String, CrateIdentity>,
 ) -> Resolved {
-    // `Word<8>` of a user vector family: its bounds, before names resolve.
-    crate::syntax::families::normalize(modules, sink);
-    let resolved = resolve_names(modules, sink, crate_identity, module_crates);
+    resolve_mounted_modules(
+        modules,
+        sink,
+        crate_identity,
+        module_crates,
+        &HashMap::new(),
+    )
+}
+
+/// Mounts participate in lookup; the original path participates in identity.
+pub(crate) fn resolve_mounted_modules(
+    modules: &mut [Module],
+    sink: &mut DiagnosticSink,
+    crate_identity: &CrateIdentity,
+    module_crates: &HashMap<String, CrateIdentity>,
+    source_module_names: &HashMap<String, String>,
+) -> Resolved {
+    let (resolved, vector_families) = resolve_names(
+        modules,
+        sink,
+        crate_identity,
+        module_crates,
+        source_module_names,
+    );
+    families::normalize(modules, &resolved, &vector_families, sink);
     rewrite_attribute_accesses(modules, &resolved);
     resolved
 }
@@ -420,7 +603,8 @@ fn resolve_names(
     sink: &mut DiagnosticSink,
     crate_identity: &CrateIdentity,
     module_crates: &HashMap<String, CrateIdentity>,
-) -> Resolved {
+    source_module_names: &HashMap<String, String>,
+) -> (Resolved, HashSet<DefId>) {
     let mut r = Resolver::new(sink);
     r.seed_builtins();
     r.type_attribute_names = modules
@@ -522,16 +706,21 @@ fn resolve_names(
             r.resolve_imports(item, true);
         }
     }
-    // Enum inheritance must be available before bodies containing inherited
-    // variant paths are resolved. Resolve just each base head after imports,
-    // then build the inherited variant registry by stable declaration id.
+    // Concrete aliases can name an enum's base. Resolve their heads before
+    // inherited variant paths in bodies, without emitting duplicate diagnostics.
     for m in modules {
         r.set_current_module(m);
         for item in &m.items {
-            if let Item::Enum(enumeration) = item {
-                if let Some(path) = enumeration.repr.as_ref().and_then(type_head_path) {
-                    r.pre_resolve_type_path(path);
-                }
+            let head = match item {
+                Item::Enum(enumeration) => enumeration.repr.as_ref(),
+                Item::Using(Using {
+                    kind: UsingKind::Alias { params, ty, .. },
+                    ..
+                }) if params.params.is_empty() => Some(ty),
+                _ => None,
+            };
+            if let Some(path) = head.and_then(type_head_path) {
+                r.pre_resolve_type_path(path);
             }
         }
     }
@@ -600,9 +789,11 @@ fn resolve_names(
             r.resolve_item(item);
         }
     }
+    r.resolve_entity_ports(modules);
     r.check_declaration_cycles(modules);
     r.check_constant_cycles();
-    r.check_generic_arity(modules);
+    let (vector_families, plain_arrays) = families::collect(&r.out, modules);
+    r.check_generic_arity(&vector_families, &plain_arrays);
     r.check_trait_impls(modules);
     r.check_public_interfaces(modules);
     // The std library is not linted (its imports serve the whole library, not
@@ -620,14 +811,18 @@ fn resolve_names(
     r.lint_private_imports(&std_files);
     r.lint_unused_imports(&std_files);
     r.lint_unused_params(&std_files);
+    r.out.enum_variants = r.enum_variants;
+    r.out.builtins = r.builtins;
     (r.out.persistent, r.out.scope_ids) = identity::index(
         &r.out,
         modules,
         crate_identity,
         module_crates,
+        source_module_names,
         &r.decl_param_order,
     );
-    r.out
+    r.out.definition_parameters = r.decl_param_order;
+    (r.out, vector_families)
 }
 
 /// The path at the head of a type expression, looking through generic
@@ -835,10 +1030,6 @@ struct Resolver<'a> {
     /// Names explicitly imported into each source module. Re-exports retain
     /// their public flag here instead of mutating the target declaration.
     module_imports: HashMap<(String, String), (DefId, bool, Span)>,
-    /// Compiler-provided attribute fallbacks. Declared attributes themselves
-    /// are module-qualified in `module_attrs`, just like ordinary definitions;
-    /// equal leaves in different modules must not collide.
-    builtin_attrs: HashMap<String, DefId>,
     /// Enum `DefId` -> (variant name -> variant `DefId`).
     enum_variants: HashMap<DefId, HashMap<String, DefId>>,
     /// Lexical scopes for params/locals, innermost last.
@@ -857,10 +1048,12 @@ struct Resolver<'a> {
     /// *renames* (`impl<M> Counter<M>` for `entity Counter<W>`) can be matched
     /// to the declaration by position, the way Rust matches it.
     decl_param_order: HashMap<DefId, Vec<DefId>>,
-    /// Each `G<..>` written, as (its head's span, arguments, whole span, each
-    /// argument's literal integer value), checked against the declaration
-    /// once every parameter is known.
-    generic_uses: Vec<(Span, usize, Span, Vec<Option<i64>>)>,
+    /// Each `G<..>` as (head span, argument count, application span), checked
+    /// once every declaration is known. Evaluated widths belong to `types`.
+    generic_uses: Vec<(Span, usize, Span)>,
+    /// `(callee path span, explicit argument count, call span)` of a call with
+    /// generic arguments, `Word<8>(x)`; checked only for family syntax.
+    generic_calls: Vec<(Span, usize, Span)>,
     /// The constant whose value is being resolved, and the constants each
     /// such value reads, for the cycle check.
     resolving_const: Option<DefId>,
@@ -895,6 +1088,101 @@ struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
+    /// Complete interface value identities after alias heads and lexical scopes.
+    fn resolve_entity_ports(&mut self, modules: &[Module]) {
+        let implementations = {
+            let index = declarations::DeclarationIndex::collect(&self.out, modules);
+            modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .filter_map(|item| {
+                    let Item::Impl(implementation) = item else {
+                        return None;
+                    };
+                    Some((
+                        implementation,
+                        index.entity_type_id(&implementation.target)?,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        };
+        self.out.entity_aliases =
+            declarations::DeclarationIndex::collect(&self.out, modules).entity_aliases();
+        for module in modules {
+            self.set_current_module(module);
+            for item in &module.items {
+                let Item::Entity(entity) = item else {
+                    continue;
+                };
+                let Some(owner) = self.out.declared(entity.name.span) else {
+                    continue;
+                };
+                for port in &entity.ports {
+                    let id = self.add_def(
+                        port.name.text.clone(),
+                        DefKind::Local,
+                        false,
+                        Some(port.name.span),
+                        Some(owner),
+                    );
+                    self.out
+                        .ports
+                        .entry((owner, port.name.text.clone()))
+                        .or_insert(id);
+                }
+            }
+        }
+        for (implementation, owner) in implementations {
+            let explicit = implementation
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    ImplItem::Let(declaration) => self.out.declared(declaration.name.span),
+                    ImplItem::Const(declaration) => self.out.declared(declaration.name.span),
+                    ImplItem::Fn(declaration) => self.out.declared(declaration.name.span),
+                    _ => None,
+                })
+                .collect::<HashSet<_>>();
+            let mut uses = Vec::new();
+            let mut visit = |expression: &Expr| {
+                let Expr::Path(path) = expression else {
+                    return;
+                };
+                let (name, receiver_span) = match path.segments.as_slice() {
+                    [name] => (name, path.span),
+                    // This pass runs before qualified attributes are rewritten.
+                    // Bind the span the new base will carry, not the whole read.
+                    [name, _] if self.out.attribute_accesses.contains(&path.span) => {
+                        (name, name.span)
+                    }
+                    _ => return,
+                };
+                let Some(port) = self.out.port(owner, &name.text) else {
+                    return;
+                };
+                if self.out.resolved(receiver_span).is_some_and(|id| {
+                    matches!(self.out.kind_of(id), Some(DefKind::Local | DefKind::Param))
+                        || explicit.contains(&id)
+                }) {
+                    return;
+                }
+                uses.push((receiver_span, port));
+            };
+            for member in &implementation.items {
+                if matches!(member, ImplItem::Fn(function) if function.is_static) {
+                    continue;
+                }
+                crate::syntax::visit::read::impl_item(member, &mut |_| {}, &mut visit);
+            }
+            for (span, port) in uses {
+                self.out.uses.insert(span, port);
+            }
+        }
+        // Port shadowing must not retain dependencies on the former global constant.
+        self.const_edges
+            .retain(|(_, read, span)| self.out.resolved(*span) == Some(*read));
+    }
+
     /// A resolver with empty scopes, reporting into `sink`.
     fn new(sink: &'a mut DiagnosticSink) -> Self {
         Resolver {
@@ -912,7 +1200,6 @@ impl<'a> Resolver<'a> {
             module_defs: HashMap::new(),
             module_attrs: HashMap::new(),
             module_imports: HashMap::new(),
-            builtin_attrs: HashMap::new(),
             enum_variants: HashMap::new(),
             scopes: Vec::new(),
             import_sites: Vec::new(),
@@ -920,6 +1207,7 @@ impl<'a> Resolver<'a> {
             decl_params: HashMap::new(),
             decl_param_order: HashMap::new(),
             generic_uses: Vec::new(),
+            generic_calls: Vec::new(),
             resolving_const: None,
             const_edges: Vec::new(),
             current_impl_renames: HashMap::new(),
@@ -938,7 +1226,14 @@ impl<'a> Resolver<'a> {
     fn seed_builtins(&mut self) {
         // The numeric and character kernels are intrinsic. Digital scalar
         // enums and indexed families come from std declarations.
-        for name in ["integer", "natural", "real", "Char", "range"] {
+        for name in [
+            "integer",
+            "natural",
+            "real",
+            "Char",
+            "range",
+            TUPLE_POSITION,
+        ] {
             let id = self.add_def(name.to_string(), DefKind::Builtin, true, None, None);
             self.globals.insert(name.to_string(), id);
             self.builtins.insert(name.to_string(), id);
@@ -968,7 +1263,10 @@ impl<'a> Resolver<'a> {
             "forbid",
         ] {
             let id = self.add_def(name.to_string(), DefKind::Builtin, true, None, None);
-            self.builtin_attrs.insert(name.to_string(), id);
+            self.out.builtin_attrs.insert(name.to_string(), id);
+            if matches!(name, "keep" | "library" | "name" | "precedence") {
+                self.seed_lang(&format!("metadata_{name}"), id);
+            }
             if name == "test" {
                 self.seed_lang("test", id);
             }
@@ -1073,6 +1371,7 @@ impl<'a> Resolver<'a> {
     /// (`Child::InheritedVariant`) resolve to the base's variants. Merge
     /// base-chain variant entries into each derived enum's table.
     fn inherit_enum_variants(&mut self, modules: &[Module]) {
+        let declarations = declarations::DeclarationIndex::collect(&self.out, modules);
         let derives: HashMap<DefId, DefId> = modules
             .iter()
             .flat_map(|module| module.items.iter())
@@ -1081,12 +1380,7 @@ impl<'a> Resolver<'a> {
                     return None;
                 };
                 let owner = self.out.declared(enumeration.name.span)?;
-                let base = enumeration
-                    .repr
-                    .as_ref()
-                    .and_then(type_head_path)
-                    .and_then(|path| self.out.resolved(path.span))?;
-                (self.out.kind_of(base) == Some(DefKind::Enum)).then_some((owner, base))
+                Some((owner, declarations.enum_base(owner)?))
             })
             .collect();
         let ids: Vec<DefId> = self.enum_variants.keys().copied().collect();
@@ -1165,11 +1459,17 @@ impl<'a> Resolver<'a> {
                     Some(v.name.span),
                     None,
                 );
-                self.globals.entry(v.name.text.clone()).or_insert(id);
-                if let Some(module) = &self.current_module {
-                    self.module_defs
+                let global = *self.globals.entry(v.name.text.clone()).or_insert(id);
+                let representative = if let Some(module) = &self.current_module {
+                    *self
+                        .module_defs
                         .entry((module.clone(), v.name.text.clone()))
-                        .or_insert(id);
+                        .or_insert(id)
+                } else {
+                    global
+                };
+                if let Some(group) = self.out.view_group(representative) {
+                    self.out.view_groups.insert(id, group);
                 }
             }
             Item::Enum(e) => {
@@ -1561,19 +1861,9 @@ impl<'a> Resolver<'a> {
     /// method the trait lacks, a receiver or parameter count that differs, or
     /// a required method left out was accepted, and a generic call through
     /// the trait then failed to lower (#152).
-    // ponytail: parameter and return *types* are not compared; that needs the
-    // trait's parameters substituted by the impl's arguments.
+    // Semantic parameter/result types are checked later, after substitution.
     fn check_trait_impls(&mut self, modules: &[Module]) {
-        let mut traits: HashMap<DefId, &TraitDecl> = HashMap::new();
-        for m in modules {
-            for item in &m.items {
-                if let Item::Trait(trait_) = item {
-                    if let Some(id) = self.out.declared(trait_.name.span) {
-                        traits.insert(id, trait_);
-                    }
-                }
-            }
-        }
+        let declarations = declarations::DeclarationIndex::collect(&self.out, modules);
         let receiver = |f: &FnDecl| f.params.iter().any(|p| p.is_self);
         let arity = |f: &FnDecl| f.params.iter().filter(|p| !p.is_self).count();
         for m in modules {
@@ -1583,11 +1873,52 @@ impl<'a> Resolver<'a> {
                     .trait_
                     .as_ref()
                     .and_then(|path| self.out.resolved(path.span))
-                    .and_then(|id| traits.get(&id).copied())
+                    .and_then(|id| declarations.trait_decl(id))
                 else {
                     continue;
                 };
                 let name = &trait_.name.text;
+                if let Err(error) = declarations.arguments(&trait_.params, &im.trait_args) {
+                    use declarations::ArgumentError;
+                    let (message, span, parameter) = match error {
+                        ArgumentError::Count { expected, actual } => (
+                            format!("`{name}` takes {expected} generic argument(s), but {actual} were given"),
+                            im.trait_.as_ref().unwrap().span,
+                            None,
+                        ),
+                        ArgumentError::UnknownName { name: argument, span } => (
+                            format!("trait `{name}` has no template parameter named `{argument}`"),
+                            span,
+                            None,
+                        ),
+                        ArgumentError::Duplicate { parameter, span } => (
+                            format!("template parameter `{}` of trait `{name}` is supplied more than once", trait_.params.params[parameter].name.text),
+                            span,
+                            Some(parameter),
+                        ),
+                        ArgumentError::ExpectedType { parameter, span } => (
+                            format!("template parameter `{}` of trait `{name}` requires a type argument", trait_.params.params[parameter].name.text),
+                            span,
+                            Some(parameter),
+                        ),
+                        ArgumentError::ExpectedValue { parameter, span } => (
+                            format!("template parameter `{}` of trait `{name}` requires a value argument", trait_.params.params[parameter].name.text),
+                            span,
+                            Some(parameter),
+                        ),
+                        ArgumentError::Unresolved => continue,
+                    };
+                    let declaration = parameter
+                        .map(|p| trait_.params.params[p].name.span)
+                        .unwrap_or(trait_.name.span);
+                    self.sink.emit(
+                        Diagnostic::error(message)
+                            .with_code(codes::TYPE_MISMATCH)
+                            .at(span)
+                            .label(declaration, "declared here"),
+                    );
+                    continue;
+                }
                 let provided: Vec<&FnDecl> = im
                     .items
                     .iter()
@@ -1655,83 +1986,56 @@ impl<'a> Resolver<'a> {
     /// `G<integer>` for `struct G<A, B>`, or `G<integer, integer>` for
     /// `struct G<A>`: an argument count that does not match the declaration
     /// passed silently, then failed in code generation (#151).
-    fn check_generic_arity(&mut self, modules: &[Module]) {
-        // Per generic declaration: each parameter's name, and the types its
-        // fields or ports are written with, for the width check below.
-        let mut shapes: HashMap<DefId, (Vec<String>, Vec<&Type>)> = HashMap::new();
-        for m in modules {
-            for item in &m.items {
-                let (name, params, types): (&Ident, &Params, Vec<&Type>) = match item {
-                    Item::Struct(s) => {
-                        (&s.name, &s.params, s.fields.iter().map(|f| &f.ty).collect())
-                    }
-                    Item::Entity(e) => {
-                        (&e.name, &e.params, e.ports.iter().map(|p| &p.ty).collect())
-                    }
-                    _ => continue,
-                };
-                if let Some(id) = self.out.declared(name.span) {
-                    let names = params.params.iter().map(|p| p.name.text.clone()).collect();
-                    shapes.insert(id, (names, types));
-                }
-            }
-        }
-        // Each width written in `ty` (`unsigned<W * 2>`), with the
-        // parameters bound: a width that folds below 1.
-        fn widths(ty: &Type, bound: &HashMap<&str, i64>, out: &mut Vec<i64>) {
-            fn eval(e: &Expr, bound: &HashMap<&str, i64>) -> Option<i64> {
-                match e {
-                    Expr::Int { text, .. } => text.replace('_', "").parse().ok(),
-                    Expr::Path(path) if path.segments.len() == 1 => {
-                        bound.get(path.segments[0].text.as_str()).copied()
-                    }
-                    Expr::Unary {
-                        op: UnOp::Neg, rhs, ..
-                    } => eval(rhs, bound)?.checked_neg(),
-                    Expr::Binary { op, lhs, rhs, .. } => {
-                        let (a, b) = (eval(lhs, bound)?, eval(rhs, bound)?);
-                        match op {
-                            BinOp::Add => a.checked_add(b),
-                            BinOp::Sub => a.checked_sub(b),
-                            BinOp::Mul => a.checked_mul(b),
-                            BinOp::Div if b != 0 => Some(a / b),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                }
-            }
-            fn mentions(e: &Expr, bound: &HashMap<&str, i64>) -> bool {
-                match e {
-                    Expr::Path(path) => {
-                        path.segments.len() == 1
-                            && bound.contains_key(path.segments[0].text.as_str())
-                    }
-                    Expr::Unary { rhs, .. } => mentions(rhs, bound),
-                    Expr::Binary { lhs, rhs, .. } => mentions(lhs, bound) || mentions(rhs, bound),
-                    _ => false,
-                }
-            }
-            match ty {
-                Type::Indexed { base, index, .. } => {
-                    if let Some(index) = index.as_deref() {
-                        if !matches!(index, Expr::Range { .. }) && mentions(index, bound) {
-                            out.extend(eval(index, bound));
-                        }
-                    }
-                    widths(base, bound, out);
-                }
-                Type::Generic { base, .. } | Type::View { target: base, .. } => {
-                    widths(base, bound, out)
-                }
-                Type::Tuple { elems, .. } => elems.iter().for_each(|elem| widths(elem, bound, out)),
-                Type::Path(_) => {}
-            }
-        }
-        for (head, args, span, values) in std::mem::take(&mut self.generic_uses) {
+    fn check_generic_arity(
+        &mut self,
+        vector_families: &HashSet<DefId>,
+        plain_arrays: &HashMap<DefId, Span>,
+    ) {
+        let calls = std::mem::take(&mut self.generic_calls);
+        let uses = std::mem::take(&mut self.generic_uses);
+        let types = uses.len();
+        for (index, (head, args, span)) in uses.into_iter().chain(calls).enumerate() {
             let Some(owner) = self.out.resolved(head) else {
                 continue;
             };
+            // `Word<8>` supplies bounds, not a generic application.
+            if vector_families.contains(&owner) && args == 1 {
+                continue;
+            }
+            // `Word<8>` for `struct Word([Logic]);`: family syntax on an
+            // ordinary struct over an array.
+            if let (Some(declaration), 1) = (plain_arrays.get(&owner), args) {
+                let name = self
+                    .out
+                    .def(owner)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or("<type>");
+                self.sink.emit(
+                    Diagnostic::error(format!(
+                        "`{name}` is not a vector family: sizing it as `{name}<..>` needs `#[vector]`"
+                    ))
+                    .with_code(codes::VECTOR_FAMILY)
+                    .at(span)
+                    .label(*declaration, "declared without `#[vector]` here")
+                    .help(format!(
+                        "declare it `#[vector] struct {name}(..);`; without the directive a struct \
+                         over an array is an ordinary struct, holding the array as `.0`"
+                    ))
+                    .suggest(
+                        Span {
+                            end: declaration.start,
+                            ..*declaration
+                        },
+                        "#[vector] ",
+                        crate::diag::Applicability::MachineApplicable,
+                    ),
+                );
+                continue;
+            }
+            // Explicit arguments on a call are checked by the call's callee.
+            if index >= types {
+                continue;
+            }
             let declared = match self.decl_param_order.get(&owner) {
                 Some(order) => order.len(),
                 // A struct, enum or entity declaring no parameters takes
@@ -1752,43 +2056,15 @@ impl<'a> Resolver<'a> {
                 }
                 None => continue,
             };
-            let name = self
-                .out
-                .def(owner)
-                .map(|d| d.name.clone())
-                .unwrap_or_else(|| "<type>".to_string());
             if args != declared {
+                let name = self
+                    .out
+                    .def(owner)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or("<type>");
                 self.sink.emit(
                     Diagnostic::error(format!(
                         "`{name}` takes {declared} generic argument(s), but {args} were given"
-                    ))
-                    .with_code(codes::TYPE_MISMATCH)
-                    .at(span),
-                );
-                continue;
-            }
-            // `Packet<-4>` where `W` sizes `data: unsigned<W>`: a width that
-            // is not at least 1 passed, and failed in code generation (#177).
-            let Some((params, types)) = shapes.get(&owner) else {
-                continue;
-            };
-            // `Packet<0>` where `W * 2` sizes a field, or `S<-1>` with
-            // `N + 1`: as with a bare `W`, a width below 1 failed in code
-            // generation (#177, #211).
-            let bound: HashMap<&str, i64> = params
-                .iter()
-                .zip(&values)
-                .filter_map(|(param, value)| Some((param.as_str(), (*value)?)))
-                .collect();
-            let mut found = Vec::new();
-            for ty in types {
-                widths(ty, &bound, &mut found);
-            }
-            if let Some(width) = found.into_iter().find(|width| *width < 1) {
-                self.sink.emit(
-                    Diagnostic::error(format!(
-                        "these arguments give `{name}` a width of {width}; a width must be at \
-                         least 1"
                     ))
                     .with_code(codes::TYPE_MISMATCH)
                     .at(span),
@@ -1870,6 +2146,37 @@ impl<'a> Resolver<'a> {
                 }
                 cur = next;
             }
+        }
+        // A tuple/view or a transformed generic argument can hide a recursive
+        // alias from the simple derivation-head graph above.
+        let index = declarations::DeclarationIndex::collect(&self.out, modules);
+        for item in modules.iter().flat_map(|module| &module.items) {
+            let Item::Using(Using {
+                kind: UsingKind::Alias { ty, .. },
+                ..
+            }) = item
+            else {
+                continue;
+            };
+            let Some(id) = index.alias_cycle(ty) else {
+                continue;
+            };
+            if !reported.insert(id) {
+                continue;
+            }
+            let Some(definition) = self.out.def(id) else {
+                continue;
+            };
+            let mut diagnostic = Diagnostic::error(format!(
+                "alias `{}` is defined in terms of itself",
+                definition.name
+            ))
+            .with_code(codes::DUPLICATE_ITEM)
+            .help("break the cycle: an alias must expand to a finite type");
+            if let Some(span) = definition.span {
+                diagnostic = diagnostic.at(span);
+            }
+            self.sink.emit(diagnostic);
         }
     }
 
@@ -1985,23 +2292,14 @@ impl<'a> Resolver<'a> {
         span: Option<Span>,
         parent: Option<DefId>,
     ) -> DefId {
-        let id = DefId(self.out.defs.len() as u32);
-        if let Some(span) = span {
-            self.out.declarations.insert(span, id);
-        }
-        self.out.qualified.push(match &self.current_module {
-            Some(module) => format!("{module}::{name}"),
-            None => name.clone(),
-        });
-        self.out.defs.push(DefInfo {
+        self.out.insert_definition(DefInfo {
             name,
             module: self.current_module.clone(),
             kind,
             is_pub,
             span,
             parent,
-        });
-        id
+        })
     }
 
     // --- resolution (uses) --------------------------------------------------
@@ -2013,8 +2311,15 @@ impl<'a> Resolver<'a> {
             // `type Word = NoSuchType;` used to pass silently, leaving every
             // signal typed through it at unknown width.
             Item::Using(u) => {
-                if let UsingKind::Alias { ty, .. } = &u.kind {
+                if let UsingKind::Alias { name, params, ty } = &u.kind {
+                    let owner = self.out.declared(name.span);
+                    if let Some(owner) = owner {
+                        self.decl_param_order.entry(owner).or_default();
+                    }
+                    self.enter();
+                    self.bind_params(params, true, owner);
                     self.resolve_type(ty);
+                    self.exit();
                 }
             }
             // A free function uses the same resolver as a method. The old
@@ -2106,6 +2411,14 @@ impl<'a> Resolver<'a> {
             }
             Item::AttrDecl(a) => {
                 self.resolve_type(&a.ty);
+                for target in &a.targets {
+                    if !attributes::is_target_kind(&target.text) {
+                        self.resolve_type_path(&Path {
+                            segments: vec![target.clone()],
+                            span: target.span,
+                        });
+                    }
+                }
                 if let Some(default) = &a.default {
                     self.resolve_expr(default);
                 }
@@ -2149,13 +2462,22 @@ impl<'a> Resolver<'a> {
             }
         }
         // `Self` refers to the impl target type inside the body.
-        self.bind_synthetic_local("Self");
+        let self_type = self.bind_synthetic_local("Self");
         // Impl-level names are visible to the whole body regardless of order.
         for it in &im.items {
             match it {
                 ImplItem::Let(l) => self.bind_local(&l.name.text, l.name.span),
                 ImplItem::Type { .. } => {}
-                ImplItem::Const(c) => self.bind_local(&c.name.text, c.name.span),
+                ImplItem::Const(c) => {
+                    let id = self.add_def(
+                        c.name.text.clone(),
+                        DefKind::Const,
+                        c.is_pub,
+                        Some(c.name.span),
+                        None,
+                    );
+                    self.bind(&c.name.text, id);
+                }
                 ImplItem::Fn(f) => self.bind_local(&f.name.text, f.name.span),
                 ImplItem::ModeField { name, .. } => self.bind_local(&name.text, name.span),
                 ImplItem::Process(_) => {}
@@ -2210,16 +2532,7 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        // `impl NoParams<integer, Bool> for T` and `impl OneParam for T` are
-        // counted like any generic use; they passed unchecked (#577).
-        if let Some(tr) = &im.trait_ {
-            self.generic_uses.push((
-                tr.span,
-                im.trait_args.len(),
-                tr.span,
-                vec![None; im.trait_args.len()],
-            ));
-        }
+        // `check_trait_impls` validates this application once, including named arguments.
         // The impl target necessarily mentions its parameters (`Owner<T>`);
         // that alone does not make the declaration's `T` meaningful. Snapshot
         // use counts here, then only merge parameters referenced by an impl
@@ -2241,6 +2554,7 @@ impl<'a> Resolver<'a> {
         // renamed parameter counted as unused.
         let saved_renames = std::mem::take(&mut self.current_impl_renames);
         let impl_owner = type_head_path(&im.target).and_then(|path| self.out.resolved(path.span));
+        self.out.defs[self_type.0 as usize].parent = impl_owner;
         if let Some(owner) = impl_owner {
             if let Some(order) = self.decl_param_order.get(&owner).cloned() {
                 let args = match &im.target {
@@ -2420,6 +2734,9 @@ impl<'a> Resolver<'a> {
                 self.resolving_const = None;
             }
             ImplItem::Let(l) => {
+                for attr in &l.attrs {
+                    self.resolve_attr(attr);
+                }
                 if let Some(t) = &l.ty {
                     self.resolve_type(t);
                 }
@@ -2453,6 +2770,9 @@ impl<'a> Resolver<'a> {
             // A type attribute's value reads `self`'s shape, as a method
             // body reads its receiver.
             ImplItem::Attr(declaration) => {
+                if let Some(id) = self.lookup_attr(&declaration.name.text) {
+                    self.out.uses.insert(declaration.name.span, id);
+                }
                 self.resolve_type(&declaration.ty);
                 self.enter();
                 self.bind_synthetic_local("self");
@@ -2495,7 +2815,10 @@ impl<'a> Resolver<'a> {
             }
         }
         if let Some(index) = f.params.iter().position(|parameter| parameter.is_self) {
-            self.bind_value_parameter("self", None, index);
+            let receiver = self.bind_value_parameter("self", None, index);
+            for parameter in f.params.iter().filter(|parameter| parameter.is_self) {
+                self.out.declarations.insert(parameter.span, receiver);
+            }
         }
         if let Some(r) = &f.ret {
             self.resolve_type(r);
@@ -2610,7 +2933,7 @@ impl<'a> Resolver<'a> {
     /// capture `#[allow(..)]`.
     fn resolve_directive_word(&mut self, directive: &crate::diag::lints::LintDirective) {
         let word = directive.level.word();
-        match self.builtin_attrs.get(word).copied() {
+        match self.out.builtin_attrs.get(word).copied() {
             Some(id) => {
                 self.out.uses.insert(directive.word, id);
             }
@@ -2620,27 +2943,6 @@ impl<'a> Resolver<'a> {
                 format!("unknown directive `{word}`"),
             ),
         }
-    }
-
-    fn resolve_attr_binding(&mut self, binding: &AttrBinding) {
-        let names = &binding.name.segments;
-        let found = match names.as_slice() {
-            [name] => self.lookup_attr(&name.text),
-            [prefix @ .., name] => {
-                let module = prefix
-                    .iter()
-                    .map(|name| name.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                self.lookup_module_export(&module, &name.text, true)
-            }
-            [] => None,
-        };
-        // Attachment owns missing-target diagnostics; mark valid names as used.
-        if let Some(id) = found {
-            self.record_qualified_use(binding.name.span, id);
-        }
-        self.resolve_expr(&binding.value);
     }
 
     /// Resolve an applied attribute against the `attr` namespace, which is
@@ -2657,18 +2959,45 @@ impl<'a> Resolver<'a> {
                     a.name.span,
                     "directives are built in and have no path; write `#[test]`".to_string(),
                 );
-            } else if let Some(&id) = self.builtin_attrs.get("test") {
+            } else if let Some(&id) = self.out.builtin_attrs.get("test") {
                 self.out.uses.insert(a.name.span, id);
             }
             return;
         }
+        self.resolve_attr_name(&a.name);
+        if let Some(v) = &a.value {
+            self.resolve_expr(v);
+        }
+    }
+
+    fn resolve_attr_binding(&mut self, binding: &AttrBinding) {
+        if matches!(binding.name.segments.as_slice(), [name] if name.text == "lang")
+            && (self
+                .current_module
+                .as_deref()
+                .is_some_and(is_library_module)
+                || self.lookup_attr("lang").is_none_or(|id| {
+                    self.out
+                        .def(id)
+                        .is_none_or(|d| d.module.as_deref() == Some("core::attrs"))
+                }))
+        {
+            return; // collect_lang_items owns compiler lang bindings/errors.
+        }
+        self.resolve_attr_name(&binding.name);
+        self.resolve_expr(&binding.value);
+    }
+
+    fn resolve_attr_name(&mut self, name: &Path) {
+        let segs = &name.segments;
+        let last = segs.last().map(|s| s.text.as_str()).unwrap_or("");
         if segs.len() == 1 {
             if let Some(id) = self.lookup_attr(last) {
-                self.out.uses.insert(a.name.span, id);
+                self.record_qualified_use(name.span, id);
             } else {
                 self.error(
                     codes::UNKNOWN_NAME,
-                    a.name.span,
+                    name.span,
                     format!("unknown attribute `{last}` (declare it with `attr` before use)"),
                 );
             }
@@ -2679,24 +3008,30 @@ impl<'a> Resolver<'a> {
                 .collect::<Vec<_>>()
                 .join("::");
             if let Some(id) = self.lookup_module_export(&module, last, true) {
-                self.record_qualified_use(a.name.span, id);
+                self.record_qualified_use(name.span, id);
             } else {
                 self.error(
                     codes::UNKNOWN_NAME,
-                    a.name.span,
-                    format!("unknown attribute `{}`", path_text(&a.name)),
+                    name.span,
+                    format!("unknown attribute `{}`", path_text(name)),
                 );
             }
-        }
-        if let Some(v) = &a.value {
-            self.resolve_expr(v);
         }
     }
 
     /// Resolve a type expression and everything nested inside it.
     fn resolve_type(&mut self, ty: &Type) {
         match ty {
-            Type::Path(p) => self.resolve_type_path(p),
+            Type::Path(p) => {
+                self.resolve_type_path(p);
+                if self
+                    .out
+                    .resolved(p.span)
+                    .is_some_and(|id| self.out.kind_of(id) == Some(DefKind::TypeAlias))
+                {
+                    self.generic_uses.push((p.span, 0, p.span));
+                }
+            }
             Type::Indexed { base, index, .. } => {
                 self.resolve_type(base);
                 if let Some(index) = index {
@@ -2704,27 +3039,13 @@ impl<'a> Resolver<'a> {
                 }
             }
             Type::Generic { base, args, span } => {
-                self.resolve_type(base);
+                if let Type::Path(path) = base.as_ref() {
+                    self.resolve_type_path(path);
+                } else {
+                    self.resolve_type(base);
+                }
                 if let Some(head) = type_head_path(base) {
-                    let literal = |arg: &GenericArg| {
-                        let GenericArg::Positional(value) = arg else {
-                            return None;
-                        };
-                        let digits = |text: &str| text.replace('_', "").parse::<i64>().ok();
-                        match value {
-                            Expr::Int { text, .. } => digits(text),
-                            Expr::Unary {
-                                op: UnOp::Neg, rhs, ..
-                            } => match rhs.as_ref() {
-                                Expr::Int { text, .. } => digits(text).map(|n| -n),
-                                _ => None,
-                            },
-                            _ => None,
-                        }
-                    };
-                    let values = args.iter().map(literal).collect();
-                    self.generic_uses
-                        .push((head.span, args.len(), *span, values));
+                    self.generic_uses.push((head.span, args.len(), *span));
                 }
                 for a in args {
                     match a {
@@ -2873,7 +3194,10 @@ impl<'a> Resolver<'a> {
                 }
             }
             Expr::Field { base, .. } => self.resolve_expr(base),
-            Expr::SysAttr { base, .. } => self.resolve_expr(base),
+            Expr::SysAttr { base, attr, .. } => {
+                self.resolve_expr(base);
+                self.resolve_attribute_use(attr);
+            }
             Expr::Index { base, index, .. } => {
                 self.resolve_expr(base);
                 self.resolve_expr(index);
@@ -2900,11 +3224,15 @@ impl<'a> Resolver<'a> {
                 type_args,
                 qualifier,
                 args,
+                span,
                 ..
             } => {
                 if let Expr::Path(path) = callee.as_ref() {
                     // Parentheses select a function, not an attribute read.
                     self.resolve_value_path(path);
+                    if !type_args.is_empty() {
+                        self.generic_calls.push((path.span, type_args.len(), *span));
+                    }
                 } else {
                     self.resolve_expr(callee);
                 }
@@ -2976,6 +3304,16 @@ impl<'a> Resolver<'a> {
     }
 
     /// Select attributes only after checking namespace ownership, not by spelling alone.
+    fn resolve_attribute_use(&mut self, attr: &Ident) {
+        if !SYS_ATTRS.contains(&attr.text.as_str()) && !PHASE2_ATTRS.contains(&attr.text.as_str()) {
+            if let Some(id) = self.lookup_attr(&attr.text) {
+                if self.out.builtin_attribute("test") != Some(id) {
+                    self.record_qualified_use(attr.span, id);
+                }
+            }
+        }
+    }
+
     fn resolve_attribute_path(&mut self, path: &Path) -> bool {
         let Some((attribute, prefix)) = path.segments.split_last() else {
             return false;
@@ -3018,8 +3356,8 @@ impl<'a> Resolver<'a> {
         if !value && self.loaded_modules.contains(&module) {
             return false;
         }
-        let known = SYSTEM_ATTRIBUTES.contains(&attribute.text.as_str())
-            || PHASE2_ATTRIBUTES.contains(&attribute.text.as_str())
+        let known = SYS_ATTRS.contains(&attribute.text.as_str())
+            || PHASE2_ATTRS.contains(&attribute.text.as_str())
             || self.type_attribute_names.contains(&attribute.text)
             || self.lookup_attr(&attribute.text).is_some();
         if !value && !known {
@@ -3031,12 +3369,55 @@ impl<'a> Resolver<'a> {
         };
         self.out.attribute_accesses.insert(path.span);
         self.resolve_expr(&Expr::Path(prefix));
+        self.resolve_attribute_use(attribute);
         true
     }
 
     /// Resolve a value path: a local, a constant, or an enum variant. A
     /// qualified path checks the exact module rather than any in scope.
     fn resolve_value_path(&mut self, p: &Path) {
+        if p.is_boolean_literal() {
+            let variant = &p.segments[1].text;
+            let Some(owner) = self.out.lang("bool") else {
+                self.error(
+                    codes::LANG_ITEM,
+                    p.span,
+                    format!("Boolean literal `{variant}` requires the registered `bool` enum"),
+                );
+                return;
+            };
+            if self.out.kind_of(owner) != Some(DefKind::Enum) {
+                self.error(
+                    codes::LANG_ITEM,
+                    p.span,
+                    "Boolean literals require the `bool` lang role to name an enum".to_string(),
+                );
+            } else if let Some(id) = self.variant(owner, variant) {
+                self.record_variant_use(p.span, owner, id);
+            } else {
+                self.error(
+                    codes::LANG_ITEM,
+                    p.span,
+                    format!("the registered Boolean enum has no variant `{variant}`"),
+                );
+            }
+            return;
+        }
+        // `self::helper()` beside a receiver: the import pass leaves a
+        // receiver-shadowed `self::` alone (its attribute reads stay on the
+        // value), but parentheses select a function, so the qualifier is
+        // the current module.
+        if let [first, last] = p.segments.as_slice() {
+            let id = self
+                .current_module
+                .as_deref()
+                .filter(|_| first.text == "self")
+                .and_then(|module| self.lookup_module_export(module, &last.text, false));
+            if let Some(id) = id {
+                self.record_qualified_use(p.span, id);
+                return;
+            }
+        }
         if p.segments.len() >= 2 {
             let enum_position = p.segments.len() - 2;
             let head = p.segments[enum_position].text.clone();
@@ -3070,17 +3451,15 @@ impl<'a> Resolver<'a> {
                     }
                     match self.variant(id, &var) {
                         Some(vid) => {
-                            self.out.uses.insert(p.span, vid);
+                            self.record_variant_use(p.span, id, vid);
                             // Record the qualifier too. A derived enum shares
                             // its base's variant ids, so `Mid::B` and `Base::B`
-                            // resolve to the same def — only the name written
-                            // here says which type the value has. It also marks
-                            // the enum itself used, for the import lint.
+                            // resolve to the same variant def. Its selected
+                            // owner is retained separately; this qualifier use
+                            // also marks the enum used for the import lint.
                             //
-                            // Skip it when the spans coincide: a desugared path
-                            // (`true` -> `Bool::true`) synthesizes a qualifier
-                            // over the whole path, and overwriting that entry
-                            // would lose the variant the path resolves to.
+                            // Macro expansion can give all segments one span;
+                            // keep the path's variant identity in that case.
                             if p.segments[enum_position].span != p.span {
                                 self.record_qualified_use(p.segments[enum_position].span, id);
                             }
@@ -3132,9 +3511,8 @@ impl<'a> Resolver<'a> {
             return;
         };
         let at = Span {
-            file: p.span.file,
-            start: p.span.start,
             end: p.span.start,
+            ..p.span
         };
         self.out.uses.insert(at, receiver);
         self.out.implicit_fields.insert(p.span, field);
@@ -3657,6 +4035,9 @@ impl<'a> Resolver<'a> {
             if let Some(bound) = &p.bound {
                 self.resolve_type(bound);
             }
+            if let Some(kind) = declarations::parameter_kind(p, &self.out) {
+                self.out.parameter_kinds.insert(id, kind);
+            }
         }
     }
 
@@ -3667,12 +4048,13 @@ impl<'a> Resolver<'a> {
         self.bind(name, id);
     }
 
-    fn bind_value_parameter(&mut self, name: &str, span: Option<Span>, index: usize) {
+    fn bind_value_parameter(&mut self, name: &str, span: Option<Span>, index: usize) -> DefId {
         let id = self.add_def(name.to_string(), DefKind::Local, false, span, None);
         if let Some((owner, _)) = self.current_body {
             self.out.body_bindings.insert(id, (owner, index));
         }
         self.bind(name, id);
+        id
     }
 
     fn record_body_local(&mut self, id: DefId) {
@@ -3683,10 +4065,11 @@ impl<'a> Resolver<'a> {
     }
 
     /// Bind a local the compiler introduced, which has no source span.
-    fn bind_synthetic_local(&mut self, name: &str) {
+    fn bind_synthetic_local(&mut self, name: &str) -> DefId {
         let id = self.add_def(name.to_string(), DefKind::Local, false, None, None);
         self.record_body_local(id);
         self.bind(name, id);
+        id
     }
 
     /// Insert `name` into the innermost scope.
@@ -3777,7 +4160,7 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        self.builtin_attrs.get(name).copied()
+        self.out.builtin_attrs.get(name).copied()
     }
 
     /// Find a name exported by `module`, honouring `pub use` re-exports. The
@@ -3827,6 +4210,21 @@ impl<'a> Resolver<'a> {
         best.map(|(_, s)| s.clone())
     }
 
+    /// Retain the selected enum only when the variant's parent is insufficient.
+    fn record_variant_use(&mut self, span: Span, owner: DefId, variant: DefId) {
+        self.out.uses.insert(span, variant);
+        if self
+            .out
+            .def(variant)
+            .and_then(|definition| definition.parent)
+            == Some(owner)
+        {
+            self.out.variant_owner_overrides.remove(&span);
+        } else {
+            self.out.variant_owner_overrides.insert(span, owner);
+        }
+    }
+
     /// The variant `name` of `enum_id`, or `None` when the enum has none.
     fn variant(&self, enum_id: DefId, name: &str) -> Option<DefId> {
         self.enum_variants
@@ -3873,9 +4271,8 @@ pub fn rewrite_implicit_fields(modules: &mut [Module], resolved: &Resolved) {
                     if let Some(field) = resolved.implicit_field(path.span) {
                         let span = path.span;
                         let at = Span {
-                            file: span.file,
-                            start: span.start,
                             end: span.start,
+                            ..span
                         };
                         *e = Expr::Field {
                             base: Box::new(Expr::Path(Path {
@@ -3904,6 +4301,83 @@ pub fn rewrite_implicit_fields(modules: &mut [Module], resolved: &Resolved) {
 mod tests {
     use super::*;
     use crate::diag::FileId;
+
+    #[test]
+    fn persistent_receiver_uses_its_formal_slot_across_module_order() {
+        let api = "module api; struct Boxed<T> { value: T }
+                   impl<T> Boxed<T> { fn inspect() -> T { return self.value; } }";
+        let spare = "module spare; pub const LIMIT: integer = 8;";
+        let crate_identity = CrateIdentity::new("probe", "v1");
+        let mut previous = None;
+        for sources in [[api, spare], [spare, api]] {
+            let mut sink = DiagnosticSink::new();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+                })
+                .collect();
+            let resolved = resolve_with_crate(&mut modules, &mut sink, &crate_identity);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let method = modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .find_map(|item| match item {
+                    Item::Impl(implementation) => {
+                        implementation.items.iter().find_map(|item| match item {
+                            ImplItem::Fn(function) => Some(function),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let (index, receiver) = method
+                .params
+                .iter()
+                .enumerate()
+                .find(|(_, parameter)| parameter.is_self)
+                .unwrap();
+            let id = resolved.declared(receiver.span).unwrap();
+            let owner = resolved
+                .persistent_id(resolved.declared(method.name.span).unwrap())
+                .unwrap();
+            assert_eq!(
+                resolved.persistent_reference(id),
+                Some(PersistentReference::Local { owner, index })
+            );
+            if let Some(previous) = &previous {
+                assert_eq!(owner, previous);
+            }
+            previous = Some(owner.clone());
+        }
+    }
+
+    #[test]
+    fn variant_owner_facts_only_store_inherited_owner_differences() {
+        let (ordinary, errors) = resolve_src(
+            "module user; enum Base { A, B }
+            fn base() -> Base { return Base::A; }
+            fn flag() -> Bool { return true; }",
+        );
+        assert_eq!(errors, 0);
+        assert!(ordinary.variant_owner_overrides.is_empty());
+        let (inherited, errors) = resolve_src(
+            "module user; enum Base { A, B }
+            enum Derived(Base);
+            fn base() -> Base { return Base::A; }
+            fn derived() -> Derived { return Derived::A; }
+            fn flag() -> Bool { return true; }",
+        );
+        assert_eq!(errors, 0);
+        assert_eq!(inherited.variant_owner_overrides.len(), 1);
+        let (&span, &owner) = inherited.variant_owner_overrides.iter().next().unwrap();
+        assert_eq!(inherited.def(owner).unwrap().name, "Derived");
+        let variant = inherited.def(inherited.resolved(span).unwrap()).unwrap();
+        assert_ne!(variant.parent, Some(owner));
+        assert_eq!(inherited.def(variant.parent.unwrap()).unwrap().name, "Base");
+    }
 
     #[test]
     fn qualified_attributes_preserve_namespaces_static_members_self_and_shadowing() {
@@ -4058,17 +4532,23 @@ mod tests {
     const DIGITAL_PRELUDE: &str = "\n\
         enum Bit { '0', '1' }\n\
         enum Logic { '0', '1', 'Z', 'X', 'U', 'W', 'L', 'H', '-' }\n\
-        enum Bool { false, true }\n";
+        use core::primitive::Bool;\n";
 
     /// Resolve `src` with the digital prelude appended, returning the resolution
     /// and its error count.
     fn resolve_src(src: &str) -> (Resolved, usize) {
         let src = format!("{src}{DIGITAL_PRELUDE}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
-        crate::syntax::attributes::attach(std::slice::from_mut(&mut module), &mut sink);
-        let resolved = resolve(std::slice::from_mut(&mut module), &mut sink);
+        let core = crate::syntax::parse_module(
+            FileId(1),
+            include_str!("../core/primitive.siox"),
+            &mut sink,
+        );
+        let mut modules = [module, core];
+        let resolved = resolve(&mut modules, &mut sink);
+        attributes::attach(&mut modules, &resolved, &mut sink);
         (resolved, sink.error_count())
     }
 
@@ -4116,8 +4596,13 @@ mod tests {
     fn diagnostics(src: &str) -> DiagnosticSink {
         let src = format!("{src}{DIGITAL_PRELUDE}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        resolve(std::slice::from_mut(&mut module), &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let core = crate::syntax::parse_module(
+            FileId(1),
+            include_str!("../core/primitive.siox"),
+            &mut sink,
+        );
+        resolve(&mut [module, core], &mut sink);
         sink
     }
 
@@ -4362,6 +4847,47 @@ mod tests {
             diagnostic.code == Some(codes::DUPLICATE_ITEM)
                 && diagnostic.message.contains("inherent member `state`")
         }));
+    }
+
+    #[test]
+    fn impl_constants_have_constant_ids_without_exporting_lexical_locals() {
+        let source = "module constants;
+            const VALUE: integer = 1;
+            entity Device {}
+            impl Device {
+                const VALUE: integer = 2;
+                process { let value: integer = VALUE; }
+            }";
+        let mut sink = DiagnosticSink::new();
+        let mut module = crate::syntax::parse_module(FileId(0), source, &mut sink);
+        let resolved = resolve(std::slice::from_mut(&mut module), &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let Item::Const(outer) = &module.items[0] else {
+            panic!("module constant");
+        };
+        let Item::Impl(implementation) = &module.items[2] else {
+            panic!("impl");
+        };
+        let ImplItem::Const(inner) = &implementation.items[0] else {
+            panic!("impl constant");
+        };
+        let ImplItem::Process(process) = &implementation.items[1] else {
+            panic!("process");
+        };
+        let Stmt::Let(local) = &process.body.stmts[0] else {
+            panic!("process local");
+        };
+        let Some(Expr::Path(value)) = &local.value else {
+            panic!("constant reference");
+        };
+        let outer = resolved.declared(outer.name.span).unwrap();
+        let inner = resolved.declared(inner.name.span).unwrap();
+        let local = resolved.declared(local.name.span).unwrap();
+        assert_ne!(outer, inner);
+        assert_eq!(resolved.kind_of(outer), Some(DefKind::Const));
+        assert_eq!(resolved.kind_of(inner), Some(DefKind::Const));
+        assert_eq!(resolved.kind_of(local), Some(DefKind::Local));
+        assert_eq!(resolved.resolved(value.span), Some(inner));
     }
 
     #[test]
@@ -5105,7 +5631,7 @@ mod tests {
     fn counter_resolves_clean() {
         let (_, errors) = resolve_src(
             "module m;\n\
-             struct unsigned([Logic]);\n\
+             #[vector] struct unsigned([Logic]);\n\
              entity Counter<W: integer> {\n\
                clk: Bit in,\n\
                rst: Logic in,\n\
@@ -5133,7 +5659,8 @@ mod tests {
     /// The obsolete `Vector` marker is not a compiler trait: array families are
     /// recognized structurally instead.
     fn obsolete_vector_marker_is_not_a_compiler_trait() {
-        let (_, errors) = resolve_src("module m;\nstruct Word([Bit]);\nimpl Vector for Word {}\n");
+        let (_, errors) =
+            resolve_src("module m;\n#[vector] struct Word([Bit]);\nimpl Vector for Word {}\n");
         assert_eq!(errors, 1, "array representation follows the base type");
     }
 
@@ -5157,6 +5684,61 @@ mod tests {
             "module m;\nenum State { Idle, Run }\nentity M {}\nimpl M {\n  next = State::Bogus;\n}\n",
         );
         assert_eq!(errors, 1);
+    }
+
+    #[test]
+    fn inherited_enum_variants_follow_concrete_aliases_by_declaration() {
+        let mut sources = [
+            "module left;
+             pub enum Level { Low = 3, High = 9 }
+             pub enum Derived(aliases::LevelAlias);
+             pub type DerivedAlias = Derived;
+             pub enum Nested(DerivedAlias);",
+            "module right; pub enum Level { Low = 41, High = 91 }",
+            "module aliases; pub type LevelAlias = left::Level;",
+            "module client;
+             fn inherited() -> left::Nested { return left::Nested::High; }
+             fn unrelated() -> right::Level { return right::Level::High; }",
+        ];
+        for _ in 0..2 {
+            let mut sink = DiagnosticSink::default();
+            let mut modules = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
+                })
+                .collect::<Vec<_>>();
+            let resolved = resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let enumeration = |module: &str, name: &str| {
+                modules
+                    .iter()
+                    .filter(|item| path_text(&item.path) == module)
+                    .flat_map(|module| &module.items)
+                    .find_map(|item| match item {
+                        Item::Enum(declaration) if declaration.name.text == name => {
+                            resolved.declared(declaration.name.span)
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let base = resolved
+                .enum_variant(enumeration("left", "Level"), "High")
+                .unwrap();
+            for name in ["Derived", "Nested"] {
+                assert_eq!(
+                    resolved.enum_variant(enumeration("left", name), "High"),
+                    Some(base)
+                );
+            }
+            assert_ne!(
+                resolved.enum_variant(enumeration("right", "Level"), "High"),
+                Some(base)
+            );
+            sources.reverse();
+        }
     }
 
     #[test]
@@ -5194,8 +5776,8 @@ mod tests {
             &mut sink,
         );
         let mut modules = [attrs, user];
-        crate::syntax::attributes::attach(&mut modules, &mut sink);
-        resolve(&mut modules, &mut sink);
+        let resolved = resolve(&mut modules, &mut sink);
+        attributes::attach(&mut modules, &resolved, &mut sink);
         assert!(sink.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == Some(codes::UNKNOWN_NAME)
                 && diagnostic.message.contains("attrs::missing")

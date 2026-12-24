@@ -59,6 +59,7 @@ use aggregate_logic::*;
 use binary::*;
 use bindings::*;
 use blocks::*;
+pub(super) use blocks::{reject_unlowered_returns, reject_unsupported_blocks};
 use checks::*;
 use composites::*;
 pub(super) use debug::DebugInfo;

@@ -10,10 +10,15 @@ mod body;
 mod calls;
 mod collect;
 mod composites;
+mod constant_values;
 mod control;
+#[cfg(test)]
+mod conversion_identity_tests;
 mod diagnostics;
 mod element_order;
 mod element_writers;
+#[cfg(test)]
+mod enum_facts_tests;
 mod expressions;
 mod hardware;
 mod initializers;
@@ -25,6 +30,7 @@ mod source_aggregates;
 mod source_array_ops;
 mod source_bindings;
 mod source_calls;
+mod source_impls;
 mod source_operators;
 mod source_places;
 mod source_processes;
@@ -61,63 +67,91 @@ pub fn lower_in(
     base_dir: &std::path::Path,
 ) -> Design {
     let mut l = Lowering::new(sink, resolved);
+    l.free_fns
+        .set_enum_values(std::sync::Arc::clone(&hier.enum_values));
     l.expr_types = hier.expr_types.clone();
     l.literal_elements = hier.literal_elements.clone();
     l.promotions = hier.promotions.clone();
     l.conversions = hier.conversions.clone();
+    l.array_from_calls = Some(&hier.array_from_calls);
+    l.specialized_calls = Some(&hier.specialized_calls);
     l.covered_matches = hier.covered_matches.clone();
     l.base_dir = base_dir.to_path_buf();
     l.out.base_dir = base_dir.to_path_buf();
-    // Enum discriminants first: `collect` folds constants, and a constant may
-    // *be* a variant (`const M: Mode = Mode::Fast;`). Populating the map
-    // afterwards left the fold with nothing to look the variant up in, so the
-    // constant never entered the tables and every read of it reported the
-    // name as unknown.
-    l.enum_variants = enum_discriminants(modules, &l.free_fns);
-    l.free_fns.set_enum_numbers(l.enum_variants.clone());
-    l.enum_first_disc = enum_first_discriminants(modules, &l.free_fns);
-    // The type tables that read only the source come before `collect` too:
-    // a module constant's aggregate is laid out by them, and folded with
-    // them empty an enum field was opaque and its `'1'` never resolved,
-    // where the same constant in an impl, folded later, worked (#702).
+    // Enum phase facts already exist before `collect` folds variant constants.
+    let constant_decls = l.collect(modules);
     {
-        let enums = enum_index(modules, &l.free_fns);
-        for (name, e) in &enums {
-            if let Some(b) = enum_base_name(e, &enums, &l.free_fns) {
-                l.enum_bases.insert(name.clone(), b);
+        for (owner, _) in l.free_fns.declarations().enumerations() {
+            if let Some(base) = l.free_fns.declarations().enum_base(owner) {
+                if let Some((name, base)) = l
+                    .free_fns
+                    .enum_id_key(owner)
+                    .zip(l.free_fns.enum_id_key(base))
+                {
+                    l.out.enum_bases.insert(name, base);
+                }
             }
         }
-        l.out.enum_bases = l.enum_bases.clone();
     }
-    l.enum_reprs = enum_reprs(modules, &l.free_fns);
     l.array_families = array_families(modules, &l.free_fns);
-    l.free_fns.set_vectors(l.array_families.clone());
-    l.collect(modules);
-    l.report_unpackable_enum_families();
-    l.out.logic_encodings = l.logic_encodings.clone();
-    l.new_defaults = l.enum_first_disc.clone();
-    l.new_defaults.extend(l.compute_new_defaults());
-    l.out.new_defaults = l.new_defaults.clone();
-    // Reverse each enum's variant map (name -> disc) into disc -> symbol, so
-    // consumers can render stored discriminants symbolically.
-    l.out.enum_syms = l
-        .enum_variants
-        .iter()
-        .map(|(ty, vars)| {
-            (
-                ty.clone(),
-                vars.iter().map(|(sym, &d)| (d, sym.clone())).collect(),
-            )
+    l.store_codes();
+    // Constants need structural enum defaults before explicit overrides can fold.
+    l.out.new_defaults = (hier.enum_values.owners())
+        .filter_map(|owner| {
+            Some((
+                l.free_fns.enum_id_key(owner)?,
+                l.code_of(owner, l.free_fns.first_enum_value(owner)?)?,
+            ))
         })
         .collect();
+    // Serialize symbols only for runtime/waveform consumers; source queries
+    // continue borrowing the original owner/member phase facts.
+    l.out.enum_syms = hier
+        .enum_values
+        .owners()
+        .filter_map(|owner| {
+            Some((
+                l.free_fns.enum_id_key(owner)?,
+                l.free_fns
+                    .enum_members(owner)?
+                    .iter()
+                    .filter_map(|(variant, _)| {
+                        Some((
+                            l.code_of(owner, l.free_fns.enum_value(owner, *variant)?)?,
+                            resolved.def(*variant)?.name.clone(),
+                        ))
+                    })
+                    .collect(),
+            ))
+        })
+        .collect();
+    l.report_unpackable_enum_families();
+    l.fold_module_constants(&constant_decls);
+    l.explicit_defaults = l.compute_explicit_defaults();
+    l.out.new_defaults.extend(
+        l.explicit_defaults
+            .iter()
+            .filter_map(|(&owner, &value)| Some((l.free_fns.nominal_type_key(owner)?, value))),
+    );
     // Record what each family's elements are, so a consumer that sees only
     // the finished `Design` (the testbench emitter) can type a bit of a
     // packed vector the same way lowering does.
-    for family in &l.array_families {
-        if let Some(element) = l.array_element_enum(family) {
-            l.out
-                .array_element_of_family
-                .insert(family.clone(), element);
+    l.out.signed_families = l
+        .array_families
+        .iter()
+        .copied()
+        .filter(|&family| l.family_signed(family))
+        .collect();
+    l.out.bool_discriminants = resolved.lang("bool").and_then(|owner| {
+        let value = |name| {
+            let variant = resolved.enum_variant(owner, name)?;
+            l.code_of(owner, l.free_fns.enum_value(owner, variant)?)
+        };
+        Some([value("false")?, value("true")?])
+    });
+    for &family in &l.array_families {
+        if let Some(element) = l.family_element_enum(family) {
+            l.out.array_element_of_family.insert(family, element);
         }
     }
     // Retain concrete declaration shapes even when no instance flattens that
@@ -192,7 +226,6 @@ pub fn lower_in(
     l.report_bad_operators();
     l.report_bad_conversions();
     l.report_unresolved_names();
-    l.report_unelaborated_instance_uses();
     l.report_unsupported_exprs();
     l.lint_possible_latches();
     l.prepare_test_input_metavalues(modules, hier);
@@ -244,6 +277,42 @@ pub fn lower_in(
     l.out
 }
 
+/// Folded values in declaration order, with the labels they are read through.
+#[derive(Clone)]
+struct ConstArray {
+    values: Vec<Expr>,
+    range: Option<LayoutRange>,
+}
+
+impl ConstArray {
+    fn new(values: Vec<Expr>, bounds: Option<(i64, i64)>) -> Self {
+        let range = values
+            .len()
+            .checked_sub(1)
+            .and_then(|last| bounds.or_else(|| Some((0, i64::try_from(last).ok()?))))
+            .map(|(left, right)| LayoutRange { left, right })
+            .filter(|range| range.len() == u64::try_from(values.len()).ok());
+        Self { values, range }
+    }
+
+    fn get(&self, label: i64) -> Option<&Expr> {
+        let range = self.range?;
+        let offset = if range.ascending() {
+            label.checked_sub(range.left)?
+        } else {
+            range.left.checked_sub(label)?
+        };
+        self.values.get(usize::try_from(offset).ok()?)
+    }
+
+    fn labelled(&self) -> impl DoubleEndedIterator<Item = (i64, &Expr)> + '_ {
+        self.values
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, value)| Some((self.range?.label_at(offset)?, value)))
+    }
+}
+
 /// Source normalization state, confined to this lowering pass. Resolution and
 /// metavalue lowering need ordered guarded writes before constructing CFGs;
 /// these drafts are never executable products or published in `Design`.
@@ -278,6 +347,8 @@ struct Lowering<'a> {
     promotions: HashMap<crate::diag::Span, crate::types::Ty>,
     /// Values an `impl Into` converts where stored.
     conversions: HashMap<crate::diag::Span, crate::types::Conversion>,
+    array_from_calls: Option<&'a HashMap<crate::diag::Span, crate::types::ArrayFromCall>>,
+    specialized_calls: Option<&'a HashMap<crate::diag::Span, DefId>>,
     /// Matches the checker proved complete without a `_` arm.
     covered_matches: std::collections::HashSet<crate::diag::Span>,
     /// Operands being widened now: their source value is lowered as written.
@@ -287,58 +358,35 @@ struct Lowering<'a> {
     /// Signals given a default by a match wildcard arm — excluded from the
     /// possible-latch lint even though their lowered drivers are conditional.
     lint_defaulted: std::collections::HashSet<u32>,
-    /// Entity declarations by definition identity.
-    entities: HashMap<DefId, &'a ast::EntityDecl>,
     /// Entity identity to its impl bodies, for recursive hierarchy
     /// lowering.
     impls: HashMap<DefId, Vec<&'a ast::ImplDecl>>,
-    /// Inherent implementations keyed by their complete nominal type. Unlike
+    /// Inherent implementations keyed by their resolved owner. Unlike
     /// `impls`, which groups entity bodies by declaration id for recursive
-    /// hierarchy lowering, this must distinguish applied views that share a
-    /// view declaration leaf but have different backing structs.
-    inherent_impls: HashMap<String, Vec<&'a ast::ImplDecl>>,
-    /// Trait name -> its declaration, for the defaulted methods an
-    /// implementing type inherits (spec 3.20: a trait body is a contract, and
-    /// a method *with* a body is a default the impl may omit — which the type
-    /// checker already allows, so dispatch has to find it).
-    trait_decls: HashMap<String, &'a ast::TraitDecl>,
-    /// Type head -> the traits it implements, for that fallback.
-    implemented_traits: HashMap<String, Vec<String>>,
+    /// hierarchy lowering, this distinguishes applied views of one view
+    /// declaration over different backing structs.
+    inherent_impls: HashMap<super::ImplOwner, Vec<&'a ast::ImplDecl>>,
+    /// Resolved implementing owner -> resolved traits; source defaults are
+    /// borrowed from the shared declaration index, never recovered by
+    /// trait spelling.
+    implemented_traits: HashMap<super::ImplOwner, Vec<DefId>>,
     /// Entity name -> its instance's concrete parameter values.
     entity_params: HashMap<DefId, HashMap<String, i64>>,
-    /// Enum name -> variant name -> discriminant value.
-    enum_variants: HashMap<String, HashMap<String, u64>>,
-    /// Enum name -> discriminant of its *first* (declaration-order) variant,
-    /// the derived `new()` default (VHDL `T'LEFT`): an uninitialized enum signal
-    /// powers on holding this value, so it is always a valid member of the type.
-    enum_first_disc: HashMap<String, u64>,
-    /// Type name -> its `impl New for T` default value (a constant `new()`
-    /// body), the uninitialized value a signal of that type powers on to. Beats
-    /// the structural first-variant default. (`New for Logic` -> `'U'`.)
-    new_defaults: HashMap<String, u64>,
-    /// Source-owned multi-valued logic semantics, keyed by every enum identity
-    /// in the implementing enum's nominal derivation family.
-    logic_encodings: HashMap<String, LogicEncoding>,
-    /// Struct name -> its declaration (for flattening struct signals).
-    structs: HashMap<String, &'a ast::StructDecl>,
-    /// Named, storage-free directional views.
-    views: HashMap<String, &'a ast::ViewDecl>,
-    /// View name -> per-leaf directions.
-    view_dirs: HashMap<String, HashMap<String, ast::Direction>>,
-    /// Enum name -> its bit width (repr, or bits for the variant count).
-    enum_reprs: HashMap<String, u32>,
-    /// Enum name -> base enum name (derivation chain, enums only).
-    enum_bases: HashMap<String, String>,
+    /// Explicit constant `Default` impls, keyed by their source owner. The
+    /// structural first-variant value is already in the shared enum facts.
+    explicit_defaults: HashMap<DefId, u64>,
+    /// Fast source classification. The encoding tables themselves are stored
+    /// only once, in the exported design.
+    encoded_enum_owners: std::collections::HashSet<DefId>,
+    /// The exported encoding key of the `default_logic` lang item, the type
+    /// an untyped logic literal takes.
+    default_logic_key: Option<String>,
     /// (trait name, target type) -> the impl's fns with the impl's declared
     /// rhs type (the `integer` in `impl Add<integer> for T`; `None` reads as
     /// `Self`). Overloads select by that rhs, or the fn's rhs parameter type.
     op_impls: OperatorImpls<'a>,
-    /// Generic implementations whose target is an unconstrained scalar array.
-    /// Nominal array families forward these when their element satisfies the
-    /// implementation's constraint.
-    blanket_array_impls: HashMap<String, String>,
-    /// Literal suffix -> (target type, fn), for suffix inlining.
-    suffix_impls: HashMap<String, (String, &'a ast::FnDecl)>,
+    /// Literal suffix -> borrowed impl/method; the target supplies Self's layout.
+    suffix_impls: HashMap<String, (&'a ast::ImplDecl, &'a ast::FnDecl)>,
     /// Module-level and static associated functions, inlined at call sites /
     /// const-evaluated without collapsing namespaced free functions by leaf.
     free_fns: FunctionIndex<'a>,
@@ -347,10 +395,10 @@ struct Lowering<'a> {
     inline_depth: std::cell::Cell<u32>,
     /// The methods (`(type, "lt")`) being inlined. Inside a comparison
     /// method, the comparison it answers is the built-in one.
-    inlining_methods: std::cell::RefCell<Vec<(String, String)>>,
+    inlining_methods: std::cell::RefCell<Vec<(Option<ImplOwner>, String)>>,
     /// Structs whose fields are currently being expanded, so a cyclic
     /// derivation terminates instead of overflowing the stack.
-    expanding_structs: std::cell::RefCell<std::collections::HashSet<String>>,
+    expanding_structs: std::cell::RefCell<std::collections::HashSet<DefId>>,
     /// Functions whose inlining hit the depth guard. Lowering runs behind
     /// `&self`, so the diagnostic is recorded here and flushed by `lower`
     /// instead of silently leaving an `Unknown` in the driver.
@@ -382,7 +430,7 @@ struct Lowering<'a> {
     /// plain array of elements wider than a bit. They are whole codes, so
     /// nothing about them is in a companion. `array_element_enums` has the
     /// signals that hold a value bit per element.
-    code_elements: HashMap<u32, (String, u32)>,
+    code_elements: HashMap<u32, (DefId, u32)>,
     /// Packed signal -> the layout of its elements and the bits each takes,
     /// for an array of vectors or structs, each element in a field as
     /// `storage::stored_leaves` lays it out. It has no companion either.
@@ -402,7 +450,7 @@ struct Lowering<'a> {
     unresolved_names: std::cell::RefCell<Vec<(String, crate::diag::Span)>>,
     /// Constants already reported as not folding (E-P021): a read of one is
     /// not reported again as an unknown name (#636).
-    unfolded_constants: std::collections::HashSet<String>,
+    unfolded_constants: std::collections::HashSet<crate::diag::Span>,
     /// The event-controlled `if` being lowered without an `else`: its edge
     /// (with every enclosing condition) and the block-scope depth it opens
     /// at. A block local from outside it, written in it by any statement,
@@ -425,10 +473,6 @@ struct Lowering<'a> {
     built_children: HashMap<String, std::collections::HashSet<String>>,
     /// Dotted path of the body currently being lowered.
     cur_instance_path: String,
-    /// Reads of declared slots omitted by the active generate conditions.
-    /// Expression lowering is intentionally `&self`, so these are collected
-    /// through interior mutability and emitted after the design is lowered.
-    unelaborated_instance_uses: std::cell::RefCell<Vec<UnelaboratedInstanceUse>>,
     /// The receiver signal bound to `self` while inlining a method body, so a
     /// `self::event`/`self::old` sysattr in the body resolves to the receiver's
     /// signal (the `ClockLike` edge methods are defined this way in std).
@@ -438,7 +482,7 @@ struct Lowering<'a> {
     /// Type-family of each generic-fn parameter during inlining (param name ->
     /// the concrete argument's family), so operator dispatch in the body uses
     /// the caller's type (e.g. signed's signed `Ord`, not the kernel compare).
-    param_types: std::cell::RefCell<HashMap<String, String>>,
+    param_types: std::cell::RefCell<HashMap<String, ImplOwner>>,
     /// Parameters of the function currently being inlined whose *declared*
     /// type is the kernel `integer`.
     ///
@@ -466,35 +510,24 @@ struct Lowering<'a> {
     /// Statement-call arguments own values or captured writable locations,
     /// never caller ASTs. Pure call shape scopes isolate these bindings.
     source_calls: Vec<source_calls::SourceCallFrame>,
-    /// Module-level integer constants (`const N: integer = 4`).
-    consts: HashMap<String, i64>,
-    /// Exact literal values for module constants, including values wider than
-    /// the signed width/parameter evaluator can represent.
-    const_values: HashMap<String, Expr>,
+    /// Exact scalar values for constants and their members, by resolved
+    /// owner, including reals and values wider than the signed
+    /// width/parameter evaluator can represent. Their narrow integer words
+    /// are `FunctionIndex::constant_words`, which width environments read.
+    const_values: HashMap<ConstMember, Expr>,
     /// Constant lookup tables (`const TAB: [unsigned<8>; 4] = [..]`), whose
     /// elements are folded individually. `const_values` holds one scalar
     /// per name and has no room for a sequence, so an indexed read of a
     /// const array used to find nothing and lower to `Unknown`.
-    const_arrays: HashMap<String, Vec<Expr>>,
-    /// The stored layout of each folded constant of an array or struct type,
-    /// by its key: what a read of a part of it at a run-time index is.
-    const_layouts: HashMap<String, SourceLayout>,
+    const_arrays: HashMap<DefId, HashMap<String, ConstArray>>,
+    /// The stored layout of each folded constant of an array or struct type:
+    /// what a read of a part of it at a run-time index is.
+    const_layouts: HashMap<DefId, SourceLayout>,
     /// Stored bits folded from source values, by value and width, kept while
     /// a constant table is folded into a lookup: its elements' leaves are
     /// slices of one value joined from all of them, which a fold of each
     /// leaf folded anew. `None` otherwise.
     folded_bits: std::cell::RefCell<Option<FoldedBits>>,
-    /// A literal constant table's left label and direction (`[1..4]` is
-    /// `(1, true)`, `[3..0]` is `(3, false)`): its values are in written
-    /// order, from `'left` (#619).
-    const_array_bounds: HashMap<String, (i64, bool)>,
-    /// Module-level `real` constants (`const PI: real = 3.14159...`).
-    consts_real: HashMap<String, f64>,
-    /// Module-level range constants (`const BYTE: range = 7..0`), as written
-    /// (left, right) so direction is preserved.
-    const_ranges: HashMap<String, (i64, i64)>,
-    /// Type aliases (`type Word = unsigned<32>`).
-    aliases: HashMap<String, ast::Type>,
     /// The active entity's width environment (consts + instance params),
     /// for const-evaluating slice bounds during expression lowering.
     cur_env: HashMap<String, i64>,
@@ -529,16 +562,16 @@ struct Lowering<'a> {
     hardware: HardwareDraft,
     /// Signal name -> id, valid while lowering a single entity.
     locals: HashMap<String, SignalId>,
-    /// Local name -> its enum type name (operator-impl operands).
-    local_enum: HashMap<String, String>,
-    /// Local name -> its struct type name (multi-signal operands/targets).
-    /// Applied views store the view name here so method dispatch uses the
+    /// Local name -> its enum type (operator-impl operands).
+    local_enum: HashMap<String, ImplOwner>,
+    /// Local name -> its struct type (multi-signal operands/targets).
+    /// Applied views store the view here so method dispatch uses the
     /// view's nominal interface rather than the backing struct.
-    local_struct: HashMap<String, String>,
+    local_struct: HashMap<String, ImplOwner>,
     /// Local name -> its backing struct representation. This differs from
     /// `local_struct` for an applied view (`Controller Bus`): methods dispatch
     /// on `Controller`, while reads of the aggregate bind all fields of `Bus`.
-    local_struct_repr: HashMap<String, String>,
+    local_struct_repr: HashSet<String>,
     /// Locals of the symbol base type `Char`.
     local_char: std::collections::HashSet<String>,
     /// Array-typed locals -> their ordered element indices (whole-array
@@ -580,19 +613,20 @@ struct Lowering<'a> {
     /// value expression). Lets the conflicting-driver error point at each
     /// contributing connection instead of naming only the signal.
     ctx_span: HashMap<u32, crate::diag::Span>,
-    /// Signal -> declared type name (enum / unsigned / signed), for Resolve lookup.
-    sig_type: HashMap<u32, String>,
-    /// Nominal array families (`struct F([Logic])`). Unsigned and signed are
-    /// just the first two; the family set is read from declarations.
-    array_families: std::collections::HashSet<String>,
-    /// Numeric-vector locals -> the family name, for operator-impl dispatch
+    /// Signal -> declared type (enum / unsigned / signed), for Resolve lookup.
+    sig_type: HashMap<u32, ImplOwner>,
+    /// Nominal array families (`struct F([Logic])`), by declaration. Unsigned
+    /// and signed are just the first two; the family set is read from
+    /// declarations, and a namesake is a different family.
+    array_families: std::collections::HashSet<DefId>,
+    /// Numeric-vector locals -> the family, for operator-impl dispatch
     /// (kernel `integer`/`real` keep builtin operators; unsigned/signed live in std).
-    local_numeric: HashMap<String, String>,
+    local_numeric: HashMap<String, ImplOwner>,
 }
 
 /// One local's earlier entries in the parameter type tables: its name, family,
 /// width and kernel-integer flag before its `let` replaced them.
-type LocalTypeSave = (String, Option<String>, Option<u32>, bool);
+type LocalTypeSave = (String, Option<ImplOwner>, Option<u32>, bool);
 
 /// A lowered value: a scalar expression, or one expression per struct field
 /// (a struct-typed value has no single-signal representation).
@@ -650,29 +684,4 @@ struct BlockLocal {
     value: Val,
     /// Its declared type.
     ty: ast::Type,
-}
-
-/// A use of an instance slot that elaboration never populated. Kept
-/// with both spans so the diagnostic can point at the use and at the
-/// declaration it refers to.
-#[derive(Clone, Debug)]
-struct UnelaboratedInstanceUse {
-    /// Slot name as written.
-    slot: String,
-    /// Path of the entity the slot belongs to.
-    parent_path: String,
-    /// Span of the use.
-    use_span: crate::diag::Span,
-    /// Span of the slot's declaration.
-    declaration_span: crate::diag::Span,
-}
-
-impl UnelaboratedInstanceUse {
-    /// The storage root this slot belongs to, i.e. the path prefix its leaves
-    /// share.
-    fn slot_root(&self) -> &str {
-        self.slot
-            .split_once('[')
-            .map_or(self.slot.as_str(), |(root, _)| root)
-    }
 }

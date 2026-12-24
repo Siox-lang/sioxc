@@ -22,8 +22,8 @@ impl<'a> Lowering<'a> {
             }
             ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. } => {
                 self.block_local_type(rhs)
-                    .and_then(|ty| self.free_fns.type_head_key(&ty))
-                    .is_some_and(|family| self.array_families.contains(&family))
+                    .and_then(|ty| self.free_fns.impl_owner(&ty))
+                    .is_some_and(|family| self.is_family(family))
                     || expr_path(rhs)
                         .and_then(|p| self.locals.get(&p))
                         .map(|&id| self.out.signals[id.0 as usize].enum_type.is_none())
@@ -78,65 +78,54 @@ impl<'a> Lowering<'a> {
     /// the body runs, so the receiver itself lowers unconverted.
     pub(super) fn converted_value(&self, e: &ast::Expr, env: &HashMap<String, Val>) -> Option<Val> {
         let span = ast::expr_span(e);
+        if let Some(call) = self.array_from_calls.and_then(|calls| calls.get(&span)) {
+            let ast::Expr::Call { callee, args, .. } = e else {
+                return None;
+            };
+            let method = self.free_fns.impl_method(call.function)?;
+            return self.inline_function(method, method.name.text.clone(), callee, args, env);
+        }
         let conversion = self.conversions.get(&span)?;
         if !self.widening.borrow_mut().insert(span) {
             return None;
         }
         let value = self
             .free_fns
-            .get_into(&conversion.target_key, &conversion.source_key)
+            .get_into(conversion.function)
             .and_then(|function| {
                 // A plain array target (`[Logic; 8]`) is sized by the site,
                 // the `into` that builds it by its receiver.
-                let result = match (&conversion.target, conversion.target_key.strip_suffix("[]")) {
-                    (crate::types::Ty::Array { len, .. }, Some(element)) if *len > 0 => {
-                        let element = self.named_source_layout(element, span)?;
+                let result = match &conversion.target {
+                    crate::types::Ty::Array {
+                        len,
+                        family: None,
+                        elem,
+                        ..
+                    } if *len > 0 => {
+                        let element = self.named_source_layout(self.checked_type(elem)?, span)?;
                         let range = crate::ir::LayoutRange {
                             left: 0,
                             right: i64::from(*len) - 1,
                         };
-                        let holds = crate::ir::storage::codes_held(&self.logic_encodings);
+                        let holds = crate::ir::storage::codes_held(&self.out.logic_encodings);
                         Some(SourceLayout::array(span, Some(range), element, &holds))
                     }
                     // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
-                    (
-                        crate::types::Ty::Array {
-                            len,
-                            family: Some(family),
-                            low,
-                            ..
-                        },
-                        None,
-                    ) if *len > 0 => {
-                        let family = self.free_fns.canonical_type_key(family);
-                        Some(SourceLayout {
-                            span,
-                            kind: LayoutKind::Packed {
-                                width: *len,
-                                field: 1,
-                                range: Some(crate::ir::LayoutRange {
-                                    left: low + i64::from(*len) - 1,
-                                    right: *low,
-                                }),
-                                element_enum: self.array_element_enum(&family),
-                                element: None,
-                                family,
-                            },
-                        })
-                    }
+                    crate::types::Ty::Array {
+                        len,
+                        family: Some(family),
+                        low,
+                        ..
+                    } if *len > 0 => Some(SourceLayout {
+                        span,
+                        kind: self.family_packed_kind(*family, *len, *low)?,
+                    }),
                     _ => None,
                 };
-                self.inline_method(
-                    function,
-                    &conversion.source_key,
-                    "into",
-                    e,
-                    e,
-                    &[],
-                    env,
-                    result,
-                )
+                // An anonymous array source has no owner of its own.
+                let source = self.checked_type(&conversion.source);
+                self.inline_method(function, source, "into", e, e, &[], env, result)
             });
         self.widening.borrow_mut().remove(&span);
         value
@@ -167,6 +156,9 @@ impl<'a> Lowering<'a> {
             return value;
         }
         if matches!(e, ast::Expr::Field { .. } | ast::Expr::Index { .. }) {
+            if let Some(value) = self.source_constant_access(e, env) {
+                return value;
+            }
             if let Some(value) = self.block_local_slice(e) {
                 return value;
             }
@@ -183,13 +175,12 @@ impl<'a> Lowering<'a> {
                 return value;
             }
             // A composite part of a constant read whole: a table's row
-            // (`[M; 0]`) or struct element (`[P; 0]`), a struct field of a struct.
-            if let Some(key) = self.free_fns.constant_expr_key(e) {
-                if let Some(values) = self.const_arrays.get(&key) {
+            // (`M[0]`) or struct element (`P[0]`), a struct field of a struct.
+            if let Some(key) = self.free_fns.constant_member(e) {
+                if let Some(table) = self.const_array_for(e) {
                     return Val::Fields(
-                        values
-                            .iter()
-                            .enumerate()
+                        table
+                            .labelled()
                             .map(|(index, value)| (format!("[{index}]"), value.clone()))
                             .collect(),
                     );
@@ -213,6 +204,9 @@ impl<'a> Lowering<'a> {
             }
         }
         match e {
+            ast::Expr::Concat { parts, .. } => {
+                Val::Scalar(self.lower_concat_env(parts, env, ast::expr_span(e)))
+            }
             // `self::length` inside an operator-impl body: the bound operand's
             // width (inline_op stashes it under the "param::attr" key).
             ast::Expr::SysAttr { base, attr, .. } => {
@@ -303,14 +297,14 @@ impl<'a> Lowering<'a> {
                 if p.segments.len() > 1
                     && self
                         .free_fns
-                        .constant_path_key(p)
-                        .and_then(|key| self.const_struct_value(&key))
+                        .constant_owner(p)
+                        .and_then(|owner| self.const_struct_value(&(owner, String::new())))
                         .is_some() =>
             {
                 Val::Fields(
                     self.free_fns
-                        .constant_path_key(p)
-                        .and_then(|key| self.const_struct_value(&key))
+                        .constant_owner(p)
+                        .and_then(|owner| self.const_struct_value(&(owner, String::new())))
                         .unwrap_or_default(),
                 )
             }
@@ -329,11 +323,10 @@ impl<'a> Lowering<'a> {
                 // the constant table under dotted paths, so it has no signal
                 // and no scalar form — as a value it is the fields themselves,
                 // which is what an assignment expands per leaf.
-                let key = self.free_fns.constant_path_key(p);
-                if let Some(fields) = key
-                    .as_deref()
-                    .and_then(|key| self.const_struct_value(key))
-                    .or_else(|| self.const_struct_value(name))
+                if let Some(fields) = self
+                    .free_fns
+                    .constant_owner(p)
+                    .and_then(|owner| self.const_struct_value(&(owner, String::new())))
                 {
                     return Val::Fields(fields);
                 }
@@ -375,22 +368,21 @@ impl<'a> Lowering<'a> {
             } => {
                 // Field order comes from the construct's type, or (for a
                 // name-less `{ ..base, .. }`) from the spread base's struct type.
-                let struct_name: Option<String> = ty
+                let struct_name: Option<DefId> = ty
                     .as_ref()
-                    .and_then(|ty| self.free_fns.type_head_key(ty))
+                    .and_then(|ty| self.free_fns.struct_type_id(ty))
                     .or_else(|| {
                         spread
                             .as_ref()
                             .and_then(|b| expr_path(b))
-                            .and_then(|p| self.local_struct_repr.get(&p).cloned())
+                            .and_then(|p| self.local_struct_backing(&p))
                     });
                 let field_order: Option<Vec<String>> = struct_name
-                    .as_deref()
-                    .and_then(|n| self.raw_struct_fields(n))
+                    .and_then(|owner| self.raw_struct_fields_of(owner))
                     .map(|fs| fs.into_iter().map(|(n, _)| n).collect());
                 let mut fields: Vec<(String, Expr)> = Vec::new();
                 // `{ ..base, .. }`: seed every field from `base` before overrides.
-                if let (Some(base), Some(sname)) = (spread, struct_name.as_deref()) {
+                if let (Some(base), Some(sname)) = (spread, struct_name) {
                     // Copy per *leaf*, not per top-level field: a field that is
                     // itself a struct has no scalar form, so reading it whole
                     // would yield `Unknown` and silently drop everything nested
@@ -432,8 +424,7 @@ impl<'a> Lowering<'a> {
                     // one is itself a struct literal rather than the concat it
                     // lexes as.
                     let field_ty = struct_name
-                        .as_deref()
-                        .and_then(|n| self.structs.get(n))
+                        .and_then(|owner| self.free_fns.declarations().structure(owner))
                         .and_then(|sd| sd.fields.iter().find(|f| f.name.text == fname))
                         .map(|f| f.ty.clone());
                     let vals: Vec<(String, Expr)> = match &a
@@ -553,31 +544,30 @@ impl<'a> Lowering<'a> {
         let ast::Expr::SuffixLit { text, suffix, .. } = e else {
             return None;
         };
-        let (_, f) = self.suffix_impls.get(&suffix.text)?;
+        let (implementation, f) = *self.suffix_impls.get(&suffix.text)?;
         f.body.as_ref()?;
+        let parameter = f.params.iter().find(|p| !p.is_self);
+        // A `real` parameter (directly or through an alias) takes the
+        // literal's float value.
+        let is_real = parameter
+            .and_then(|p| p.ty.as_ref())
+            .and_then(|ty| self.free_fns.declarations().scalar_type_id(ty))
+            .is_some_and(|id| Some(id) == self.free_fns.resolved().builtin("real"));
         // `1.5ns` of an integer suffix is its whole count in the base unit
         // (1500000 fs), as a constant initializer reads it; parsed as an
         // integer it was 0 (#612).
-        let integer_parameter = f
-            .params
-            .iter()
-            .find(|p| !p.is_self)
-            .and_then(|p| p.ty.as_ref())
-            .and_then(type_head_name)
-            != Some("real");
-        if integer_parameter && text.contains('.') {
+        if !is_real && text.contains('.') {
             let scale = crate::syntax::ast::suffix_scale(&suffix.text)?;
             let value = text.replace('_', "").parse::<f64>().ok()? * scale as f64;
             return (value.fract() == 0.0 && value >= 0.0)
                 .then_some(Val::Scalar(Expr::Const(value as u64)));
         }
         let mut env: HashMap<String, Val> = HashMap::new();
-        if let Some(p) = f.params.iter().find(|p| !p.is_self) {
+        if let Some(p) = parameter {
             if let Some(n) = &p.name {
-                // A `real` parameter takes the literal's float value.
-                let is_real = p.ty.as_ref().and_then(type_head_name) == Some("real");
                 let v = if is_real {
-                    Expr::Real(text.replace('_', "").parse().unwrap_or(0.0))
+                    let input = text.replace('_', "").parse().ok()?;
+                    Expr::Real(input)
                 } else {
                     Expr::Const(parse_int(text).unwrap_or(0))
                 };
@@ -586,9 +576,7 @@ impl<'a> Lowering<'a> {
         }
         let _shapes = self.source_shape_scope(
             HashMap::new(),
-            f.ret
-                .as_ref()
-                .map(|ty| self.source_layout(ty, &self.cur_env)),
+            Some(self.source_layout(&implementation.target, &self.cur_env)),
         );
         self.inline_source_function(f, ast::expr_span(e), &mut env, None)
     }
@@ -601,10 +589,20 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The struct declaration a struct-typed local's fields come from: an
+    /// applied view's backing struct.
+    pub(super) fn local_struct_backing(&self, name: &str) -> Option<DefId> {
+        self.local_struct
+            .get(name)
+            .map(|&(owner, backing)| backing.unwrap_or(owner))
+    }
+
     /// The per-field value of a struct-typed local (`p` -> `p.re`, `p.im`).
     pub(super) fn struct_local_val(&self, name: &str) -> Option<Val> {
-        let sname = self.local_struct_repr.get(name)?;
-        let s = self.structs.get(sname)?;
+        let s = self
+            .free_fns
+            .declarations()
+            .structure(self.local_struct_backing(name)?)?;
         Some(Val::Fields(
             s.fields
                 .iter()
@@ -636,7 +634,7 @@ impl<'a> Lowering<'a> {
     /// The aggregate value of a struct- or array-typed signal, as its leaves.
     pub(super) fn aggregate_signal_val(&self, name: &str) -> Option<Val> {
         let registered =
-            self.local_struct_repr.contains_key(name) || self.local_array.contains_key(name);
+            self.local_struct_repr.contains(name) || self.local_array.contains_key(name);
         // A child's aggregate port (`c.p_out`) is registered nowhere, only
         // its leaves are; they are its value (#285).
         let nested = name.contains('.') || name.contains('[');
@@ -670,9 +668,8 @@ impl<'a> Lowering<'a> {
 
     /// The declared index range `(left, right)` in written order of a vector or
     /// array type — `[Logic; 7..0]` -> `(7, 0)`, a named `range` const keeps its
-    /// direction, a width-only `[Bit; 4]` -> `(0, 3)` (ascending) but a width-only
-    /// vector family `unsigned<8>` -> `(7, 0)`, VHDL's `unsigned(7 downto 0)`:
-    /// its left index is the MSB (#853). `None` for a non-indexed type.
+    /// direction. Bracket counts ascend; packed widths descend, with the
+    /// left index at the MSB. Non-indexed types have no range.
     pub(super) fn declared_range(
         &self,
         ty: &ast::Type,
@@ -686,33 +683,10 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
-        let width = |n: i64| {
-            if *vector {
-                ((n - 1).max(0), 0)
-            } else {
-                (0, (n - 1).max(0))
-            }
-        };
-        match idx.as_ref() {
-            // A written range keeps its direction (`[7..0]` is descending); the
-            // `Range` fields are first/second as written, not numerically sorted.
-            ast::Expr::Range { lo, hi, .. } => {
-                Some((self.eval_const(lo, env)?, self.eval_const(hi, env)?))
-            }
-            // A named range constant (`const BYTE: range = 7..0;`).
-            ast::Expr::Path(path) => {
-                if let Some(bounds) = self
-                    .free_fns
-                    .constant_path_key(path)
-                    .and_then(|key| self.const_ranges.get(&key).copied())
-                {
-                    Some(bounds)
-                } else {
-                    Some(width(self.eval_const(idx, env)?))
-                }
-            }
-            _ => Some(width(self.eval_const(idx, env)?)),
-        }
+        Some(match self.eval_index(idx, env)? {
+            EvaluatedIndex::Range(left, right) => (left, right),
+            EvaluatedIndex::Scalar(n) => crate::types::consteval::width_array_labels(n, *vector),
+        })
     }
 
     /// Lower a system attribute. `clk.rising()`/`falling`/`edge` expand into
@@ -918,7 +892,7 @@ impl<'a> Lowering<'a> {
 
     /// Lower a system attribute (`'event`, `'old`, `'length`) into its IR form.
     pub(super) fn lower_sysattr(&self, base: &ast::Expr, attr: &str) -> Expr {
-        if let Some(layout) = self.source_call_layout(base) {
+        if let Some(layout) = self.source_operand_layout(base, &HashMap::new()) {
             let range = layout.index_range();
             let value = match attr {
                 "length" => match &layout.kind {
@@ -942,13 +916,9 @@ impl<'a> Lowering<'a> {
         // attribute serves both — VHDL's `'length`).
         if attr == "length" {
             if let Some(ty) = self.block_local_type(base) {
-                if let Some((_, indices)) = array_of(
-                    &ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                ) {
+                if let Some((_, indices)) =
+                    array_of(&ty, &self.cur_env, &self.array_families, &self.free_fns)
+                {
                     return Expr::Const(indices.len() as u64);
                 }
                 return Expr::Const(self.block_local_width(&ty) as u64);

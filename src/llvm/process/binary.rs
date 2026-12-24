@@ -388,6 +388,14 @@ pub(super) fn process_binary<'ctx>(
     } else {
         operand_width
     };
+    // A right shift brings the left operand's upper bits down, so it is as
+    // wide as that however narrow its result: `(300 + 100) >> 2` stored in 8
+    // bits is 100.
+    let operand_width = match operation {
+        ProcessBinaryOp::Shr => operand_width.max(left_width),
+        ProcessBinaryOp::ArithmeticShr => operand_width.max(left_width.checked_add(1)?),
+        _ => operand_width,
+    };
     if operand_width > super::super::emit::LLVM_MAX_INT_BITS {
         return None;
     }

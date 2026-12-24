@@ -22,3 +22,6 @@ pub struct Formatter {}
 pub trait Display {
     fn fmt(f: Formatter);
 }
+
+attr lang for Formatter = "formatter";
+attr lang for Display = "display";

@@ -1,6 +1,7 @@
 //! `std::mem::{swap, replace}`: a testbench function's parameters are its
 //! caller's places, so they write the arguments themselves.
 
+#[cfg(feature = "llvm")]
 use std::process::Command;
 
 #[cfg(feature = "llvm")]
