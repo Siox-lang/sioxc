@@ -42,9 +42,9 @@ pub struct ProceduralItem {
     /// the port's own signal, which nothing uses, and the net's. The item
     /// writes and reads the net.
     pub aliases: Vec<(SignalId, SignalId)>,
-    /// What every activation starts by writing `code` to each element of: a
-    /// resolved signal it writes continuously, or its contribution to one.
-    /// An element it does not write contributes nothing, as a driver's does.
+    /// What every activation starts by writing `code` to each element of:
+    /// its contribution to a resolved signal it writes continuously beside
+    /// other drivers. An element it does not write contributes nothing.
     pub neutral: Vec<(SignalId, u64)>,
 }
 

@@ -139,6 +139,93 @@ impl T {
     );
 }
 
+/// A process alone on a signal holds what it wrote while its condition is
+/// false, as a VHDL driver does. It released a vector to `Z` instead, so
+/// `held` read 0 and a process could not read what it had written.
+#[test]
+fn a_process_holds_what_it_wrote_under_a_condition() {
+    runs(
+        "holds",
+        "module holds;
+use std::bits::unsigned;
+use std::logic::{Bit, Logic};
+entity Latch { en: Bit in, d: unsigned<8> in, held: unsigned<8> out, low: unsigned<8> out, one: Logic out }
+impl Latch {
+    process { if en == '1' { held = d; } }
+    process { if en == '1' { low[3..0] = d[3..0]; } }
+    process { if en == '1' { one = d[0]; } }
+}
+entity Climb { top: unsigned<8> in, y: unsigned<8> out }
+impl Climb {
+    let count: unsigned<8> = 0;
+    process { if count < top { count = count + 1; } }
+    y = count;
+}
+#[test]
+entity T {}
+impl T {
+    let en: Bit = '0'; let d: unsigned<8> = 0;
+    let held: unsigned<8>; let low: unsigned<8>; let one: Logic;
+    let l: Latch = { .en = en, .d = d, .held = held, .low = low, .one = one };
+    let top: unsigned<8> = 0; let y: unsigned<8>;
+    let c: Climb = { .top = top, .y = y };
+    await 1ns;
+    en = '1'; d = 9; top = 200;
+    await 1ns;
+    print!(\"on {} {} {} {}\", held, low[3..0], one, y);
+    en = '0';
+    await 1ns;
+    d = 4;
+    await 1ns;
+    print!(\"off {} {} {} {}\", held, low[3..0], one, y);
+    print!(\"never written {}\", low[7]);
+}
+",
+        &["on 9 9 '1' 200", "off 9 9 '1' 200", "never written 'Z'"],
+    );
+}
+
+/// Every element an index may select has the process for its driver, which
+/// holds the ones written before; an element it writes nowhere stays `Z`.
+#[test]
+fn an_element_written_before_holds_while_another_is_written() {
+    runs(
+        "indexed",
+        "module indexed;
+use std::bits::unsigned;
+use std::logic::Logic;
+entity Set { k: unsigned<2> in, v: Logic in, any: unsigned<4> out, arms: unsigned<4> out, rows: [unsigned<4>; 3] out }
+impl Set {
+    process { any[k] = v; }
+    process {
+        match k {
+            0 => { arms = 5; }
+            1 => { arms[1] = '1'; }
+            _ => {}
+        }
+    }
+    process { if v == '1' { rows[0] = 7; } else { rows[1] = 3; } }
+}
+#[test]
+entity T {}
+impl T {
+    let k: unsigned<2> = 0; let v: Logic = '1';
+    let any: unsigned<4>; let arms: unsigned<4>; let rows: [unsigned<4>; 3];
+    let s: Set = { .k = k, .v = v, .any = any, .arms = arms, .rows = rows };
+    await 1ns;
+    print!(\"first {} {} {} {}\", any[0], arms, rows[0], rows[2][0]);
+    k = 1;
+    await 1ns;
+    print!(\"second {} {} {}\", any[0], any[1], arms);
+    k = 2; v = '0';
+    await 1ns;
+    print!(\"third {} {} {} {} {} {}\", any[0], any[1], any[2], arms, rows[0], rows[1]);
+}
+",
+        &["first '1' 5 7 'Z'", "second '1' '1' 7", "third '1' '1' '0' 7 7 3"],
+    );
+}
+
 #[test]
 fn an_inout_port_drives_and_reads_the_shared_net() {
     runs(

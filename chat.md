@@ -1283,3 +1283,19 @@ needs its two E-P003 lines removed when this lands.
 main at f5b461e1 through merge commits, with the full gate green at each.
 Nothing is pushed: that waits for the owner. `src/ir/lower*`,
 `src/ir/functions.rs`, `src/types` and `src/llvm` are free again on main.
+
+### 2026-12-24 — Claude — held writes, a delta limit and shared port signals
+
+Three branches on top of `feat/evaluator-removal`, local until the owner
+approves a push: `fix/held-writes`, `fix/delta-limit`,
+`feat/ports-share-signals`. Owning `src/ir/lower/resolution.rs`, the end of
+`src/ir/lower/source_processes.rs`, signal storage in `src/llvm/emit.rs` and
+`runtime/process.c` meanwhile.
+
+`fix/held-writes` repairs a regression of the stack against main: a process
+alone on a vector released it to `Z` whenever its condition was false, where
+main and VHDL hold it. It belongs in before `feat/hw-default` reaches main.
+Now such a process drives every element it writes anywhere, and only the
+elements it writes nowhere are `Z`, from the signal's initial value. An
+element selected by a runtime index therefore holds when the index moves, as
+in VHDL; main releases it.
