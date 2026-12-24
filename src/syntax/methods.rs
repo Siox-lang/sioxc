@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::syntax::ast::*;
 use crate::syntax::item_names::{module_name, ItemNames};
+use crate::syntax::lang_names::LangNames;
 
 /// One public method of an entity: its signature, as the ports carry it.
 #[derive(Clone)]
@@ -338,6 +339,7 @@ pub fn struct_defaults(modules: &mut [Module]) {
         Item::Struct(declaration) => Some(&declaration.name),
         _ => None,
     });
+    let lang = LangNames::new(modules);
     let declarations: HashMap<(String, String), StructDecl> = modules
         .iter()
         .flat_map(|module| {
@@ -355,15 +357,14 @@ pub fn struct_defaults(modules: &mut [Module]) {
         .iter()
         .flat_map(|module| {
             let at = module_name(module);
-            let names = &names;
+            let (names, lang) = (&names, &lang);
             let declarations = &declarations;
             module.items.iter().filter_map(move |item| match item {
                 Item::Impl(implementation)
                     if implementation
                         .trait_
                         .as_ref()
-                        .and_then(|path| path.segments.last())
-                        .is_some_and(|name| name.text == "Default") =>
+                        .is_some_and(|path| lang.is(&at, path, "default")) =>
                 {
                     let target = match &implementation.target {
                         Type::Path(target) => target,
@@ -452,8 +453,7 @@ pub fn struct_defaults(modules: &mut [Module]) {
                     if implementation
                         .trait_
                         .as_ref()
-                        .and_then(|path| path.segments.last())
-                        .is_some_and(|name| name.text == "Default") => {}
+                        .is_some_and(|path| lang.is(&at, path, "default")) => {}
                 Item::Impl(implementation) => {
                     for member in &mut implementation.items {
                         member_lets(member, &mut give_default);
@@ -1006,29 +1006,39 @@ pub fn builtin_paths(modules: &mut [Module]) {
             _ => None,
         }
     }
-    let mut rewrite = |e: &mut Expr| {
-        if let Expr::Path(path) = e {
-            let qualified = match path.segments.as_slice() {
-                [module, name] => {
-                    builtin_module(&name.text) == Some(module.text.as_str())
-                        && !own_modules.contains(&module.text)
-                }
-                [root, module, name] => {
-                    root.text == "std" && builtin_module(&name.text) == Some(module.text.as_str())
-                }
-                _ => false,
-            };
-            if qualified {
-                let name = path
-                    .segments
-                    .pop()
-                    .expect("a qualified path has a last segment");
-                path.segments = vec![name];
-            }
+    let functions = ItemNames::new(modules, |item| match item {
+        Item::Fn(function) => Some(&function.name),
+        _ => None,
+    });
+    let qualified = |path: &Path| match path.segments.as_slice() {
+        [module, name] => {
+            builtin_module(&name.text) == Some(module.text.as_str())
+                && !own_modules.contains(&module.text)
         }
-        true
+        [root, module, name] => {
+            root.text == "std" && builtin_module(&name.text) == Some(module.text.as_str())
+        }
+        _ => false,
     };
     for module in modules {
+        let at = module_name(module);
+        let mut rewrite = |e: &mut Expr| {
+            // Where the bare name is a function of the program, the call is
+            // written as the compiler's own operation, as `print!`'s is.
+            if let Expr::Call { callee, bang, .. } = e {
+                if let Expr::Path(path) = callee.as_ref() {
+                    *bang |= qualified(path)
+                        && (path.segments.last())
+                            .is_some_and(|name| functions.visible(&at, &name.text));
+                }
+            }
+            if let Expr::Path(path) = e {
+                if qualified(path) {
+                    path.segments.drain(..path.segments.len() - 1);
+                }
+            }
+            true
+        };
         for item in &mut module.items {
             crate::syntax::walk::walk_item(item, &mut rewrite);
         }

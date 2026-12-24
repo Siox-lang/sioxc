@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::syntax::ast::*;
+use crate::syntax::item_names::{module_name, ItemNames};
 
 /// A signal hoisted out of a generate body: a root `let`, or a field of a
 /// labelled generate's record.
@@ -130,16 +131,32 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
             })
             .collect(),
     };
-    let entities: HashSet<String> = modules
+    let types = ItemNames::new(modules, |item| match item {
+        Item::Entity(entity) => Some(&entity.name),
+        Item::Struct(declaration) => Some(&declaration.name),
+        Item::Enum(declaration) => Some(&declaration.name),
+        Item::Using(Using {
+            kind: UsingKind::Alias { name, .. },
+            ..
+        }) => Some(name),
+        _ => None,
+    });
+    let entities: HashSet<(String, String)> = modules
         .iter()
-        .flat_map(|module| &module.items)
-        .filter_map(|item| match item {
-            Item::Entity(entity) => Some(entity.name.text.clone()),
-            _ => None,
+        .flat_map(|module| {
+            let at = module_name(module);
+            module.items.iter().filter_map(move |item| match item {
+                Item::Entity(entity) => Some((at.clone(), entity.name.text.clone())),
+                _ => None,
+            })
         })
         .collect();
     for module in modules.iter_mut() {
         let mut structs = Vec::new();
+        let at = module_name(module);
+        let is_entity = |path: &Path| {
+            (types.resolve_path(&at, &path.segments)).is_some_and(|ty| entities.contains(&ty))
+        };
         for item in &mut module.items {
             let Item::Impl(implementation) = item else {
                 continue;
@@ -149,7 +166,7 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
             }
             let entity = head(&implementation.target).unwrap_or("impl").to_string();
             let mut pass = Hoist {
-                entities: &entities,
+                is_entity: &is_entity,
                 params: implementation.params.clone(),
                 spans: &mut spans,
                 sink,
@@ -243,7 +260,7 @@ fn hoist_items(items: &mut Vec<ImplItem>, entity: &str, pass: &mut Hoist<'_>) {
 }
 
 struct Hoist<'a> {
-    entities: &'a HashSet<String>,
+    is_entity: &'a dyn Fn(&Path) -> bool,
     /// The implementation's generic parameters, which a record takes too:
     /// its fields' types may name them.
     params: Params,
@@ -278,7 +295,7 @@ impl Hoist<'_> {
         for mut statement in std::mem::take(&mut block.stmts) {
             match &mut statement {
                 Stmt::Let(declaration)
-                    if is_signal(declaration, self.entities)
+                    if is_signal(declaration, self.is_entity)
                         && in_processes.contains(&declaration.name.text) =>
                 {
                     let declared = declaration.ty.clone().expect("checked by is_signal");
@@ -895,19 +912,24 @@ fn rewrite_stmt_scoped(
 
 /// A `let` of a signal: typed, not an instance or an array of them, and not
 /// a `static`.
-fn is_signal(declaration: &LetDecl, entities: &HashSet<String>) -> bool {
+fn is_signal(declaration: &LetDecl, is_entity: &dyn Fn(&Path) -> bool) -> bool {
     let Some(ty) = &declaration.ty else {
         return false;
     };
-    !declaration.is_static && head(ty).is_none_or(|name| !entities.contains(name))
+    !declaration.is_static && !head_path(ty).is_some_and(is_entity)
+}
+
+fn head(ty: &Type) -> Option<&str> {
+    let segment = head_path(ty)?.segments.last()?;
+    Some(segment.text.as_str())
 }
 
 /// The named type at the head of a type, through arrays and arguments.
-fn head(ty: &Type) -> Option<&str> {
+fn head_path(ty: &Type) -> Option<&Path> {
     match ty {
-        Type::Path(path) => path.segments.last().map(|segment| segment.text.as_str()),
-        Type::Indexed { base, .. } | Type::Generic { base, .. } => head(base),
-        Type::View { target, .. } => head(target),
+        Type::Path(path) => Some(path),
+        Type::Indexed { base, .. } | Type::Generic { base, .. } => head_path(base),
+        Type::View { target, .. } => head_path(target),
         Type::Tuple { .. } => None,
     }
 }

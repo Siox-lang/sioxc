@@ -5,6 +5,8 @@ module core::result;
 
 pub enum Result<T, E> { Ok(T), Err(E) }
 
+attr lang for Result = "result";
+
 impl<T, E> Result<T, E> {
     // Whether it holds a value.
     pub fn is_ok() -> Bool {

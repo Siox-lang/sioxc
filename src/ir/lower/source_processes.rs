@@ -4575,15 +4575,14 @@ fn await_is_time(argument: &ast::Expr, context: &LoweringContext<'_>) -> bool {
 /// Whether an awaited condition depends on an edge, anywhere in it:
 /// `await (clk.rising() and ready == '1')` waits for the next edge, as
 /// `await clk.rising()` does, rather than testing the one that has passed.
-fn await_is_event(argument: &ast::Expr) -> bool {
-    match argument {
-        ast::Expr::SysAttr { attr, .. }
-            if matches!(attr.text.as_str(), "event" | "rising" | "falling") =>
-        {
-            true
-        }
-        other => crate::ir::lower_helpers::expr_is_event(other),
-    }
+fn await_is_event(argument: &ast::Expr, context: &LoweringContext<'_>) -> bool {
+    let mut event = false;
+    crate::syntax::visit::read::expr(argument, &mut |_| {}, &mut |part| match part {
+        ast::Expr::SysAttr { attr, .. } => event |= attr.text == "event",
+        ast::Expr::Call { span, .. } => event |= context.typed.reads_change(*span),
+        _ => {}
+    });
+    event
 }
 
 /// Lower a call: either a runtime operation (`assert!`, `print!`) or an
@@ -4731,11 +4730,15 @@ fn lower_call(
         }
     }
     let name = callee_name(callee);
+    // The compiler's own operation, not a function or method of its name.
+    let primitive = ["await", "stop", "finish", "assert", "warn", "print", "seed"]
+        .into_iter()
+        .find(|primitive| builtin_callee_is(callee, primitive, context));
     let lowered_arguments = arguments
         .iter()
         .map(|argument| value_ref(argument, process, context))
         .collect::<Vec<_>>();
-    match name.as_str() {
+    match primitive.unwrap_or_default() {
         "await" => {
             if arguments
                 .first()
@@ -4778,10 +4781,12 @@ fn lower_call(
                 }
                 None => None,
             };
+            let event =
+                (arguments.first()).is_some_and(|argument| await_is_event(argument, context));
             let entry = match first {
-                Some((first, _)) if arguments.first().is_some_and(await_is_event) => first,
+                Some((first, _)) if event => first,
                 Some((_, first_check)) => first_check,
-                None if arguments.first().is_some_and(await_is_event) => wait,
+                None if event => wait,
                 None => check,
             };
             process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(entry);
@@ -4875,11 +4880,11 @@ fn lower_call(
                 cfg_calls::frame_copy(value, process, context, block);
                 return Some(block);
             }
-            let operation = match name.as_str() {
-                "assert" => ProcessRuntimeOp::Assert,
-                "warn" => ProcessRuntimeOp::Warn,
-                "print" => ProcessRuntimeOp::Print,
-                "seed" if builtin_callee_is(callee, "seed", context) => ProcessRuntimeOp::Seed,
+            let operation = match primitive {
+                Some("assert") => ProcessRuntimeOp::Assert,
+                Some("warn") => ProcessRuntimeOp::Warn,
+                Some("print") => ProcessRuntimeOp::Print,
+                Some("seed") => ProcessRuntimeOp::Seed,
                 _ => ProcessRuntimeOp::Call(name),
             };
             // A payload enum returned by a call prints by matching its tag,
@@ -11870,8 +11875,8 @@ fn lower_process_raw_resize(
         type_args,
         qualifier: None,
         args,
-        bang: false,
         span,
+        ..
     } = expression
     else {
         return None;
@@ -13448,8 +13453,8 @@ fn lower_process_host_call(
         type_args,
         qualifier: None,
         args,
-        bang: false,
         span,
+        ..
     } = expression
     else {
         return None;
@@ -13573,8 +13578,8 @@ fn lower_process_file_call(
         type_args,
         qualifier: None,
         args,
-        bang: false,
         span,
+        ..
     } = expression
     else {
         return None;

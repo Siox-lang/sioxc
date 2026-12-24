@@ -203,9 +203,12 @@ fn duplicate_let_is_an_error() {
 }
 
 #[test]
-/// A reset written as an edge rather than a level warns (W-P009).
+/// A reset written as an edge rather than a level warns (W-P009): a method
+/// that reads the signal's event, whatever its name.
 fn edge_detected_reset_warns() {
-    let src = "module m;\nentity E { reset: Bit in, q: Bit out, }\n\
+    let src = "module m;\ntrait Edge { fn rising() -> Bool; }\n\
+                   impl Edge for Logic { fn rising() -> Bool { return self::event and self == '1'; } }\n\
+                   entity E { reset: Logic in, q: Logic out, }\n\
                    impl E { if reset.rising() { q = '0'; } }\n";
     assert_eq!(warnings(src, codes::SUSPICIOUS_RESET), 1);
 

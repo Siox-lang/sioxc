@@ -890,7 +890,8 @@ impl<'a> Checker<'a> {
                 match callee.as_ref() {
                     Expr::Field { base, field, .. } => {
                         self.check_expr(base, sym);
-                        if matches!(field.text.as_str(), "rising" | "falling" | "edge") {
+                        if self.reads_change(base, field, sym) {
+                            self.change_reads.insert(*span);
                             self.report_variable_edge(
                                 base,
                                 &format!("`.{}()`", field.text),
@@ -1048,7 +1049,7 @@ impl<'a> Checker<'a> {
                             || leaf.ends_with("_rst")
                             || leaf.ends_with("_reset")
                     });
-                    if reset_name && matches!(field.text.as_str(), "rising" | "falling" | "edge") {
+                    if reset_name && self.change_reads.contains(span) {
                         self.sink.emit(
                             Diagnostic::warning(format!(
                                 "reset signal is edge-detected with `.{}`",

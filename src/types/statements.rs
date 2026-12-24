@@ -834,7 +834,8 @@ impl<'a> Checker<'a> {
                             if matches!(
                                 segment.text.as_str(),
                                 "rand" | "randint" | "uniform" | "read" | "exists" | "seed"
-                            ) {
+                            ) && self.function_id(path).is_none()
+                            {
                                 offending = Some(*span);
                             }
                         }
@@ -962,7 +963,8 @@ impl<'a> Checker<'a> {
         if !matches!(
             name,
             "await" | "wait" | "assert" | "print" | "warn" | "stop" | "finish"
-        ) {
+        ) || self.function_id(p).is_some()
+        {
             return;
         }
         // In a function, the stimulus makes the function testbench-only: a
@@ -1205,6 +1207,32 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// Whether the method `base.field()` calls reads a signal's change.
+    pub(super) fn reads_change(
+        &self,
+        base: &Expr,
+        field: &Ident,
+        sym: &HashMap<String, Ty>,
+    ) -> bool {
+        let reads = |method: &MethodContract<'_>| {
+            let mut found = false;
+            crate::syntax::visit::read::function(method.function, &mut |_| {}, &mut |part| {
+                found |= matches!(part, Expr::SysAttr { attr, .. } if attr.text == "event");
+            });
+            found
+        };
+        let receiver = self.type_of(base, sym);
+        match self
+            .receiver_method_head(base, &receiver)
+            .and_then(|owner| self.method(owner, &field.text))
+        {
+            Some(method) => reads(&method),
+            // A generic's own type: known by its instances.
+            None => (self.methods.iter())
+                .any(|((_, name), method)| *name == field.text && reads(method)),
+        }
+    }
+
     /// Gives each unconstrained (`[T]`) level of `ty` the length of `value`
     /// at that level, from a literal or the value's own type. Whether
     /// anything was filled.

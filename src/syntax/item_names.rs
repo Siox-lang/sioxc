@@ -99,6 +99,13 @@ impl ItemNames {
             })
     }
 
+    /// Whether `name` alone means an item in module `from`: its own, or one it
+    /// imports.
+    pub fn visible(&self, from: &str, name: &str) -> bool {
+        let key = (from.to_string(), name.to_string());
+        self.declared.contains(&key) || self.imported(&key, 16).is_some()
+    }
+
     /// The declaration a name of a module reaches through its imports: `pub
     /// use m_orig::Msg;` makes `m_reexport::Msg` that `Msg` (#951). `depth`
     /// ends a cycle of re-exports.

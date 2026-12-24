@@ -1098,7 +1098,7 @@ impl<'a> Lowering<'a> {
                 };
                 true
             }
-            ast::Stmt::If(conditional) if !expr_is_event(&conditional.cond) => {
+            ast::Stmt::If(conditional) => {
                 let Some(taken) = self.eval_condition(&conditional.cond, &place.env) else {
                     return false;
                 };

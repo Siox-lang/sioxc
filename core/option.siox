@@ -8,6 +8,8 @@ module core::option;
 
 pub enum Option<T> { None, Some(T) }
 
+attr lang for Option = "option";
+
 impl<T> Option<T> {
     // Whether it holds a value.
     pub fn is_some() -> Bool {

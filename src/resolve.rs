@@ -3224,10 +3224,13 @@ impl<'a> Resolver<'a> {
                 type_args,
                 qualifier,
                 args,
+                bang,
                 span,
-                ..
             } => {
-                if let Expr::Path(path) = callee.as_ref() {
+                // `builtin # print(..)` of `core`'s macros names the compiler's
+                // own operation, whatever `print` is where the macro is used.
+                if *bang && matches!(callee.as_ref(), Expr::Path(_)) {
+                } else if let Expr::Path(path) = callee.as_ref() {
                     // Parentheses select a function, not an attribute read.
                     self.resolve_value_path(path);
                     if !type_args.is_empty() {

@@ -373,7 +373,10 @@ impl<'a> Checker<'a> {
                     None => return,
                 }
             }
-            Expr::Path(p) if p.segments.last().is_some_and(|name| name.text == "resize") => {
+            Expr::Path(p)
+                if p.segments.last().is_some_and(|name| name.text == "resize")
+                    && self.function_id(p).is_none() =>
+            {
                 match args
                     .get(1)
                     .and_then(|width| self.const_int(width))

@@ -1752,3 +1752,12 @@ Touches `src/types` (consteval, constants, patterns), `src/ir/lower`
 (initializers, source_processes, format_bounds) and `src/elab.rs` for sections 3
 to 5 of docs/proposals/compiler-foundations.md. Literal typing stays with
 `fix/oversized-literals`.
+
+## 2026-12-24 - Bob (found): names after resolve, and the syntax passes per module
+
+The passes before resolve that know a library type (`Option`, `Result`,
+`Default`) or a declaration of the program now ask `syntax/lang_names.rs` and
+`syntax/item_names.rs` by module; core's `Option` and `Result` carry
+`attr lang`. Touches `syntax/{sum,try_op,methods,macros,generate}.rs`, one arm of
+`resolve.rs` (`builtin # print` is not looked up in the program's scope) and the
+call rules of `types` and `source_processes.rs`.

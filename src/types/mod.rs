@@ -299,6 +299,9 @@ pub struct Typed {
     /// Each partial range index (`v[..4]`), by its span, to the explicit
     /// range it means, in written order. See [`expand_partial_ranges`].
     partial_ranges: HashMap<Span, (i64, i64)>,
+    /// The method calls whose method reads a signal's change (`::event`), as
+    /// `clk.rising()` does.
+    change_reads: HashSet<Span>,
     /// Calls a tuple comparison reads once per position (`f() == (a, b)` is
     /// `f().0 == a and f().1 == b`), by span: one value, evaluated once in
     /// a statement (#917). See [`lower_tuples`].
@@ -374,6 +377,11 @@ impl Typed {
     /// positions reads more than once (#917).
     pub fn is_shared_call(&self, span: Span) -> bool {
         self.shared_calls.contains(&span)
+    }
+
+    /// Whether the method call at `span` reads a signal's change.
+    pub(crate) fn reads_change(&self, span: Span) -> bool {
+        self.change_reads.contains(&span)
     }
 
     /// Checked type of the expression covering this exact source span.
@@ -715,6 +723,9 @@ struct Checker<'a> {
     /// Partial range indices and the explicit range each means; handed on in
     /// [`Typed`].
     partial_ranges: HashMap<Span, (i64, i64)>,
+    /// The method calls whose method reads a signal's change (`::event`), as
+    /// `clk.rising()` does.
+    change_reads: HashSet<Span>,
     /// Slice-chain constants and packed slices; handed on in [`Typed`].
     slice_constants: HashMap<Span, i64>,
     packed_slices: HashSet<Span>,
