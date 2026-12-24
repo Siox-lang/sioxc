@@ -38,10 +38,8 @@ pub struct ProcessValueId(pub u32);
 /// [`Design`](super::Design).
 ///
 /// Source hardware and typed procedural/test CFGs lower directly under
-/// `ir::lower`. The representation and its invariants live here so no backend
-/// needs a second process product. Finalized [`Driver`](super::Driver) /
-/// [`EventBlock`](super::EventBlock) compatibility forms are derived from this
-/// arena; scheduler decomposition is never input to source CFG construction.
+/// `ir::lower`, and so do connections and resolved signals. The representation
+/// and its invariants live here so no backend needs a second process product.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessIr {
     /// Every process control-flow graph, indexed by [`ProcessId`].
@@ -200,10 +198,7 @@ pub struct ProcessCfg {
     pub span: crate::diag::Span,
     /// When the process runs.
     pub activation: ProcessActivation,
-    /// Which simulation region owns the process's writes. This is independent
-    /// of activation: procedural test stimulus and hardware logic can both be
-    /// reactive, but only hardware regions participate in the derived
-    /// `Driver`/`EventBlock` scheduler view.
+    /// Whether the process is one of the source or the wiring between them.
     pub region: ProcessRegion,
     /// The block execution starts in.
     pub entry: ProcessBlockId,
@@ -303,32 +298,15 @@ pub enum ProcessActivation {
     },
 }
 
-/// The semantic simulation region of one canonical process.
-///
-/// This metadata is intentionally explicit. Inferring it from sensitivity or
-/// from an `Event` operand would misclassify reactive testbench clocks as
-/// hardware, and would make scheduler derivation depend on expression shape.
+/// What a process is of the source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessRegion {
-    /// Ordinary procedural behavior: test stimulus, clocks, and resumable
-    /// source processes. It executes only through the Process runtime.
+    /// Behavior: a process, a concurrent statement, a computed connection.
     Procedural,
-    /// Continuously settled hardware behavior. Its staged writes derive
-    /// combinational [`Driver`](super::Driver) compatibility entries.
-    Combinational,
-    /// Edge/event-controlled hardware behavior. `condition` is evaluated once
-    /// for the event block, while `body` contains its conditionally guarded
-    /// staged writes.
-    Event {
-        /// The event condition in the shared Process value arena.
-        condition: ProcessValueId,
-        /// The first block containing event-controlled writes.
-        body: ProcessBlockId,
-        /// Source driver identity shared by this event block's writes. This is
-        /// retained while compatibility scheduler forms exist; source-first
-        /// lowering can allocate it from the owning process.
-        driver_context: u32,
-    },
+    /// What VHDL has in a net rather than in a process: a port that is
+    /// connected to a signal, a part of one or a conversion of it, or the
+    /// resolution of several drivers. It takes no delta cycle.
+    Wiring,
 }
 
 /// The blocks `terminator` may go to.
@@ -947,6 +925,9 @@ pub enum ProcessBinaryOp {
     Or,
     /// Bitwise exclusive-or after std operator lowering.
     Xor,
+    /// What a vector has where both drive it: each element what the `Resolve`
+    /// of its enum gives.
+    Resolve,
     /// A user/library-defined operator. Precedence is absent because it has
     /// already done its only job during parsing.
     Custom(String),
@@ -1504,6 +1485,7 @@ pub(crate) fn arena_constant_integer_with_layouts(
                 | ProcessBinaryOp::FloatLe
                 | ProcessBinaryOp::FloatGt
                 | ProcessBinaryOp::FloatGe
+                | ProcessBinaryOp::Resolve
                 | ProcessBinaryOp::Custom(_) => None,
             }?;
             // A `natural` result outside 0..2^64 is an error, not a value:
@@ -1828,52 +1810,6 @@ impl ProcessIr {
                     "process {:?} has an invalid entry block",
                     process.id
                 ));
-            }
-            match process.region {
-                ProcessRegion::Procedural => {}
-                ProcessRegion::Combinational => {
-                    if !matches!(process.activation, ProcessActivation::Reactive { .. }) {
-                        issues.push(format!(
-                            "combinational process {:?} is not reactively activated",
-                            process.id
-                        ));
-                    }
-                }
-                ProcessRegion::Event {
-                    condition, body, ..
-                } => {
-                    if condition.0 >= value_count {
-                        issues.push(format!(
-                            "event process {:?} references invalid condition {:?}",
-                            process.id, condition
-                        ));
-                    }
-                    if process.blocks.get(body.0 as usize).map(|block| block.id) != Some(body) {
-                        issues.push(format!(
-                            "event process {:?} references invalid body block {:?}",
-                            process.id, body
-                        ));
-                    }
-                    if !matches!(process.activation, ProcessActivation::Reactive { .. }) {
-                        issues.push(format!(
-                            "event process {:?} is not reactively activated",
-                            process.id
-                        ));
-                    }
-                    if !matches!(
-                        process.blocks.get(process.entry.0 as usize).map(|block| &block.terminator),
-                        Some(ProcessTerminator::Branch {
-                            condition: entry_condition,
-                            then_block,
-                            ..
-                        }) if *entry_condition == condition && *then_block == body
-                    ) {
-                        issues.push(format!(
-                            "event process {:?} entry does not branch through its declared condition and body",
-                            process.id
-                        ));
-                    }
-                }
             }
             if let ProcessActivation::Reactive { sensitivity } = &process.activation {
                 for item in sensitivity {
@@ -2869,6 +2805,7 @@ pub(crate) fn remap_process_value_bindings(
 
 /// Read `map(v)` in place of each value `v` that a process's instructions
 /// and terminators name.
+#[cfg(feature = "llvm")]
 pub(crate) fn remap_process_values(
     process: &mut ProcessCfg,
     mut map: impl FnMut(ProcessValueId) -> ProcessValueId,
@@ -2914,61 +2851,6 @@ pub(crate) fn remap_process_values(
             | ProcessTerminator::Stop { .. }
             | ProcessTerminator::Finish { .. } => {}
         }
-    }
-}
-
-impl ProcessIr {
-    /// Take in `other`'s values, functions, calls and processes after this
-    /// arena's own, renumbered to follow them. Gives how far its value ids,
-    /// function ids and process ids moved. Neither may hold a test or a
-    /// storage yet: those are numbered when the testbench is lowered.
-    pub(crate) fn append(&mut self, other: ProcessIr) -> (u32, u32, u32) {
-        debug_assert!(other.tests.is_empty() && other.storages.is_empty());
-        let values = self.values.len() as u32;
-        let functions = self.functions.len() as u32;
-        let processes = self.processes.len() as u32;
-        let moved = |value: ProcessValueId| ProcessValueId(value.0 + values);
-        self.value_layouts.resize(values as usize, None);
-        self.value_layouts.extend(other.value_layouts);
-        for mut value in other.values {
-            remap_process_value_dependencies(&mut value.kind, moved);
-            remap_process_value_bindings(&mut value.kind, |value| Some(moved(value)));
-            match &mut value.kind {
-                ProcessValueKind::Local { process, .. } => process.0 += processes,
-                ProcessValueKind::Parameter { function, .. } => function.0 += functions,
-                _ => {}
-            }
-            self.values.push(value);
-        }
-        for mut function in other.functions {
-            function.id.0 += functions;
-            function
-                .parameters
-                .iter_mut()
-                .for_each(|value| *value = moved(*value));
-            function.result = moved(function.result);
-            self.functions.push(function);
-        }
-        for mut call in other.calls {
-            call.value = moved(call.value);
-            call.function.0 += functions;
-            call.arguments
-                .iter_mut()
-                .for_each(|value| *value = moved(*value));
-            self.calls.push(call);
-        }
-        for mut process in other.processes {
-            process.id.0 += processes;
-            remap_process_values(&mut process, moved);
-            for call in &mut process.inline_calls {
-                call.result = call.result.map(moved);
-                for parameter in &mut call.parameters {
-                    parameter.value = moved(parameter.value);
-                }
-            }
-            self.processes.push(process);
-        }
-        (values, functions, processes)
     }
 }
 

@@ -213,6 +213,8 @@ pub(super) fn process_entry<'ctx>(
     module: &Module<'ctx>,
     design: &Design,
     process: &ProcessCfg,
+    function: FunctionValue<'ctx>,
+    shared_body: bool,
     index_sites: &HashMap<IndexSite, u32>,
     range_sites: &HashMap<siox::diag::Span, u32>,
     (activity_values, effect_values, planes): (&[bool], &[bool], &StatePlanes),
@@ -220,14 +222,9 @@ pub(super) fn process_entry<'ctx>(
     supported_values: &ProcessValueSupport,
     schedule_sites: &HashMap<(ProcessId, siox::ir::ProcessBlockId, usize), ScheduleSite>,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) -> FunctionValue<'ctx> {
+) {
     let i8 = context.i8_type();
     let i32 = context.i32_type();
-    let function = module.add_function(
-        &format!("sx.process.{}", process.id.0),
-        i8.fn_type(&[i32.into()], false),
-        Some(Linkage::Internal),
-    );
     let builder = context.create_builder();
     let dispatch = context.append_basic_block(function, "dispatch");
     let invalid = context.append_basic_block(function, "invalid");
@@ -239,11 +236,10 @@ pub(super) fn process_entry<'ctx>(
         .collect::<Vec<_>>();
 
     builder.position_at_end(dispatch);
+    if shared_body {
+        shared::declare_slots(context, &builder, design, process);
+    }
     let scope = debug.map(|debug| debug.process(module, design, process, function, &builder));
-    let resume = function
-        .get_first_param()
-        .expect("process entry has a resume block")
-        .into_int_value();
     // The runtime enters at the initial block or where a suspension resumes,
     // nowhere else. Dispatching to every block made each one an entry, so
     // no block dominated another and none could reuse its dominator's values.
@@ -273,6 +269,10 @@ pub(super) fn process_entry<'ctx>(
             builder.build_unconditional_branch(*entry).unwrap();
         }
         _ => {
+            let resume = function
+                .get_first_param()
+                .expect("process entry has a resume block")
+                .into_int_value();
             builder.build_switch(resume, invalid, &cases).unwrap();
         }
     }
@@ -334,8 +334,6 @@ pub(super) fn process_entry<'ctx>(
             cache.deferred = Some(Deferred::new(effect_values));
         }
         cache.planes = Some(planes);
-        // Hardware lowering writes each plane of a vector out in the IR.
-        cache.plain_planes = !matches!(process.region, siox::ir::ProcessRegion::Procedural);
         cache.debug = debug;
         cache.debug_root = Some(process.root.0);
         if !dominators.is_empty() {
@@ -564,11 +562,10 @@ pub(super) fn process_entry<'ctx>(
                         } else {
                             width
                         };
-                        // A procedural write of a signal with a companion
+                        // A write of a signal with a companion
                         // keeps the lowest bit of each code in the value, as
                         // a place's write does: an `X` there is not a `1`.
-                        let coded = design.meta_of.contains_key(&signal.0)
-                            && matches!(process.region, siox::ir::ProcessRegion::Procedural);
+                        let coded = design.meta_of.contains_key(&signal.0);
                         // So is an aggregate: a struct is laid out by its
                         // declaration.
                         let aggregate =
@@ -622,7 +619,6 @@ pub(super) fn process_entry<'ctx>(
                             module,
                             &builder,
                             design,
-                            process.id,
                             signal,
                             *target,
                             assigned,
@@ -667,7 +663,6 @@ pub(super) fn process_entry<'ctx>(
                                 module,
                                 &builder,
                                 design,
-                                process.id,
                                 *signal,
                                 *target,
                                 assigned,
@@ -680,7 +675,6 @@ pub(super) fn process_entry<'ctx>(
                                 module,
                                 &builder,
                                 design,
-                                process.id,
                                 signals,
                                 *target,
                                 assigned,
@@ -914,7 +908,7 @@ pub(super) fn process_entry<'ctx>(
                     process.blocks[target.0 as usize].terminator,
                     ProcessTerminator::For { .. }
                 ) && !dominates(&loop_dominators, target.0 as usize, block.id.0 as usize)
-                    && module.get_global(&active).is_some()
+                    && state_slot(module, &builder, &active).is_some()
                 {
                     store_state(
                         module,
@@ -1265,7 +1259,6 @@ pub(super) fn process_entry<'ctx>(
             }
         }
     }
-    function
 }
 
 pub(super) fn scheduled_value_from_words<'ctx>(
@@ -1496,6 +1489,7 @@ pub(super) fn process_entry_table<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
+    bodies: &SharedBodies,
     supported_values: &ProcessValueSupport,
     activity_values: &[bool],
     debug: Option<&DebugInfo<'ctx, '_>>,
@@ -1527,11 +1521,22 @@ pub(super) fn process_entry_table<'ctx>(
         .processes
         .iter()
         .map(|process| {
+            let entry = module.add_function(
+                &shared::entry_name(process.id),
+                (context.i8_type()).fn_type(&[context.i32_type().into()], false),
+                Some(Linkage::Internal),
+            );
+            let entry = entry.as_global_value().as_pointer_value();
+            let Some(function) = bodies.body(context, module, process) else {
+                return entry;
+            };
             process_entry(
                 context,
                 module,
                 design,
                 process,
+                function,
+                bodies.contains(process.id),
                 &index_sites,
                 &range_sites,
                 (activity_values, &effect_values, &planes),
@@ -1539,11 +1544,11 @@ pub(super) fn process_entry_table<'ctx>(
                 supported_values,
                 &schedule_by_location,
                 debug,
-            )
-            .as_global_value()
-            .as_pointer_value()
+            );
+            entry
         })
         .collect::<Vec<_>>();
+    bodies.emit_entries(context, module);
     let fallback = [pointer.const_null()];
     let initializer = pointer.const_array(if values.is_empty() {
         &fallback

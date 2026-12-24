@@ -3,16 +3,6 @@
 use super::*;
 use crate::types::consteval::{self, Binding, Environment, IntegerDomain};
 
-/// Whether a pattern matches everything, including a `_` written inside an
-/// alternation (`A | _`).
-pub(in crate::ir) fn pattern_has_wildcard(p: &ast::Pattern) -> bool {
-    match p {
-        ast::Pattern::Wildcard => true,
-        ast::Pattern::Or { alts, .. } => alts.iter().any(pattern_has_wildcard),
-        _ => false,
-    }
-}
-
 // --- helpers ----------------------------------------------------------------
 
 /// Whether an expression depends on a `::event`-family system attribute, which
@@ -39,29 +29,6 @@ pub(in crate::ir) fn expr_is_event(e: &ast::Expr) -> bool {
     }
 }
 
-/// Convert an AST infix operator into its IR form, or `None` when it is
-/// library-defined and must be inlined instead.
-pub(in crate::ir) fn lower_binop(op: AstBinOp) -> Option<BinOp> {
-    Some(match op {
-        AstBinOp::Add => BinOp::Add,
-        AstBinOp::Sub => BinOp::Sub,
-        AstBinOp::Mul => BinOp::Mul,
-        AstBinOp::Div => BinOp::Div,
-        AstBinOp::Rem => BinOp::Rem,
-        AstBinOp::And => BinOp::And,
-        AstBinOp::Or => BinOp::Or,
-        AstBinOp::Custom { .. } => return None,
-        AstBinOp::Shl => BinOp::Shl,
-        AstBinOp::Shr => BinOp::Shr,
-        AstBinOp::Eq => BinOp::Eq,
-        AstBinOp::Ne => BinOp::Ne,
-        AstBinOp::Lt => BinOp::Lt,
-        AstBinOp::Le => BinOp::Le,
-        AstBinOp::Gt => BinOp::Gt,
-        AstBinOp::Ge => BinOp::Ge,
-    })
-}
-
 /// Parse an integer literal that fits one word, honouring radix prefixes.
 pub(in crate::ir) fn parse_int(text: &str) -> Option<u64> {
     let normalized = text.trim().replace('_', "");
@@ -73,54 +40,6 @@ pub(in crate::ir) fn parse_int(text: &str) -> Option<u64> {
     } else {
         t.parse().ok()
     }
-}
-
-/// An integer literal as a constant expression, widening to a multi-word
-/// constant when it does not fit one word.
-pub(in crate::ir) fn integer_const(text: &str) -> Option<Expr> {
-    let text = text.trim().replace('_', "");
-    let (radix, digits) =
-        if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-            (16, digits)
-        } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-            (2, digits)
-        } else {
-            (10, text.as_str())
-        };
-    let mut words = Vec::<u64>::new();
-    for digit in digits.chars() {
-        let digit = digit.to_digit(radix)? as u64;
-        let mut carry = digit as u128;
-        for word in &mut words {
-            let next = (*word as u128) * radix as u128 + carry;
-            *word = next as u64;
-            carry = next >> 64;
-        }
-        if carry != 0 || words.is_empty() {
-            words.push(carry as u64);
-        }
-    }
-    while words.last() == Some(&0) && words.len() > 1 {
-        words.pop();
-    }
-    Some(words_const(words))
-}
-
-/// `value` as a word of `width` bits holds it.
-pub(in crate::ir) fn const_of_width(value: i64, width: u32) -> Expr {
-    if width < 64 {
-        return Expr::Const(value as u64 & ((1 << width) - 1));
-    }
-    if width == 64 || value >= 0 {
-        return Expr::Const(value as u64);
-    }
-    // Sign-extended through every word, the top one cut to the width.
-    let mut words = vec![u64::MAX; width.div_ceil(64) as usize];
-    words[0] = value as u64;
-    if !width.is_multiple_of(64) {
-        *words.last_mut().expect("over one word") &= (1 << (width % 64)) - 1;
-    }
-    Expr::WideConst(words)
 }
 
 /// A constant from low-word-first words, narrowing to [`Expr::Const`] when
@@ -476,24 +395,6 @@ pub(in crate::ir) fn eval_range_order_fns(
         0,
     )
     .ok()
-}
-
-/// A constant call's value as it is stored: an enum's as its code.
-pub(in crate::ir) fn eval_call_fns(
-    callee: &ast::Expr,
-    arguments: &[ast::Expr],
-    env: &HashMap<String, i64>,
-    fns: &FunctionIndex<'_>,
-    depth: u32,
-) -> Option<i64> {
-    let value =
-        consteval::evaluate_call(callee, arguments, &WordConstants::words(env, fns), depth).ok()?;
-    let owner = value.enum_owner();
-    let word = fns.constant_source().word(value)?;
-    match owner {
-        Some(owner) => fns.enum_code(owner, word as u64).map(|code| code as i64),
-        None => Some(word),
-    }
 }
 
 /// Evaluate a pure function body through the shared constant interpreter.

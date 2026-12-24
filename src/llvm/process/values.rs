@@ -2429,7 +2429,7 @@ fn host_call_value<'ctx>(
                 design.process_ir.values.get(saved.0 as usize)?.kind
             {
                 let name = local_meta_name(process, local);
-                if let Some(meta_width) = state_global_width(module, &name) {
+                if let Some(meta_width) = state_width(module, builder, &name) {
                     let meta = state_value(context, module, builder, &name, meta_width)?;
                     emit_frame_words(context, module, builder, meta)?;
                 }
@@ -2447,7 +2447,7 @@ fn host_call_value<'ctx>(
                 return None;
             };
             let meta_name = local_meta_name(process, local);
-            if let Some(meta_width) = state_global_width(module, &meta_name) {
+            if let Some(meta_width) = state_width(module, builder, &meta_name) {
                 let meta = emit_frame_pop(context, module, builder, meta_width)?;
                 store_state(module, builder, &meta_name, meta_width, meta)?;
             }

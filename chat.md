@@ -1531,3 +1531,85 @@ makes now takes the field's layout, as one written there does.
 
 Open: a whole `Vec<integer>` assigned to a `Vec<Byte>` is not checked, nor is
 an argument of a recursive value call.
+
+## 2026-12-24 - Bob (one body for equal instances): a signal's state is found through tables
+
+Every signal had its own stage helper, and its own lines in the commit, the
+reset and the word readers. That was most of the LLVM IR of a design with many
+instances: 64 registers made 81884 lines, of which 15% were processes.
+
+`emit.rs` now writes such code once for each *shape* (how a signal is held, and
+whether it has a range) and looks up the rest in constant tables
+(`sx.signal.place` or `sx.signal.offset`, `.width`, `.shape`, `.low`, `.high`).
+A `Slot` is a signal known when the code is written, or one of a shape whose
+id is a value. The commit is one loop over blocks of 64 flags. The stage
+helpers are one per width and take the signal's id first:
+`sx.process.stage.i8(i32 signal, i8 value)`. The reset copies one constant
+image.
+
+`sx_set`, `sx_read`, `sx_set_word` and `sx_settle` still have code for each
+signal; a test executable does not contain them.
+
+## 2026-12-24 - Bob (one body for equal instances): equal hardware processes share a body
+
+`src/llvm/process/shared.rs` compares the hardware processes on the Process IR,
+with their values and signals numbered in the order they are first reached.
+Equal ones have one function, `sx.process.body.N`, which gets the signals that
+differ as `i32` ids. `sx.process.N` of each is a call of it. Constants, widths,
+ranges, companions and the places failures are reported at are part of the
+comparison. Processes that wait or have a delayed write do not share, and a
+`-g` build shares nothing.
+
+Code for a process must therefore get a signal's id from `signal_operand`, and
+the place of a local from `state_slot`, never as a constant or a global of its
+own. `process_state` is the one list of what a process keeps.
+
+The strings of a table are written once each, and signals of one enum share
+their list of waveform symbols. The process ABI is 23: `sx_wave_signal_symbols`
+gives the list of each signal.
+
+## 2026-12-24 - Bob (wiring): connections and resolution are processes from the start
+
+Lowering made a list of `Driver`s for whole-signal connections and resolved
+signals, and `ir/derive.rs` turned it into processes. Nothing else came from
+it: `event_blocks` was never filled. `source_processes/wiring.rs` now builds
+those processes itself, from `ItemBody::Copy` and `ItemBody::Resolution`, and
+the lints read `ItemFacts`, which every item has. Gone are `Design::drivers`,
+`event_blocks`, `processes()`, `ir/derive.rs`, `element_loops` and
+`element_order`. A vector resolves in one step on its planes
+(`ProcessBinaryOp::Resolve`), a scalar through a table, a type's own `Resolve`
+by its body.
+
+The evaluator (the expression side of `Lowering`: `calls.rs`,
+`expressions.rs`, `values.rs`, `writes.rs`, `source_operators.rs`,
+`source_array_ops.rs`, `source_values/reconstruct.rs` and more) has no caller
+after this. It goes in the next commit. For the RTL conversion
+(`docs/proposals/one-pipeline.md`): `6f96a75b` is the last commit where it
+runs, driver list included; this one, "Build connections and resolved signals
+as processes", is the last that still has its code.
+
+## 2026-12-24 - Bob (wiring): the evaluator is gone
+
+Only a removal: code that nothing called since `05a68312`, the tests that had
+only that code as their subject, and the `Lowering` tables that were filled and
+never read. `05a68312` is the last commit that has the code, `6f96a75b` the
+last where it runs; the RTL conversion can take it from there.
+
+## 2026-12-24 - Bob (wiring): connections take no delta cycle
+
+A port connected to a part of a signal or a conversion of it (`.a = b[3..0]`,
+`.a = signed<8>(b)`) got its value a delta after the signal, so a clock
+through `.clk = ck[3]` came later than the data it samples. VHDL has a port
+association in the update of the signal itself (NVC: `SOURCE_PORT` in
+`rt/model.c`). `sx_process_commit` now runs those processes, whole connections
+that are not shared and resolutions (`ProcessRegion::Wiring`) after it
+published the signals, each after those that write what it reads
+(`ir/wiring.rs` for the order, `llvm/emit/wiring.rs` for the code). The wires
+to run come from the commit's list of changes. `sx_settle` does the same.
+
+An expression, `.a = b + 1`, is a process and keeps its delta, as in VHDL. A
+loop of wiring runs as processes do, so the delta limit catches it. The new
+activation code 4, "run by the commit", raises the process ABI (24).
+
+All wires share one piece of code; what differs between them is in tables
+(`sx.wiring.*`). A new thing the commit must know of a wire goes there.

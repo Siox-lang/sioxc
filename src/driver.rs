@@ -480,10 +480,9 @@ fn report_stages(compilation: &siox::compiler::Compilation, emit: &Emit) {
     }
     if *emit == Emit::Ir && compilation.design.is_some() {
         eprintln!(
-            "== stage 6: lower == {} signal(s), {} driver(s), {} event block(s)",
+            "== stage 6: lower == {} signal(s), {} process(es)",
             compilation.stats.signals.unwrap_or(0),
-            compilation.stats.drivers.unwrap_or(0),
-            compilation.stats.event_blocks.unwrap_or(0)
+            compilation.stats.processes.unwrap_or(0)
         );
     }
 }

@@ -13,14 +13,14 @@
 //! where [`Design::stored`] says.
 //!
 //! A connection that converts, selects a part or computes keeps its process,
-//! as does a port whose own range must be checked.
+//! as does a port whose own range must be checked. See `wiring` for when
+//! those run.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    Design, LayoutDirection, ProcessAssignment, ProcessCfg, ProcessId, ProcessInstruction,
-    ProcessIr, ProcessRegion, ProcessSensitivity, ProcessSignalState, ProcessTerminator,
-    ProcessValueId, ProcessValueKind, SignalId,
+    Design, LayoutDirection, ProcessCfg, ProcessId, ProcessInstruction, ProcessIr, ProcessRegion,
+    ProcessSensitivity, ProcessSignalState, ProcessValueId, ProcessValueKind, SignalId,
 };
 
 impl Design {
@@ -49,7 +49,7 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
         .map(|item| item.span)
         .collect();
     for process in &design.process_ir.processes {
-        if process.region == ProcessRegion::Procedural && items.contains(&process.span) {
+        if items.contains(&process.span) {
             continue;
         }
         for instruction in process.blocks.iter().flat_map(|block| &block.instructions) {
@@ -66,48 +66,32 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
         }
     }
 
-    // Each process that is a connection, with what it copies: `(to, from)`.
-    let mut connections: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
+    // Each process that is a connection, with what it copies: `(to, from)`. A
+    // vector is shared with its companion of codes or not at all.
+    let mut connections: HashMap<usize, (u32, u32)> = HashMap::new();
     for (index, process) in design.process_ir.processes.iter().enumerate() {
-        let copies = copies(process, &design.process_ir).filter(|copies| {
-            (copies.iter()).all(|&(to, from)| writes[to as usize] == 1 && alike(design, to, from))
+        let coded = |signal: u32| design.meta_of.contains_key(&signal);
+        let copy = copy(process, &design.process_ir).filter(|&(to, from)| {
+            writes[to as usize] == 1 && alike(design, to, from) && coded(to) == coded(from)
         });
-        if let Some(copies) = copies {
-            connections.insert(index, copies);
+        if let Some(copy) = copy {
+            connections.insert(index, copy);
         }
     }
 
-    let owners: HashMap<u32, u32> = (design.meta_of.iter())
-        .map(|(&signal, &companion)| (companion, signal))
-        .collect();
     // An `inout` port shares its net from the start; its own signal is unused.
     let mut nets = std::mem::take(&mut design.connected);
     nets.retain(|&port, net| alike(design, port, *net));
-    let mut connected = loop {
-        let copies: HashMap<u32, u32> = connections.values().flatten().copied().collect();
-        // A vector and its companion of codes are shared together or not.
-        let together = |&(to, from): &(u32, u32)| {
-            let companions = (design.meta_of.get(&to), design.meta_of.get(&from));
-            let companion = match companions {
-                (None, None) => true,
-                (Some(to), Some(from)) => copies.get(to) == Some(from),
-                _ => false,
-            };
-            let owner = match (owners.get(&to), owners.get(&from)) {
-                (None, _) => true,
-                (Some(to), Some(from)) => copies.get(to) == Some(from),
-                (Some(_), None) => false,
-            };
-            companion && owner && source(&copies, to).is_some()
-        };
-        let before = connections.len();
-        connections.retain(|_, copies| copies.iter().all(together));
-        if connections.len() == before {
-            break (copies.keys())
-                .filter_map(|&to| Some((to, source(&copies, to)?)))
-                .collect::<HashMap<u32, u32>>();
+    let copies: HashMap<u32, u32> = connections.values().copied().collect();
+    connections.retain(|_, (to, _)| source(&copies, *to).is_some());
+    let mut connected = HashMap::new();
+    for &(to, _) in connections.values() {
+        let from = source(&copies, to).expect("a connection that comes back is not shared");
+        connected.insert(to, from);
+        if let (Some(&to), Some(&from)) = (design.meta_of.get(&to), design.meta_of.get(&from)) {
+            connected.insert(to, from);
         }
-    };
+    }
     for (port, net) in nets {
         let net = connected.get(&net).copied().unwrap_or(net);
         connected.insert(port, net);
@@ -135,7 +119,7 @@ fn source(copies: &HashMap<u32, u32>, signal: u32) -> Option<u32> {
 }
 
 /// Count a write of each signal the place `target` names.
-fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut [u32]) {
+pub(super) fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut [u32]) {
     match &ir.values[target.0 as usize].kind {
         ProcessValueKind::Signal { signals, .. } => {
             for signal in signals {
@@ -155,42 +139,25 @@ fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut [u32]) {
     }
 }
 
-/// What `process` copies, `(to, from)`, if it does nothing else than copy
-/// whole signals.
-fn copies(process: &ProcessCfg, ir: &ProcessIr) -> Option<Vec<(u32, u32)>> {
+/// What `process` copies, `(to, from)`, if it is a connection of a whole
+/// signal to a whole signal.
+fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<(u32, u32)> {
     let [block] = process.blocks.as_slice() else {
         return None;
     };
-    if process.region != ProcessRegion::Combinational
-        || !matches!(
-            block.terminator,
-            ProcessTerminator::Return { value: None, .. }
-        )
-    {
+    let [ProcessInstruction::Assign { target, value, .. }] = block.instructions.as_slice() else {
         return None;
-    }
+    };
     let whole = |value: ProcessValueId| match &ir.values[value.0 as usize].kind {
-        ProcessValueKind::Signal {
-            signals,
-            state: ProcessSignalState::Current,
-        } => match signals.as_slice() {
+        ProcessValueKind::Signal { signals, .. } => match signals.as_slice() {
             [signal] => Some(signal.0),
             _ => None,
         },
         _ => None,
     };
-    let copies = (block.instructions.iter())
-        .map(|instruction| match instruction {
-            ProcessInstruction::Assign {
-                semantics: ProcessAssignment::StagedSignal,
-                target,
-                value,
-                ..
-            } => Some((whole(*target)?, whole(*value)?)),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!copies.is_empty()).then_some(copies)
+    (process.region == ProcessRegion::Wiring)
+        .then(|| Some((whole(*target)?, whole(*value)?)))
+        .flatten()
 }
 
 /// Whether the value of `from` is one of `to` as it is stored, with nothing
@@ -217,12 +184,13 @@ fn redirect(design: &mut Design) {
     let ir = &mut design.process_ir;
     ir.value_layouts.resize(ir.values.len(), None);
     for (value, layout) in ir.values.iter_mut().zip(&mut ir.value_layouts) {
-        let ProcessValueKind::Signal { signals, .. } = &mut value.kind else {
+        let ProcessValueKind::Signal { signals, state } = &mut value.kind else {
             continue;
         };
-        // A port's elements keep the labels the port gives them.
+        // A port's elements keep the labels the port gives them. An event is
+        // a `Bool`, whatever the port is.
         if let ([signal], None) = (signals.as_slice(), &layout) {
-            if connected.contains_key(&signal.0) {
+            if *state != ProcessSignalState::Event && connected.contains_key(&signal.0) {
                 let path = &design.signals[signal.0 as usize].path;
                 *layout = design.source_layouts.get(path).cloned();
             }

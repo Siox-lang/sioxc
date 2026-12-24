@@ -495,7 +495,10 @@ pub(super) fn process_packed_meta_supported(
         } => match operation {
             // Each operand in its own layout: a narrower one zero-extends,
             // as in hardware (#322).
-            ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor => {
+            ProcessBinaryOp::And
+            | ProcessBinaryOp::Or
+            | ProcessBinaryOp::Xor
+            | ProcessBinaryOp::Resolve => {
                 packed_arithmetic_operand_layout(design, layout, *left).is_some_and(|left_layout| {
                     process_packed_meta_supported(design, *left, &left_layout, supported)
                 }) && packed_arithmetic_operand_layout(design, layout, *right).is_some_and(

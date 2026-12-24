@@ -106,7 +106,7 @@ impl<'ctx> Words<'ctx> {
                 count,
             } => {
                 let i32 = index.get_type();
-                let signal = i32.const_int(u64::from(signal.0), false);
+                let signal = signal_operand(builder, signal);
                 // A run-time word of a signal of whole words, at its address.
                 if let Some(at) = at.filter(|_| {
                     index.get_zero_extended_constant().is_none() && super::super::whole_words(width)
@@ -191,6 +191,7 @@ impl<'ctx> Words<'ctx> {
 /// bits in `layout`, its own: read from its state in memory.
 pub(super) fn memory_words<'ctx>(
     module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
     design: &Design,
     value: ProcessValueId,
     layout: &SourceLayout,
@@ -210,7 +211,7 @@ pub(super) fn memory_words<'ctx>(
         return None;
     }
     Some(Words::Memory {
-        pointer: module.get_global(&name)?.as_pointer_value(),
+        pointer: state_slot(module, builder, &name)?.0,
         count: super::super::words_for(width),
     })
 }
@@ -1647,9 +1648,8 @@ fn only_predecessor(
 /// Whether the process being built has staged `value` as all of `signal`
 /// already, on its one way here, with nothing else staged into it or called
 /// since.
-fn staged_already(builder: &Builder<'_>, signal: SignalId, value: IntValue<'_>) -> bool {
-    let whole = format!("sx.process.stage.{}", signal.0);
-    let suffix = format!(".{}", signal.0);
+fn staged_already(builder: &Builder<'_>, signal: IntValue<'_>, value: IntValue<'_>) -> bool {
+    let whole = format!("sx.process.stage.i{}", value.get_type().get_bit_width());
     let mut block = builder.get_insert_block();
     let mut instruction = block.and_then(|block| block.get_last_instruction());
     let mut blocks = PATCH_DEPTH;
@@ -1685,14 +1685,15 @@ fn staged_already(builder: &Builder<'_>, signal: SignalId, value: IntValue<'_>) 
         let Some(callee) = callee else {
             return false;
         };
-        if callee == whole {
-            return operand_value(at, 0)
-                .is_some_and(|staged| staged.is_int_value() && staged.into_int_value() == value);
+        let same = callee.starts_with("sx.process.stage.")
+            && operand_value(at, 0).is_some_and(|staged| staged.into_int_value() == signal);
+        if callee == whole && same {
+            return operand_value(at, 1).is_some_and(|staged| staged.into_int_value() == value);
         }
         let harmless = callee.starts_with("llvm.")
             || callee.starts_with("sx.process.read")
             || callee == "sx_read_word"
-            || (callee.starts_with("sx.process.stage.") && !callee.ends_with(&suffix));
+            || (callee.starts_with("sx.process.stage.") && !same);
         if !harmless {
             return false;
         }
@@ -1711,21 +1712,23 @@ pub(super) fn stage_signal_value<'ctx>(
 ) -> Option<()> {
     // The words are lanes as memory holds them, the low one first only on a
     // little-endian target.
+    let width = value.get_type().get_bit_width();
     let by_word = module
-        .get_function(&format!("sx.process.stage.word.{}", signal.0))
+        .get_function(&format!("sx.process.stage.word.i{width}"))
         .filter(|_| cfg!(target_endian = "little"));
     let patched = by_word.and_then(|stage| Some((stage, patched(builder, value, PATCH_DEPTH)?)));
     let Some((stage_word, patched)) = patched else {
         return stage_signal(module, builder, signal, value);
     };
+    let operand = signal_operand(builder, signal);
     // Written whole first (`y = a; y[i] = v;`), it is staged already.
     let rest = reassembled(plain(patched.rest));
-    if !staged_already(builder, signal, rest) {
+    if !staged_already(builder, operand, rest) {
         stage_signal(module, builder, signal, rest)?;
     }
     for (lane, word) in patched.words {
         builder
-            .build_call(stage_word, &[lane.into(), word.into()], "")
+            .build_call(stage_word, &[operand.into(), lane.into(), word.into()], "")
             .ok()?;
     }
     Some(())

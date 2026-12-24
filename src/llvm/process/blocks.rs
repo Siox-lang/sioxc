@@ -317,12 +317,14 @@ pub(super) const INVALID_BLOCK: &std::ffi::CStr = c"invalid";
 pub(in crate::llvm) fn reject_unlowered_returns(
     module: &Module<'_>,
     design: &Design,
+    bodies: &SharedBodies,
     sources: Option<&siox::diag::SourceMap>,
 ) -> Result<(), String> {
     use inkwell::values::{InstructionOpcode, Operand};
     for process in &design.process_ir.processes {
-        let Some(dispatch) = module
-            .get_function(&format!("sx.process.{}", process.id.0))
+        let Some(dispatch) = bodies
+            .body_name(process.id)
+            .and_then(|name| module.get_function(&name))
             .and_then(|function| function.get_first_basic_block())
         else {
             continue;

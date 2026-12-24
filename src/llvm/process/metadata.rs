@@ -356,7 +356,10 @@ pub(super) fn emit_wave_metadata<'ctx>(
     let mut companion_fields = Vec::with_capacity(visible.len());
     let mut signal_scopes = Vec::with_capacity(visible.len());
     let mut signal_names = Vec::with_capacity(visible.len());
-    let mut symbol_offsets = Vec::with_capacity(visible.len() + 1);
+    // Each signal names its list of symbols, one for all signals of an enum.
+    let mut signal_symbols = Vec::with_capacity(visible.len());
+    let mut symbol_lists: HashMap<Vec<(u64, String)>, u32> = HashMap::new();
+    let mut symbol_offsets = vec![0];
     let mut symbol_values = Vec::new();
     let mut symbol_texts = Vec::new();
     for &(item, signal, _) in &visible {
@@ -390,7 +393,6 @@ pub(super) fn emit_wave_metadata<'ctx>(
         };
         companions.push(companion.unwrap_or(u32::MAX));
         companion_fields.push(codes.unwrap_or(u32::MAX));
-        symbol_offsets.push(symbol_values.len() as u32);
 
         let (kind, symbols) = if signal.real || leaf.is_some_and(|leaf| leaf.real) {
             (1, Vec::new())
@@ -416,12 +418,16 @@ pub(super) fn emit_wave_metadata<'ctx>(
             (0, Vec::new())
         };
         kinds.push(kind);
-        for (value, text) in symbols {
-            symbol_values.push(value);
-            symbol_texts.push(text);
-        }
+        let next = symbol_lists.len() as u32;
+        signal_symbols.push(*symbol_lists.entry(symbols).or_insert_with_key(|symbols| {
+            for (value, text) in symbols {
+                symbol_values.push(*value);
+                symbol_texts.push(text.clone());
+            }
+            symbol_offsets.push(symbol_values.len() as u32);
+            next
+        }));
     }
-    symbol_offsets.push(symbol_values.len() as u32);
 
     u32_global(
         context,
@@ -467,6 +473,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
         "sx.wave.signal",
         &signal_names,
     );
+    u32_table(context, module, "sx_wave_signal_symbols", &signal_symbols);
     u32_table(context, module, "sx_wave_symbol_offsets", &symbol_offsets);
     u64_table(context, module, "sx_wave_symbol_values", &symbol_values);
     string_table(
@@ -729,7 +736,8 @@ pub(super) fn emit_source_locations<'ctx>(
 /// All lists use offset + flattened-value tables, avoiding generated symbols
 /// whose shape changes per test. Process sensitivity kinds are encoded as
 /// `0 = signal` and `1 = persistent storage`; process activation is `0 = once
-/// at time zero`, `1 = reactive`, `2 = reset initialization`. The counts make the sentinel elements of
+/// at time zero`, `1 = reactive`, `2 = reset initialization`, `4 =
+/// wiring`, which the commit runs. The counts make the sentinel elements of
 /// logically empty arrays unobservable.
 pub(in crate::llvm) fn emit_metadata<'ctx>(
     context: &'ctx Context,
@@ -737,12 +745,21 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     design: &Design,
     sources: Option<&siox::diag::SourceMap>,
     facts: &HardwareValueFacts,
+    bodies: &SharedBodies,
     debug: Option<&DebugInfo<'ctx, '_>>,
 ) {
     let process_ir = &design.process_ir;
+    let wired: std::collections::HashSet<_> = facts.wiring.all().collect();
     let supported_values = &facts.supported;
     let activity_values = &facts.activity_sensitive;
-    emit_state_helpers(context, module, design, supported_values, activity_values);
+    emit_state_helpers(
+        context,
+        module,
+        design,
+        bodies,
+        supported_values,
+        activity_values,
+    );
     emit_wave_metadata(context, module, design);
     emit_source_locations(context, module, design, sources);
     emit_companion_layout(context, module);
@@ -769,6 +786,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         context,
         module,
         design,
+        bodies,
         supported_values,
         activity_values,
         debug,
@@ -814,6 +832,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         .processes
         .iter()
         .map(|process| match process.activation {
+            _ if wired.contains(&process.id) => 4,
             ProcessActivation::Initialization => 2,
             ProcessActivation::TimeZero => 0,
             ProcessActivation::Reactive { .. } => 1,
@@ -829,6 +848,9 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };
+        if wired.contains(&process.id) {
+            continue;
+        }
         for item in sensitivity {
             waiting[source(item)].push(waiter);
         }

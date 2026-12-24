@@ -34,7 +34,10 @@ struct Facts {
 /// the companions of the signals it is woken by.
 pub(crate) fn settle_procedural_companions(design: &mut Design) {
     let written: HashSet<u32> = (design.procedural_items.iter())
-        .flat_map(|item| item.writes.iter().chain(&item.registers))
+        .flat_map(|item| {
+            let driven = item.contributions.iter().map(|(_, driven)| driven);
+            item.writes.iter().chain(&item.registers).chain(driven)
+        })
         .map(|signal| signal.0)
         .collect();
     let candidates: HashSet<u32> = (written.iter().copied())
@@ -249,6 +252,11 @@ fn process_facts(
                 matches!(ty, Some(Ty::Named(..))) && words.len() == 1 && codes.contains(&words[0])
             }
             ProcessValueKind::Default => !plain(ty),
+            // A `0` and a `1` drive an `X` together.
+            ProcessValueKind::Binary {
+                operation: super::process::ProcessBinaryOp::Resolve,
+                ..
+            } => true,
             // What a call, a table or the host gives is not looked into.
             ProcessValueKind::Call { .. }
             | ProcessValueKind::HostCall { .. }

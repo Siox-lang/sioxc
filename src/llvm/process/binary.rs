@@ -848,6 +848,7 @@ pub(super) fn process_binary<'ctx>(
         | ProcessBinaryOp::FloatLe
         | ProcessBinaryOp::FloatGt
         | ProcessBinaryOp::FloatGe
+        | ProcessBinaryOp::Resolve
         | ProcessBinaryOp::Custom(_) => return None,
     };
     fit(builder, result, result_width)
@@ -1113,7 +1114,7 @@ pub(super) fn dynamic_index_region<'ctx>(
     });
     // So is one of a wide local or storage, from memory.
     let words = signal.or_else(|| {
-        memory_words(module, design, base, layout, base_width).filter(|_| {
+        memory_words(module, builder, design, base, layout, base_width).filter(|_| {
             base_width > NARROW_BITS
                 && element_width <= super::super::ABI_WORD_BITS
                 && cache.debug.is_none()

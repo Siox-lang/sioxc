@@ -120,26 +120,31 @@ fn processes_waiting_for_a_condition_wake() {
 /// commit tests the flags of a block of signals together.
 #[test]
 fn a_commit_tests_blocks_of_signals() {
-    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(SourceInput::memory("wakeup.siox", design(150)), Emit::Ir),
-    );
-    assert!(
-        compilation.succeeded(),
-        "{}",
-        compilation.render_diagnostics()
-    );
-    let design = compilation.design.expect("digital IR");
-    let ir = siox::llvm::emit_module_ir(&design).unwrap();
-    let start = ir.find("define i8 @sx_process_commit()").unwrap();
-    let commit = &ir[start..start + ir[start..].find("\n}").unwrap()];
-    let blocks = commit
+    let emitted = |count| {
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(SourceInput::memory("wakeup.siox", design(count)), Emit::Ir),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        siox::llvm::emit_module_ir(&compilation.design.expect("digital IR")).unwrap()
+    };
+    let commit = |ir: &str| {
+        let start = ir.find("define i8 @sx_process_commit()").unwrap();
+        ir[start..start + ir[start..].find("\n}").unwrap()].to_string()
+    };
+    let ir = emitted(150);
+    let commit_all = commit(&ir);
+    let blocks = commit_all
         .lines()
-        .filter(|line| line.contains("%process.block.flags") && line.contains(" load "))
+        .filter(|line| line.contains("load <64 x i8>, ptr"))
         .count();
-    assert!(
-        blocks > 1 && blocks <= design.signals.len().div_ceil(64),
-        "{blocks} blocks for {} signals",
-        design.signals.len()
-    );
+    assert_eq!(blocks, 1, "one loop over the blocks:\n{commit_all}");
+    // The loop and what commits a signal are written once, however many
+    // signals there are.
+    let few = commit(&emitted(3));
+    assert_eq!(few.lines().count(), commit_all.lines().count());
     assert!(ir.contains("@sx_process_waiters = constant"));
 }

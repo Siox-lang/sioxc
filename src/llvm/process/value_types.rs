@@ -38,9 +38,6 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) elementwise: HashMap<(ProcessValueId, SourceLayout), Elementwise<ElementInput>>,
     pub(super) activity_sensitive: &'checks [bool],
     pub(super) meta_free: &'checks [bool],
-    /// The value is one the IR wrote plane by plane, as for a signal: an
-    /// operation on a vector is that operation on its bits.
-    pub(super) plain_planes: bool,
     pub(super) debug: Option<&'checks DebugInfo<'ctx, 'checks>>,
     /// Runtime-owned inspection views belong to the current test root.
     pub(super) debug_root: Option<u32>,
@@ -143,7 +140,6 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             elementwise: HashMap::new(),
             activity_sensitive,
             meta_free,
-            plain_planes: false,
             debug: None,
             debug_root: None,
             value_frames: Vec::new(),
