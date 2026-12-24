@@ -14,6 +14,7 @@ src/ir/design.rs:LogicEncoding.unary_ops | symbol | operator symbols select elab
 src/ir/design.rs:ProceduralItem.parameters | state | the selected instance's evaluated parameters, copied from Lowering.cur_env
 src/ir/functions.rs:FunctionIndex.blanket_array_operators | symbol | array operator symbols retain arity and resolved element trait requirements
 src/ir/functions.rs:FunctionIndex.namesakes | output | tells apart serialized layout names; selects no declaration
+src/ir/functions.rs:FunctionIndex.shrinking | symbol | whether any function of a called name may shorten an array: adds a copy, selects no declaration
 src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and child names already allocated by elaboration
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization

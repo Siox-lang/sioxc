@@ -412,7 +412,8 @@ fn normalize_value(
                         .iter()
                         .any(|value| has_call(*value, context))
                 {
-                    lowered = capture_process_operand(lowered, context, process, *block);
+                    let later = &dependencies[index + 1..];
+                    lowered = capture_before(lowered, later, context, process, *block);
                 }
                 operands.push(lowered);
                 // Snapshots of mutable reads are evaluation boundaries, not
@@ -956,7 +957,11 @@ pub(super) fn inline_call_once(
                 ProcessValueKind::Call { .. }
             ) && process_value_type(base, context).is_none();
             let base = if pending {
-                normalize_value(base, false, block, process, context, memo)?
+                let value = normalize_value(base, false, block, process, context, memo)?;
+                match context.functions.shrinks_arrays_named(&field) {
+                    true => elements::own_result(base, value, process, *block, context),
+                    false => value,
+                }
             } else {
                 base
             };
@@ -1015,6 +1020,7 @@ pub(super) fn inline_call_once(
         && function.params.iter().any(|parameter| parameter.is_self) == receiver.is_some();
     let mut arguments = std::borrow::Cow::Borrowed(arguments);
     let mut receiver = receiver;
+    let shrinks = context.functions.shrinks_arrays_named(&function.name.text);
     let expand = std::mem::take(&mut context.building_body);
     let only_body = context.only_body.take();
     if only_body.is_some_and(|procedure| procedure != function.span) {
@@ -1029,7 +1035,15 @@ pub(super) fn inline_call_once(
         let count = receiver.iter().len();
         let mut operands: Vec<_> = receiver.into_iter().chain(arguments.to_vec()).collect();
         for index in 0..operands.len() {
-            let value = normalize_value(operands[index], true, block, process, context, memo)?;
+            let from = operands[index];
+            let mut value = normalize_value(from, true, block, process, context, memo)?;
+            if shrinks {
+                value = elements::own_result(from, value, process, *block, context);
+            }
+            let parameter = index.checked_sub(count).and_then(|at| parameters.get(at));
+            if let Some(parameter) = parameter {
+                value = empty_array(function, parameter, value, receiver, process, context);
+            }
             let later = (index + 1..operands.len()).any(|next| has_call(operands[next], context));
             operands[index] = match later {
                 true => capture_call_argument(value, context, process, *block),
@@ -1088,7 +1102,11 @@ pub(super) fn inline_call_once(
     }
     let receiver = match receiver {
         Some(receiver) => {
-            let receiver = normalize_value(receiver, true, block, process, context, memo)?;
+            let from = receiver;
+            let mut receiver = normalize_value(from, true, block, process, context, memo)?;
+            if shrinks {
+                receiver = elements::own_result(from, receiver, process, *block, context);
+            }
             Some(capture_call_argument(receiver, context, process, *block))
         }
         None => None,
@@ -1103,7 +1121,10 @@ pub(super) fn inline_call_once(
     let mut lowered_arguments = std::borrow::Cow::Borrowed(arguments);
     for (position, (parameter, original)) in parameters.iter().zip(arguments).enumerate() {
         let definition = context.resolved.declared(parameter.name.as_ref()?.span)?;
-        let argument = normalize_value(*original, true, block, process, context, memo)?;
+        let mut argument = normalize_value(*original, true, block, process, context, memo)?;
+        if shrinks {
+            argument = elements::own_result(*original, argument, process, *block, context);
+        }
         // `key: K` of a `BTreeMap<String, integer>`: the receiver binds `K`
         // to `String`, so fixed text (`m.insert("b", 2)`) is stored as one.
         let converted =
@@ -2109,6 +2130,37 @@ pub(super) fn length_generics(
     bound
 }
 
+/// `argument` as a runtime array when it is `[]`, which has no element type of
+/// its own: the one `parameter` has, itself or as the type parameter that the
+/// receiver binds to an array.
+fn empty_array(
+    function: &ast::FnDecl,
+    parameter: &ast::FnParam,
+    argument: ProcessValueId,
+    receiver: Option<ProcessValueId>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let kind = &context.process_ir.values[argument.0 as usize].kind;
+    if !matches!(kind, ProcessValueKind::Array(elements) if elements.is_empty()) {
+        return argument;
+    }
+    let written = parameter.ty.as_ref();
+    let bound = match written {
+        Some(ast::Type::Path(path)) => receiver.and_then(|receiver| {
+            receiver_type_argument(receiver, path, function, process, context)
+        }),
+        _ => None,
+    };
+    let ty = bound
+        .or_else(|| process_declared_type(written?, context))
+        .map(|ty| match runtime_vec_element(&ty, context.resolved) {
+            Some(element) => runtime_array_of(element),
+            None => ty,
+        });
+    runtime_array_copy(argument, ty.as_ref(), context)
+}
+
 /// `argument` as a runtime string when `parameter` is written as a type
 /// parameter the receiver binds to `String` and the argument is fixed text.
 pub(super) fn text_for_string_parameter(
@@ -2125,6 +2177,7 @@ pub(super) fn text_for_string_parameter(
         family: None,
         low: 0,
     };
+    let argument = empty_array(function, parameter, argument, receiver, process, context);
     let Some(ast::Type::Path(path)) = parameter.ty.as_ref() else {
         return argument;
     };

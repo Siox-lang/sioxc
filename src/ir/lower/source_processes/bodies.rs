@@ -715,7 +715,9 @@ fn stores(first: usize, ir: &ProcessIr) -> bool {
         matches!(
             value.kind,
             ProcessValueKind::HostCall {
-                operation: ProcessHostValueOp::ArrayStore | ProcessHostValueOp::ArrayPush,
+                operation: ProcessHostValueOp::ArrayStore
+                    | ProcessHostValueOp::ArrayPush
+                    | ProcessHostValueOp::ArrayResize,
                 ..
             }
         )
@@ -791,8 +793,9 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArrayCopy
                         | ProcessHostValueOp::ArrayPush
+                        | ProcessHostValueOp::ArrayResize
                         | ProcessHostValueOp::ArraySlice
-                        | ProcessHostValueOp::ArrayInRange
+                        | ProcessHostValueOp::ArrayWalk
                         | ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayText
                 ) =>

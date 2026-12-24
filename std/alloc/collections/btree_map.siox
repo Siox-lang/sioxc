@@ -103,13 +103,10 @@ pub struct BTreeMapIter<K, V> {
 impl<K, V> Iterator for BTreeMapIter<K, V> {
     type Item = (K, V);
 
-    fn done() -> Bool {
-        return self.at >= self.keys::length;
-    }
-
-    fn next() -> (K, V) {
+    fn next() -> Option<(K, V)> {
+        if self.at >= self.keys::length { return None; }
         self.at = self.at + 1;
-        return (self.keys[self.at - 1], self.values[self.at - 1]);
+        return Some((self.keys[self.at - 1], self.values[self.at - 1]));
     }
 }
 

@@ -1794,3 +1794,10 @@ process before the call. `lower_tuples` also splits the comparison of
 `assert_eq!` and turns `write!` on a `String` into an assignment. The process
 ABI is 25. Fixed on the way: the text of an enum value evaluated every
 variant's text, and names a `match` arm binds and assigns shared one span.
+
+## 2026-12-24 - Bob (vec): `Vec` over store intrinsics, `next()` returning `Option`
+
+Touching `core/intrinsics.siox`, `core/ops.siox` (`Iterator`), `std/alloc/vec.siox`
+(`push`, `pop`, `truncate`, `clear`, `VecIter`), the collections' iterators, the
+runtime array of `runtime/process.c`, and its lowering (`lower_call`,
+`lower_iterator_for`, `ranges.rs`). Process ABI: 25.

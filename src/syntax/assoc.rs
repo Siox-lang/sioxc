@@ -130,6 +130,9 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             if named.is_empty() {
                 continue;
             }
+            implementation.associated = (names.iter())
+                .filter_map(|(name, ident)| Some((ident.clone(), named.get(name)?.clone())))
+                .collect();
             if let (Some(path), Type::Path(target)) =
                 (&implementation.trait_, &implementation.target)
             {
@@ -150,6 +153,21 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
                 }
             }
             impls.insert((m, i), named);
+        }
+    }
+    // `Option<Self::Item>` in a trait's own signatures.
+    for item in modules.iter_mut().flat_map(|module| &mut module.items) {
+        let Item::Trait(declaration) = item else {
+            continue;
+        };
+        let names: Vec<String> = (declaration.types.iter())
+            .map(|name| name.text.clone())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        for function in &mut declaration.items {
+            crate::syntax::walk::visit_fn(function, &mut OwnProjections(&names));
         }
     }
     // `S::Nope` of `fn f<S: Source>`: `Source` declares no `Nope` (#901).
@@ -396,6 +414,17 @@ fn own(named: &HashMap<String, Type>) -> HashMap<String, Type> {
         .collect()
 }
 
+/// `ty` of a trait's signature with the types `implementation` names for
+/// `Self::Item`.
+pub(crate) fn implemented(ty: &Type, implementation: &ImplDecl) -> Type {
+    let named = (implementation.associated.iter())
+        .map(|(name, ty)| (format!("Self::{}", name.text), ty.clone()))
+        .collect();
+    let mut ty = ty.clone();
+    replace(&mut ty, &named);
+    ty
+}
+
 /// The projections in `named` throughout an item.
 fn item_types(item: &mut Item, named: &HashMap<String, Type>) {
     match item {
@@ -592,6 +621,52 @@ fn argument_types(argument: &mut GenericArg, named: &HashMap<String, Type>) {
     }
 }
 
+/// Makes each argument that `projects` an associated type (`Option<S::Item>`)
+/// a type: the parser reads a path there as an expression.
+fn projected_arguments(ty: &mut Type, projects: impl Fn(&str, &str) -> bool) {
+    let Type::Generic { args, .. } = ty else {
+        return;
+    };
+    for argument in args {
+        let path = match argument {
+            GenericArg::Positional(Expr::Path(path)) => path,
+            GenericArg::Named {
+                value: Expr::Path(path),
+                ..
+            } => path,
+            _ => continue,
+        };
+        let [head, name] = path.segments.as_slice() else {
+            continue;
+        };
+        if projects(&head.text, &name.text) {
+            let ty = Type::Path(path.clone());
+            *argument = match argument {
+                GenericArg::Named { name, .. } => GenericArg::NamedType {
+                    name: name.clone(),
+                    ty,
+                },
+                _ => GenericArg::PositionalType(ty),
+            };
+        }
+    }
+}
+
+/// [`projected_arguments`] of `Self`, in a trait that declares these names.
+struct OwnProjections<'a>(&'a [String]);
+
+impl crate::syntax::walk::Visit for OwnProjections<'_> {
+    fn expr(&mut self, _: &mut Expr) -> bool {
+        true
+    }
+
+    fn ty(&mut self, ty: &mut Type) {
+        projected_arguments(ty, |head, name| {
+            head == "Self" && self.0.iter().any(|declared| declared == name)
+        });
+    }
+}
+
 /// Reports `S::Nope` where `S`'s trait bound declares no `Nope` (#901).
 struct UndeclaredProjections<'a> {
     /// Each bounded parameter's trait and associated types.
@@ -605,6 +680,10 @@ impl crate::syntax::walk::Visit for UndeclaredProjections<'_> {
     }
 
     fn ty(&mut self, ty: &mut Type) {
+        projected_arguments(ty, |head, name| {
+            let bound = self.bounds.get(head);
+            bound.is_some_and(|(_, names)| names.iter().any(|declared| declared == name))
+        });
         let Type::Path(path) = ty else {
             return;
         };

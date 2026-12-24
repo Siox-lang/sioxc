@@ -586,7 +586,7 @@ impl<'a> Checker<'a> {
                         Ty::Error => Ty::Error,
                         // `for x in q`: an `IntoIterator` (a std collection,
                         // a `Range` value) or an `Iterator` yields its
-                        // `next()`'s type. Lowering reads the iterator type at
+                        // `next()`'s items. Lowering reads the iterator type at
                         // the loop and the item type at the variable.
                         iterable if self.iteration(&iterable).is_some() => {
                             let (iterator, item) =
@@ -1325,7 +1325,7 @@ impl Checker<'_> {
 impl Checker<'_> {
     /// `for x in value` over a non-array `ty`: the iterator it gives
     /// (`into_iter()`'s type, or `ty` itself when it is an `Iterator`) and
-    /// the item that iterator's `next()` returns.
+    /// the item of the `Option` that iterator's `next()` returns.
     pub(super) fn iteration(&self, ty: &Ty) -> Option<(Ty, Ty)> {
         if !matches!(ty, Ty::Named(..)) {
             return None;
@@ -1342,7 +1342,15 @@ impl Checker<'_> {
         } else {
             return None;
         };
-        let item = returns(&iterator, "next")?;
+        // `next()` returns an `Option` of the item, as the trait demands; the
+        // impl's own check reports another.
+        let item = match returns(&iterator, "next")? {
+            Ty::Named(_, Some(arguments)) => match arguments.as_ref() {
+                [(_, TypeArgument::Type(item))] => item.clone(),
+                _ => Ty::Error,
+            },
+            _ => Ty::Error,
+        };
         Some((iterator, item))
     }
 }

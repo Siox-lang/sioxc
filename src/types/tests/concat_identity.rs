@@ -27,35 +27,14 @@ fn concatenation_uses_selected_family_element_without_logic_name_fallback() {
     ];
     for _ in 0..2 {
         let mut sink = DiagnosticSink::new();
-        let modules = sources
-            .iter()
+        let core = [include_str!("../../../core/attrs.siox"), super::CORE_OPS];
+        let modules = (sources.iter().chain(&core))
             .enumerate()
             .map(|(index, source)| {
                 crate::syntax::parse_module(FileId(index as u32), source, &mut sink)
             })
             .collect();
         let mut modules = with_core(modules, &mut sink);
-        let file = FileId(
-            modules
-                .iter()
-                .map(|module| module.span.file.0)
-                .max()
-                .unwrap()
-                + 1,
-        );
-        for (index, source) in [
-            include_str!("../../../core/attrs.siox"),
-            include_str!("../../../core/ops.siox"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            modules.push(crate::syntax::parse_module(
-                FileId(file.0 + index as u32),
-                source,
-                &mut sink,
-            ));
-        }
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
         crate::resolve::attributes::attach(&mut modules, &resolved, &mut sink);

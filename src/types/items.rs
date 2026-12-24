@@ -186,7 +186,7 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
-                for function in fns {
+                for function in fns.iter().filter(|_| abi != "intrinsic") {
                     self.check_extern_c_signature(function);
                 }
             }

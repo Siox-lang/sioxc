@@ -1905,6 +1905,8 @@ impl<'a> Resolver<'a> {
                     continue;
                 };
                 let name = &trait_.name.text;
+                let role =
+                    (self.out.declared(trait_.name.span)).and_then(|id| self.out.lang_of(id));
                 if let Err(error) = declarations.arguments(&trait_.params, &im.trait_args) {
                     use declarations::ArgumentError;
                     let (message, span, parameter) = match error {
@@ -1958,14 +1960,21 @@ impl<'a> Resolver<'a> {
                     let method = &f.name.text;
                     let Some(declared) = trait_.items.iter().find(|d| d.name.text == *method)
                     else {
-                        self.sink.emit(
-                            Diagnostic::error(format!(
-                                "`{method}` is not a method of trait `{name}`"
-                            ))
-                            .with_code(codes::TYPE_MISMATCH)
-                            .at(f.name.span)
-                            .label(trait_.name.span, "trait declared here"),
-                        );
+                        let error = Diagnostic::error(format!(
+                            "`{method}` is not a method of trait `{name}`"
+                        ))
+                        .with_code(codes::TYPE_MISMATCH)
+                        .at(f.name.span)
+                        .label(trait_.name.span, "trait declared here");
+                        // Until 2026-12-24 an iterator had `done()` as well.
+                        let ends = method == "done" && role == Some("iterator");
+                        self.sink.emit(match ends {
+                            true => error.help(
+                                "an iterator ends when `next()` returns `None`: write \
+                                 `fn next() -> Option<..>` and leave `done()` out",
+                            ),
+                            false => error,
+                        });
                         continue;
                     };
                     let problem = if receiver(declared) != receiver(f) {

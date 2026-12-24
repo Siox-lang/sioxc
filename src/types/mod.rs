@@ -113,7 +113,7 @@ impl Ty {
     }
 
     /// An aggregate may retain known components after another component failed.
-    fn contains_error(&self) -> bool {
+    pub(crate) fn contains_error(&self) -> bool {
         match self {
             Self::Error => true,
             Self::Array { elem, .. } => elem.contains_error(),

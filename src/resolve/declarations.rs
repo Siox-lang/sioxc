@@ -393,6 +393,18 @@ impl<'a> DeclarationIndex<'a> {
         false
     }
 
+    /// Every free and foreign function.
+    pub(crate) fn functions(&self) -> impl Iterator<Item = &'a FnDecl> + '_ {
+        self.declarations
+            .values()
+            .filter_map(|declaration| match declaration {
+                Declaration::Function(function) | Declaration::ModuleFunction(function) => {
+                    Some(*function)
+                }
+                _ => None,
+            })
+    }
+
     pub(crate) fn structures(&self) -> impl Iterator<Item = (DefId, &'a StructDecl)> + '_ {
         self.declarations
             .iter()
