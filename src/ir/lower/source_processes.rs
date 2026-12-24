@@ -1848,7 +1848,11 @@ impl<'a> Procedures<'a> {
                     &mut self.context(design, &mut process_ir, &root_path, &item.parameters),
                 );
                 process.activation = ProcessActivation::Reactive {
-                    sensitivity: procedural_sensitivity(&process, &process_ir, design),
+                    sensitivity: crate::ir::sensitivity::of_blocks(
+                        &process.blocks,
+                        &process_ir,
+                        &design.meta_of,
+                    ),
                 };
                 process_ir.processes.push(process);
                 test_processes.push(id);
@@ -2108,7 +2112,11 @@ pub(crate) fn finish_items(
         redirect_contributions(&mut process, &item.contributions, process_ir);
         start_neutral(&mut process, &item.neutral, design, process_ir);
         process.activation = ProcessActivation::Reactive {
-            sensitivity: procedural_sensitivity(&process, process_ir, design),
+            sensitivity: crate::ir::sensitivity::of_blocks(
+                &process.blocks,
+                process_ir,
+                &design.meta_of,
+            ),
         };
         process_ir.processes[at] = process;
     }
@@ -22077,84 +22085,6 @@ fn instance_at(
     hierarchy.roots.iter().find_map(|&root| {
         find(hierarchy, root, &hierarchy.root_path(root), path).map(|id| (root, id))
     })
-}
-
-/// Every signal a procedural CFG reads, as a hardware process is sensitive
-/// to, and every storage of a test: the values its instructions and branches use, written places aside.
-fn procedural_sensitivity(
-    process: &ProcessCfg,
-    ir: &ProcessIr,
-    design: &Design,
-) -> Vec<ProcessSensitivity> {
-    // What selects the place a write goes to is read: `addr` of `mem[addr]`.
-    fn place_reads(place: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<ProcessValueId>) {
-        match ir.values.get(place.0 as usize).map(|value| &value.kind) {
-            Some(ProcessValueKind::Index { base, index }) => {
-                roots.push(*index);
-                place_reads(*base, ir, roots);
-            }
-            Some(ProcessValueKind::Field { base, .. }) => place_reads(*base, ir, roots),
-            Some(ProcessValueKind::PackedSlice { base, .. }) => place_reads(*base, ir, roots),
-            Some(ProcessValueKind::Concat(parts)) => {
-                for part in parts {
-                    place_reads(*part, ir, roots);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut roots = Vec::new();
-    for block in &process.blocks {
-        for instruction in &block.instructions {
-            match instruction {
-                ProcessInstruction::Declare {
-                    initializer: Some(value),
-                    ..
-                } => roots.push(*value),
-                ProcessInstruction::Assign { target, value, .. } => {
-                    roots.push(*value);
-                    place_reads(*target, ir, &mut roots);
-                }
-                ProcessInstruction::Schedule {
-                    target,
-                    value,
-                    delay,
-                    ..
-                } => {
-                    roots.extend([*value, *delay]);
-                    place_reads(*target, ir, &mut roots);
-                }
-                ProcessInstruction::Runtime { arguments, .. } => roots.extend(arguments),
-                ProcessInstruction::Declare { .. } => {}
-            }
-        }
-        match &block.terminator {
-            ProcessTerminator::Branch { condition, .. } => roots.push(*condition),
-            ProcessTerminator::Match { scrutinee, .. } => roots.push(*scrutinee),
-            ProcessTerminator::For { iterable, .. } => roots.push(*iterable),
-            ProcessTerminator::Suspend { arguments, .. } => roots.extend(arguments),
-            ProcessTerminator::Return {
-                value: Some(value), ..
-            } => roots.push(*value),
-            _ => {}
-        }
-    }
-    let mut sensitivity: Vec<_> = (ir.storage_reads(&roots).into_iter())
-        .map(ProcessSensitivity::Storage)
-        .collect();
-    for root in roots {
-        for signal in ir.signal_reads(root).unwrap_or_default() {
-            // An `X` that takes a `0`'s place changes the companion alone.
-            let companion = design.meta_of.get(&signal.0).map(|&id| SignalId(id));
-            for signal in std::iter::once(signal).chain(companion) {
-                let signal = ProcessSensitivity::Signal(signal);
-                if !sensitivity.contains(&signal) {
-                    sensitivity.push(signal);
-                }
-            }
-        }
-    }
-    sensitivity
 }
 
 #[cfg(test)]
