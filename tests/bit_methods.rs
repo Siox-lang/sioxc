@@ -1269,7 +1269,11 @@ fn emitted_on_this_thread(width: u32, method: &str) -> (usize, usize) {
     let mut instructions = 0;
     for line in ir.lines() {
         if line.starts_with("define") {
-            inside = line.contains("@sx.process.") && !line.contains("@sx.process.stage");
+            // The stages and readers have a case for each shape of signal in
+            // the design, `a` one more at 64 bits: not code of the count.
+            inside = line.contains("@sx.process.")
+                && !line.contains("@sx.process.stage")
+                && !line.contains("@sx.process.read");
         } else if line.starts_with('}') {
             inside = false;
         } else if inside && line.starts_with("  ") {

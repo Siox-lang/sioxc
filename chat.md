@@ -1493,3 +1493,21 @@ pointer was to a temporary. `normalize_value` now passes a copy and stores it
 after the call (`element_for_c`).
 
 `print!("{}", t == u)` of tuples printed `1`; it is a `Bool`.
+
+## 2026-12-24 - Bob (one body for equal instances): a signal's state is found through tables
+
+Every signal had its own stage helper, and its own lines in the commit, the
+reset and the word readers. That was most of the LLVM IR of a design with many
+instances: 64 registers made 81884 lines, of which 15% were processes.
+
+`emit.rs` now writes such code once for each *shape* (how a signal is held, and
+whether it has a range) and looks up the rest in constant tables
+(`sx.signal.place` or `sx.signal.offset`, `.width`, `.shape`, `.low`, `.high`).
+A `Slot` is a signal known when the code is written, or one of a shape whose
+id is a value. The commit is one loop over blocks of 64 flags. The stage
+helpers are one per width and take the signal's id first:
+`sx.process.stage.i8(i32 signal, i8 value)`. The reset copies one constant
+image.
+
+`sx_set`, `sx_read`, `sx_set_word` and `sx_settle` still have code for each
+signal; a test executable does not contain them.

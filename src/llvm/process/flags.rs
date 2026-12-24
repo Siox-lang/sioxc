@@ -42,7 +42,7 @@ pub(in crate::llvm) fn record_change<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
-    source: u32,
+    source: IntValue<'ctx>,
     changed: IntValue<'ctx>,
 ) {
     let word = context.i32_type();
@@ -67,9 +67,7 @@ pub(in crate::llvm) fn record_change<'ctx>(
             )
             .unwrap()
     };
-    builder
-        .build_store(entry, word.const_int(u64::from(source), false))
-        .unwrap();
+    builder.build_store(entry, source).unwrap();
     let one = builder
         .build_int_z_extend(changed, word, "process.change.one")
         .unwrap();
@@ -910,6 +908,7 @@ pub(super) fn emit_state_helpers<'ctx>(
             )
             .unwrap();
         let source = design.signals.len() as u32 + storage.id.0;
+        let source = context.i32_type().const_int(u64::from(source), false);
         record_change(context, module, &builder, source, changed);
     }
     builder.build_return(None).unwrap();

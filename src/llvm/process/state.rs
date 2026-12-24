@@ -1242,14 +1242,24 @@ pub(super) fn store_state<'ctx>(
     Some(())
 }
 
+/// `signal` as the helpers that stage a write to it take it.
+pub(super) fn signal_operand<'ctx>(module: &Module<'ctx>, signal: SignalId) -> IntValue<'ctx> {
+    let ty = module.get_context().i32_type();
+    ty.const_int(u64::from(signal.0), false)
+}
+
 pub(super) fn stage_signal<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     signal: SignalId,
     value: IntValue<'ctx>,
 ) -> Option<()> {
-    let stage = module.get_function(&format!("sx.process.stage.{}", signal.0))?;
-    builder.build_call(stage, &[value.into()], "").ok()?;
+    let width = value.get_type().get_bit_width();
+    let stage = module.get_function(&format!("sx.process.stage.i{width}"))?;
+    let signal = signal_operand(module, signal);
+    builder
+        .build_call(stage, &[signal.into(), value.into()], "")
+        .ok()?;
     Some(())
 }
 
@@ -1263,11 +1273,13 @@ pub(super) fn stage_signal_masked<'ctx>(
     value: IntValue<'ctx>,
     mask: IntValue<'ctx>,
 ) -> Option<IntValue<'ctx>> {
-    let function = module.get_function(&format!("sx.process.stage.masked.{}", signal.0))?;
+    let width = value.get_type().get_bit_width();
+    let function = module.get_function(&format!("sx.process.stage.masked.i{width}"))?;
+    let signal = signal_operand(module, signal);
     match builder
         .build_call(
             function,
-            &[value.into(), mask.into()],
+            &[signal.into(), value.into(), mask.into()],
             "process.masked.stage",
         )
         .ok()?
@@ -1534,11 +1546,12 @@ pub(super) fn latch_range_failure<'ctx>(
     design.signals.get(signal.0 as usize)?.range?;
     let value = fit_signed(builder, value, 64)?;
     let site_id = range_sites.get(&span).copied().unwrap_or(0);
-    let stage = module.get_function(&format!("sx.process.stage.range.{}", signal.0))?;
+    let stage = module.get_function("sx.process.stage.range")?;
     builder
         .build_call(
             stage,
             &[
+                signal_operand(module, signal).into(),
                 value.into(),
                 context
                     .i32_type()
