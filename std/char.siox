@@ -1,0 +1,5 @@
+module std::char;
+
+// A character's methods (`c.is_digit(10)`) come with `Char` itself; the error
+// of `Char::try_from(n)`, as rustc's `std::char` re-exports `core::char`.
+pub use core::char::CharTryFromError;
