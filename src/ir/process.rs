@@ -980,8 +980,8 @@ pub enum ProcessBinaryOp {
     FloatDiv,
     /// IEEE-754 remainder, C's `fmod`.
     FloatRem,
-    /// IEEE-754 power, `core::intrinsics::pow`.
-    FloatPow,
+    /// A two-operand function of `core::intrinsics`, as `pow`.
+    FloatCall(super::RealPairFunction),
     /// Ordered IEEE-754 equality.
     FloatEq,
     /// Ordered IEEE-754 inequality.
@@ -1503,7 +1503,7 @@ pub(crate) fn arena_constant_integer_with_layouts(
                 | ProcessBinaryOp::FloatMul
                 | ProcessBinaryOp::FloatDiv
                 | ProcessBinaryOp::FloatRem
-                | ProcessBinaryOp::FloatPow
+                | ProcessBinaryOp::FloatCall(_)
                 | ProcessBinaryOp::FloatEq
                 | ProcessBinaryOp::FloatNe
                 | ProcessBinaryOp::FloatLt
@@ -3074,7 +3074,7 @@ pub(crate) fn process_binary_from_digital(operation: BinOp) -> ProcessBinaryOp {
         BinOp::FMul => ProcessBinaryOp::FloatMul,
         BinOp::FDiv => ProcessBinaryOp::FloatDiv,
         BinOp::FRem => ProcessBinaryOp::FloatRem,
-        BinOp::FPow => ProcessBinaryOp::FloatPow,
+        BinOp::FCall(function) => ProcessBinaryOp::FloatCall(function),
         BinOp::FEq => ProcessBinaryOp::FloatEq,
         BinOp::FNe => ProcessBinaryOp::FloatNe,
         BinOp::FLt => ProcessBinaryOp::FloatLt,

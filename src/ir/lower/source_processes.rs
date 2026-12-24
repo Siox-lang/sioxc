@@ -7687,7 +7687,7 @@ fn process_display_kind_from_value(
             | ProcessBinaryOp::FloatMul
             | ProcessBinaryOp::FloatDiv
             | ProcessBinaryOp::FloatRem
-            | ProcessBinaryOp::FloatPow => Some(ProcessDisplayKind::Real),
+            | ProcessBinaryOp::FloatCall(_) => Some(ProcessDisplayKind::Real),
             ProcessBinaryOp::Eq
             | ProcessBinaryOp::Ne
             | ProcessBinaryOp::Lt
@@ -11842,7 +11842,7 @@ fn process_value_is_real(id: ProcessValueId, context: &LoweringContext<'_>) -> b
                     | ProcessBinaryOp::FloatMul
                     | ProcessBinaryOp::FloatDiv
                     | ProcessBinaryOp::FloatRem
-                    | ProcessBinaryOp::FloatPow,
+                    | ProcessBinaryOp::FloatCall(_),
                 ..
             } => return true,
             ProcessValueKind::Select {
@@ -13751,8 +13751,8 @@ fn lower_process_foreign_call(
                 operation: ProcessUnaryOp::Real(function),
                 operand: *operand,
             },
-            (crate::ir::Intrinsic::Pow, [left, right]) => ProcessValueKind::Binary {
-                operation: ProcessBinaryOp::FloatPow,
+            (crate::ir::Intrinsic::RealPair(function), [left, right]) => ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::FloatCall(function),
                 left: *left,
                 right: *right,
             },
@@ -22435,7 +22435,7 @@ fn source_value_width(
             | ProcessBinaryOp::FloatMul
             | ProcessBinaryOp::FloatDiv
             | ProcessBinaryOp::FloatRem
-            | ProcessBinaryOp::FloatPow => Some(64),
+            | ProcessBinaryOp::FloatCall(_) => Some(64),
             ProcessBinaryOp::Shl => shifted_width(value_width(left)?, *right, context),
             _ => Some(value_width(left)?.max(value_width(right)?)),
         },
@@ -22707,7 +22707,7 @@ fn is_float_operation(operation: &ProcessBinaryOp) -> bool {
             | ProcessBinaryOp::FloatMul
             | ProcessBinaryOp::FloatDiv
             | ProcessBinaryOp::FloatRem
-            | ProcessBinaryOp::FloatPow
+            | ProcessBinaryOp::FloatCall(_)
             | ProcessBinaryOp::FloatEq
             | ProcessBinaryOp::FloatNe
             | ProcessBinaryOp::FloatLt

@@ -36,8 +36,8 @@ impl BlanketArrayOperator<'_> {
 pub enum Intrinsic {
     /// A one-argument `real` function.
     Real(crate::ir::RealFunction),
-    /// `pow(x, y)`.
-    Pow,
+    /// A two-argument one.
+    RealPair(crate::ir::RealPairFunction),
     /// `to_bits(x)`: a real's IEEE-754 bit pattern, as a `natural`.
     ToBits,
 }
@@ -257,9 +257,10 @@ impl<'a> FunctionIndex<'a> {
             return None;
         }
         match function.name.text.as_str() {
-            "pow" => Some(Intrinsic::Pow),
             "to_bits" => Some(Intrinsic::ToBits),
-            name => crate::ir::RealFunction::from_name(name).map(Intrinsic::Real),
+            name => crate::ir::RealFunction::from_name(name)
+                .map(Intrinsic::Real)
+                .or_else(|| crate::ir::RealPairFunction::from_name(name).map(Intrinsic::RealPair)),
         }
     }
 

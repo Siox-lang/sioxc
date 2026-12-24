@@ -107,7 +107,7 @@ pub(super) fn normalized_value_width(
             | ProcessBinaryOp::FloatMul
             | ProcessBinaryOp::FloatDiv
             | ProcessBinaryOp::FloatRem
-            | ProcessBinaryOp::FloatPow => Some(64),
+            | ProcessBinaryOp::FloatCall(_) => Some(64),
             // Raw kernel multiplication is evaluated before a consuming
             // slice, shift, or assignment selects the result's bits. Keeping
             // only max(lhs, rhs) here would drop fixed-point fraction bits
