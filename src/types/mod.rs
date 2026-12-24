@@ -52,11 +52,13 @@ pub use persistent::{
     TypeImportError,
 };
 mod patterns;
+mod recorded;
 mod statements;
 mod trait_contracts;
 mod tuples;
 
 use helpers::*;
+use recorded::Recorded;
 
 /// A checked, interned type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -308,6 +310,29 @@ pub struct Typed {
     /// Each sliced range in a chain whose array is a packed vector (`v[5..2]`
     /// of `unsigned<8>`), by the range's span: its index 0 is its right end.
     packed_slices: HashSet<Span>,
+    /// What the tables above held before instantiations of generic bodies
+    /// changed them. See [`Typed::outside_instantiations`].
+    outside: Box<Outside>,
+}
+
+/// For each table of [`Typed`], the spans an instantiation of a generic body
+/// changed, with what checking outside instantiations recorded there.
+#[derive(Clone, Default)]
+struct Outside {
+    expr_types: HashMap<Span, Option<Ty>>,
+    literal_elements: HashMap<Span, Option<DefId>>,
+    type_attr_reads: HashMap<Span, Option<Expr>>,
+    metadata_constants: HashMap<Span, Option<i64>>,
+    promotions: HashMap<Span, Option<Ty>>,
+    conversions: HashMap<Span, Option<Conversion>>,
+    array_from_calls: HashMap<Span, Option<ArrayFromCall>>,
+    specialized_calls: HashMap<Span, Option<DefId>>,
+    covered_tuple_matches: HashMap<Span, Option<()>>,
+    constructor_formats: HashMap<Span, Option<Expr>>,
+    partial_ranges: HashMap<Span, Option<(i64, i64)>>,
+    change_reads: HashMap<Span, Option<()>>,
+    slice_constants: HashMap<Span, Option<i64>>,
+    packed_slices: HashMap<Span, Option<()>>,
 }
 
 /// A value converted where it is stored, through `impl Into<T> for S`.
@@ -334,6 +359,48 @@ pub(crate) struct ArrayFromCall {
 }
 
 impl Typed {
+    /// The tables as checking every body by itself recorded them, without what
+    /// the instantiations of generic bodies added or changed. For the modules
+    /// of a library this part does not depend on the program that uses it.
+    pub fn outside_instantiations(&self) -> Typed {
+        fn table<V: Clone>(facts: &mut HashMap<Span, V>, outside: &HashMap<Span, Option<V>>) {
+            for (span, value) in outside {
+                match value {
+                    Some(value) => facts.insert(*span, value.clone()),
+                    None => facts.remove(span),
+                };
+            }
+        }
+        fn set(facts: &mut HashSet<Span>, outside: &HashMap<Span, Option<()>>) {
+            for (span, value) in outside {
+                match value {
+                    Some(()) => facts.insert(*span),
+                    None => facts.remove(span),
+                };
+            }
+        }
+        let mut typed = self.clone();
+        let outside = std::mem::take(&mut typed.outside);
+        table(&mut typed.expr_types, &outside.expr_types);
+        table(&mut typed.literal_elements, &outside.literal_elements);
+        table(&mut typed.type_attr_reads, &outside.type_attr_reads);
+        table(&mut typed.metadata_constants, &outside.metadata_constants);
+        table(&mut typed.promotions, &outside.promotions);
+        table(&mut typed.conversions, &outside.conversions);
+        table(&mut typed.array_from_calls, &outside.array_from_calls);
+        table(&mut typed.specialized_calls, &outside.specialized_calls);
+        table(&mut typed.constructor_formats, &outside.constructor_formats);
+        table(&mut typed.partial_ranges, &outside.partial_ranges);
+        table(&mut typed.slice_constants, &outside.slice_constants);
+        set(
+            &mut typed.covered_tuple_matches,
+            &outside.covered_tuple_matches,
+        );
+        set(&mut typed.change_reads, &outside.change_reads);
+        set(&mut typed.packed_slices, &outside.packed_slices);
+        typed
+    }
+
     pub(crate) fn specialized_calls(&self) -> &HashMap<Span, DefId> {
         &self.specialized_calls
     }
@@ -671,18 +738,15 @@ struct Checker<'a> {
     /// field access.
     private_entity_members: HashMap<(DefId, String), Span>,
     /// Persistent Stage-4 facts keyed by the AST expression's stable span.
-    expr_types: std::cell::RefCell<HashMap<Span, Ty>>,
+    expr_types: std::cell::RefCell<Recorded<Ty>>,
     /// As [`Typed::literal_elements`]; `None` for a literal that a generic body
     /// or a macro reads as more than one.
-    literal_elements: std::cell::RefCell<HashMap<Span, Option<DefId>>>,
-    /// Expressions of a generic body two instantiations typed differently;
-    /// their type is left unrecorded.
-    conflicting_expr_types: HashSet<Span>,
+    literal_elements: std::cell::RefCell<Recorded<Option<DefId>>>,
     /// Per-statement memo table for [`Self::type_of`], keyed by `(expr_ptr, sym_ptr)`
     /// so repeated `type_of` queries on nested operator trees stay linear.
     type_cache: std::cell::RefCell<HashMap<(usize, usize), Ty>>,
     /// Tuple matches proven covered; handed on in [`Typed`].
-    covered_tuple_matches: HashSet<Span>,
+    covered_tuple_matches: Recorded<()>,
     /// Struct literals are reached both from their contextual consumer and
     /// from the ordinary expression walk. Keep structural/privacy diagnostics
     /// single-shot while still checking the consumer's expected type on every
@@ -709,36 +773,28 @@ struct Checker<'a> {
     type_attrs: HashMap<(DefId, String), Vec<TypeAttributeContract<'a>>>,
     /// Each type attribute read, by span, to the declared value it expands
     /// to; handed on in [`Typed`].
-    /// Attribute reads two instantiations of one generic body expanded
-    /// differently (`x::length` with `x: T`): left to lowering, not expanded
-    /// to either value.
-    conflicting_attr_reads: HashSet<Span>,
+    type_attr_reads: Recorded<Expr>,
     /// Unsized family constructors to give their target's format; handed
     /// on in [`Typed`].
-    constructor_formats: HashMap<Span, Expr>,
+    constructor_formats: Recorded<Expr>,
     /// Partial range indices and the explicit range each means; handed on in
     /// [`Typed`].
-    partial_ranges: HashMap<Span, (i64, i64)>,
+    partial_ranges: Recorded<(i64, i64)>,
     /// The method calls whose method reads a signal's change (`::event`), as
     /// `clk.rising()` does.
-    change_reads: HashSet<Span>,
+    change_reads: Recorded<()>,
     /// Slice-chain constants and packed slices; handed on in [`Typed`].
-    slice_constants: HashMap<Span, i64>,
-    packed_slices: HashSet<Span>,
-    type_attr_reads: HashMap<Span, Expr>,
-    metadata_constants: HashMap<Span, i64>,
+    slice_constants: Recorded<i64>,
+    packed_slices: Recorded<()>,
+    metadata_constants: Recorded<i64>,
     /// Operand promotions of mixed numeric operations; handed on in [`Typed`].
-    promotions: HashMap<Span, Ty>,
+    promotions: Recorded<Ty>,
     /// Original conversion implementations by their `into` declaration ID.
     into_sigs: HashMap<DefId, &'a ImplDecl>,
     /// Values converted by an `impl Into` where stored; handed on in [`Typed`].
-    conversions: HashMap<Span, Conversion>,
-    array_from_calls: HashMap<Span, ArrayFromCall>,
-    specialized_calls: HashMap<Span, DefId>,
-    /// Call sites of a generic body two instantiations select different
-    /// methods for (`bus.read()` with `bus: Bus` through two views): left to
-    /// lowering, which dispatches on the receiver's concrete type.
-    conflicting_specialized_calls: HashSet<Span>,
+    conversions: Recorded<Conversion>,
+    array_from_calls: Recorded<ArrayFromCall>,
+    specialized_calls: Recorded<DefId>,
 }
 
 #[cfg(test)]

@@ -108,9 +108,9 @@ impl<'a> Checker<'a> {
             array_methods: HashSet::new(),
             method_overloads: HashMap::new(),
             private_entity_members: HashMap::new(),
-            expr_types: std::cell::RefCell::new(HashMap::new()),
+            expr_types: Default::default(),
             type_cache: std::cell::RefCell::new(HashMap::new()),
-            covered_tuple_matches: HashSet::new(),
+            covered_tuple_matches: Default::default(),
             checked_struct_literals: std::cell::RefCell::new(HashSet::new()),
             current_self_ty: std::cell::RefCell::new(None),
             current_impl_owner: std::cell::RefCell::new(None),
@@ -118,22 +118,19 @@ impl<'a> Checker<'a> {
             in_entity_impl: std::cell::Cell::new(false),
             file_modules,
             type_attrs: HashMap::new(),
-            type_attr_reads: HashMap::new(),
-            metadata_constants: HashMap::new(),
-            constructor_formats: HashMap::new(),
-            partial_ranges: HashMap::new(),
-            change_reads: HashSet::new(),
-            slice_constants: HashMap::new(),
-            packed_slices: HashSet::new(),
+            type_attr_reads: Default::default(),
+            metadata_constants: Default::default(),
+            constructor_formats: Default::default(),
+            partial_ranges: Default::default(),
+            change_reads: Default::default(),
+            slice_constants: Default::default(),
+            packed_slices: Default::default(),
             literal_elements: Default::default(),
-            conflicting_attr_reads: HashSet::new(),
-            conflicting_expr_types: HashSet::new(),
-            promotions: HashMap::new(),
+            promotions: Default::default(),
             into_sigs: HashMap::new(),
-            conversions: HashMap::new(),
-            array_from_calls: HashMap::new(),
-            specialized_calls: HashMap::new(),
-            conflicting_specialized_calls: HashSet::new(),
+            conversions: Default::default(),
+            array_from_calls: Default::default(),
+            specialized_calls: Default::default(),
         }
     }
 
@@ -143,12 +140,27 @@ impl<'a> Checker<'a> {
         // the nominal type is the checker's (alloc proposal).
         let string = self.resolved.lang("String");
         let vec = self.resolved.lang("vec");
-        let mut expr_types = self.expr_types.into_inner();
-        for ty in expr_types.values_mut() {
+        let runtime = |ty: &mut Ty| {
             if let Some(runtime) = runtime_representation(ty, vec, string) {
                 *ty = runtime;
             }
-        }
+        };
+        let (mut expr_types, mut own_types) = self.expr_types.into_inner().into_parts();
+        expr_types.values_mut().for_each(runtime);
+        own_types.values_mut().flatten().for_each(runtime);
+        let (literal_elements, own_elements) = self.literal_elements.into_inner().into_parts();
+        let (type_attr_reads, own_reads) = self.type_attr_reads.into_parts();
+        let (metadata_constants, own_metadata) = self.metadata_constants.into_parts();
+        let (promotions, own_promotions) = self.promotions.into_parts();
+        let (conversions, own_conversions) = self.conversions.into_parts();
+        let (array_from_calls, own_array_calls) = self.array_from_calls.into_parts();
+        let (specialized_calls, own_calls) = self.specialized_calls.into_parts();
+        let (covered, own_covered) = self.covered_tuple_matches.into_parts();
+        let (constructor_formats, own_formats) = self.constructor_formats.into_parts();
+        let (partial_ranges, own_ranges) = self.partial_ranges.into_parts();
+        let (change_reads, own_changes) = self.change_reads.into_parts();
+        let (slice_constants, own_slices) = self.slice_constants.into_parts();
+        let (packed_slices, own_packed) = self.packed_slices.into_parts();
         Typed {
             array_families: self
                 .array_families
@@ -157,22 +169,40 @@ impl<'a> Checker<'a> {
                 .collect(),
             enum_values: std::sync::Arc::new(self.enum_values),
             expr_types,
-            type_attr_reads: self.type_attr_reads,
-            metadata_constants: self.metadata_constants,
-            promotions: self.promotions,
-            conversions: self.conversions,
-            array_from_calls: self.array_from_calls,
-            specialized_calls: self.specialized_calls,
-            covered_tuple_matches: self.covered_tuple_matches,
-            constructor_formats: self.constructor_formats,
-            partial_ranges: self.partial_ranges,
-            change_reads: self.change_reads,
+            type_attr_reads,
+            metadata_constants,
+            promotions,
+            conversions,
+            array_from_calls,
+            specialized_calls,
+            covered_tuple_matches: covered.into_keys().collect(),
+            constructor_formats,
+            partial_ranges,
+            change_reads: change_reads.into_keys().collect(),
             shared_calls: std::collections::HashSet::new(),
-            slice_constants: self.slice_constants,
-            packed_slices: self.packed_slices,
-            literal_elements: (self.literal_elements.into_inner().into_iter())
+            slice_constants,
+            packed_slices: packed_slices.into_keys().collect(),
+            literal_elements: (literal_elements.into_iter())
                 .filter_map(|(span, element)| Some((span, element?)))
                 .collect(),
+            outside: Box::new(Outside {
+                expr_types: own_types,
+                literal_elements: (own_elements.into_iter())
+                    .map(|(span, element)| (span, element.flatten()))
+                    .collect(),
+                type_attr_reads: own_reads,
+                metadata_constants: own_metadata,
+                promotions: own_promotions,
+                conversions: own_conversions,
+                array_from_calls: own_array_calls,
+                specialized_calls: own_calls,
+                covered_tuple_matches: own_covered,
+                constructor_formats: own_formats,
+                partial_ranges: own_ranges,
+                change_reads: own_changes,
+                slice_constants: own_slices,
+                packed_slices: own_packed,
+            }),
         }
     }
 

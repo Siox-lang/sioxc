@@ -963,11 +963,15 @@ impl<'a> Checker<'a> {
         // bind `W` from (#564).
         if let (Expr::Call { span, .. }, Ty::Array { len: want, .. }) = (value, lhs) {
             if *want > 0 {
-                if let Some(Ty::Array { len, .. }) = self.expr_types.borrow_mut().get_mut(span) {
-                    if *len == 0 {
-                        *len = *want;
+                self.expr_types.borrow_mut().update(*span, |ty| {
+                    let mut ty = ty.cloned();
+                    if let Some(Ty::Array { len, .. }) = &mut ty {
+                        if *len == 0 {
+                            *len = *want;
+                        }
                     }
-                }
+                    ty
+                });
             }
         }
         match value {
@@ -1105,9 +1109,10 @@ impl<'a> Checker<'a> {
                         let fits = (*len == 0 || n == *len)
                             && text.chars().all(|c| self.enum_has_char_variant(*id, c));
                         if fits && family.is_some() {
-                            let mut elements = self.literal_elements.borrow_mut();
-                            let element = elements.entry(*span).or_insert(Some(*id));
-                            *element = element.filter(|element| element == id);
+                            self.literal_elements.borrow_mut().update(*span, |element| {
+                                let element = element.copied().unwrap_or(Some(*id));
+                                Some(element.filter(|element| element == id))
+                            });
                         }
                         fits
                     }

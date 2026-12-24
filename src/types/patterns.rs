@@ -143,7 +143,7 @@ impl<'a> Checker<'a> {
         // Every value is named: a target every arm assigns is no latch, and
         // a function's arms all return (#347).
         if complete {
-            self.covered_tuple_matches.insert(span);
+            self.covered_tuple_matches.insert(span, ());
             return;
         }
         let missing = if frontier == gap_end {
@@ -460,7 +460,7 @@ impl<'a> Checker<'a> {
             }
             let missing = self.tuple_arms_missing(elems, arms);
             if missing.is_none() && !arms.iter().any(|arm| pattern_covers(&arm.pattern).1) {
-                self.covered_tuple_matches.insert(span);
+                self.covered_tuple_matches.insert(span, ());
             }
             if let Some(missing) = missing {
                 self.sink.emit(
@@ -510,7 +510,7 @@ impl<'a> Checker<'a> {
             .collect();
         // Every variant is named: a target every arm assigns is no latch.
         if missing.is_empty() {
-            self.covered_tuple_matches.insert(span);
+            self.covered_tuple_matches.insert(span, ());
         }
         if !missing.is_empty() {
             let names = missing

@@ -247,13 +247,14 @@ impl<'a> Checker<'a> {
         );
         let span = expr_span(argument);
         let cached = self.type_cache.borrow().contains_key(&key);
-        let recorded = self.expr_types.borrow().contains_key(&span);
+        let recorded = self.expr_types.borrow().has(span);
+        let instantiated = self.expr_types.borrow().contains_key(&span);
         let source_ty = self.type_of(argument, sym);
         if !cached {
             self.type_cache.borrow_mut().remove(&key);
         }
         if !recorded {
-            self.expr_types.borrow_mut().remove(&span);
+            self.expr_types.borrow_mut().forget(span, instantiated);
         }
         let composite = match &source_ty {
             Ty::Named(id, _) => self

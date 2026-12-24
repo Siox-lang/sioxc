@@ -891,7 +891,7 @@ impl<'a> Checker<'a> {
                     Expr::Field { base, field, .. } => {
                         self.check_expr(base, sym);
                         if self.reads_change(base, field, sym) {
-                            self.change_reads.insert(*span);
+                            self.change_reads.insert(*span, ());
                             self.report_variable_edge(
                                 base,
                                 &format!("`.{}()`", field.text),
@@ -1049,7 +1049,7 @@ impl<'a> Checker<'a> {
                             || leaf.ends_with("_rst")
                             || leaf.ends_with("_reset")
                     });
-                    if reset_name && self.change_reads.contains(span) {
+                    if reset_name && self.change_reads.contains_key(span) {
                         self.sink.emit(
                             Diagnostic::warning(format!(
                                 "reset signal is edge-detected with `.{}`",
@@ -1386,7 +1386,7 @@ impl Checker<'_> {
                 ..
             }
         ) {
-            self.packed_slices.insert(*span);
+            self.packed_slices.insert(*span, ());
         }
         let mut parts = vec![lo.as_ref(), hi.as_ref()];
         match index {

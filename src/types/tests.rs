@@ -11,6 +11,7 @@ mod concat_identity;
 mod declaration_index;
 mod declarations;
 mod generic_layouts;
+mod instantiation_layers;
 mod lang_items;
 mod matches;
 mod method_contracts;

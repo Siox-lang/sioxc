@@ -93,11 +93,7 @@ impl<'a> Checker<'a> {
             self.checked_impl_instances
                 .insert((identity, owner.clone()));
             self.checking_impls.insert(identity);
-            let expression_types = self.expr_types.borrow().clone();
-            let promotions = self.promotions.clone();
-            let reads = self.type_attr_reads.clone();
-            let covered = self.covered_tuple_matches.clone();
-            let calls = self.specialized_calls.clone();
+            self.enter_instantiation();
             let cache = std::mem::take(self.type_cache.get_mut());
             let saved = self.bind_arguments(Some(&bindings));
             let literals = self.checked_struct_literals.replace(HashSet::new());
@@ -112,13 +108,7 @@ impl<'a> Checker<'a> {
                 .file_modules
                 .get(&type_span(ty).file)
                 .is_some_and(|module| crate::resolve::is_library_module(module));
-            if from_library {
-                self.expr_types.replace(expression_types);
-            } else {
-                self.keep_instantiation_types(expression_types);
-            }
-            self.promotions = promotions;
-            self.keep_instantiation_tables(reads, covered, calls);
+            self.leave_instantiation(!from_library);
         }
     }
     /// Type-check an `impl` block.
