@@ -73,7 +73,10 @@ does the same. Wafer does that rebuild.
 **Trust.** A damaged or cut file gives an error, never a crash or wrong hardware.
 The hashes find accidents; they do not prove who made a file.
 
-## Protected libraries
+## Protected libraries (later)
+
+Not being worked on (owner, 2026-12-24): written down so that the steps before it
+leave room. Only the layout of the file takes it into account now.
 
 The second goal (owner, 2026-12-24): a vendor can give a library to a customer
 who can simulate with it, but cannot read the design. What is left to the
@@ -104,13 +107,27 @@ What it does not promise:
   or the encrypted source that FPGA and ASIC tools accept (IEEE 1735); that belongs
   to `rtl-interface.md`.
 
-Encryption comes on top of leaving the bodies out, not instead of it (owner,
-2026-12-24: hard to decompile, "with an encryption or something else"). The code
-section can be encrypted apart from the public declarations, for instance with a key
-per customer. That protects a file that is copied or leaked. It does not stop a
-customer who holds the key, whose computer must have the plain code to run it. The
-format has room for it; the scheme and how keys are handled come with the design of
-step 7, for the owner to decide.
+Encryption comes on top of leaving the bodies out, not instead of it. The code
+section can be encrypted apart from the public declarations. That protects a file
+that is copied or leaked. It does not stop a customer who holds the key: a processor
+runs plain code, so on the customer's own computer it is in memory somewhere.
+
+Ideas to choose from when this is taken up:
+
+- a key per customer, a licence check, and a watermark that shows whose copy leaked;
+- a protected block as a program of its own behind one small interface (port values
+  in, port values and the time of the next event out), so that the vendor chooses
+  where it runs:
+
+| Host | Who can read the code | Cost |
+| --- | --- | --- |
+| Linked into the simulator | an expert with a disassembler | none |
+| A separate program (sandbox) | an expert who reads its memory | an exchange per activation; it can be denied files and network, which protects the customer as well |
+| A secure area of the processor (SGX, TDX, SEV) | not the customer in normal use; some have been broken | needs the hardware, mostly servers |
+| The vendor's server | the vendor | slow, and needs a connection |
+
+To measure first: what an exchange costs beside the roughly 300 ns a clock cycle of
+one counter takes today.
 
 `--emit` writes a protected library only when asked, with an option of its own,
 and refuses, with the names, what cannot be protected: a public function or
@@ -180,9 +197,9 @@ Each is its own pull request, with the corpus green in both configurations.
    one compiled entity run independently, the object file is reused and not made
    again, and a library without machine code gives a clear error where code is
    required. This changes the contract with the runtime and may cost speed, since
-   LLVM no longer sees both sides; it gets its own design first. That design can
-   be written beside steps 1 to 4, since protected libraries need it as well.
-8. **Protected libraries.** *Accepted when* a consumer simulates with the library's
+   LLVM no longer sees both sides; it gets its own design first. Protected
+   libraries need it as well.
+8. **Protected libraries**, later. *Accepted when* a consumer simulates with the library's
    sources gone and gets the source build's output and port waveforms, with two
    instances and in both configurations; and a search of the file finds no private
    name, path, message or line of source, which a test does with marked names.
@@ -196,7 +213,7 @@ owner says otherwise.
 | --- | --- |
 | Is the goal build speed, or shipping a library without its source? | Both (owner, 2026-12-24): speed, and libraries a customer can use but not read. An ordinary library hides nothing; a protected one holds no bodies. |
 | May bodies be stored as checked syntax trees? | Yes, no second tree. |
-| Must a file survive a compiler update? | An ordinary one no, it is rebuilt. A protected one cannot be rebuilt by the customer: either the vendor ships one per compiler release, or its small interface part and the runtime contract get a version that outlives releases. To decide with step 7. |
+| Must a file survive a compiler update? | An ordinary one no, it is rebuilt. A protected one cannot be rebuilt by the customer: either the vendor ships one per compiler release, or its small interface part and the runtime contract get a version that outlives releases. To decide when step 8 is taken up. |
 | Where is a custom operator's word reserved? | Only where it is visible (owner, 2026-11-27). |
 | Are core and std compiled ahead too? | Later, once a user library works. |
 | Is source text in the file, for messages? | Yes, except in a protected one. |
