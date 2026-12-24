@@ -4762,6 +4762,7 @@ fn lower_call(
                 pushed
             };
             let pushed = runtime_array_copy(pushed, Some(&element), context);
+            let pushed = ranges::stored(handle, pushed, process, context);
             let appended = push_value(
                 span,
                 ty,
@@ -5702,7 +5703,6 @@ fn assign_construct_fields(
             },
             context,
         );
-        let checked_layout = field_layout.clone();
         context.process_ir.value_layouts[place.0 as usize] = Some(field_layout.clone());
         // A struct literal nested in one (`(Node { .data = [10, 20]
         // }, 3)` of `(Node<unsigned<8>, 2>, integer)`) is written
@@ -5749,19 +5749,27 @@ fn assign_construct_fields(
         // .data = 42 }` of `Outer<Packet<8>>`) takes the field's
         // concrete layout: its own type, rebuilt from the layout,
         // lost `<8>`, and the literal had no width (#412).
-        if context.process_ir.values[value.0 as usize]
-            .bit_width
-            .is_none()
-            && matches!(
-                context.process_ir.values[value.0 as usize].kind,
-                ProcessValueKind::Construct { .. }
-            )
-            && matches!(field_layout.kind, LayoutKind::Struct { .. })
+        // So does one a call makes (`.o = None` of an `Option<integer>`).
+        let mut made = vec![value];
+        while let ProcessValueKind::InlineCall { operand, .. } =
+            context.process_ir.values[made[made.len() - 1].0 as usize].kind
         {
-            context.process_ir.values[value.0 as usize].bit_width = field_layout.packed_width();
-            context.process_ir.value_layouts[value.0 as usize] = Some(field_layout);
+            made.push(operand);
         }
-        let value = ranges::laid_out(value, &checked_layout, context);
+        if matches!(
+            context.process_ir.values[made[made.len() - 1].0 as usize].kind,
+            ProcessValueKind::Construct { .. }
+        ) && matches!(field_layout.kind, LayoutKind::Struct { .. })
+        {
+            for value in made {
+                let index = value.0 as usize;
+                if context.process_ir.values[index].bit_width.is_none() {
+                    context.process_ir.values[index].bit_width = field_layout.packed_width();
+                    context.process_ir.value_layouts[index] = Some(field_layout.clone());
+                }
+            }
+        }
+        let value = ranges::laid_out(value, &field_layout, context);
         let semantics = process_place_assignment(place, context.process_ir)?;
         process.blocks[block.0 as usize]
             .instructions
@@ -8630,7 +8638,8 @@ fn assign_process_value(
         if after.is_none() && element_type.is_some() {
             let value = match element_type {
                 Some(element_type) if rest.is_none() => {
-                    runtime_array_copy(value, Some(&element_type), context)
+                    let value = runtime_array_copy(value, Some(&element_type), context);
+                    ranges::stored(handle, value, process, context)
                 }
                 _ => value,
             };
@@ -8639,6 +8648,8 @@ fn assign_process_value(
                 Some(rest) => {
                     let copy = cfg_calls::frame_copy(element, process, context, block);
                     let place = rebase_place(rest, element, copy, context);
+                    let value =
+                        ranges::stored_part(handle, (rest, element), value, process, context);
                     process.blocks[block.0 as usize].instructions.push(
                         ProcessInstruction::Assign {
                             semantics: ProcessAssignment::ImmediateLocal,
@@ -10663,8 +10674,39 @@ fn apply_process_declared_ranges(
                 }
             }
         }
-        ast::Type::Generic { base, .. } => {
-            apply_process_declared_ranges(layout, base, context, aliases)?;
+        // `Vec<Byte>`: a runtime array holds values of the range.
+        ast::Type::Generic { args, .. }
+            if matches!(layout.kind, LayoutKind::Array { range: None, .. }) =>
+        {
+            if let (LayoutKind::Array { element, .. }, Some(ty)) = (
+                &mut layout.kind,
+                args.first().and_then(ast::GenericArg::as_type),
+            ) {
+                apply_process_declared_ranges(element, &ty, context, aliases)?;
+            }
+        }
+        // `Option<Byte>`: a field declared `T` has the argument's range.
+        ast::Type::Generic { base, args, .. } => {
+            let declarations = context.functions.declarations();
+            let structure = match base.as_ref() {
+                ast::Type::Path(path) => (context.resolved.resolved(path.span))
+                    .and_then(|owner| declarations.structure(owner)),
+                _ => None,
+            };
+            if let (Some(structure), LayoutKind::Struct { fields, .. }) =
+                (structure, &mut layout.kind)
+            {
+                let arguments = declarations.arguments(&structure.params, args).ok()?;
+                for declared in &structure.fields {
+                    let ty = declarations.instantiate_type(&arguments, &declared.ty)?;
+                    let field = (fields.iter_mut()).find(|field| field.name == declared.name.text);
+                    if let Some(field) = field {
+                        apply_process_declared_ranges(&mut field.layout, &ty, context, aliases)?;
+                    }
+                }
+            } else {
+                apply_process_declared_ranges(layout, base, context, aliases)?;
+            }
         }
         ast::Type::View { target, .. } => {
             apply_process_declared_ranges(layout, target, context, aliases)?;

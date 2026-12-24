@@ -1517,3 +1517,17 @@ What a reactive process is sensitive to comes from the same module.
 A condition that calls the host or C may change with anything and is still
 tested after every change. A condition that prints does so less often. The
 process ABI is 22.
+
+## 2026-12-24 - Bob (ranges): type arguments keep their range (#975)
+
+`Vec<Byte>` and `Option<Byte>` took any integer. The checked type of an
+argument has no range, so it is restored from the declaration, as for struct
+fields (`apply_process_declared_ranges`), and values stored into a runtime
+array are checked against its element's (`ranges::stored`, `stored_part`).
+Assigning a whole `[integer; N]` to a `[Byte; N]` checks each element.
+
+`Holder { .o = None }` and `.o = Some(3)` did not lower: the literal a call
+makes now takes the field's layout, as one written there does.
+
+Open: a whole `Vec<integer>` assigned to a `Vec<Byte>` is not checked, nor is
+an argument of a recursive value call.
