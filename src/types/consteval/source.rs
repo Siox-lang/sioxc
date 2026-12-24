@@ -1148,7 +1148,15 @@ impl<'i, 'a> Source<'i, 'a> {
             self.functions
                 .and_then(|functions| functions.function_path(path))
         })?;
-        self.supports_function(function).then_some(function)
+        // `Tag<integer, 3>::id`: the path names a member several specialized
+        // impls share, and only the applied type says which (#949). Not
+        // folded here; lowering reads the checker's selection.
+        let specialized = self
+            .resolved()
+            .declared(function.name.span)
+            .and_then(|id| self.declarations.impl_method(id))
+            .is_some_and(|(_, implementation)| implementation.has_specialized_receiver());
+        (!specialized && self.supports_function(function)).then_some(function)
     }
 
     /// A function the interpreter runs: no generics, and supported or sized

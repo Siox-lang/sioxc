@@ -232,10 +232,11 @@ const SHARE_ABOVE_VALUES: usize = 32;
 pub(super) fn process_functions<'a>(
     modules: &'a [Module],
     resolved: &'a Resolved,
-    typed: &Typed,
+    typed: &'a Typed,
 ) -> crate::ir::FunctionIndex<'a> {
     let mut functions = crate::ir::FunctionIndex::new(resolved);
     functions.set_enum_values(std::sync::Arc::clone(&typed.enum_values));
+    functions.set_specialized_calls(typed.specialized_calls());
     for item in modules.iter().flat_map(|module| &module.items) {
         functions.insert_declaration(item);
         if let ast::Item::ExternBlock { abi, fns, .. } = item {

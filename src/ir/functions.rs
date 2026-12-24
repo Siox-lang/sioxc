@@ -55,6 +55,10 @@ pub struct FunctionIndex<'a> {
     declarations: DeclarationIndex<'a>,
     /// The same computed phase facts owned by Typed/Hierarchy, never a second table.
     enum_values: Option<std::sync::Arc<crate::types::enum_values::EnumValues>>,
+    /// The specialized impl's member the checker selected for a call, by the
+    /// callee's span: `Tag<integer, 3>::id` names one of several impls that
+    /// share an owner and a name.
+    specialized_calls: Option<&'a HashMap<crate::diag::Span, DefId>>,
     /// Associated functions and methods by resolved owner, then member
     /// name, so a lookup borrows both.
     associated: HashMap<AssociatedOwner, HashMap<String, &'a ast::FnDecl>>,
@@ -105,6 +109,7 @@ impl<'a> FunctionIndex<'a> {
             resolved,
             declarations: DeclarationIndex::new(resolved),
             enum_values: None,
+            specialized_calls: None,
             associated: HashMap::new(),
             operators: OperatorImpls::default(),
             blanket_array_operators: HashMap::new(),
@@ -336,6 +341,10 @@ impl<'a> FunctionIndex<'a> {
             .entry(owner)
             .or_default()
             .insert(function.name.text.clone(), function);
+    }
+
+    pub(crate) fn set_specialized_calls(&mut self, calls: &'a HashMap<crate::diag::Span, DefId>) {
+        self.specialized_calls = Some(calls);
     }
 
     pub(crate) fn impl_method(&self, id: DefId) -> Option<&'a ast::FnDecl> {
@@ -1011,6 +1020,12 @@ impl<'a> FunctionIndex<'a> {
     /// resolution, falling back to the separate associated-function registry.
     pub fn get(&self, callee: &ast::Expr) -> Option<&'a ast::FnDecl> {
         if let ast::Expr::Path(path) = callee {
+            if let Some(id) = self
+                .specialized_calls
+                .and_then(|calls| calls.get(&path.span))
+            {
+                return self.impl_method(*id);
+            }
             if let Some(id) = self.resolved.resolved(path.span) {
                 if let Some(function) = self.get_definition(id) {
                     return Some(function);
