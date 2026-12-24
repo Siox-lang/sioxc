@@ -1468,7 +1468,7 @@ it widens by its range, as a local does.
 Open: a type argument keeps no range, so `Vec<Byte>` and `Option<Byte>` take
 any integer. An argument of a recursive value call is not checked.
 
-## 2026-12-24 - Bob: runtime arrays inside other values are values (#945)
+## 2026-12-24 - Bob: runtime arrays inside other values are values (#945, #954)
 
 A `Vec` in a fixed array, tuple or struct, or in another `Vec`, is a 64-bit
 handle, and three places took the handle for the value:
@@ -1483,5 +1483,9 @@ handle, and three places took the handle for the value:
 
 `std`'s `Vec<T>` still wants `T: Eq` as soon as a `Vec<Vec<T>>` is used, even
 where nothing is compared.
+
+C writes to an element of a runtime array, or a part of one, were lost: the
+pointer was to a temporary. `normalize_value` now passes a copy and stores it
+after the call (`element_for_c`).
 
 `print!("{}", t == u)` of tuples printed `1`; it is a `Bool`.

@@ -175,3 +175,42 @@ impl T { process {
     );
     assert!(result.is_err_and(|error| error.contains("E-P038")));
 }
+
+/// What a C function writes through a pointer reaches the element of a
+/// runtime array passed, or the part of one, and nothing else (#954).
+#[test]
+fn c_writes_reach_an_element() {
+    prints(
+        "cv",
+        r#"use std::ffi::{c_int, c_long};
+#[derive(Eq)] pub struct Timespec { pub tv_sec: c_long, pub tv_nsec: c_long }
+pub struct Holder { pub id: integer, pub ts: Timespec, pub two: [Timespec; 2] }
+extern "C" { fn clock_gettime(clk_id: c_int, tp: Timespec) -> c_int; }
+#[test] entity T {}
+impl T {
+    process {
+        let z: Timespec = Timespec { .tv_sec = -1, .tv_nsec = -1 };
+        let v: Vec<Timespec> = [z, z, z]; let w: Vec<Timespec> = v;
+        let rc: c_int = clock_gettime(0, v[0]); let i: integer = 2; rc = clock_gettime(0, v[i]);
+        print!("{} {} {} {}", v[0].tv_sec > 1000000, v[1].tv_sec, v[2].tv_sec > 1000000, w[0].tv_sec);
+        let h: Vec<Holder> = [Holder { .id = 7, .ts = z, .two = [z, z] }, Holder { .id = 8, .ts = z, .two = [z, z] }];
+        rc = clock_gettime(0, h[1].ts); i = 1; rc = clock_gettime(0, h[0].two[i]);
+        print!("{} {} {} {}", h[0].ts.tv_sec, h[1].ts.tv_sec > 1000000, h[0].id, h[1].id);
+        print!("{} {} {}", h[0].two[0].tv_sec, h[0].two[1].tv_sec > 1000000, h[1].two[1].tv_sec);
+        let n: Vec<Vec<Timespec>> = [Vec<Timespec>([z, z]), Vec<Timespec>([z])];
+        rc = clock_gettime(0, n[0][1]); print!("{} {} {}", n[0][0].tv_sec, n[0][1].tv_sec > 1000000, n[1][0].tv_sec);
+        let fx: [Vec<Timespec>; 2] = [Vec<Timespec>([z]), Vec<Timespec>([z])];
+        rc = clock_gettime(0, fx[1][0]); print!("{} {}", fx[0][0].tv_sec, fx[1][0].tv_sec > 1000000);
+        clock_gettime(0, v[1]); print!("{}", v[1].tv_sec > 1000000);
+    }
+}"#,
+        &[
+            "true -1 true -1",
+            "-1 true 7 8",
+            "-1 true -1",
+            "-1 true -1",
+            "-1 true",
+            "true",
+        ],
+    );
+}

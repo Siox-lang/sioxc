@@ -391,7 +391,19 @@ fn normalize_value(
             let first_block = process.blocks.len();
             let dependencies = crate::ir::process_value_dependencies(&node.kind);
             let mut operands = Vec::with_capacity(dependencies.len());
+            // The elements of runtime arrays that C writes through a pointer.
+            let mut written = Vec::new();
             for (index, operand) in dependencies.iter().copied().enumerate() {
+                let by_pointer = matches!(&node.kind, ProcessValueKind::ForeignCall {
+                    pointer_arguments, ..
+                } if pointer_arguments.get(index) == Some(&true));
+                if by_pointer && runtime_element_place(operand, context).is_some() {
+                    let target = normalize_value(operand, true, block, process, context, memo)?;
+                    let (copy, stored) = element_for_c(target, process, context, *block)?;
+                    written.push(stored);
+                    operands.push(copy);
+                    continue;
+                }
                 let preserve_place = place && index == 0;
                 let mut lowered =
                     normalize_value(operand, preserve_place, block, process, context, memo)?;
@@ -479,7 +491,18 @@ fn normalize_value(
                 ProcessValueKind::HostCall { .. } | ProcessValueKind::ForeignCall { .. }
             ) && !(place && runtime_element_place(result, context).is_some())
             {
-                capture_process_operand(result, context, process, *block)
+                let result = capture_process_operand(result, context, process, *block);
+                for store in written {
+                    let store = push_value(
+                        node.span,
+                        Some(crate::types::Ty::Integer),
+                        Some(64),
+                        store,
+                        context,
+                    );
+                    frame_copy(store, process, context, *block);
+                }
+                result
             } else {
                 result
             }
@@ -487,6 +510,43 @@ fn normalize_value(
     };
     memo.insert(value, result);
     Some(result)
+}
+
+/// The place `target`, in an element of a runtime array, as an argument C
+/// writes through: its place in a copy of the element, and the store of that
+/// copy into the array, to be made after the call.
+fn element_for_c(
+    target: ProcessValueId,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    block: ProcessBlockId,
+) -> Option<(ProcessValueId, ProcessValueKind)> {
+    let (element, _) = runtime_element_place(target, context)?;
+    let ProcessValueKind::HostCall {
+        operation,
+        arguments,
+    } = &context.process_ir.values[element.0 as usize].kind
+    else {
+        return None;
+    };
+    let (operation, handle, index) = (*operation, arguments[0], arguments[1]);
+    // The element is the one selected before the call.
+    let handle = frame_copy(handle, process, context, block);
+    let index = frame_copy(index, process, context, block);
+    let node = context.process_ir.values[element.0 as usize].clone();
+    let layout = context.process_ir.value_layouts[element.0 as usize].clone();
+    let kind = ProcessValueKind::HostCall {
+        operation,
+        arguments: vec![handle, index],
+    };
+    let selected = push_value(node.span, node.ty, node.bit_width, kind, context);
+    context.process_ir.value_layouts[selected.0 as usize] = layout;
+    let copy = frame_copy(selected, process, context, block);
+    let store = ProcessValueKind::HostCall {
+        operation: ProcessHostValueOp::ArrayStore,
+        arguments: vec![handle, index, copy],
+    };
+    Some((rebase_place(target, element, copy, context), store))
 }
 
 /// A call-holding value that every arm evaluates before anything else of
